@@ -124,6 +124,21 @@ function getStatusPillClass(status: Order["payment_status"]): string {
   }
 }
 
+const INDUSTRY_OPTIONS = [
+  { value: "retail", label: "Retail & Supermarkets" },
+  { value: "electronics", label: "Electronics & Gadgets" },
+  { value: "fashion", label: "Fashion & Apparel" },
+  { value: "real_estate", label: "Real Estate & Property" },
+  { value: "food_restaurant", label: "Food & Restaurants" },
+  { value: "healthcare", label: "Healthcare, Pharmacy & Clinics" },
+  { value: "logistics", label: "Logistics & Delivery" },
+  { value: "beauty_spa", label: "Beauty, Salon & Spa" },
+  { value: "education", label: "Education & Training" },
+  { value: "travel_hospitality", label: "Travel & Hospitality" },
+  { value: "fintech_services", label: "Financial Services / Fintech" },
+  { value: "automotive", label: "Auto & Spare Parts" },
+];
+
 export default function WhatsFlowDashboard() {
   const [activeTab, setActiveTab] = useState<TabId>("chat");
   const [businesses, setBusinesses] = useState<Business[]>([]);
@@ -136,11 +151,14 @@ export default function WhatsFlowDashboard() {
   const [showNewBiz, setShowNewBiz] = useState(false);
   const [newBizName, setNewBizName] = useState("");
   const [newBizIndustry, setNewBizIndustry] = useState("retail");
+  const [industryQuery, setIndustryQuery] = useState("Retail & Supermarkets");
+  const [industryDropdownOpen, setIndustryDropdownOpen] = useState(false);
   const [newBizPhoneId, setNewBizPhoneId] = useState("");
   const [creatingBiz, setCreatingBiz] = useState(false);
 
   // Tab 1: WhatsApp Inbox & Simulator
   const [conversations, setConversations] = useState<ConversationSummary[]>([]);
+  const [chatSearch, setChatSearch] = useState("");
   const [customerPhone, setCustomerPhone] = useState("+2348099990001");
   const [newPhoneInput, setNewPhoneInput] = useState("");
   const [mobileShowList, setMobileShowList] = useState(false);
@@ -316,6 +334,13 @@ export default function WhatsFlowDashboard() {
   async function handleCreateBusiness(e: React.FormEvent) {
     e.preventDefault();
     if (!newBizName.trim()) return;
+    const matchedOpt = INDUSTRY_OPTIONS.find(
+      (opt) => opt.label.toLowerCase() === industryQuery.trim().toLowerCase() || opt.value === newBizIndustry
+    );
+    const resolvedIndustry =
+      industryQuery.trim() && (!matchedOpt || matchedOpt.label.toLowerCase() !== industryQuery.trim().toLowerCase())
+        ? industryQuery.trim()
+        : newBizIndustry.trim() || "retail";
     setCreatingBiz(true);
     try {
       const res = await fetch(`${API_BASE}/api/v1/businesses`, {
@@ -323,7 +348,7 @@ export default function WhatsFlowDashboard() {
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           name: newBizName.trim(),
-          industry: newBizIndustry.trim() || "retail",
+          industry: resolvedIndustry,
           whatsapp_phone_id: newBizPhoneId.trim() || null,
         }),
       });
@@ -335,6 +360,9 @@ export default function WhatsFlowDashboard() {
       setBusinesses((prev) => [...prev, created]);
       setSelectedBizId(created.id);
       setNewBizName("");
+      setNewBizIndustry("retail");
+      setIndustryQuery("Retail & Supermarkets");
+      setIndustryDropdownOpen(false);
       setNewBizPhoneId("");
       setShowNewBiz(false);
       notify(`Business "${created.name}" onboarded successfully.`);
@@ -743,29 +771,74 @@ export default function WhatsFlowDashboard() {
                       Back to Chat
                     </button>
                   </div>
+                  <div className="relative">
+                    <svg
+                      className="w-3.5 h-3.5 text-gray-400 absolute left-2.5 top-1/2 -translate-y-1/2 pointer-events-none"
+                      fill="none"
+                      stroke="currentColor"
+                      strokeWidth={2}
+                      viewBox="0 0 24 24"
+                    >
+                      <path
+                        strokeLinecap="round"
+                        strokeLinejoin="round"
+                        d="M21 21l-4.35-4.35m0 0A7.5 7.5 0 103.5 10.5a7.5 7.5 0 0013.15 6.15z"
+                      />
+                    </svg>
+                    <input
+                      value={chatSearch}
+                      onChange={(e) => setChatSearch(e.target.value)}
+                      placeholder="Search name, phone, or message..."
+                      className="w-full bg-white border border-gray-200 rounded-xl pl-8 pr-7 py-1.5 text-xs text-gray-800 placeholder-gray-400 focus:outline-none focus:ring-2 focus:ring-emerald-500/40 focus:border-emerald-500 transition"
+                    />
+                    {chatSearch && (
+                      <button
+                        type="button"
+                        onClick={() => setChatSearch("")}
+                        className="absolute right-2 top-1/2 -translate-y-1/2 text-gray-400 hover:text-gray-600 text-xs font-bold cursor-pointer"
+                        title="Clear search"
+                      >
+                        &times;
+                      </button>
+                    )}
+                  </div>
                   <form onSubmit={handleStartNewPhone} className="flex gap-1.5">
                     <input
                       value={newPhoneInput}
                       onChange={(e) => setNewPhoneInput(e.target.value)}
-                      placeholder="New phone (+234...)"
-                      className="flex-1 bg-white border border-gray-300 rounded-lg px-2.5 py-1.5 text-xs focus:outline-none focus:ring-1 focus:ring-emerald-500"
+                      placeholder="Start new chat (+234...)"
+                      className="flex-1 bg-white border border-gray-200 rounded-xl px-2.5 py-1.5 text-xs focus:outline-none focus:ring-2 focus:ring-emerald-500/40 focus:border-emerald-500 transition"
                     />
                     <button
                       type="submit"
-                      className="bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-semibold px-2.5 py-1.5 rounded-lg cursor-pointer"
+                      className="bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-semibold px-3 py-1.5 rounded-xl cursor-pointer"
                     >
                       Open
                     </button>
                   </form>
                 </div>
 
-                <div className="divide-y divide-gray-100 max-h-[480px] overflow-y-auto">
-                  {conversations.length === 0 ? (
-                    <p className="p-5 text-center text-xs text-gray-400">
-                      No conversations yet. Send a message on the right to start.
-                    </p>
-                  ) : (
-                    conversations.map((c) => {
+                <div className="divide-y divide-gray-100 max-h-[450px] overflow-y-auto">
+                  {(() => {
+                    const q = chatSearch.trim().toLowerCase();
+                    const filteredConvs = q
+                      ? conversations.filter(
+                          (c) =>
+                            c.customer_phone.toLowerCase().includes(q) ||
+                            (c.customer_name || "").toLowerCase().includes(q) ||
+                            c.last_message.toLowerCase().includes(q)
+                        )
+                      : conversations;
+                    if (filteredConvs.length === 0) {
+                      return (
+                        <p className="p-5 text-center text-xs text-gray-400">
+                          {conversations.length === 0
+                            ? "No conversations yet. Send a message on the right to start."
+                            : "No matching customer threads found."}
+                        </p>
+                      );
+                    }
+                    return filteredConvs.map((c) => {
                       const active = c.customer_phone === customerPhone;
                       return (
                         <button
@@ -800,8 +873,8 @@ export default function WhatsFlowDashboard() {
                           </div>
                         </button>
                       );
-                    })
-                  )}
+                    });
+                  })()}
                 </div>
               </aside>
 
@@ -1483,14 +1556,102 @@ export default function WhatsFlowDashboard() {
                   required
                 />
               </div>
-              <div>
+              <div className="relative">
                 <label className="block text-xs font-semibold text-gray-700 mb-1">Industry</label>
-                <input
-                  value={newBizIndustry}
-                  onChange={(e) => setNewBizIndustry(e.target.value)}
-                  placeholder="electronics, fashion, real_estate, clinic..."
-                  className="w-full bg-gray-50 border border-gray-300 rounded-xl px-3 py-2 text-sm"
-                />
+                <div className="relative">
+                  <svg
+                    className="w-4 h-4 text-gray-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none"
+                    fill="none"
+                    stroke="currentColor"
+                    strokeWidth={2}
+                    viewBox="0 0 24 24"
+                  >
+                    <path
+                      strokeLinecap="round"
+                      strokeLinejoin="round"
+                      d="M21 21l-4.35-4.35m0 0A7.5 7.5 0 103.5 10.5a7.5 7.5 0 0013.15 6.15z"
+                    />
+                  </svg>
+                  <input
+                    value={industryQuery}
+                    onFocus={() => setIndustryDropdownOpen(true)}
+                    onBlur={() => setTimeout(() => setIndustryDropdownOpen(false), 160)}
+                    onChange={(e) => {
+                      setIndustryQuery(e.target.value);
+                      setIndustryDropdownOpen(true);
+                    }}
+                    placeholder="Search or type a custom industry..."
+                    className="w-full bg-gray-50 border border-gray-300 rounded-xl pl-9 pr-8 py-2 text-sm text-gray-900 focus:bg-white focus:outline-none focus:ring-2 focus:ring-emerald-500 transition"
+                    required
+                  />
+                  {industryQuery && (
+                    <button
+                      type="button"
+                      onMouseDown={(e) => e.preventDefault()}
+                      onClick={() => {
+                        setIndustryQuery("");
+                        setNewBizIndustry("");
+                        setIndustryDropdownOpen(true);
+                      }}
+                      className="absolute right-2.5 top-1/2 -translate-y-1/2 text-gray-400 hover:text-gray-700 text-sm font-bold cursor-pointer"
+                      title="Clear"
+                    >
+                      &times;
+                    </button>
+                  )}
+                </div>
+
+                {industryDropdownOpen && (
+                  <div className="absolute z-20 mt-1.5 w-full bg-white border border-gray-200 rounded-xl shadow-lg max-h-48 overflow-y-auto py-1">
+                    {(() => {
+                      const q = industryQuery.trim().toLowerCase();
+                      const filtered = q
+                        ? INDUSTRY_OPTIONS.filter(
+                            (opt) => opt.label.toLowerCase().includes(q) || opt.value.toLowerCase().includes(q)
+                          )
+                        : INDUSTRY_OPTIONS;
+                      const exactMatch = INDUSTRY_OPTIONS.some((opt) => opt.label.toLowerCase() === q);
+
+                      return (
+                        <>
+                          {filtered.map((opt) => (
+                            <button
+                              key={opt.value}
+                              type="button"
+                              onMouseDown={(e) => e.preventDefault()}
+                              onClick={() => {
+                                setNewBizIndustry(opt.value);
+                                setIndustryQuery(opt.label);
+                                setIndustryDropdownOpen(false);
+                              }}
+                              className={`w-full text-left px-3 py-2 text-xs sm:text-sm flex items-center justify-between transition cursor-pointer ${
+                                newBizIndustry === opt.value
+                                  ? "bg-emerald-50 text-emerald-700 font-semibold"
+                                  : "text-gray-700 hover:bg-gray-50"
+                              }`}
+                            >
+                              <span>{opt.label}</span>
+                              {newBizIndustry === opt.value && <span className="text-emerald-600 font-bold">&#10003;</span>}
+                            </button>
+                          ))}
+                          {q && !exactMatch && (
+                            <button
+                              type="button"
+                              onMouseDown={(e) => e.preventDefault()}
+                              onClick={() => {
+                                setNewBizIndustry(industryQuery.trim());
+                                setIndustryDropdownOpen(false);
+                              }}
+                              className="w-full text-left px-3 py-2 text-xs sm:text-sm bg-emerald-50/70 hover:bg-emerald-100 text-emerald-800 font-semibold border-t border-gray-100 cursor-pointer"
+                            >
+                              + Add &quot;{industryQuery.trim()}&quot; as custom industry
+                            </button>
+                          )}
+                        </>
+                      );
+                    })()}
+                  </div>
+                )}
               </div>
               <div>
                 <label className="block text-xs font-semibold text-gray-700 mb-1">

@@ -114,13 +114,13 @@ function getStatusBadge(status: Order["payment_status"]): MobileCardBadge {
 function getStatusPillClass(status: Order["payment_status"]): string {
   switch (status) {
     case "paid":
-      return "bg-emerald-50 text-emerald-700 border-emerald-200";
+      return "bg-emerald-50 text-emerald-700 dark:text-emerald-300 border-emerald-200 dark:bg-emerald-500/20 dark:text-emerald-200 dark:border-emerald-500/40";
     case "fulfilled":
-      return "bg-sky-50 text-sky-700 border-sky-200";
+      return "bg-sky-50 text-sky-700 border-sky-200 dark:bg-sky-500/20 dark:text-sky-200 dark:border-sky-500/40";
     case "cancelled":
-      return "bg-red-50 text-red-700 border-red-200";
+      return "bg-red-50 text-red-700 border-red-200 dark:bg-rose-500/20 dark:text-rose-200 dark:border-rose-500/40";
     default:
-      return "bg-amber-50 text-amber-700 border-amber-200";
+      return "bg-amber-50 text-amber-700 border-amber-200 dark:bg-amber-500/20 dark:text-amber-200 dark:border-amber-500/40";
   }
 }
 
@@ -140,6 +140,7 @@ const INDUSTRY_OPTIONS = [
 ];
 
 export default function WhatsFlowDashboard() {
+  const [darkMode, setDarkMode] = useState(false);
   const [activeTab, setActiveTab] = useState<TabId>("chat");
   const [businesses, setBusinesses] = useState<Business[]>([]);
   const [selectedBizId, setSelectedBizId] = useState<number>(1);
@@ -274,6 +275,23 @@ export default function WhatsFlowDashboard() {
       loadOrders(bizId),
       loadCatalogSources(bizId),
     ]);
+  }
+
+  useEffect(() => {
+    const saved = window.localStorage.getItem("whatsflow_theme");
+    const prefersDark = window.matchMedia && window.matchMedia("(prefers-color-scheme: dark)").matches;
+    const isDark = saved ? saved === "dark" : prefersDark;
+    setDarkMode(isDark);
+    document.documentElement.classList.toggle("dark", isDark);
+  }, []);
+
+  function toggleTheme() {
+    setDarkMode((prev) => {
+      const next = !prev;
+      document.documentElement.classList.toggle("dark", next);
+      window.localStorage.setItem("whatsflow_theme", next ? "dark" : "light");
+      return next;
+    });
   }
 
   useEffect(() => {
@@ -618,9 +636,9 @@ export default function WhatsFlowDashboard() {
   }, [filteredOrders, orderPage, orderPageSize]);
 
   return (
-    <div className="min-h-screen bg-gray-50 text-gray-900 pb-10">
+    <div className="min-h-screen bg-gray-50 dark:bg-slate-950 text-gray-900 dark:text-white pb-10">
       {/* Sticky Top Header */}
-      <header className="sticky top-0 z-30 bg-white/95 backdrop-blur border-b border-gray-200">
+      <header className="sticky top-0 z-30 bg-white/95 dark:bg-slate-900/95 backdrop-blur border-b border-gray-200 dark:border-slate-700/80">
         <div className="max-w-6xl mx-auto px-3 sm:px-6 py-3 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
           <div className="flex items-center justify-between gap-3">
             <div className="flex items-center gap-2.5 min-w-0">
@@ -630,28 +648,46 @@ export default function WhatsFlowDashboard() {
               <div className="min-w-0">
                 <div className="flex items-center gap-2">
                   <h1 className="text-base sm:text-lg font-extrabold text-gray-900 truncate">WhatsFlow AI</h1>
-                  <span className="hidden sm:inline-flex text-[10px] font-bold uppercase tracking-wide bg-emerald-50 text-emerald-700 border border-emerald-200 px-2 py-0.5 rounded-full">
+                  <span className="hidden sm:inline-flex text-[10px] font-bold uppercase tracking-wide bg-emerald-50 dark:bg-emerald-500/20 text-emerald-700 dark:text-emerald-300 dark:text-emerald-200 border border-emerald-200 dark:border-emerald-500/40 px-2 py-0.5 rounded-full">
                     Multi-Tenant
                   </span>
                 </div>
-                <p className="text-[11px] text-gray-500 truncate">WhatsApp AI Sales, Catalog RAG &amp; Order Hub</p>
+                <p className="text-[11px] text-gray-500 dark:text-slate-200 truncate">WhatsApp AI Sales, Catalog RAG &amp; Order Hub</p>
               </div>
             </div>
 
-            <button
-              type="button"
-              onClick={() => setShowNewBiz(true)}
-              className="sm:hidden inline-flex items-center gap-1 bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-semibold px-3 py-2 rounded-xl shadow-xs cursor-pointer shrink-0"
-            >
-              + Business
-            </button>
+            <div className="flex items-center gap-2 sm:hidden shrink-0">
+              <button
+                type="button"
+                onClick={toggleTheme}
+                aria-label="Toggle dark mode"
+                className="p-2 rounded-xl bg-gray-100 dark:bg-slate-800 text-gray-700 dark:text-white border border-gray-200 dark:border-slate-700 cursor-pointer"
+              >
+                {darkMode ? (
+                  <svg className="w-4 h-4 text-amber-300" fill="none" stroke="currentColor" strokeWidth={2} viewBox="0 0 24 24">
+                    <path strokeLinecap="round" strokeLinejoin="round" d="M12 3v1m0 16v1m9-9h-1M4 12H3m15.364-6.364l-.707.707M6.343 17.657l-.707.707m12.728 0l-.707-.707M6.343 6.343l-.707-.707M16 12a4 4 0 11-8 0 4 4 0 018 0z" />
+                  </svg>
+                ) : (
+                  <svg className="w-4 h-4 text-emerald-700 dark:text-emerald-300" fill="none" stroke="currentColor" strokeWidth={2} viewBox="0 0 24 24">
+                    <path strokeLinecap="round" strokeLinejoin="round" d="M21 12.79A9 9 0 1111.21 3 7 7 0 0021 12.79z" />
+                  </svg>
+                )}
+              </button>
+              <button
+                type="button"
+                onClick={() => setShowNewBiz(true)}
+                className="inline-flex items-center gap-1 bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-semibold px-3 py-2 rounded-xl shadow-xs cursor-pointer"
+              >
+                + Business
+              </button>
+            </div>
           </div>
 
           <div className="flex items-center gap-2">
             <select
               value={selectedBizId}
               onChange={(e) => setSelectedBizId(Number(e.target.value))}
-              className="flex-1 sm:flex-none bg-gray-50 border border-gray-300 rounded-xl px-3 py-2 text-xs sm:text-sm font-semibold text-gray-800 focus:outline-none focus:ring-2 focus:ring-emerald-500"
+              className="flex-1 sm:flex-none bg-gray-50 dark:bg-slate-800 border border-gray-300 dark:border-slate-700 rounded-xl px-3 py-2 text-xs sm:text-sm font-semibold text-gray-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-emerald-500"
             >
               {businesses.map((b) => (
                 <option key={b.id} value={b.id}>
@@ -659,6 +695,23 @@ export default function WhatsFlowDashboard() {
                 </option>
               ))}
             </select>
+            <button
+              type="button"
+              onClick={toggleTheme}
+              aria-label="Toggle dark mode"
+              title={darkMode ? "Switch to Light Mode" : "Switch to Dark Mode"}
+              className="hidden sm:inline-flex p-2.5 rounded-xl bg-gray-100 dark:bg-slate-800 hover:bg-gray-200 dark:hover:bg-slate-700 text-gray-700 dark:text-white border border-gray-200 dark:border-slate-700 transition cursor-pointer shrink-0"
+            >
+              {darkMode ? (
+                <svg className="w-4 h-4 text-amber-300" fill="none" stroke="currentColor" strokeWidth={2} viewBox="0 0 24 24">
+                  <path strokeLinecap="round" strokeLinejoin="round" d="M12 3v1m0 16v1m9-9h-1M4 12H3m15.364-6.364l-.707.707M6.343 17.657l-.707.707m12.728 0l-.707-.707M6.343 6.343l-.707-.707M16 12a4 4 0 11-8 0 4 4 0 018 0z" />
+                </svg>
+              ) : (
+                <svg className="w-4 h-4 text-emerald-700 dark:text-emerald-300" fill="none" stroke="currentColor" strokeWidth={2} viewBox="0 0 24 24">
+                  <path strokeLinecap="round" strokeLinejoin="round" d="M21 12.79A9 9 0 1111.21 3 7 7 0 0021 12.79z" />
+                </svg>
+              )}
+            </button>
             <button
               type="button"
               onClick={() => setShowNewBiz(true)}
@@ -670,7 +723,7 @@ export default function WhatsFlowDashboard() {
         </div>
 
         {/* Scrollable Navigation Tabs */}
-        <div className="max-w-6xl mx-auto px-3 sm:px-6 border-t border-gray-100">
+        <div className="max-w-6xl mx-auto px-3 sm:px-6 border-t border-gray-100 dark:border-slate-800">
           <nav className="flex items-center gap-1 sm:gap-2 overflow-x-auto py-2 whitespace-nowrap">
             {[
               { id: "chat", label: `WhatsApp Inbox (${conversations.length})` },
@@ -685,7 +738,7 @@ export default function WhatsFlowDashboard() {
                 className={`px-3.5 py-1.5 rounded-xl text-xs sm:text-sm font-semibold transition cursor-pointer shrink-0 ${
                   activeTab === tab.id
                     ? "bg-emerald-600 text-white shadow-xs"
-                    : "text-gray-600 hover:bg-gray-100 hover:text-gray-900"
+                    : "text-gray-600 dark:text-slate-100 hover:bg-gray-100 dark:hover:bg-slate-800 hover:text-gray-900 dark:hover:text-white"
                 }`}
               >
                 {tab.label}
@@ -698,7 +751,7 @@ export default function WhatsFlowDashboard() {
       <main className="max-w-6xl mx-auto px-3 sm:px-6 pt-4 sm:pt-6 space-y-5">
         {/* Alerts & Toast */}
         {globalError && (
-          <div className="bg-red-50 border border-red-200 text-red-700 px-4 py-3 rounded-xl text-xs sm:text-sm flex items-center justify-between gap-3">
+          <div className="bg-red-50 dark:bg-rose-500/20 border border-red-200 dark:border-rose-500/40 text-red-700 dark:text-rose-200 px-4 py-3 rounded-xl text-xs sm:text-sm flex items-center justify-between gap-3">
             <span>{globalError}</span>
             <button
               type="button"
@@ -710,41 +763,41 @@ export default function WhatsFlowDashboard() {
           </div>
         )}
         {toastMsg && (
-          <div className="bg-emerald-50 border border-emerald-200 text-emerald-800 px-4 py-2.5 rounded-xl text-xs sm:text-sm font-medium">
+          <div className="bg-emerald-50 dark:bg-emerald-500/20 border border-emerald-200 dark:border-emerald-500/40 text-emerald-800 dark:text-emerald-200 px-4 py-2.5 rounded-xl text-xs sm:text-sm font-medium">
             {toastMsg}
           </div>
         )}
 
         {/* KPI Cards Strip */}
         <section className="grid grid-cols-2 lg:grid-cols-4 gap-3 sm:gap-4">
-          <div className="bg-white rounded-2xl border border-gray-200 p-3.5 sm:p-4 shadow-2xs">
-            <p className="text-[11px] font-semibold uppercase tracking-wide text-gray-500">Paid Revenue</p>
-            <p className="text-lg sm:text-xl font-black text-emerald-700 mt-1 truncate">
+          <div className="bg-white dark:bg-slate-900 rounded-2xl border border-gray-200 dark:border-slate-700/80 p-3.5 sm:p-4 shadow-2xs">
+            <p className="text-[11px] font-semibold uppercase tracking-wide text-gray-500 dark:text-slate-200">Paid Revenue</p>
+            <p className="text-lg sm:text-xl font-black text-emerald-700 dark:text-emerald-300 mt-1 truncate">
               {formatNgn(analytics?.paid_revenue ?? 0)}
             </p>
-            <p className="text-[11px] text-gray-500 mt-0.5">{analytics?.completed_orders ?? 0} paid / fulfilled</p>
+            <p className="text-[11px] text-gray-500 dark:text-slate-200 mt-0.5">{analytics?.completed_orders ?? 0} paid / fulfilled</p>
           </div>
 
-          <div className="bg-white rounded-2xl border border-gray-200 p-3.5 sm:p-4 shadow-2xs">
-            <p className="text-[11px] font-semibold uppercase tracking-wide text-gray-500">Pending Pipeline</p>
-            <p className="text-lg sm:text-xl font-black text-amber-600 mt-1 truncate">
+          <div className="bg-white dark:bg-slate-900 rounded-2xl border border-gray-200 dark:border-slate-700/80 p-3.5 sm:p-4 shadow-2xs">
+            <p className="text-[11px] font-semibold uppercase tracking-wide text-gray-500 dark:text-slate-200">Pending Pipeline</p>
+            <p className="text-lg sm:text-xl font-black text-amber-600 dark:text-amber-300 mt-1 truncate">
               {formatNgn(analytics?.pending_revenue ?? 0)}
             </p>
-            <p className="text-[11px] text-gray-500 mt-0.5">{analytics?.pending_orders ?? 0} awaiting payment</p>
+            <p className="text-[11px] text-gray-500 dark:text-slate-200 mt-0.5">{analytics?.pending_orders ?? 0} awaiting payment</p>
           </div>
 
-          <div className="bg-white rounded-2xl border border-gray-200 p-3.5 sm:p-4 shadow-2xs">
-            <p className="text-[11px] font-semibold uppercase tracking-wide text-gray-500">Chat Conversion</p>
+          <div className="bg-white dark:bg-slate-900 rounded-2xl border border-gray-200 dark:border-slate-700/80 p-3.5 sm:p-4 shadow-2xs">
+            <p className="text-[11px] font-semibold uppercase tracking-wide text-gray-500 dark:text-slate-200">Chat Conversion</p>
             <p className="text-lg sm:text-xl font-black text-gray-900 mt-1">{analytics?.conversion_rate ?? 0}%</p>
-            <p className="text-[11px] text-gray-500 mt-0.5">
+            <p className="text-[11px] text-gray-500 dark:text-slate-200 mt-0.5">
               {analytics?.unique_customers ?? 0} unique customer(s)
             </p>
           </div>
 
-          <div className="bg-white rounded-2xl border border-gray-200 p-3.5 sm:p-4 shadow-2xs">
-            <p className="text-[11px] font-semibold uppercase tracking-wide text-gray-500">AI Messages &amp; Docs</p>
+          <div className="bg-white dark:bg-slate-900 rounded-2xl border border-gray-200 dark:border-slate-700/80 p-3.5 sm:p-4 shadow-2xs">
+            <p className="text-[11px] font-semibold uppercase tracking-wide text-gray-500 dark:text-slate-200">AI Messages &amp; Docs</p>
             <p className="text-lg sm:text-xl font-black text-gray-900 mt-1">{analytics?.total_messages ?? 0}</p>
-            <p className="text-[11px] text-gray-500 mt-0.5">
+            <p className="text-[11px] text-gray-500 dark:text-slate-200 mt-0.5">
               {analytics?.catalog_sources ?? 0} catalog source(s) indexed
             </p>
           </div>
@@ -752,21 +805,21 @@ export default function WhatsFlowDashboard() {
 
         {/* TAB 1: WHATSAPP INBOX & SIMULATOR */}
         {activeTab === "chat" && (
-          <section className="bg-white rounded-2xl border border-gray-200 shadow-xs overflow-hidden">
+          <section className="bg-white dark:bg-slate-900 rounded-2xl border border-gray-200 dark:border-slate-700/80 shadow-xs overflow-hidden">
             <div className="grid md:grid-cols-12 min-h-[560px]">
               {/* Conversations Sidebar (Desktop always visible; Mobile toggleable) */}
               <aside
                 className={`${
                   mobileShowList ? "block" : "hidden"
-                } md:block md:col-span-4 border-b md:border-b-0 md:border-r border-gray-200 bg-white flex flex-col`}
+                } md:block md:col-span-4 border-b md:border-b-0 md:border-r border-gray-200 dark:border-slate-700/80 bg-white dark:bg-slate-900 flex flex-col`}
               >
-                <div className="p-3 border-b border-gray-200 bg-gray-50 space-y-2">
+                <div className="p-3 border-b border-gray-200 dark:border-slate-700/80 bg-gray-50 dark:bg-slate-800/80 space-y-2">
                   <div className="flex items-center justify-between">
                     <h2 className="text-xs font-bold uppercase tracking-wider text-gray-700">Customer Threads</h2>
                     <button
                       type="button"
                       onClick={() => setMobileShowList(false)}
-                      className="md:hidden text-xs font-semibold text-emerald-700 cursor-pointer"
+                      className="md:hidden text-xs font-semibold text-emerald-700 dark:text-emerald-300 cursor-pointer"
                     >
                       Back to Chat
                     </button>
@@ -789,13 +842,13 @@ export default function WhatsFlowDashboard() {
                       value={chatSearch}
                       onChange={(e) => setChatSearch(e.target.value)}
                       placeholder="Search name, phone, or message..."
-                      className="w-full bg-white border border-gray-200 rounded-xl pl-8 pr-7 py-1.5 text-xs text-gray-800 placeholder-gray-400 focus:outline-none focus:ring-2 focus:ring-emerald-500/40 focus:border-emerald-500 transition"
+                      className="w-full bg-white dark:bg-slate-800 border border-gray-200 dark:border-slate-700 rounded-xl pl-8 pr-7 py-1.5 text-xs text-gray-800 placeholder-gray-400 focus:outline-none focus:ring-2 focus:ring-emerald-500/40 focus:border-emerald-500 transition"
                     />
                     {chatSearch && (
                       <button
                         type="button"
                         onClick={() => setChatSearch("")}
-                        className="absolute right-2 top-1/2 -translate-y-1/2 text-gray-400 hover:text-gray-600 text-xs font-bold cursor-pointer"
+                        className="absolute right-2 top-1/2 -translate-y-1/2 text-gray-400 hover:text-gray-600 dark:text-slate-100 text-xs font-bold cursor-pointer"
                         title="Clear search"
                       >
                         &times;
@@ -807,7 +860,7 @@ export default function WhatsFlowDashboard() {
                       value={newPhoneInput}
                       onChange={(e) => setNewPhoneInput(e.target.value)}
                       placeholder="Start new chat (+234...)"
-                      className="flex-1 bg-white border border-gray-200 rounded-xl px-2.5 py-1.5 text-xs focus:outline-none focus:ring-2 focus:ring-emerald-500/40 focus:border-emerald-500 transition"
+                      className="flex-1 bg-white dark:bg-slate-800 border border-gray-200 dark:border-slate-700 rounded-xl px-2.5 py-1.5 text-xs focus:outline-none focus:ring-2 focus:ring-emerald-500/40 focus:border-emerald-500 transition"
                     />
                     <button
                       type="submit"
@@ -818,7 +871,7 @@ export default function WhatsFlowDashboard() {
                   </form>
                 </div>
 
-                <div className="divide-y divide-gray-100 max-h-[450px] overflow-y-auto">
+                <div className="divide-y divide-gray-100 dark:divide-slate-800 max-h-[450px] overflow-y-auto">
                   {(() => {
                     const q = chatSearch.trim().toLowerCase();
                     const filteredConvs = q
@@ -846,7 +899,7 @@ export default function WhatsFlowDashboard() {
                           type="button"
                           onClick={() => handleSelectConversation(c.customer_phone)}
                           className={`w-full text-left p-3 transition cursor-pointer ${
-                            active ? "bg-emerald-50/90 border-l-4 border-emerald-600" : "hover:bg-gray-50"
+                            active ? "bg-emerald-50/90 dark:bg-emerald-500/20 border-l-4 border-emerald-600 dark:border-emerald-400" : "hover:bg-gray-50 dark:hover:bg-slate-800/70"
                           }`}
                         >
                           <div className="flex items-center justify-between gap-2">
@@ -858,15 +911,15 @@ export default function WhatsFlowDashboard() {
                             </span>
                           </div>
                           {c.customer_name && (
-                            <p className="text-[10px] font-mono text-gray-500">{c.customer_phone}</p>
+                            <p className="text-[10px] font-mono text-gray-500 dark:text-slate-200">{c.customer_phone}</p>
                           )}
-                          <p className="text-xs text-gray-600 truncate mt-1">{c.last_message}</p>
+                          <p className="text-xs text-gray-600 dark:text-slate-100 truncate mt-1">{c.last_message}</p>
                           <div className="flex items-center gap-2 mt-1.5">
-                            <span className="text-[10px] bg-gray-100 text-gray-600 px-1.5 py-0.5 rounded font-medium">
+                            <span className="text-[10px] bg-gray-100 dark:bg-slate-800 text-gray-700 dark:text-slate-200 px-1.5 py-0.5 rounded font-medium">
                               {c.message_count} msgs
                             </span>
                             {c.order_count > 0 && (
-                              <span className="text-[10px] bg-emerald-100 text-emerald-700 px-1.5 py-0.5 rounded font-semibold">
+                              <span className="text-[10px] bg-emerald-100 dark:bg-emerald-500/25 text-emerald-700 dark:text-emerald-300 dark:text-emerald-200 px-1.5 py-0.5 rounded font-semibold">
                                 {c.order_count} order(s)
                               </span>
                             )}
@@ -913,13 +966,13 @@ export default function WhatsFlowDashboard() {
                 {/* WhatsApp Chat Canvas */}
                 <div
                   ref={chatContainerRef}
-                  className="flex-1 p-3.5 sm:p-5 h-[380px] sm:h-[420px] max-h-[460px] overflow-y-auto space-y-2.5 bg-[#EFEAE2]"
+                  className="flex-1 p-3.5 sm:p-5 h-[380px] sm:h-[420px] max-h-[460px] overflow-y-auto space-y-2.5 bg-[#EFEAE2] dark:bg-[#0B141A]"
                 >
                   {messages.length === 0 ? (
                     <div className="h-full flex flex-col items-center justify-center text-center px-4">
-                      <div className="bg-white/90 border border-gray-200 rounded-2xl px-4 py-3 shadow-2xs max-w-sm">
+                      <div className="bg-white/90 dark:bg-slate-900/95 border border-gray-200 dark:border-slate-700 rounded-2xl px-4 py-3 shadow-2xs max-w-sm">
                         <p className="text-xs font-semibold text-gray-800">No messages yet with {customerPhone}</p>
-                        <p className="text-[11px] text-gray-500 mt-1">
+                        <p className="text-[11px] text-gray-500 dark:text-slate-200 mt-1">
                           Try asking a price from your catalog, for example: &quot;How much is iPhone 15 Pro and Lagos delivery?&quot;
                         </p>
                       </div>
@@ -930,19 +983,19 @@ export default function WhatsFlowDashboard() {
                         <div
                           className={`max-w-[88%] sm:max-w-[78%] rounded-2xl px-3.5 py-2 text-xs sm:text-sm shadow-2xs whitespace-pre-wrap ${
                             m.role === "user"
-                              ? "bg-[#D9FDD3] text-gray-900 rounded-br-xs"
-                              : "bg-white text-gray-900 rounded-bl-xs border border-gray-200/70"
+                              ? "bg-[#D9FDD3] dark:bg-[#005C4B] text-gray-900 dark:text-white rounded-br-xs"
+                              : "bg-white dark:bg-[#202C33] text-gray-900 dark:text-white rounded-bl-xs border border-gray-200/70 dark:border-slate-700"
                           }`}
                         >
                           <div className="leading-relaxed">{m.content}</div>
-                          <div className="text-[10px] text-gray-500 mt-1 flex items-center justify-end gap-1">
+                          <div className="text-[10px] text-gray-500 dark:text-slate-200 mt-1 flex items-center justify-end gap-1">
                             <span>{formatChatTime(m.created_at)}</span>
                             {m.role === "user" && <span className="text-sky-500 font-bold">&#10003;&#10003;</span>}
                           </div>
                         </div>
 
                         {m.order_created && (
-                          <div className="mt-1.5 bg-emerald-50 border border-emerald-300 text-emerald-900 rounded-xl px-3 py-2 text-xs max-w-[88%] sm:max-w-[78%] shadow-2xs">
+                          <div className="mt-1.5 bg-emerald-50 dark:bg-emerald-500/20 border border-emerald-300 dark:border-emerald-500/40 text-emerald-900 dark:text-emerald-100 rounded-xl px-3 py-2 text-xs max-w-[88%] sm:max-w-[78%] shadow-2xs">
                             <span className="font-bold">Order #{m.order_created.order_id} Captured:</span>{" "}
                             {m.order_created.item_summary} ({formatNgn(m.order_created.amount_ngn)})
                           </div>
@@ -952,7 +1005,7 @@ export default function WhatsFlowDashboard() {
                   )}
                   {sendingChat && (
                     <div className="flex items-start">
-                      <div className="bg-white border border-gray-200 rounded-2xl px-3.5 py-2 text-xs text-emerald-700 font-medium animate-pulse">
+                      <div className="bg-white dark:bg-slate-800 border border-gray-200 dark:border-slate-700 rounded-2xl px-3.5 py-2 text-xs text-emerald-700 dark:text-emerald-300 font-medium animate-pulse">
                         {composerMode === "human_reply" ? "Sending manual reply..." : "AI sales assistant is typing..."}
                       </div>
                     </div>
@@ -960,14 +1013,14 @@ export default function WhatsFlowDashboard() {
                 </div>
 
                 {/* Composer Mode Toggle + Input */}
-                <div className="bg-gray-100 border-t border-gray-200 p-2.5 sm:p-3 space-y-2">
+                <div className="bg-gray-100 dark:bg-slate-900 border-t border-gray-200 dark:border-slate-700/80 p-2.5 sm:p-3 space-y-2">
                   <div className="flex flex-wrap items-center justify-between gap-2 text-[11px]">
-                    <div className="inline-flex bg-white border border-gray-200 rounded-lg p-0.5">
+                    <div className="inline-flex bg-white dark:bg-slate-800 border border-gray-200 dark:border-slate-700 rounded-lg p-0.5">
                       <button
                         type="button"
                         onClick={() => setComposerMode("customer_ai")}
                         className={`px-2.5 py-1 rounded-md font-semibold cursor-pointer ${
-                          composerMode === "customer_ai" ? "bg-emerald-600 text-white" : "text-gray-600"
+                          composerMode === "customer_ai" ? "bg-emerald-600 text-white" : "text-gray-600 dark:text-slate-100"
                         }`}
                       >
                         Simulate Customer (AI Replies)
@@ -976,7 +1029,7 @@ export default function WhatsFlowDashboard() {
                         type="button"
                         onClick={() => setComposerMode("human_reply")}
                         className={`px-2.5 py-1 rounded-md font-semibold cursor-pointer ${
-                          composerMode === "human_reply" ? "bg-gray-900 text-white" : "text-gray-600"
+                          composerMode === "human_reply" ? "bg-gray-900 dark:bg-slate-700 text-white" : "text-gray-600 dark:text-slate-100"
                         }`}
                       >
                         Human Takeover (Reply as Store)
@@ -994,14 +1047,14 @@ export default function WhatsFlowDashboard() {
                           ? "Type a manual reply directly from the store..."
                           : "Type as the WhatsApp customer..."
                       }
-                      className="flex-1 bg-white border border-gray-300 rounded-xl px-3.5 py-2.5 text-xs sm:text-sm text-gray-900 focus:outline-none focus:ring-2 focus:ring-emerald-500"
+                      className="flex-1 bg-white dark:bg-slate-800 border border-gray-300 dark:border-slate-700 text-gray-900 dark:text-white placeholder-gray-400 dark:placeholder-slate-300 rounded-xl px-3.5 py-2.5 text-xs sm:text-sm text-gray-900 focus:outline-none focus:ring-2 focus:ring-emerald-500"
                     />
                     <button
                       type="submit"
                       disabled={sendingChat}
                       className={`px-4 sm:px-5 py-2.5 rounded-xl text-xs sm:text-sm font-bold text-white shadow-xs disabled:opacity-50 cursor-pointer shrink-0 ${
                         composerMode === "human_reply"
-                          ? "bg-gray-900 hover:bg-gray-800"
+                          ? "bg-gray-900 dark:bg-slate-700 hover:bg-gray-800 dark:hover:bg-slate-600"
                           : "bg-emerald-600 hover:bg-emerald-700"
                       }`}
                     >
@@ -1018,7 +1071,7 @@ export default function WhatsFlowDashboard() {
         {activeTab === "orders" && (
           <section className="space-y-4">
             {/* Search, Filter Pills & Export Toolbar */}
-            <div className="bg-white rounded-2xl border border-gray-200 p-3.5 sm:p-4 shadow-2xs space-y-3">
+            <div className="bg-white dark:bg-slate-900 rounded-2xl border border-gray-200 dark:border-slate-700/80 p-3.5 sm:p-4 shadow-2xs space-y-3">
               <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
                 <input
                   value={orderSearch}
@@ -1027,7 +1080,7 @@ export default function WhatsFlowDashboard() {
                     setOrderPage(1);
                   }}
                   placeholder="Search by order #, customer name, phone, or item..."
-                  className="flex-1 bg-gray-50 border border-gray-300 rounded-xl px-3.5 py-2 text-xs sm:text-sm focus:outline-none focus:ring-2 focus:ring-emerald-500"
+                  className="flex-1 bg-gray-50 dark:bg-slate-800 border border-gray-300 dark:border-slate-700 text-gray-900 dark:text-white placeholder-gray-400 dark:placeholder-slate-300 rounded-xl px-3.5 py-2 text-xs sm:text-sm focus:outline-none focus:ring-2 focus:ring-emerald-500"
                 />
                 <div className="flex items-center gap-2 shrink-0">
                   <button
@@ -1060,7 +1113,7 @@ export default function WhatsFlowDashboard() {
                     className={`px-3 py-1 rounded-full text-xs font-semibold capitalize border transition cursor-pointer shrink-0 ${
                       orderStatusFilter === st
                         ? "bg-emerald-600 text-white border-emerald-600"
-                        : "bg-gray-50 text-gray-600 border-gray-200 hover:bg-gray-100"
+                        : "bg-gray-50 dark:bg-slate-800 text-gray-700 dark:text-white border-gray-200 dark:border-slate-700 hover:bg-gray-100 dark:hover:bg-slate-700"
                     }`}
                   >
                     {st}
@@ -1070,7 +1123,7 @@ export default function WhatsFlowDashboard() {
             </div>
 
             {loadingOrders ? (
-              <div className="bg-white rounded-2xl border border-gray-200 p-10 text-center text-sm text-gray-500">
+              <div className="bg-white dark:bg-slate-900 rounded-2xl border border-gray-200 dark:border-slate-700/80 p-10 text-center text-sm text-gray-500 dark:text-slate-200">
                 Loading orders...
               </div>
             ) : (
@@ -1078,7 +1131,7 @@ export default function WhatsFlowDashboard() {
                 {/* MOBILE VIEW: 3-Tier ResponsiveMobileCard (Inventory_Jimm Standard) */}
                 <div className="block md:hidden space-y-3">
                   {paginatedOrders.length === 0 ? (
-                    <div className="bg-white rounded-2xl border border-gray-200 py-12 text-center text-gray-400 text-sm">
+                    <div className="bg-white dark:bg-slate-900 rounded-2xl border border-gray-200 dark:border-slate-700/80 py-12 text-center text-gray-400 text-sm">
                       No orders match your current filter.
                     </div>
                   ) : (
@@ -1102,7 +1155,7 @@ export default function WhatsFlowDashboard() {
                                       href={order.payment_url}
                                       target="_blank"
                                       rel="noreferrer"
-                                      className="text-sky-600 underline font-semibold"
+                                      className="text-sky-600 dark:text-sky-300 underline font-semibold"
                                     >
                                       Open Paystack
                                     </a>
@@ -1118,7 +1171,7 @@ export default function WhatsFlowDashboard() {
                             key="status"
                             value={order.payment_status}
                             onChange={(e) => handleStatusChange(order.id, e.target.value as Order["payment_status"])}
-                            className="bg-gray-50 border border-gray-300 rounded-lg px-2 py-1 text-xs font-semibold text-gray-800"
+                            className="bg-gray-50 dark:bg-slate-800 border border-gray-300 dark:border-slate-700 text-gray-900 dark:text-white placeholder-gray-400 dark:placeholder-slate-300 rounded-lg px-2 py-1 text-xs font-semibold text-gray-800"
                           >
                             <option value="pending">pending</option>
                             <option value="paid">paid</option>
@@ -1138,7 +1191,7 @@ export default function WhatsFlowDashboard() {
                     ))
                   )}
                   {filteredOrders.length > 0 && (
-                    <div className="bg-white rounded-2xl border border-gray-200 overflow-hidden">
+                    <div className="bg-white dark:bg-slate-900 rounded-2xl border border-gray-200 dark:border-slate-700/80 overflow-hidden">
                       <Pagination
                         currentPage={orderPage}
                         totalItems={filteredOrders.length}
@@ -1152,11 +1205,11 @@ export default function WhatsFlowDashboard() {
                 </div>
 
                 {/* DESKTOP VIEW: Full Data Table + Pagination */}
-                <div className="hidden md:block bg-white rounded-2xl border border-gray-200 shadow-2xs overflow-hidden">
+                <div className="hidden md:block bg-white dark:bg-slate-900 rounded-2xl border border-gray-200 dark:border-slate-700/80 shadow-2xs overflow-hidden">
                   <div className="overflow-x-auto w-full">
                     <table className="w-full text-left text-xs [&_th]:px-3.5 [&_th]:py-3 [&_td]:px-3.5 [&_td]:py-3">
                       <thead>
-                        <tr className="bg-gray-50 border-b border-gray-200 text-gray-700 text-[11px] font-bold uppercase tracking-wider">
+                        <tr className="bg-gray-50 dark:bg-slate-800/80 border-b border-gray-200 dark:border-slate-700/80 text-gray-700 text-[11px] font-bold uppercase tracking-wider">
                           <th>Order # / Time</th>
                           <th>Customer</th>
                           <th>Order Summary</th>
@@ -1165,7 +1218,7 @@ export default function WhatsFlowDashboard() {
                           <th className="text-right">Actions</th>
                         </tr>
                       </thead>
-                      <tbody className="divide-y divide-gray-200">
+                      <tbody className="divide-y divide-gray-200 dark:divide-slate-800">
                         {paginatedOrders.length === 0 ? (
                           <tr>
                             <td colSpan={6} className="py-12 text-center text-gray-400 text-sm">
@@ -1174,30 +1227,30 @@ export default function WhatsFlowDashboard() {
                           </tr>
                         ) : (
                           paginatedOrders.map((order) => (
-                            <tr key={order.id} className="hover:bg-gray-50 transition-colors">
+                            <tr key={order.id} className="hover:bg-gray-50 dark:hover:bg-slate-800/70 transition-colors">
                               <td className="whitespace-nowrap">
                                 <button
                                   type="button"
                                   onClick={() => setSelectedOrder(order)}
-                                  className="font-bold text-emerald-700 hover:underline cursor-pointer"
+                                  className="font-bold text-emerald-700 dark:text-emerald-300 hover:underline cursor-pointer"
                                 >
                                   ORD-{order.id}
                                 </button>
-                                <div className="text-[11px] text-gray-500 mt-0.5">{formatDateTime(order.created_at)}</div>
+                                <div className="text-[11px] text-gray-500 dark:text-slate-200 mt-0.5">{formatDateTime(order.created_at)}</div>
                               </td>
                               <td>
                                 <div className="font-bold text-gray-900">{order.customer_name || "WhatsApp Customer"}</div>
-                                <div className="text-[11px] font-mono text-gray-500">{order.customer_phone}</div>
+                                <div className="text-[11px] font-mono text-gray-500 dark:text-slate-200">{order.customer_phone}</div>
                               </td>
                               <td className="max-w-xs text-gray-800 font-medium">{order.item_summary}</td>
                               <td className="whitespace-nowrap">
-                                <div className="font-bold text-emerald-700">{formatNgn(order.amount_ngn)}</div>
+                                <div className="font-bold text-emerald-700 dark:text-emerald-300">{formatNgn(order.amount_ngn)}</div>
                                 {order.payment_url && (
                                   <a
                                     href={order.payment_url}
                                     target="_blank"
                                     rel="noreferrer"
-                                    className="text-[11px] text-sky-600 underline"
+                                    className="text-[11px] text-sky-600 dark:text-sky-300 underline"
                                   >
                                     Paystack Link
                                   </a>
@@ -1223,7 +1276,7 @@ export default function WhatsFlowDashboard() {
                                 <button
                                   type="button"
                                   onClick={() => setSelectedOrder(order)}
-                                  className="px-2.5 py-1 text-xs font-semibold bg-sky-50 hover:bg-sky-100 text-sky-700 border border-sky-200 rounded-lg cursor-pointer"
+                                  className="px-2.5 py-1 text-xs font-semibold bg-sky-50 dark:bg-sky-500/20 hover:bg-sky-100 dark:hover:bg-sky-500/30 text-sky-700 dark:text-sky-200 border border-sky-200 dark:border-sky-500/40 rounded-lg cursor-pointer"
                                 >
                                   View
                                 </button>
@@ -1233,14 +1286,14 @@ export default function WhatsFlowDashboard() {
                                     handleSelectConversation(order.customer_phone);
                                     setActiveTab("chat");
                                   }}
-                                  className="px-2.5 py-1 text-xs font-semibold bg-emerald-50 hover:bg-emerald-100 text-emerald-700 border border-emerald-200 rounded-lg cursor-pointer"
+                                  className="px-2.5 py-1 text-xs font-semibold bg-emerald-50 dark:bg-emerald-500/20 hover:bg-emerald-100 dark:hover:bg-emerald-500/30 text-emerald-700 dark:text-emerald-300 dark:text-emerald-200 border border-emerald-200 dark:border-emerald-500/40 rounded-lg cursor-pointer"
                                 >
                                   Chat
                                 </button>
                                 <button
                                   type="button"
                                   onClick={() => handleDeleteOrder(order.id)}
-                                  className="px-2.5 py-1 text-xs font-semibold bg-red-50 hover:bg-red-100 text-red-700 border border-red-200 rounded-lg cursor-pointer"
+                                  className="px-2.5 py-1 text-xs font-semibold bg-red-50 dark:bg-rose-500/20 hover:bg-red-100 dark:hover:bg-rose-500/30 text-red-700 dark:text-rose-200 border border-red-200 dark:border-rose-500/40 rounded-lg cursor-pointer"
                                 >
                                   Delete
                                 </button>
@@ -1271,21 +1324,21 @@ export default function WhatsFlowDashboard() {
             <div className="grid md:grid-cols-2 gap-4 sm:gap-5">
               <form
                 onSubmit={handleSaveCatalogText}
-                className="bg-white rounded-2xl border border-gray-200 p-4 sm:p-5 shadow-2xs space-y-3.5"
+                className="bg-white dark:bg-slate-900 rounded-2xl border border-gray-200 dark:border-slate-700/80 p-4 sm:p-5 shadow-2xs space-y-3.5"
               >
                 <h2 className="font-bold text-base text-gray-900">Paste Text Price List / FAQs</h2>
                 <div>
-                  <label className="block text-xs font-medium text-gray-600 mb-1">
+                  <label className="block text-xs font-medium text-gray-600 dark:text-slate-100 mb-1">
                     Source Name (re-uploading same name updates it cleanly)
                   </label>
                   <input
                     value={catalogFilename}
                     onChange={(e) => setCatalogFilename(e.target.value)}
-                    className="w-full bg-gray-50 border border-gray-300 rounded-xl px-3 py-2 text-sm"
+                    className="w-full bg-gray-50 dark:bg-slate-800 border border-gray-300 dark:border-slate-700 text-gray-900 dark:text-white placeholder-gray-400 dark:placeholder-slate-300 rounded-xl px-3 py-2 text-sm"
                   />
                 </div>
                 <div>
-                  <label className="block text-xs font-medium text-gray-600 mb-1">
+                  <label className="block text-xs font-medium text-gray-600 dark:text-slate-100 mb-1">
                     Products, Prices, Delivery Fees &amp; Policies
                   </label>
                   <textarea
@@ -1293,7 +1346,7 @@ export default function WhatsFlowDashboard() {
                     value={catalogText}
                     onChange={(e) => setCatalogText(e.target.value)}
                     placeholder="Paste your catalog items, prices, stock notes, and delivery fees..."
-                    className="w-full bg-gray-50 border border-gray-300 rounded-xl px-3 py-2 text-sm"
+                    className="w-full bg-gray-50 dark:bg-slate-800 border border-gray-300 dark:border-slate-700 text-gray-900 dark:text-white placeholder-gray-400 dark:placeholder-slate-300 rounded-xl px-3 py-2 text-sm"
                     required
                   />
                 </div>
@@ -1308,11 +1361,11 @@ export default function WhatsFlowDashboard() {
 
               <form
                 onSubmit={handleUploadCatalogPdf}
-                className="bg-white rounded-2xl border border-gray-200 p-4 sm:p-5 shadow-2xs space-y-3.5 flex flex-col justify-between"
+                className="bg-white dark:bg-slate-900 rounded-2xl border border-gray-200 dark:border-slate-700/80 p-4 sm:p-5 shadow-2xs space-y-3.5 flex flex-col justify-between"
               >
                 <div className="space-y-3">
                   <h2 className="font-bold text-base text-gray-900">Upload PDF Catalog / Brochure</h2>
-                  <p className="text-xs text-gray-600 leading-relaxed">
+                  <p className="text-xs text-gray-600 dark:text-slate-100 leading-relaxed">
                     Upload a business PDF menu, property brochure, or product price sheet. WhatsFlow AI chunks, embeds,
                     and isolates it strictly for <strong>{activeBiz?.name}</strong>.
                   </p>
@@ -1320,7 +1373,7 @@ export default function WhatsFlowDashboard() {
                     type="file"
                     accept=".pdf"
                     onChange={(e) => setPdfFile(e.target.files?.[0] || null)}
-                    className="block w-full text-xs sm:text-sm text-gray-700 file:mr-3 file:py-2 file:px-4 file:rounded-xl file:border-0 file:bg-emerald-50 file:text-emerald-700 file:font-semibold hover:file:bg-emerald-100"
+                    className="block w-full text-xs sm:text-sm text-gray-700 file:mr-3 file:py-2 file:px-4 file:rounded-xl file:border-0 file:bg-emerald-50 dark:file:bg-emerald-500/20 file:text-emerald-700 dark:text-emerald-300 dark:file:text-emerald-200 file:font-semibold hover:file:bg-emerald-100 dark:hover:file:bg-emerald-500/30"
                   />
                 </div>
                 <button
@@ -1340,7 +1393,7 @@ export default function WhatsFlowDashboard() {
               {/* Mobile Cards */}
               <div className="block md:hidden space-y-3">
                 {catalogSources.length === 0 ? (
-                  <div className="bg-white rounded-2xl border border-gray-200 py-8 text-center text-xs text-gray-400">
+                  <div className="bg-white dark:bg-slate-900 rounded-2xl border border-gray-200 dark:border-slate-700/80 py-8 text-center text-xs text-gray-400">
                     No catalog files indexed yet for this business.
                   </div>
                 ) : (
@@ -1360,10 +1413,10 @@ export default function WhatsFlowDashboard() {
               </div>
 
               {/* Desktop Table */}
-              <div className="hidden md:block bg-white rounded-2xl border border-gray-200 shadow-2xs overflow-hidden">
+              <div className="hidden md:block bg-white dark:bg-slate-900 rounded-2xl border border-gray-200 dark:border-slate-700/80 shadow-2xs overflow-hidden">
                 <table className="w-full text-left text-xs [&_th]:px-4 [&_th]:py-3 [&_td]:px-4 [&_td]:py-3">
                   <thead>
-                    <tr className="bg-gray-50 border-b border-gray-200 text-gray-700 text-[11px] font-bold uppercase tracking-wider">
+                    <tr className="bg-gray-50 dark:bg-slate-800/80 border-b border-gray-200 dark:border-slate-700/80 text-gray-700 text-[11px] font-bold uppercase tracking-wider">
                       <th>Source File</th>
                       <th>Chunks</th>
                       <th>Content Preview</th>
@@ -1371,7 +1424,7 @@ export default function WhatsFlowDashboard() {
                       <th className="text-right">Action</th>
                     </tr>
                   </thead>
-                  <tbody className="divide-y divide-gray-200">
+                  <tbody className="divide-y divide-gray-200 dark:divide-slate-800">
                     {catalogSources.length === 0 ? (
                       <tr>
                         <td colSpan={5} className="py-10 text-center text-gray-400">
@@ -1380,20 +1433,20 @@ export default function WhatsFlowDashboard() {
                       </tr>
                     ) : (
                       catalogSources.map((src) => (
-                        <tr key={src.filename} className="hover:bg-gray-50">
+                        <tr key={src.filename} className="hover:bg-gray-50 dark:hover:bg-slate-800/70">
                           <td className="font-bold text-gray-900">{src.filename}</td>
                           <td>
-                            <span className="px-2 py-0.5 rounded-full text-[11px] font-semibold bg-emerald-50 text-emerald-700 border border-emerald-200">
+                            <span className="px-2 py-0.5 rounded-full text-[11px] font-semibold bg-emerald-50 dark:bg-emerald-500/20 text-emerald-700 dark:text-emerald-300 dark:text-emerald-200 border border-emerald-200 dark:border-emerald-500/40">
                               {src.chunk_count} chunks
                             </span>
                           </td>
-                          <td className="text-gray-600 max-w-md truncate">{src.preview}...</td>
-                          <td className="text-gray-500 whitespace-nowrap">{formatDateTime(src.updated_at)}</td>
+                          <td className="text-gray-600 dark:text-slate-100 max-w-md truncate">{src.preview}...</td>
+                          <td className="text-gray-500 dark:text-slate-200 whitespace-nowrap">{formatDateTime(src.updated_at)}</td>
                           <td className="text-right">
                             <button
                               type="button"
                               onClick={() => handleDeleteCatalog(src.filename)}
-                              className="px-2.5 py-1 text-xs font-semibold bg-red-50 hover:bg-red-100 text-red-700 border border-red-200 rounded-lg cursor-pointer"
+                              className="px-2.5 py-1 text-xs font-semibold bg-red-50 dark:bg-rose-500/20 hover:bg-red-100 dark:hover:bg-rose-500/30 text-red-700 dark:text-rose-200 border border-red-200 dark:border-rose-500/40 rounded-lg cursor-pointer"
                             >
                               Delete
                             </button>
@@ -1414,11 +1467,11 @@ export default function WhatsFlowDashboard() {
             {/* Per-Business AI Personality & Escalation Settings */}
             <form
               onSubmit={handleSaveBusinessSettings}
-              className="bg-white rounded-2xl border border-gray-200 p-4 sm:p-5 shadow-2xs space-y-4"
+              className="bg-white dark:bg-slate-900 rounded-2xl border border-gray-200 dark:border-slate-700/80 p-4 sm:p-5 shadow-2xs space-y-4"
             >
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <div>
-                  <span className="inline-block text-[11px] font-bold uppercase bg-purple-50 text-purple-700 border border-purple-200 px-2.5 py-0.5 rounded-full mb-1">
+                  <span className="inline-block text-[11px] font-bold uppercase bg-purple-50 dark:bg-purple-500/20 text-purple-700 dark:text-purple-200 border border-purple-200 dark:border-purple-500/40 px-2.5 py-0.5 rounded-full mb-1">
                     AI Personality &amp; Escalation
                   </span>
                   <h2 className="font-bold text-base text-gray-900">
@@ -1440,7 +1493,7 @@ export default function WhatsFlowDashboard() {
                   <select
                     value={settingsTone}
                     onChange={(e) => setSettingsTone(e.target.value as AiTone)}
-                    className="w-full bg-gray-50 border border-gray-300 rounded-xl px-3 py-2 text-sm text-gray-900 focus:outline-none focus:ring-2 focus:ring-emerald-500"
+                    className="w-full bg-gray-50 dark:bg-slate-800 border border-gray-300 dark:border-slate-700 text-gray-900 dark:text-white placeholder-gray-400 dark:placeholder-slate-300 rounded-xl px-3 py-2 text-sm text-gray-900 focus:outline-none focus:ring-2 focus:ring-emerald-500"
                   >
                     <option value="friendly_lagos">Friendly Lagos SME (Warm &amp; Approachable)</option>
                     <option value="formal">Formal / Corporate (Clinics, B2B &amp; Enterprise)</option>
@@ -1457,7 +1510,7 @@ export default function WhatsFlowDashboard() {
                     value={settingsEscalationPhone}
                     onChange={(e) => setSettingsEscalationPhone(e.target.value)}
                     placeholder="e.g. +234 807 217 8062"
-                    className="w-full bg-gray-50 border border-gray-300 rounded-xl px-3 py-2 text-sm text-gray-900 focus:outline-none focus:ring-2 focus:ring-emerald-500"
+                    className="w-full bg-gray-50 dark:bg-slate-800 border border-gray-300 dark:border-slate-700 text-gray-900 dark:text-white placeholder-gray-400 dark:placeholder-slate-300 rounded-xl px-3 py-2 text-sm text-gray-900 focus:outline-none focus:ring-2 focus:ring-emerald-500"
                   />
                 </div>
 
@@ -1469,7 +1522,7 @@ export default function WhatsFlowDashboard() {
                     value={settingsPhoneId}
                     onChange={(e) => setSettingsPhoneId(e.target.value)}
                     placeholder="Optional Meta Phone Number ID"
-                    className="w-full bg-gray-50 border border-gray-300 rounded-xl px-3 py-2 text-sm font-mono text-gray-900 focus:outline-none focus:ring-2 focus:ring-emerald-500"
+                    className="w-full bg-gray-50 dark:bg-slate-800 border border-gray-300 dark:border-slate-700 text-gray-900 dark:text-white placeholder-gray-400 dark:placeholder-slate-300 rounded-xl px-3 py-2 text-sm font-mono text-gray-900 focus:outline-none focus:ring-2 focus:ring-emerald-500"
                   />
                 </div>
 
@@ -1483,9 +1536,9 @@ export default function WhatsFlowDashboard() {
                     value={settingsWelcome}
                     onChange={(e) => setSettingsWelcome(e.target.value)}
                     placeholder="Welcome to our store! Ask for prices, availability, delivery fees, or place an order anytime."
-                    className="w-full bg-gray-50 border border-gray-300 rounded-xl px-3.5 py-2.5 text-sm text-gray-900 leading-relaxed resize-y focus:outline-none focus:ring-2 focus:ring-emerald-500"
+                    className="w-full bg-gray-50 dark:bg-slate-800 border border-gray-300 dark:border-slate-700 text-gray-900 dark:text-white placeholder-gray-400 dark:placeholder-slate-300 rounded-xl px-3.5 py-2.5 text-sm text-gray-900 leading-relaxed resize-y focus:outline-none focus:ring-2 focus:ring-emerald-500"
                   />
-                  <p className="text-[11px] text-gray-500 mt-1">
+                  <p className="text-[11px] text-gray-500 dark:text-slate-200 mt-1">
                     Used to greet first-time WhatsApp customers and set the opening tone for this business.
                   </p>
                 </div>
@@ -1493,15 +1546,15 @@ export default function WhatsFlowDashboard() {
             </form>
 
             <div className="grid md:grid-cols-2 gap-4 sm:gap-5">
-              <div className="bg-white rounded-2xl border border-gray-200 p-5 shadow-2xs space-y-3">
-                <span className="inline-block text-[11px] font-bold uppercase bg-emerald-50 text-emerald-700 border border-emerald-200 px-2.5 py-0.5 rounded-full">
+              <div className="bg-white dark:bg-slate-900 rounded-2xl border border-gray-200 dark:border-slate-700/80 p-5 shadow-2xs space-y-3">
+                <span className="inline-block text-[11px] font-bold uppercase bg-emerald-50 dark:bg-emerald-500/20 text-emerald-700 dark:text-emerald-300 dark:text-emerald-200 border border-emerald-200 dark:border-emerald-500/40 px-2.5 py-0.5 rounded-full">
                   Meta WhatsApp Business Cloud API
                 </span>
                 <h2 className="font-bold text-base text-gray-900">Connect a Real WhatsApp Number</h2>
                 <ol className="list-decimal pl-5 space-y-2 text-xs sm:text-sm text-gray-700">
                   <li>Create a free app at <strong>developers.facebook.com</strong> and add the <strong>WhatsApp</strong> product.</li>
                   <li>Set your Webhook Callback URL to:
-                    <code className="block mt-1 bg-gray-100 border border-gray-200 px-2.5 py-1.5 rounded-lg text-xs break-all">
+                    <code className="block mt-1 bg-gray-100 dark:bg-slate-800 border border-gray-200 dark:border-slate-700 text-gray-900 dark:text-white px-2.5 py-1.5 rounded-lg text-xs break-all">
                       {API_BASE}/webhook/whatsapp
                     </code>
                   </li>
@@ -1511,15 +1564,15 @@ export default function WhatsFlowDashboard() {
                 </ol>
               </div>
 
-              <div className="bg-white rounded-2xl border border-gray-200 p-5 shadow-2xs space-y-3">
-                <span className="inline-block text-[11px] font-bold uppercase bg-sky-50 text-sky-700 border border-sky-200 px-2.5 py-0.5 rounded-full">
+              <div className="bg-white dark:bg-slate-900 rounded-2xl border border-gray-200 dark:border-slate-700/80 p-5 shadow-2xs space-y-3">
+                <span className="inline-block text-[11px] font-bold uppercase bg-sky-50 dark:bg-sky-500/20 text-sky-700 dark:text-sky-200 border border-sky-200 dark:border-sky-500/40 px-2.5 py-0.5 rounded-full">
                   Paystack Automated Checkout &amp; Auto-Paid Webhook
                 </span>
                 <h2 className="font-bold text-base text-gray-900">Enable Live Payment Links &amp; Auto Receipts</h2>
                 <ol className="list-decimal pl-5 space-y-2 text-xs sm:text-sm text-gray-700">
                   <li>Add <code>PAYSTACK_SECRET_KEY=sk_test_...</code> (or live key) to your backend <code>.env</code> or Render Environment Variables.</li>
                   <li>In your Paystack Dashboard under <strong>Settings &rarr; API Keys &amp; Webhooks</strong>, set the Webhook URL to:
-                    <code className="block mt-1 bg-gray-100 border border-gray-200 px-2.5 py-1.5 rounded-lg text-xs break-all">
+                    <code className="block mt-1 bg-gray-100 dark:bg-slate-800 border border-gray-200 dark:border-slate-700 text-gray-900 dark:text-white px-2.5 py-1.5 rounded-lg text-xs break-all">
                       {API_BASE}/webhook/paystack
                     </code>
                   </li>
@@ -1533,8 +1586,8 @@ export default function WhatsFlowDashboard() {
 
       {/* NEW BUSINESS MODAL */}
       {showNewBiz && (
-        <div className="fixed inset-0 z-50 bg-black/50 flex items-center justify-center p-4">
-          <div className="bg-white rounded-2xl border border-gray-200 shadow-xl w-full max-w-md p-5 space-y-4">
+        <div className="fixed inset-0 z-50 bg-black/65 backdrop-blur-[2px] flex items-center justify-center p-4">
+          <div className="bg-white dark:bg-slate-900 rounded-2xl border border-gray-200 dark:border-slate-700/80 shadow-xl w-full max-w-md p-5 space-y-4">
             <div className="flex items-center justify-between">
               <h2 className="font-bold text-base text-gray-900">Onboard New SME Business</h2>
               <button
@@ -1552,7 +1605,7 @@ export default function WhatsFlowDashboard() {
                   value={newBizName}
                   onChange={(e) => setNewBizName(e.target.value)}
                   placeholder="e.g. Lekki Fashion Hub"
-                  className="w-full bg-gray-50 border border-gray-300 rounded-xl px-3 py-2 text-sm"
+                  className="w-full bg-gray-50 dark:bg-slate-800 border border-gray-300 dark:border-slate-700 text-gray-900 dark:text-white placeholder-gray-400 dark:placeholder-slate-300 rounded-xl px-3 py-2 text-sm"
                   required
                 />
               </div>
@@ -1581,7 +1634,7 @@ export default function WhatsFlowDashboard() {
                       setIndustryDropdownOpen(true);
                     }}
                     placeholder="Search or type a custom industry..."
-                    className="w-full bg-gray-50 border border-gray-300 rounded-xl pl-9 pr-8 py-2 text-sm text-gray-900 focus:bg-white focus:outline-none focus:ring-2 focus:ring-emerald-500 transition"
+                    className="w-full bg-gray-50 dark:bg-slate-800 border border-gray-300 dark:border-slate-700 text-gray-900 dark:text-white placeholder-gray-400 dark:placeholder-slate-300 rounded-xl pl-9 pr-8 py-2 text-sm text-gray-900 focus:bg-white dark:focus:bg-slate-800 focus:outline-none focus:ring-2 focus:ring-emerald-500 transition"
                     required
                   />
                   {industryQuery && (
@@ -1602,7 +1655,7 @@ export default function WhatsFlowDashboard() {
                 </div>
 
                 {industryDropdownOpen && (
-                  <div className="absolute z-20 mt-1.5 w-full bg-white border border-gray-200 rounded-xl shadow-lg max-h-48 overflow-y-auto py-1">
+                  <div className="absolute z-20 mt-1.5 w-full bg-white dark:bg-slate-900 border border-gray-200 dark:border-slate-700 rounded-xl shadow-lg max-h-48 overflow-y-auto py-1">
                     {(() => {
                       const q = industryQuery.trim().toLowerCase();
                       const filtered = q
@@ -1626,8 +1679,8 @@ export default function WhatsFlowDashboard() {
                               }}
                               className={`w-full text-left px-3 py-2 text-xs sm:text-sm flex items-center justify-between transition cursor-pointer ${
                                 newBizIndustry === opt.value
-                                  ? "bg-emerald-50 text-emerald-700 font-semibold"
-                                  : "text-gray-700 hover:bg-gray-50"
+                                  ? "bg-emerald-50 dark:bg-emerald-500/20 text-emerald-700 dark:text-emerald-300 dark:text-emerald-200 font-semibold"
+                                  : "text-gray-700 hover:bg-gray-50 dark:hover:bg-slate-800/70"
                               }`}
                             >
                               <span>{opt.label}</span>
@@ -1642,7 +1695,7 @@ export default function WhatsFlowDashboard() {
                                 setNewBizIndustry(industryQuery.trim());
                                 setIndustryDropdownOpen(false);
                               }}
-                              className="w-full text-left px-3 py-2 text-xs sm:text-sm bg-emerald-50/70 hover:bg-emerald-100 text-emerald-800 font-semibold border-t border-gray-100 cursor-pointer"
+                              className="w-full text-left px-3 py-2 text-xs sm:text-sm bg-emerald-50/70 dark:bg-emerald-500/20 hover:bg-emerald-100 dark:hover:bg-emerald-500/30 text-emerald-800 dark:text-emerald-200 font-semibold border-t border-gray-100 dark:border-slate-800 cursor-pointer"
                             >
                               + Add &quot;{industryQuery.trim()}&quot; as custom industry
                             </button>
@@ -1661,7 +1714,7 @@ export default function WhatsFlowDashboard() {
                   value={newBizPhoneId}
                   onChange={(e) => setNewBizPhoneId(e.target.value)}
                   placeholder="Paste later when connecting WhatsApp Cloud API"
-                  className="w-full bg-gray-50 border border-gray-300 rounded-xl px-3 py-2 text-sm"
+                  className="w-full bg-gray-50 dark:bg-slate-800 border border-gray-300 dark:border-slate-700 text-gray-900 dark:text-white placeholder-gray-400 dark:placeholder-slate-300 rounded-xl px-3 py-2 text-sm"
                 />
               </div>
               <div className="flex justify-end gap-2 pt-2">
@@ -1687,12 +1740,12 @@ export default function WhatsFlowDashboard() {
 
       {/* ORDER DETAIL & WHATSAPP FOLLOW-UP MODAL */}
       {selectedOrder && (
-        <div className="fixed inset-0 z-50 bg-black/50 flex items-center justify-center p-4">
-          <div className="bg-white rounded-2xl border border-gray-200 shadow-xl w-full max-w-md p-5 space-y-4">
+        <div className="fixed inset-0 z-50 bg-black/65 backdrop-blur-[2px] flex items-center justify-center p-4">
+          <div className="bg-white dark:bg-slate-900 rounded-2xl border border-gray-200 dark:border-slate-700/80 shadow-xl w-full max-w-md p-5 space-y-4">
             <div className="flex items-start justify-between gap-3">
               <div>
                 <h2 className="font-extrabold text-base text-gray-900">Order #{selectedOrder.id}</h2>
-                <p className="text-xs text-gray-500 mt-0.5">{formatDateTime(selectedOrder.created_at)}</p>
+                <p className="text-xs text-gray-500 dark:text-slate-200 mt-0.5">{formatDateTime(selectedOrder.created_at)}</p>
               </div>
               <span
                 className={`px-2.5 py-0.5 rounded-full text-xs font-semibold border capitalize ${getStatusPillClass(
@@ -1703,22 +1756,22 @@ export default function WhatsFlowDashboard() {
               </span>
             </div>
 
-            <div className="py-3 border-y border-dashed border-gray-200 space-y-2 text-xs sm:text-sm">
+            <div className="py-3 border-y border-dashed border-gray-200 dark:border-slate-700/80 space-y-2 text-xs sm:text-sm">
               <div className="flex justify-between gap-3">
-                <span className="text-gray-500">Customer</span>
+                <span className="text-gray-500 dark:text-slate-200">Customer</span>
                 <span className="font-bold text-gray-900 text-right">{selectedOrder.customer_name || "Unknown"}</span>
               </div>
               <div className="flex justify-between gap-3">
-                <span className="text-gray-500">Phone</span>
+                <span className="text-gray-500 dark:text-slate-200">Phone</span>
                 <span className="font-mono text-gray-900">{selectedOrder.customer_phone}</span>
               </div>
               <div className="flex justify-between gap-3">
-                <span className="text-gray-500">Items</span>
+                <span className="text-gray-500 dark:text-slate-200">Items</span>
                 <span className="font-semibold text-gray-900 text-right">{selectedOrder.item_summary}</span>
               </div>
               <div className="flex justify-between gap-3">
-                <span className="text-gray-500">Amount</span>
-                <span className="font-black text-emerald-700">{formatNgn(selectedOrder.amount_ngn)}</span>
+                <span className="text-gray-500 dark:text-slate-200">Amount</span>
+                <span className="font-black text-emerald-700 dark:text-emerald-300">{formatNgn(selectedOrder.amount_ngn)}</span>
               </div>
             </div>
 
@@ -1738,14 +1791,14 @@ export default function WhatsFlowDashboard() {
                   setSelectedOrder(null);
                   setActiveTab("chat");
                 }}
-                className="px-3.5 py-2.5 rounded-xl text-xs font-semibold bg-gray-100 hover:bg-gray-200 text-gray-800 cursor-pointer"
+                className="px-3.5 py-2.5 rounded-xl text-xs font-semibold bg-gray-100 dark:bg-slate-800 hover:bg-gray-200 dark:hover:bg-slate-700 text-gray-800 dark:text-white cursor-pointer"
               >
                 Open Thread
               </button>
               <button
                 type="button"
                 onClick={() => setSelectedOrder(null)}
-                className="px-3.5 py-2.5 rounded-xl text-xs font-semibold border border-gray-300 text-gray-700 cursor-pointer"
+                className="px-3.5 py-2.5 rounded-xl text-xs font-semibold border border-gray-300 dark:border-slate-700 text-gray-700 dark:text-white hover:bg-gray-50 dark:hover:bg-slate-800/70 dark:hover:bg-slate-800 cursor-pointer"
               >
                 Close
               </button>

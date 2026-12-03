@@ -40,16 +40,16 @@ export default function Pagination({
   };
 
   return (
-    <div className="flex flex-col sm:flex-row items-center justify-between gap-3 px-4 sm:px-6 py-3.5 bg-white border-t border-gray-200 rounded-b-2xl text-sm text-gray-700">
+    <div className="flex flex-col sm:flex-row items-center justify-between gap-3 px-4 sm:px-6 py-3.5 bg-white dark:bg-slate-900 border-t border-gray-200 dark:border-slate-700/80 rounded-b-2xl text-sm text-gray-700 dark:text-white">
       <div className="flex flex-wrap items-center justify-center sm:justify-start gap-3 text-xs">
-        <span className="text-gray-500 font-medium">
-          Showing <span className="font-semibold text-gray-900">{startItem}</span> to{" "}
-          <span className="font-semibold text-gray-900">{endItem}</span> of{" "}
-          <span className="font-semibold text-gray-900">{totalItems}</span> {itemName}
+        <span className="text-gray-600 dark:text-slate-200 font-medium">
+          Showing <span className="font-bold text-gray-900 dark:text-white">{startItem}</span> to{" "}
+          <span className="font-bold text-gray-900 dark:text-white">{endItem}</span> of{" "}
+          <span className="font-bold text-gray-900 dark:text-white">{totalItems}</span> {itemName}
         </span>
 
         {onPageSizeChange && (
-          <div className="flex items-center gap-1.5 text-xs text-gray-500">
+          <div className="flex items-center gap-1.5 text-xs text-gray-600 dark:text-slate-200">
             <span>Rows:</span>
             <select
               value={pageSize}
@@ -57,7 +57,7 @@ export default function Pagination({
                 onPageSizeChange(Number(e.target.value));
                 onPageChange(1);
               }}
-              className="px-2 py-1 bg-gray-50 border border-gray-200 rounded-md font-medium text-gray-700 focus:outline-none focus:ring-1 focus:ring-emerald-500 text-xs"
+              className="px-2 py-1 bg-gray-50 dark:bg-slate-800 border border-gray-200 dark:border-slate-700 rounded-md font-medium text-gray-800 dark:text-white focus:outline-none focus:ring-1 focus:ring-emerald-500 text-xs"
             >
               {pageSizeOptions.map((size) => (
                 <option key={size} value={size}>
@@ -74,7 +74,7 @@ export default function Pagination({
           type="button"
           onClick={() => onPageChange(1)}
           disabled={safeCurrentPage === 1}
-          className="px-2 py-1.5 rounded-lg border border-gray-200 text-gray-600 hover:bg-gray-100 disabled:opacity-40 disabled:cursor-not-allowed text-xs font-semibold cursor-pointer"
+          className="px-2 py-1.5 rounded-lg border border-gray-200 dark:border-slate-700 text-gray-700 dark:text-white hover:bg-gray-100 dark:hover:bg-slate-800 disabled:opacity-40 disabled:cursor-not-allowed text-xs font-semibold cursor-pointer"
           title="First Page"
         >
           &laquo;
@@ -83,7 +83,7 @@ export default function Pagination({
           type="button"
           onClick={() => onPageChange(safeCurrentPage - 1)}
           disabled={safeCurrentPage === 1}
-          className="px-2 py-1.5 rounded-lg border border-gray-200 text-gray-600 hover:bg-gray-100 disabled:opacity-40 disabled:cursor-not-allowed text-xs font-semibold cursor-pointer"
+          className="px-2 py-1.5 rounded-lg border border-gray-200 dark:border-slate-700 text-gray-700 dark:text-white hover:bg-gray-100 dark:hover:bg-slate-800 disabled:opacity-40 disabled:cursor-not-allowed text-xs font-semibold cursor-pointer"
           title="Previous Page"
         >
           &lsaquo;
@@ -93,7 +93,7 @@ export default function Pagination({
           {getPageNumbers().map((page, index) => {
             if (page === "...") {
               return (
-                <span key={`ellipsis-${index}`} className="px-1.5 py-1 text-gray-400 text-xs select-none">
+                <span key={`ellipsis-${index}`} className="px-1.5 py-1 text-gray-400 dark:text-slate-300 text-xs select-none">
                   ...
                 </span>
               );
@@ -107,7 +107,7 @@ export default function Pagination({
                 className={`min-w-[30px] h-7 px-2 rounded-lg text-xs font-semibold transition-colors cursor-pointer ${
                   isActive
                     ? "bg-emerald-600 text-white shadow-xs"
-                    : "text-gray-700 hover:bg-gray-100 border border-transparent"
+                    : "text-gray-700 dark:text-white hover:bg-gray-100 dark:hover:bg-slate-800 border border-transparent"
                 }`}
               >
                 {page}
@@ -120,7 +120,7 @@ export default function Pagination({
           type="button"
           onClick={() => onPageChange(safeCurrentPage + 1)}
           disabled={safeCurrentPage === totalPages}
-          className="px-2 py-1.5 rounded-lg border border-gray-200 text-gray-600 hover:bg-gray-100 disabled:opacity-40 disabled:cursor-not-allowed text-xs font-semibold cursor-pointer"
+          className="px-2 py-1.5 rounded-lg border border-gray-200 dark:border-slate-700 text-gray-700 dark:text-white hover:bg-gray-100 dark:hover:bg-slate-800 disabled:opacity-40 disabled:cursor-not-allowed text-xs font-semibold cursor-pointer"
           title="Next Page"
         >
           &rsaquo;
@@ -129,7 +129,7 @@ export default function Pagination({
           type="button"
           onClick={() => onPageChange(totalPages)}
           disabled={safeCurrentPage === totalPages}
-          className="px-2 py-1.5 rounded-lg border border-gray-200 text-gray-600 hover:bg-gray-100 disabled:opacity-40 disabled:cursor-not-allowed text-xs font-semibold cursor-pointer"
+          className="px-2 py-1.5 rounded-lg border border-gray-200 dark:border-slate-700 text-gray-700 dark:text-white hover:bg-gray-100 dark:hover:bg-slate-800 disabled:opacity-40 disabled:cursor-not-allowed text-xs font-semibold cursor-pointer"
           title="Last Page"
         >
           &raquo;

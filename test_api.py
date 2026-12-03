@@ -96,3 +96,21 @@ def test_paystack_webhook_marks_order_paid(monkeypatch):
         )
     assert res.status_code == 200
     assert res.json() == {"status": "paid", "order_id": 2, "receipt_sent": True}
+
+
+def test_twilio_webhook_returns_twiml():
+    mock_reply = {
+        "business_id": 1,
+        "customer_phone": "+2348072178062",
+        "reply": "AirPods Pro 2 is NGN 320,000 & delivery is NGN 5,000.",
+        "created_at": "2026-12-03T20:00:00+00:00",
+        "order_created": None,
+    }
+    with patch("api.handle_whatsapp_message", return_value=mock_reply):
+        res = client.post(
+            "/webhook/twilio",
+            data={"From": "whatsapp:+2348072178062", "To": "whatsapp:+14155238886", "Body": "How much is AirPods?"},
+        )
+    assert res.status_code == 200
+    assert "application/xml" in res.headers["content-type"]
+    assert "<Message>AirPods Pro 2 is NGN 320,000 &amp; delivery is NGN 5,000.</Message>" in res.text

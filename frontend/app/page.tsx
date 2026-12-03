@@ -1579,6 +1579,25 @@ export default function WhatsFlowDashboard() {
                   <li>When a customer completes payment, Paystack sends an HMAC-SHA512 signed <code>charge.success</code> event. WhatsFlow verifies the signature, flips the order to <strong>paid</strong> automatically, and sends a WhatsApp payment receipt!</li>
                 </ol>
               </div>
+
+              <div className="bg-white dark:bg-slate-900 rounded-2xl border border-gray-200 dark:border-slate-700/80 p-5 shadow-2xs space-y-3 md:col-span-2">
+                <span className="inline-block text-[11px] font-bold uppercase bg-amber-50 dark:bg-amber-500/20 text-amber-700 dark:text-amber-200 border border-amber-200 dark:border-amber-500/40 px-2.5 py-0.5 rounded-full">
+                  Twilio WhatsApp Sandbox (Fastest Live Phone Test)
+                </span>
+                <h2 className="font-bold text-base text-gray-900 dark:text-white">
+                  Test Live on Your Real WhatsApp in 3 Minutes (No Meta Verification Needed)
+                </h2>
+                <ol className="list-decimal pl-5 space-y-2 text-xs sm:text-sm text-gray-700 dark:text-white">
+                  <li>Create a free account at <strong>twilio.com</strong> and open <strong>Messaging &rarr; Try it out &rarr; Send a WhatsApp message</strong>.</li>
+                  <li>Send the 2-word join code shown by Twilio from your real WhatsApp to Twilio&apos;s official number (<code>+1 415 523 8886</code>).</li>
+                  <li>Open <strong>Sandbox settings</strong> and paste this URL into <strong>When a message comes in</strong> (Method: <code>POST</code>):
+                    <code className="block mt-1 bg-gray-100 dark:bg-slate-800 border border-gray-200 dark:border-slate-700 text-gray-900 dark:text-white px-2.5 py-1.5 rounded-lg text-xs break-all">
+                      {API_BASE}/webhook/twilio
+                    </code>
+                  </li>
+                  <li>Click <strong>Save</strong> and message Twilio&apos;s WhatsApp number directly from your phone! WhatsFlow AI replies automatically via TwiML with zero extra API keys required.</li>
+                </ol>
+              </div>
             </div>
           </section>
         )}

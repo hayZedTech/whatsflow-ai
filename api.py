@@ -5,12 +5,13 @@ import json
 import os
 import re
 from typing import Literal, Optional
+from xml.sax.saxutils import escape as xml_escape
 import httpx
 import psycopg2
 from dotenv import load_dotenv
-from fastapi import FastAPI, File, Header, HTTPException, Query, Request, UploadFile
+from fastapi import FastAPI, File, Form, Header, HTTPException, Query, Request, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import PlainTextResponse
+from fastapi.responses import PlainTextResponse, Response
 from pydantic import BaseModel, Field
 from catalog_rag import ingest_catalog_pdf, ingest_catalog_text
 from sales_agent import handle_whatsapp_message, save_message
@@ -583,3 +584,38 @@ async def receive_whatsapp_webhook(request: Request) -> dict:
         return {"status": "processed", "order_created": result["order_created"]}
     except Exception as exc:
         return {"status": "error", "detail": str(exc)}
+
+
+# Twilio WhatsApp Sandbox / Business Webhook (responds directly with TwiML XML - zero extra API keys needed!)
+@app.post("/webhook/twilio", tags=["Twilio WhatsApp Webhook"])
+async def receive_twilio_whatsapp_webhook(
+    From: str = Form(...),
+    Body: str = Form(...),
+    To: str = Form(default=""),
+):
+    from_phone = From.replace("whatsapp:", "").strip()
+    to_number = To.replace("whatsapp:", "").strip()
+    text_body = Body.strip()
+
+    business_id = 1
+    if to_number:
+        try:
+            with psycopg2.connect(DB_URL) as conn, conn.cursor() as cur:
+                cur.execute(
+                    "SELECT id FROM whatsflow_businesses WHERE whatsapp_phone_id IN (%s, %s) LIMIT 1",
+                    (to_number, To.strip()),
+                )
+                row = cur.fetchone()
+                if row:
+                    business_id = row[0]
+        except Exception:
+            business_id = 1
+
+    try:
+        result = await asyncio.to_thread(handle_whatsapp_message, business_id, from_phone, text_body)
+        reply_text = result.get("reply") or "Sorry, I could not process that right now. Please try again."
+    except Exception:
+        reply_text = "Sorry, our AI sales assistant is briefly busy. Please try again in a moment."
+
+    twiml = f'<?xml version="1.0" encoding="UTF-8"?><Response><Message>{xml_escape(reply_text)}</Message></Response>'
+    return Response(content=twiml, media_type="application/xml")

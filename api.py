@@ -1,0 +1,585 @@
+import asyncio
+import hashlib
+import hmac
+import json
+import os
+import re
+from typing import Literal, Optional
+import httpx
+import psycopg2
+from dotenv import load_dotenv
+from fastapi import FastAPI, File, Header, HTTPException, Query, Request, UploadFile
+from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import PlainTextResponse
+from pydantic import BaseModel, Field
+from catalog_rag import ingest_catalog_pdf, ingest_catalog_text
+from sales_agent import handle_whatsapp_message, save_message
+
+load_dotenv()
+DB_URL = os.environ["DATABASE_URL"]
+WHATSAPP_VERIFY_TOKEN = os.getenv("WHATSAPP_VERIFY_TOKEN", "whatsflow_verify_123")
+WHATSAPP_ACCESS_TOKEN = os.getenv("WHATSAPP_ACCESS_TOKEN", "").strip()
+PAYSTACK_SECRET_KEY = os.getenv("PAYSTACK_SECRET_KEY", "").strip()
+
+AiTone = Literal["friendly_lagos", "formal", "concise", "luxury"]
+
+app = FastAPI(title="WhatsFlow AI: Multi-Tenant WhatsApp Sales API")
+
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=["http://localhost:3000", "http://127.0.0.1:3000", "*"],
+    allow_methods=["*"],
+    allow_headers=["*"],
+)
+
+
+class BusinessCreate(BaseModel):
+    name: str = Field(..., min_length=2)
+    industry: str = "retail"
+    whatsapp_phone_id: Optional[str] = None
+    welcome_message: str = "Hello! How can I help you today?"
+    ai_tone: AiTone = "friendly_lagos"
+    escalation_phone: Optional[str] = None
+
+
+class BusinessSettingsUpdate(BaseModel):
+    ai_tone: AiTone = "friendly_lagos"
+    welcome_message: str = Field(..., min_length=2)
+    escalation_phone: Optional[str] = None
+    whatsapp_phone_id: Optional[str] = None
+
+
+class CatalogTextRequest(BaseModel):
+    filename: str = "price_list.txt"
+    raw_text: str = Field(..., min_length=10)
+
+
+class SimulateChatRequest(BaseModel):
+    business_id: int = 1
+    customer_phone: str = Field(..., min_length=6)
+    message: str = Field(..., min_length=1)
+
+
+class ManualReplyRequest(BaseModel):
+    customer_phone: str = Field(..., min_length=6)
+    message: str = Field(..., min_length=1)
+
+
+class OrderStatusUpdate(BaseModel):
+    payment_status: Literal["pending", "paid", "fulfilled", "cancelled"]
+
+
+def send_whatsapp_cloud_reply(phone_number_id: str, to_phone: str, text: str) -> bool:
+    if not WHATSAPP_ACCESS_TOKEN:
+        return False
+    url = f"https://graph.facebook.com/v21.0/{phone_number_id}/messages"
+    headers = {"Authorization": f"Bearer {WHATSAPP_ACCESS_TOKEN}", "Content-Type": "application/json"}
+    payload = {
+        "messaging_product": "whatsapp",
+        "to": to_phone,
+        "type": "text",
+        "text": {"body": text},
+    }
+    try:
+        res = httpx.post(url, json=payload, headers=headers, timeout=15)
+        return res.status_code in (200, 201)
+    except Exception:
+        return False
+
+
+def mark_order_paid_from_paystack(order_id: int) -> dict | None:
+    sql = """
+        UPDATE whatsflow_orders o
+        SET payment_status = 'paid'
+        FROM whatsflow_businesses b
+        WHERE o.id = %s AND b.id = o.business_id
+        RETURNING o.id, o.business_id, o.customer_phone, o.customer_name, o.item_summary, o.amount_ngn, b.name, b.whatsapp_phone_id
+    """
+    with psycopg2.connect(DB_URL) as conn, conn.cursor() as cur:
+        cur.execute(sql, (order_id,))
+        row = cur.fetchone()
+    if not row:
+        return None
+    return {
+        "order_id": row[0],
+        "business_id": row[1],
+        "customer_phone": row[2],
+        "customer_name": row[3],
+        "item_summary": row[4],
+        "amount_ngn": float(row[5] or 0),
+        "business_name": row[6],
+        "whatsapp_phone_id": row[7],
+    }
+
+
+@app.get("/health", tags=["System"])
+def health() -> dict[str, str]:
+    return {"status": "ok"}
+
+
+@app.get("/api/v1/businesses", tags=["Businesses"])
+def list_businesses() -> list[dict]:
+    with psycopg2.connect(DB_URL) as conn, conn.cursor() as cur:
+        cur.execute(
+            """
+            SELECT id, name, industry, whatsapp_phone_id, welcome_message,
+                   COALESCE(ai_tone, 'friendly_lagos'), escalation_phone, created_at
+            FROM whatsflow_businesses
+            ORDER BY id ASC
+            """
+        )
+        rows = cur.fetchall()
+    return [
+        {
+            "id": r[0],
+            "name": r[1],
+            "industry": r[2],
+            "whatsapp_phone_id": r[3],
+            "welcome_message": r[4],
+            "ai_tone": r[5],
+            "escalation_phone": r[6],
+            "created_at": r[7].isoformat() if r[7] else None,
+        }
+        for r in rows
+    ]
+
+
+@app.post("/api/v1/businesses", tags=["Businesses"])
+def create_business(payload: BusinessCreate) -> dict:
+    sql = """
+        INSERT INTO whatsflow_businesses (name, industry, whatsapp_phone_id, welcome_message, ai_tone, escalation_phone)
+        VALUES (%s, %s, %s, %s, %s, %s)
+        RETURNING id, name, industry, whatsapp_phone_id, welcome_message, ai_tone, escalation_phone, created_at
+    """
+    try:
+        with psycopg2.connect(DB_URL) as conn, conn.cursor() as cur:
+            cur.execute(
+                sql,
+                (
+                    payload.name,
+                    payload.industry,
+                    payload.whatsapp_phone_id,
+                    payload.welcome_message,
+                    payload.ai_tone,
+                    payload.escalation_phone,
+                ),
+            )
+            r = cur.fetchone()
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    return {
+        "id": r[0],
+        "name": r[1],
+        "industry": r[2],
+        "whatsapp_phone_id": r[3],
+        "welcome_message": r[4],
+        "ai_tone": r[5],
+        "escalation_phone": r[6],
+        "created_at": r[7].isoformat() if r[7] else None,
+    }
+
+
+@app.patch("/api/v1/businesses/{business_id}/settings", tags=["Businesses"])
+def update_business_settings(business_id: int, payload: BusinessSettingsUpdate) -> dict:
+    sql = """
+        UPDATE whatsflow_businesses
+        SET ai_tone = %s,
+            welcome_message = %s,
+            escalation_phone = %s,
+            whatsapp_phone_id = %s
+        WHERE id = %s
+        RETURNING id, name, industry, whatsapp_phone_id, welcome_message, ai_tone, escalation_phone, created_at
+    """
+    try:
+        with psycopg2.connect(DB_URL) as conn, conn.cursor() as cur:
+            cur.execute(
+                sql,
+                (
+                    payload.ai_tone,
+                    payload.welcome_message,
+                    payload.escalation_phone or None,
+                    payload.whatsapp_phone_id or None,
+                    business_id,
+                ),
+            )
+            r = cur.fetchone()
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    if not r:
+        raise HTTPException(status_code=404, detail="Business not found.")
+    return {
+        "id": r[0],
+        "name": r[1],
+        "industry": r[2],
+        "whatsapp_phone_id": r[3],
+        "welcome_message": r[4],
+        "ai_tone": r[5],
+        "escalation_phone": r[6],
+        "created_at": r[7].isoformat() if r[7] else None,
+    }
+
+
+@app.get("/api/v1/businesses/{business_id}/analytics", tags=["Analytics"])
+def get_business_analytics(business_id: int) -> dict:
+    with psycopg2.connect(DB_URL) as conn, conn.cursor() as cur:
+        cur.execute(
+            """
+            SELECT
+                COUNT(*) AS total_orders,
+                COALESCE(SUM(CASE WHEN payment_status IN ('paid', 'fulfilled') THEN amount_ngn ELSE 0 END), 0) AS paid_revenue,
+                COALESCE(SUM(CASE WHEN payment_status = 'pending' THEN amount_ngn ELSE 0 END), 0) AS pending_revenue,
+                COUNT(*) FILTER (WHERE payment_status = 'pending') AS pending_orders,
+                COUNT(*) FILTER (WHERE payment_status IN ('paid', 'fulfilled')) AS completed_orders
+            FROM whatsflow_orders
+            WHERE business_id = %s
+            """,
+            (business_id,),
+        )
+        ord_row = cur.fetchone()
+
+        cur.execute(
+            """
+            SELECT COUNT(*) AS total_messages, COUNT(DISTINCT customer_phone) AS unique_customers
+            FROM whatsflow_messages
+            WHERE business_id = %s
+            """,
+            (business_id,),
+        )
+        msg_row = cur.fetchone()
+
+        cur.execute(
+            "SELECT COUNT(DISTINCT filename) FROM whatsflow_catalog_chunks WHERE business_id = %s",
+            (business_id,),
+        )
+        catalog_count = cur.fetchone()[0]
+
+    unique_customers = int(msg_row[1] or 0)
+    non_cancelled_orders = int((ord_row[3] or 0) + (ord_row[4] or 0))
+    conversion_rate = round((non_cancelled_orders / unique_customers) * 100, 1) if unique_customers > 0 else 0.0
+
+    return {
+        "total_orders": int(ord_row[0] or 0),
+        "paid_revenue": float(ord_row[1] or 0),
+        "pending_revenue": float(ord_row[2] or 0),
+        "pending_orders": int(ord_row[3] or 0),
+        "completed_orders": int(ord_row[4] or 0),
+        "total_messages": int(msg_row[0] or 0),
+        "unique_customers": unique_customers,
+        "catalog_sources": int(catalog_count or 0),
+        "conversion_rate": conversion_rate,
+    }
+
+
+@app.get("/api/v1/businesses/{business_id}/catalog", tags=["Catalog"])
+def list_catalog_sources(business_id: int) -> list[dict]:
+    sql = """
+        SELECT filename, COUNT(*) AS chunk_count, MAX(created_at) AS updated_at, MIN(content) AS sample_preview
+        FROM whatsflow_catalog_chunks
+        WHERE business_id = %s
+        GROUP BY filename
+        ORDER BY MAX(created_at) DESC
+    """
+    with psycopg2.connect(DB_URL) as conn, conn.cursor() as cur:
+        cur.execute(sql, (business_id,))
+        rows = cur.fetchall()
+    return [
+        {
+            "filename": r[0],
+            "chunk_count": int(r[1]),
+            "updated_at": r[2].isoformat() if r[2] else None,
+            "preview": (r[3] or "")[:140],
+        }
+        for r in rows
+    ]
+
+
+@app.delete("/api/v1/businesses/{business_id}/catalog/{filename}", tags=["Catalog"])
+def delete_catalog_source(business_id: int, filename: str) -> dict:
+    with psycopg2.connect(DB_URL) as conn, conn.cursor() as cur:
+        cur.execute(
+            "DELETE FROM whatsflow_catalog_chunks WHERE business_id = %s AND filename = %s",
+            (business_id, filename),
+        )
+        deleted = cur.rowcount
+    if deleted == 0:
+        raise HTTPException(status_code=404, detail="Catalog source not found.")
+    return {"filename": filename, "chunks_deleted": deleted}
+
+
+@app.post("/api/v1/businesses/{business_id}/catalog/text", tags=["Catalog"])
+async def upload_catalog_text(business_id: int, payload: CatalogTextRequest) -> dict:
+    try:
+        return await asyncio.to_thread(ingest_catalog_text, business_id, payload.raw_text, payload.filename)
+    except Exception as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
+
+
+@app.post("/api/v1/businesses/{business_id}/catalog/pdf", tags=["Catalog"])
+async def upload_catalog_pdf(business_id: int, file: UploadFile = File(...)) -> dict:
+    if not file.filename or not file.filename.lower().endswith(".pdf"):
+        raise HTTPException(status_code=400, detail="Only .pdf files are supported.")
+    try:
+        pdf_bytes = await file.read()
+        return await asyncio.to_thread(ingest_catalog_pdf, business_id, pdf_bytes, file.filename)
+    except Exception as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
+
+
+@app.get("/api/v1/businesses/{business_id}/conversations", tags=["WhatsApp Chat"])
+def list_conversations(business_id: int) -> list[dict]:
+    sql = """
+        SELECT DISTINCT ON (m.customer_phone)
+            m.customer_phone,
+            m.content AS last_message,
+            m.role AS last_role,
+            m.created_at AS last_message_at,
+            (SELECT COUNT(*) FROM whatsflow_messages m2 WHERE m2.business_id = m.business_id AND m2.customer_phone = m.customer_phone) AS message_count,
+            (SELECT o.customer_name FROM whatsflow_orders o WHERE o.business_id = m.business_id AND o.customer_phone = m.customer_phone ORDER BY o.created_at DESC LIMIT 1) AS customer_name,
+            (SELECT COUNT(*) FROM whatsflow_orders o WHERE o.business_id = m.business_id AND o.customer_phone = m.customer_phone AND o.payment_status != 'cancelled') AS order_count
+        FROM whatsflow_messages m
+        WHERE m.business_id = %s
+        ORDER BY m.customer_phone, m.created_at DESC
+    """
+    with psycopg2.connect(DB_URL) as conn, conn.cursor() as cur:
+        cur.execute(sql, (business_id,))
+        rows = cur.fetchall()
+    convs = [
+        {
+            "customer_phone": r[0],
+            "last_message": r[1],
+            "last_role": r[2],
+            "last_message_at": r[3].isoformat() if r[3] else None,
+            "message_count": int(r[4] or 0),
+            "customer_name": r[5],
+            "order_count": int(r[6] or 0),
+        }
+        for r in rows
+    ]
+    convs.sort(key=lambda c: c["last_message_at"] or "", reverse=True)
+    return convs
+
+
+@app.post("/api/v1/chat/simulate", tags=["WhatsApp Chat"])
+async def simulate_chat(payload: SimulateChatRequest) -> dict:
+    try:
+        return await asyncio.to_thread(
+            handle_whatsapp_message, payload.business_id, payload.customer_phone, payload.message
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except Exception as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
+
+
+@app.post("/api/v1/businesses/{business_id}/messages/manual", tags=["WhatsApp Chat"])
+async def send_manual_reply(business_id: int, payload: ManualReplyRequest) -> dict:
+    """Human Takeover: allows the business owner to send a direct manual reply to the customer."""
+    with psycopg2.connect(DB_URL) as conn, conn.cursor() as cur:
+        cur.execute("SELECT whatsapp_phone_id FROM whatsflow_businesses WHERE id = %s", (business_id,))
+        row = cur.fetchone()
+    if not row:
+        raise HTTPException(status_code=404, detail="Business not found.")
+
+    created_at = await asyncio.to_thread(save_message, business_id, payload.customer_phone, "assistant", payload.message)
+    sent_live = False
+    if row[0] and WHATSAPP_ACCESS_TOKEN:
+        sent_live = await asyncio.to_thread(send_whatsapp_cloud_reply, row[0], payload.customer_phone, payload.message)
+
+    return {
+        "business_id": business_id,
+        "customer_phone": payload.customer_phone,
+        "role": "assistant",
+        "content": payload.message,
+        "created_at": created_at,
+        "sent_via_whatsapp_cloud": sent_live,
+    }
+
+
+@app.get("/api/v1/businesses/{business_id}/messages", tags=["WhatsApp Chat"])
+def list_messages(business_id: int, customer_phone: Optional[str] = None, limit: int = 80) -> list[dict]:
+    with psycopg2.connect(DB_URL) as conn, conn.cursor() as cur:
+        if customer_phone:
+            cur.execute(
+                """
+                SELECT id, customer_phone, role, content, created_at
+                FROM whatsflow_messages
+                WHERE business_id = %s AND customer_phone = %s
+                ORDER BY created_at ASC LIMIT %s
+                """,
+                (business_id, customer_phone, limit),
+            )
+        else:
+            cur.execute(
+                """
+                SELECT id, customer_phone, role, content, created_at
+                FROM whatsflow_messages
+                WHERE business_id = %s
+                ORDER BY created_at DESC LIMIT %s
+                """,
+                (business_id, limit),
+            )
+        rows = cur.fetchall()
+    return [
+        {
+            "id": r[0],
+            "customer_phone": r[1],
+            "role": r[2],
+            "content": r[3],
+            "created_at": r[4].isoformat() if r[4] else None,
+        }
+        for r in rows
+    ]
+
+
+@app.delete("/api/v1/businesses/{business_id}/messages", tags=["WhatsApp Chat"])
+def clear_customer_chat(business_id: int, customer_phone: str) -> dict:
+    with psycopg2.connect(DB_URL) as conn, conn.cursor() as cur:
+        cur.execute(
+            "DELETE FROM whatsflow_messages WHERE business_id = %s AND customer_phone = %s",
+            (business_id, customer_phone),
+        )
+        deleted = cur.rowcount
+    return {"customer_phone": customer_phone, "messages_deleted": deleted}
+
+
+@app.get("/api/v1/businesses/{business_id}/orders", tags=["Orders"])
+def list_orders(business_id: int) -> list[dict]:
+    sql = """
+        SELECT id, customer_phone, customer_name, item_summary, amount_ngn, payment_status, payment_url, created_at
+        FROM whatsflow_orders
+        WHERE business_id = %s
+        ORDER BY created_at DESC
+    """
+    with psycopg2.connect(DB_URL) as conn, conn.cursor() as cur:
+        cur.execute(sql, (business_id,))
+        rows = cur.fetchall()
+    return [
+        {
+            "id": r[0],
+            "customer_phone": r[1],
+            "customer_name": r[2],
+            "item_summary": r[3],
+            "amount_ngn": float(r[4]) if r[4] is not None else 0.0,
+            "payment_status": r[5],
+            "payment_url": r[6],
+            "created_at": r[7].isoformat() if r[7] else None,
+        }
+        for r in rows
+    ]
+
+
+@app.patch("/api/v1/orders/{order_id}/status", tags=["Orders"])
+def update_order_status(order_id: int, payload: OrderStatusUpdate) -> dict:
+    with psycopg2.connect(DB_URL) as conn, conn.cursor() as cur:
+        cur.execute(
+            "UPDATE whatsflow_orders SET payment_status = %s WHERE id = %s RETURNING id, payment_status",
+            (payload.payment_status, order_id),
+        )
+        row = cur.fetchone()
+    if not row:
+        raise HTTPException(status_code=404, detail="Order not found.")
+    return {"id": row[0], "payment_status": row[1]}
+
+
+@app.delete("/api/v1/orders/{order_id}", tags=["Orders"])
+def delete_order(order_id: int) -> dict:
+    with psycopg2.connect(DB_URL) as conn, conn.cursor() as cur:
+        cur.execute("DELETE FROM whatsflow_orders WHERE id = %s RETURNING id", (order_id,))
+        row = cur.fetchone()
+    if not row:
+        raise HTTPException(status_code=404, detail="Order not found.")
+    return {"deleted_id": row[0]}
+
+
+# Real Paystack Auto-Verification Webhook (HMAC-SHA512 verified)
+@app.post("/webhook/paystack", tags=["Paystack Webhook"])
+async def receive_paystack_webhook(
+    request: Request,
+    x_paystack_signature: Optional[str] = Header(default=None),
+) -> dict:
+    raw_body = await request.body()
+    secret = os.getenv("PAYSTACK_SECRET_KEY", PAYSTACK_SECRET_KEY).strip()
+    if not secret:
+        raise HTTPException(status_code=503, detail="PAYSTACK_SECRET_KEY is not configured.")
+
+    expected_sig = hmac.new(secret.encode("utf-8"), raw_body, hashlib.sha512).hexdigest()
+    if not x_paystack_signature or not hmac.compare_digest(expected_sig, x_paystack_signature):
+        raise HTTPException(status_code=401, detail="Invalid Paystack signature.")
+
+    payload = json.loads(raw_body.decode("utf-8"))
+    if payload.get("event") != "charge.success":
+        return {"status": "ignored", "event": payload.get("event")}
+
+    data = payload.get("data", {})
+    metadata = data.get("metadata") or {}
+    order_id = metadata.get("order_id")
+
+    if not order_id:
+        ref = str(data.get("reference", ""))
+        m = re.match(r"^WF-\d+-(\d+)-", ref)
+        if m:
+            order_id = int(m.group(1))
+
+    if not order_id:
+        return {"status": "ignored", "reason": "no_order_id_in_metadata_or_reference"}
+
+    paid_order = await asyncio.to_thread(mark_order_paid_from_paystack, int(order_id))
+    if not paid_order:
+        raise HTTPException(status_code=404, detail=f"Order #{order_id} not found.")
+
+    receipt_text = (
+        f"Payment confirmed for Order #{paid_order['order_id']} ({paid_order['item_summary']}, "
+        f"NGN {paid_order['amount_ngn']:,.0f})! Thank you, {paid_order['customer_name'] or 'valued customer'}. "
+        f"Your order at {paid_order['business_name']} is now being prepared."
+    )
+    await asyncio.to_thread(
+        save_message, paid_order["business_id"], paid_order["customer_phone"], "assistant", receipt_text
+    )
+    if paid_order.get("whatsapp_phone_id"):
+        await asyncio.to_thread(
+            send_whatsapp_cloud_reply, paid_order["whatsapp_phone_id"], paid_order["customer_phone"], receipt_text
+        )
+
+    return {"status": "paid", "order_id": paid_order["order_id"], "receipt_sent": True}
+
+
+# Real Meta WhatsApp Business Cloud API Verification Endpoint
+@app.get("/webhook/whatsapp", tags=["Meta WhatsApp Webhook"])
+def verify_whatsapp_webhook(
+    hub_mode: Optional[str] = Query(default=None, alias="hub.mode"),
+    hub_verify_token: Optional[str] = Query(default=None, alias="hub.verify_token"),
+    hub_challenge: Optional[str] = Query(default=None, alias="hub.challenge"),
+):
+    if hub_mode == "subscribe" and hub_verify_token == WHATSAPP_VERIFY_TOKEN and hub_challenge:
+        return PlainTextResponse(content=hub_challenge, status_code=200)
+    raise HTTPException(status_code=403, detail="Invalid WhatsApp verification token.")
+
+
+# Real Meta WhatsApp Business Cloud API Incoming Message Webhook
+@app.post("/webhook/whatsapp", tags=["Meta WhatsApp Webhook"])
+async def receive_whatsapp_webhook(request: Request) -> dict:
+    body = await request.json()
+    try:
+        entry = body["entry"][0]["changes"][0]["value"]
+        messages = entry.get("messages", [])
+        if not messages:
+            return {"status": "ignored"}
+
+        phone_number_id = entry["metadata"]["phone_number_id"]
+        msg = messages[0]
+        if msg.get("type") != "text":
+            return {"status": "non_text_ignored"}
+
+        from_phone = msg["from"]
+        text_body = msg["text"]["body"]
+
+        with psycopg2.connect(DB_URL) as conn, conn.cursor() as cur:
+            cur.execute("SELECT id FROM whatsflow_businesses WHERE whatsapp_phone_id = %s", (phone_number_id,))
+            row = cur.fetchone()
+            business_id = row[0] if row else 1
+
+        result = await asyncio.to_thread(handle_whatsapp_message, business_id, from_phone, text_body)
+        await asyncio.to_thread(send_whatsapp_cloud_reply, phone_number_id, from_phone, result["reply"])
+        return {"status": "processed", "order_created": result["order_created"]}
+    except Exception as exc:
+        return {"status": "error", "detail": str(exc)}

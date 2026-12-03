@@ -1,0 +1,1597 @@
+"use client";
+
+import React, { useEffect, useMemo, useRef, useState } from "react";
+import ResponsiveMobileCard, { MobileCardBadge } from "../components/ResponsiveMobileCard";
+import Pagination from "../components/Pagination";
+
+const API_BASE = process.env.NEXT_PUBLIC_API_URL || "http://127.0.0.1:8000";
+
+type TabId = "chat" | "orders" | "catalog" | "connect";
+
+type AiTone = "friendly_lagos" | "formal" | "concise" | "luxury";
+
+interface Business {
+  id: number;
+  name: string;
+  industry: string;
+  whatsapp_phone_id: string | null;
+  welcome_message: string;
+  ai_tone?: AiTone;
+  escalation_phone?: string | null;
+}
+
+interface Analytics {
+  total_orders: number;
+  paid_revenue: number;
+  pending_revenue: number;
+  pending_orders: number;
+  completed_orders: number;
+  total_messages: number;
+  unique_customers: number;
+  catalog_sources: number;
+  conversion_rate: number;
+}
+
+interface ConversationSummary {
+  customer_phone: string;
+  last_message: string;
+  last_role: string;
+  last_message_at: string | null;
+  message_count: number;
+  customer_name: string | null;
+  order_count: number;
+}
+
+interface ChatMessage {
+  id?: number;
+  role: "user" | "assistant";
+  content: string;
+  created_at?: string | null;
+  order_created?: {
+    order_id: number;
+    customer_name: string;
+    item_summary: string;
+    amount_ngn: number;
+    payment_url: string | null;
+  } | null;
+}
+
+interface Order {
+  id: number;
+  customer_phone: string;
+  customer_name: string | null;
+  item_summary: string;
+  amount_ngn: number;
+  payment_status: "pending" | "paid" | "fulfilled" | "cancelled";
+  payment_url: string | null;
+  created_at: string | null;
+}
+
+interface CatalogSource {
+  filename: string;
+  chunk_count: number;
+  updated_at: string | null;
+  preview: string;
+}
+
+function formatNgn(amount: number): string {
+  return `NGN ${Number(amount || 0).toLocaleString()}`;
+}
+
+function formatChatTime(iso?: string | null): string {
+  if (!iso) return "";
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return "";
+  return d.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+}
+
+function formatDateTime(iso?: string | null): string {
+  if (!iso) return "N/A";
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return "N/A";
+  return d.toLocaleString([], {
+    month: "short",
+    day: "numeric",
+    year: "numeric",
+    hour: "2-digit",
+    minute: "2-digit",
+  });
+}
+
+function getStatusBadge(status: Order["payment_status"]): MobileCardBadge {
+  switch (status) {
+    case "paid":
+      return { label: "Paid", variant: "emerald" };
+    case "fulfilled":
+      return { label: "Fulfilled", variant: "blue" };
+    case "cancelled":
+      return { label: "Cancelled", variant: "red" };
+    default:
+      return { label: "Pending", variant: "amber" };
+  }
+}
+
+function getStatusPillClass(status: Order["payment_status"]): string {
+  switch (status) {
+    case "paid":
+      return "bg-emerald-50 text-emerald-700 border-emerald-200";
+    case "fulfilled":
+      return "bg-sky-50 text-sky-700 border-sky-200";
+    case "cancelled":
+      return "bg-red-50 text-red-700 border-red-200";
+    default:
+      return "bg-amber-50 text-amber-700 border-amber-200";
+  }
+}
+
+export default function WhatsFlowDashboard() {
+  const [activeTab, setActiveTab] = useState<TabId>("chat");
+  const [businesses, setBusinesses] = useState<Business[]>([]);
+  const [selectedBizId, setSelectedBizId] = useState<number>(1);
+  const [analytics, setAnalytics] = useState<Analytics | null>(null);
+  const [globalError, setGlobalError] = useState<string | null>(null);
+  const [toastMsg, setToastMsg] = useState<string | null>(null);
+
+  // New Business Modal
+  const [showNewBiz, setShowNewBiz] = useState(false);
+  const [newBizName, setNewBizName] = useState("");
+  const [newBizIndustry, setNewBizIndustry] = useState("retail");
+  const [newBizPhoneId, setNewBizPhoneId] = useState("");
+  const [creatingBiz, setCreatingBiz] = useState(false);
+
+  // Tab 1: WhatsApp Inbox & Simulator
+  const [conversations, setConversations] = useState<ConversationSummary[]>([]);
+  const [customerPhone, setCustomerPhone] = useState("+2348099990001");
+  const [newPhoneInput, setNewPhoneInput] = useState("");
+  const [mobileShowList, setMobileShowList] = useState(false);
+  const [composerMode, setComposerMode] = useState<"customer_ai" | "human_reply">("customer_ai");
+  const [messages, setMessages] = useState<ChatMessage[]>([]);
+  const [chatInput, setChatInput] = useState("");
+  const [sendingChat, setSendingChat] = useState(false);
+  const chatContainerRef = useRef<HTMLDivElement | null>(null);
+  const chatInputRef = useRef<HTMLInputElement | null>(null);
+
+  // Tab 2: Orders (Search, Filter, Pagination, Detail Modal)
+  const [orders, setOrders] = useState<Order[]>([]);
+  const [loadingOrders, setLoadingOrders] = useState(false);
+  const [orderSearch, setOrderSearch] = useState("");
+  const [orderStatusFilter, setOrderStatusFilter] = useState<string>("all");
+  const [orderPage, setOrderPage] = useState(1);
+  const [orderPageSize, setOrderPageSize] = useState(10);
+  const [selectedOrder, setSelectedOrder] = useState<Order | null>(null);
+
+  // Tab 3: Catalog Manager
+  const [catalogSources, setCatalogSources] = useState<CatalogSource[]>([]);
+
+  // Tab 4: Per-Business AI Personality & Escalation Settings
+  const [settingsTone, setSettingsTone] = useState<AiTone>("friendly_lagos");
+  const [settingsEscalationPhone, setSettingsEscalationPhone] = useState("");
+  const [settingsWelcome, setSettingsWelcome] = useState("");
+  const [settingsPhoneId, setSettingsPhoneId] = useState("");
+  const [savingSettings, setSavingSettings] = useState(false);
+  const [catalogFilename, setCatalogFilename] = useState("price_list.txt");
+  const [catalogText, setCatalogText] = useState("");
+  const [pdfFile, setPdfFile] = useState<File | null>(null);
+  const [savingCatalog, setSavingCatalog] = useState(false);
+
+  function notify(msg: string) {
+    setToastMsg(msg);
+    setTimeout(() => setToastMsg((prev) => (prev === msg ? null : prev)), 3500);
+  }
+
+  async function loadBusinesses() {
+    try {
+      setGlobalError(null);
+      const res = await fetch(`${API_BASE}/api/v1/businesses`);
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      const data: Business[] = await res.json();
+      setBusinesses(data);
+      if (data.length > 0 && !data.some((b) => b.id === selectedBizId)) {
+        setSelectedBizId(data[0].id);
+      }
+    } catch {
+      setGlobalError(`Could not connect to backend at ${API_BASE}. Make sure FastAPI (uvicorn api:app --reload) is running.`);
+    }
+  }
+
+  async function loadAnalytics(bizId: number) {
+    try {
+      const res = await fetch(`${API_BASE}/api/v1/businesses/${bizId}/analytics`);
+      if (res.ok) setAnalytics(await res.json());
+    } catch {
+      // handled by globalError
+    }
+  }
+
+  async function loadConversations(bizId: number) {
+    try {
+      const res = await fetch(`${API_BASE}/api/v1/businesses/${bizId}/conversations`);
+      if (!res.ok) return;
+      const data: ConversationSummary[] = await res.json();
+      setConversations(data);
+    } catch {
+      // handled silently
+    }
+  }
+
+  async function loadMessages(bizId: number, phone: string) {
+    if (!phone.trim()) return;
+    try {
+      const res = await fetch(
+        `${API_BASE}/api/v1/businesses/${bizId}/messages?customer_phone=${encodeURIComponent(phone.trim())}`
+      );
+      if (res.ok) setMessages(await res.json());
+    } catch {
+      // handled silently
+    }
+  }
+
+  async function loadOrders(bizId: number) {
+    setLoadingOrders(true);
+    try {
+      const res = await fetch(`${API_BASE}/api/v1/businesses/${bizId}/orders`);
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      setOrders(await res.json());
+    } catch (err) {
+      setGlobalError(err instanceof Error ? err.message : "Failed to load orders");
+    } finally {
+      setLoadingOrders(false);
+    }
+  }
+
+  async function loadCatalogSources(bizId: number) {
+    try {
+      const res = await fetch(`${API_BASE}/api/v1/businesses/${bizId}/catalog`);
+      if (res.ok) setCatalogSources(await res.json());
+    } catch {
+      // handled silently
+    }
+  }
+
+  async function refreshBusinessData(bizId: number) {
+    await Promise.all([
+      loadAnalytics(bizId),
+      loadConversations(bizId),
+      loadMessages(bizId, customerPhone),
+      loadOrders(bizId),
+      loadCatalogSources(bizId),
+    ]);
+  }
+
+  useEffect(() => {
+    loadBusinesses();
+  }, []);
+
+  useEffect(() => {
+    setOrderPage(1);
+    refreshBusinessData(selectedBizId);
+  }, [selectedBizId]);
+
+  useEffect(() => {
+    const biz = businesses.find((b) => b.id === selectedBizId);
+    if (!biz) return;
+    setSettingsTone(biz.ai_tone || "friendly_lagos");
+    setSettingsEscalationPhone(biz.escalation_phone || "");
+    setSettingsWelcome(biz.welcome_message || "");
+    setSettingsPhoneId(biz.whatsapp_phone_id || "");
+  }, [businesses, selectedBizId]);
+
+  async function handleSaveBusinessSettings(e: React.FormEvent) {
+    e.preventDefault();
+    setSavingSettings(true);
+    try {
+      const res = await fetch(`${API_BASE}/api/v1/businesses/${selectedBizId}/settings`, {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          ai_tone: settingsTone,
+          welcome_message: settingsWelcome.trim() || "Hello! How can I help you today?",
+          escalation_phone: settingsEscalationPhone.trim() || null,
+          whatsapp_phone_id: settingsPhoneId.trim() || null,
+        }),
+      });
+      if (!res.ok) {
+        const errBody = await res.json().catch(() => ({}));
+        throw new Error(errBody.detail || "Failed to save settings");
+      }
+      const updated: Business = await res.json();
+      setBusinesses((prev) => prev.map((b) => (b.id === updated.id ? updated : b)));
+      notify("Business AI personality & connection settings saved.");
+    } catch (err) {
+      setGlobalError(err instanceof Error ? err.message : "Failed to save settings");
+    } finally {
+      setSavingSettings(false);
+    }
+  }
+
+  useEffect(() => {
+    if (activeTab !== "chat") return;
+    const container = chatContainerRef.current;
+    if (!container) return;
+    requestAnimationFrame(() => {
+      container.scrollTo({ top: container.scrollHeight, behavior: "smooth" });
+    });
+  }, [messages, sendingChat, activeTab]);
+
+  async function handleCreateBusiness(e: React.FormEvent) {
+    e.preventDefault();
+    if (!newBizName.trim()) return;
+    setCreatingBiz(true);
+    try {
+      const res = await fetch(`${API_BASE}/api/v1/businesses`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          name: newBizName.trim(),
+          industry: newBizIndustry.trim() || "retail",
+          whatsapp_phone_id: newBizPhoneId.trim() || null,
+        }),
+      });
+      if (!res.ok) {
+        const errBody = await res.json().catch(() => ({}));
+        throw new Error(errBody.detail || "Failed to create business");
+      }
+      const created: Business = await res.json();
+      setBusinesses((prev) => [...prev, created]);
+      setSelectedBizId(created.id);
+      setNewBizName("");
+      setNewBizPhoneId("");
+      setShowNewBiz(false);
+      notify(`Business "${created.name}" onboarded successfully.`);
+    } catch (err) {
+      setGlobalError(err instanceof Error ? err.message : "Error creating business");
+    } finally {
+      setCreatingBiz(false);
+    }
+  }
+
+  async function handleSendMessage(e: React.FormEvent) {
+    e.preventDefault();
+    if (!chatInput.trim() || sendingChat) return;
+    const text = chatInput.trim();
+    const phone = customerPhone.trim();
+    setChatInput("");
+    setSendingChat(true);
+    setGlobalError(null);
+
+    try {
+      if (composerMode === "human_reply") {
+        const res = await fetch(`${API_BASE}/api/v1/businesses/${selectedBizId}/messages/manual`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ customer_phone: phone, message: text }),
+        });
+        if (!res.ok) throw new Error(`HTTP ${res.status}`);
+        const data = await res.json();
+        setMessages((prev) => [
+          ...prev,
+          { role: "assistant", content: data.content, created_at: data.created_at || new Date().toISOString() },
+        ]);
+        loadConversations(selectedBizId);
+        loadAnalytics(selectedBizId);
+      } else {
+        setMessages((prev) => [...prev, { role: "user", content: text, created_at: new Date().toISOString() }]);
+        const res = await fetch(`${API_BASE}/api/v1/chat/simulate`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            business_id: selectedBizId,
+            customer_phone: phone,
+            message: text,
+          }),
+        });
+        if (!res.ok) {
+          const errBody = await res.json().catch(() => ({}));
+          throw new Error(errBody.detail || `HTTP ${res.status}`);
+        }
+        const data = await res.json();
+        setMessages((prev) => [
+          ...prev,
+          {
+            role: "assistant",
+            content: data.reply,
+            created_at: data.created_at || new Date().toISOString(),
+            order_created: data.order_created,
+          },
+        ]);
+        loadConversations(selectedBizId);
+        loadAnalytics(selectedBizId);
+        if (data.order_created) {
+          loadOrders(selectedBizId);
+          notify(`New Order #${data.order_created.order_id} captured!`);
+        }
+      }
+    } catch (err) {
+      setGlobalError(err instanceof Error ? err.message : "Message failed");
+    } finally {
+      setSendingChat(false);
+      chatInputRef.current?.focus();
+    }
+  }
+
+  async function handleClearChat() {
+    if (!window.confirm(`Clear all chat history for ${customerPhone}?`)) return;
+    try {
+      const res = await fetch(
+        `${API_BASE}/api/v1/businesses/${selectedBizId}/messages?customer_phone=${encodeURIComponent(customerPhone)}`,
+        { method: "DELETE" }
+      );
+      if (res.ok) {
+        setMessages([]);
+        loadConversations(selectedBizId);
+        loadAnalytics(selectedBizId);
+        notify(`Chat history cleared for ${customerPhone}.`);
+      }
+    } catch {
+      setGlobalError("Failed to clear chat history.");
+    }
+  }
+
+  function handleSelectConversation(phone: string) {
+    setCustomerPhone(phone);
+    setMobileShowList(false);
+    loadMessages(selectedBizId, phone);
+  }
+
+  function handleStartNewPhone(e: React.FormEvent) {
+    e.preventDefault();
+    if (!newPhoneInput.trim()) return;
+    const phone = newPhoneInput.trim();
+    setNewPhoneInput("");
+    handleSelectConversation(phone);
+  }
+
+  async function handleSaveCatalogText(e: React.FormEvent) {
+    e.preventDefault();
+    if (!catalogText.trim()) return;
+    setSavingCatalog(true);
+    try {
+      const res = await fetch(`${API_BASE}/api/v1/businesses/${selectedBizId}/catalog/text`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ filename: catalogFilename.trim() || "price_list.txt", raw_text: catalogText }),
+      });
+      if (!res.ok) throw new Error("Failed to index text catalog");
+      const data = await res.json();
+      setCatalogText("");
+      await loadCatalogSources(selectedBizId);
+      await loadAnalytics(selectedBizId);
+      notify(`Indexed ${data.chunks_stored} chunks for ${data.filename}.`);
+    } catch (err) {
+      setGlobalError(err instanceof Error ? err.message : "Upload failed");
+    } finally {
+      setSavingCatalog(false);
+    }
+  }
+
+  async function handleUploadCatalogPdf(e: React.FormEvent) {
+    e.preventDefault();
+    if (!pdfFile) return;
+    setSavingCatalog(true);
+    try {
+      const formData = new FormData();
+      formData.append("file", pdfFile);
+      const res = await fetch(`${API_BASE}/api/v1/businesses/${selectedBizId}/catalog/pdf`, {
+        method: "POST",
+        body: formData,
+      });
+      if (!res.ok) throw new Error("Failed to index PDF catalog");
+      const data = await res.json();
+      setPdfFile(null);
+      await loadCatalogSources(selectedBizId);
+      await loadAnalytics(selectedBizId);
+      notify(`Uploaded ${data.filename} (${data.chunks_stored} chunks).`);
+    } catch (err) {
+      setGlobalError(err instanceof Error ? err.message : "PDF upload failed");
+    } finally {
+      setSavingCatalog(false);
+    }
+  }
+
+  async function handleDeleteCatalog(filename: string) {
+    if (!window.confirm(`Delete "${filename}" from this business's AI knowledge base?`)) return;
+    try {
+      const res = await fetch(
+        `${API_BASE}/api/v1/businesses/${selectedBizId}/catalog/${encodeURIComponent(filename)}`,
+        { method: "DELETE" }
+      );
+      if (res.ok) {
+        await loadCatalogSources(selectedBizId);
+        await loadAnalytics(selectedBizId);
+        notify(`Removed "${filename}".`);
+      }
+    } catch {
+      setGlobalError("Failed to delete catalog source.");
+    }
+  }
+
+  async function handleStatusChange(orderId: number, status: Order["payment_status"]) {
+    try {
+      const res = await fetch(`${API_BASE}/api/v1/orders/${orderId}/status`, {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ payment_status: status }),
+      });
+      if (!res.ok) throw new Error("Failed to update status");
+      setOrders((prev) => prev.map((o) => (o.id === orderId ? { ...o, payment_status: status } : o)));
+      if (selectedOrder && selectedOrder.id === orderId) {
+        setSelectedOrder({ ...selectedOrder, payment_status: status });
+      }
+      loadAnalytics(selectedBizId);
+      notify(`Order #${orderId} updated to ${status}.`);
+    } catch (err) {
+      setGlobalError(err instanceof Error ? err.message : "Status update failed");
+    }
+  }
+
+  async function handleDeleteOrder(orderId: number) {
+    if (!window.confirm(`Permanently delete Order #${orderId}?`)) return;
+    try {
+      const res = await fetch(`${API_BASE}/api/v1/orders/${orderId}`, { method: "DELETE" });
+      if (!res.ok) throw new Error("Failed to delete order");
+      setOrders((prev) => prev.filter((o) => o.id !== orderId));
+      if (selectedOrder?.id === orderId) setSelectedOrder(null);
+      loadAnalytics(selectedBizId);
+      notify(`Order #${orderId} deleted.`);
+    } catch (err) {
+      setGlobalError(err instanceof Error ? err.message : "Delete failed");
+    }
+  }
+
+  function handleExportCsv() {
+    if (filteredOrders.length === 0) return;
+    const headers = ["Order ID", "Customer Name", "Phone", "Items", "Amount (NGN)", "Status", "Created At"];
+    const rows = filteredOrders.map((o) => [
+      `#${o.id}`,
+      `"${(o.customer_name || "Unknown").replace(/"/g, '""')}"`,
+      `"${o.customer_phone}"`,
+      `"${o.item_summary.replace(/"/g, '""')}"`,
+      o.amount_ngn,
+      o.payment_status,
+      `"${formatDateTime(o.created_at)}"`,
+    ]);
+    const csv = [headers.join(","), ...rows.map((r) => r.join(","))].join("\n");
+    const blob = new Blob([csv], { type: "text/csv;charset=utf-8;" });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = `whatsflow-orders-biz-${selectedBizId}.csv`;
+    a.click();
+    URL.revokeObjectURL(url);
+    notify(`Exported ${filteredOrders.length} orders to CSV.`);
+  }
+
+  function buildWhatsAppFollowUpUrl(order: Order): string {
+    const digits = order.customer_phone.replace(/\D/g, "");
+    const bizName = activeBiz?.name || "our store";
+    const text = `Hi ${order.customer_name || "there"}, following up from ${bizName} regarding your Order #${order.id} (${order.item_summary}, ${formatNgn(order.amount_ngn)}). Current status: ${order.payment_status}.`;
+    return `https://wa.me/${digits}?text=${encodeURIComponent(text)}`;
+  }
+
+  const activeBiz = businesses.find((b) => b.id === selectedBizId);
+
+  const filteredOrders = useMemo(() => {
+    const q = orderSearch.trim().toLowerCase();
+    return orders.filter((o) => {
+      if (orderStatusFilter !== "all" && o.payment_status !== orderStatusFilter) return false;
+      if (!q) return true;
+      return (
+        String(o.id).includes(q) ||
+        (o.customer_name || "").toLowerCase().includes(q) ||
+        o.customer_phone.toLowerCase().includes(q) ||
+        o.item_summary.toLowerCase().includes(q)
+      );
+    });
+  }, [orders, orderSearch, orderStatusFilter]);
+
+  const paginatedOrders = useMemo(() => {
+    const start = (orderPage - 1) * orderPageSize;
+    return filteredOrders.slice(start, start + orderPageSize);
+  }, [filteredOrders, orderPage, orderPageSize]);
+
+  return (
+    <div className="min-h-screen bg-gray-50 text-gray-900 pb-10">
+      {/* Sticky Top Header */}
+      <header className="sticky top-0 z-30 bg-white/95 backdrop-blur border-b border-gray-200">
+        <div className="max-w-6xl mx-auto px-3 sm:px-6 py-3 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
+          <div className="flex items-center justify-between gap-3">
+            <div className="flex items-center gap-2.5 min-w-0">
+              <div className="w-9 h-9 rounded-xl bg-emerald-600 text-white flex items-center justify-center font-black text-base shadow-xs shrink-0">
+                W
+              </div>
+              <div className="min-w-0">
+                <div className="flex items-center gap-2">
+                  <h1 className="text-base sm:text-lg font-extrabold text-gray-900 truncate">WhatsFlow AI</h1>
+                  <span className="hidden sm:inline-flex text-[10px] font-bold uppercase tracking-wide bg-emerald-50 text-emerald-700 border border-emerald-200 px-2 py-0.5 rounded-full">
+                    Multi-Tenant
+                  </span>
+                </div>
+                <p className="text-[11px] text-gray-500 truncate">WhatsApp AI Sales, Catalog RAG &amp; Order Hub</p>
+              </div>
+            </div>
+
+            <button
+              type="button"
+              onClick={() => setShowNewBiz(true)}
+              className="sm:hidden inline-flex items-center gap-1 bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-semibold px-3 py-2 rounded-xl shadow-xs cursor-pointer shrink-0"
+            >
+              + Business
+            </button>
+          </div>
+
+          <div className="flex items-center gap-2">
+            <select
+              value={selectedBizId}
+              onChange={(e) => setSelectedBizId(Number(e.target.value))}
+              className="flex-1 sm:flex-none bg-gray-50 border border-gray-300 rounded-xl px-3 py-2 text-xs sm:text-sm font-semibold text-gray-800 focus:outline-none focus:ring-2 focus:ring-emerald-500"
+            >
+              {businesses.map((b) => (
+                <option key={b.id} value={b.id}>
+                  #{b.id} {b.name} ({b.industry})
+                </option>
+              ))}
+            </select>
+            <button
+              type="button"
+              onClick={() => setShowNewBiz(true)}
+              className="hidden sm:inline-flex items-center gap-1 bg-emerald-600 hover:bg-emerald-700 text-white text-xs sm:text-sm font-semibold px-3.5 py-2 rounded-xl shadow-xs transition cursor-pointer shrink-0"
+            >
+              + New Business
+            </button>
+          </div>
+        </div>
+
+        {/* Scrollable Navigation Tabs */}
+        <div className="max-w-6xl mx-auto px-3 sm:px-6 border-t border-gray-100">
+          <nav className="flex items-center gap-1 sm:gap-2 overflow-x-auto py-2 whitespace-nowrap">
+            {[
+              { id: "chat", label: `WhatsApp Inbox (${conversations.length})` },
+              { id: "orders", label: `Orders (${orders.length})` },
+              { id: "catalog", label: `Catalog (${catalogSources.length})` },
+              { id: "connect", label: "AI Settings & Webhooks" },
+            ].map((tab) => (
+              <button
+                key={tab.id}
+                type="button"
+                onClick={() => setActiveTab(tab.id as TabId)}
+                className={`px-3.5 py-1.5 rounded-xl text-xs sm:text-sm font-semibold transition cursor-pointer shrink-0 ${
+                  activeTab === tab.id
+                    ? "bg-emerald-600 text-white shadow-xs"
+                    : "text-gray-600 hover:bg-gray-100 hover:text-gray-900"
+                }`}
+              >
+                {tab.label}
+              </button>
+            ))}
+          </nav>
+        </div>
+      </header>
+
+      <main className="max-w-6xl mx-auto px-3 sm:px-6 pt-4 sm:pt-6 space-y-5">
+        {/* Alerts & Toast */}
+        {globalError && (
+          <div className="bg-red-50 border border-red-200 text-red-700 px-4 py-3 rounded-xl text-xs sm:text-sm flex items-center justify-between gap-3">
+            <span>{globalError}</span>
+            <button
+              type="button"
+              onClick={() => setGlobalError(null)}
+              className="text-red-500 font-bold text-xs cursor-pointer"
+            >
+              Dismiss
+            </button>
+          </div>
+        )}
+        {toastMsg && (
+          <div className="bg-emerald-50 border border-emerald-200 text-emerald-800 px-4 py-2.5 rounded-xl text-xs sm:text-sm font-medium">
+            {toastMsg}
+          </div>
+        )}
+
+        {/* KPI Cards Strip */}
+        <section className="grid grid-cols-2 lg:grid-cols-4 gap-3 sm:gap-4">
+          <div className="bg-white rounded-2xl border border-gray-200 p-3.5 sm:p-4 shadow-2xs">
+            <p className="text-[11px] font-semibold uppercase tracking-wide text-gray-500">Paid Revenue</p>
+            <p className="text-lg sm:text-xl font-black text-emerald-700 mt-1 truncate">
+              {formatNgn(analytics?.paid_revenue ?? 0)}
+            </p>
+            <p className="text-[11px] text-gray-500 mt-0.5">{analytics?.completed_orders ?? 0} paid / fulfilled</p>
+          </div>
+
+          <div className="bg-white rounded-2xl border border-gray-200 p-3.5 sm:p-4 shadow-2xs">
+            <p className="text-[11px] font-semibold uppercase tracking-wide text-gray-500">Pending Pipeline</p>
+            <p className="text-lg sm:text-xl font-black text-amber-600 mt-1 truncate">
+              {formatNgn(analytics?.pending_revenue ?? 0)}
+            </p>
+            <p className="text-[11px] text-gray-500 mt-0.5">{analytics?.pending_orders ?? 0} awaiting payment</p>
+          </div>
+
+          <div className="bg-white rounded-2xl border border-gray-200 p-3.5 sm:p-4 shadow-2xs">
+            <p className="text-[11px] font-semibold uppercase tracking-wide text-gray-500">Chat Conversion</p>
+            <p className="text-lg sm:text-xl font-black text-gray-900 mt-1">{analytics?.conversion_rate ?? 0}%</p>
+            <p className="text-[11px] text-gray-500 mt-0.5">
+              {analytics?.unique_customers ?? 0} unique customer(s)
+            </p>
+          </div>
+
+          <div className="bg-white rounded-2xl border border-gray-200 p-3.5 sm:p-4 shadow-2xs">
+            <p className="text-[11px] font-semibold uppercase tracking-wide text-gray-500">AI Messages &amp; Docs</p>
+            <p className="text-lg sm:text-xl font-black text-gray-900 mt-1">{analytics?.total_messages ?? 0}</p>
+            <p className="text-[11px] text-gray-500 mt-0.5">
+              {analytics?.catalog_sources ?? 0} catalog source(s) indexed
+            </p>
+          </div>
+        </section>
+
+        {/* TAB 1: WHATSAPP INBOX & SIMULATOR */}
+        {activeTab === "chat" && (
+          <section className="bg-white rounded-2xl border border-gray-200 shadow-xs overflow-hidden">
+            <div className="grid md:grid-cols-12 min-h-[560px]">
+              {/* Conversations Sidebar (Desktop always visible; Mobile toggleable) */}
+              <aside
+                className={`${
+                  mobileShowList ? "block" : "hidden"
+                } md:block md:col-span-4 border-b md:border-b-0 md:border-r border-gray-200 bg-white flex flex-col`}
+              >
+                <div className="p-3 border-b border-gray-200 bg-gray-50 space-y-2">
+                  <div className="flex items-center justify-between">
+                    <h2 className="text-xs font-bold uppercase tracking-wider text-gray-700">Customer Threads</h2>
+                    <button
+                      type="button"
+                      onClick={() => setMobileShowList(false)}
+                      className="md:hidden text-xs font-semibold text-emerald-700 cursor-pointer"
+                    >
+                      Back to Chat
+                    </button>
+                  </div>
+                  <form onSubmit={handleStartNewPhone} className="flex gap-1.5">
+                    <input
+                      value={newPhoneInput}
+                      onChange={(e) => setNewPhoneInput(e.target.value)}
+                      placeholder="New phone (+234...)"
+                      className="flex-1 bg-white border border-gray-300 rounded-lg px-2.5 py-1.5 text-xs focus:outline-none focus:ring-1 focus:ring-emerald-500"
+                    />
+                    <button
+                      type="submit"
+                      className="bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-semibold px-2.5 py-1.5 rounded-lg cursor-pointer"
+                    >
+                      Open
+                    </button>
+                  </form>
+                </div>
+
+                <div className="divide-y divide-gray-100 max-h-[480px] overflow-y-auto">
+                  {conversations.length === 0 ? (
+                    <p className="p-5 text-center text-xs text-gray-400">
+                      No conversations yet. Send a message on the right to start.
+                    </p>
+                  ) : (
+                    conversations.map((c) => {
+                      const active = c.customer_phone === customerPhone;
+                      return (
+                        <button
+                          key={c.customer_phone}
+                          type="button"
+                          onClick={() => handleSelectConversation(c.customer_phone)}
+                          className={`w-full text-left p-3 transition cursor-pointer ${
+                            active ? "bg-emerald-50/90 border-l-4 border-emerald-600" : "hover:bg-gray-50"
+                          }`}
+                        >
+                          <div className="flex items-center justify-between gap-2">
+                            <span className="font-bold text-xs text-gray-900 truncate">
+                              {c.customer_name || c.customer_phone}
+                            </span>
+                            <span className="text-[10px] text-gray-400 shrink-0">
+                              {formatChatTime(c.last_message_at)}
+                            </span>
+                          </div>
+                          {c.customer_name && (
+                            <p className="text-[10px] font-mono text-gray-500">{c.customer_phone}</p>
+                          )}
+                          <p className="text-xs text-gray-600 truncate mt-1">{c.last_message}</p>
+                          <div className="flex items-center gap-2 mt-1.5">
+                            <span className="text-[10px] bg-gray-100 text-gray-600 px-1.5 py-0.5 rounded font-medium">
+                              {c.message_count} msgs
+                            </span>
+                            {c.order_count > 0 && (
+                              <span className="text-[10px] bg-emerald-100 text-emerald-700 px-1.5 py-0.5 rounded font-semibold">
+                                {c.order_count} order(s)
+                              </span>
+                            )}
+                          </div>
+                        </button>
+                      );
+                    })
+                  )}
+                </div>
+              </aside>
+
+              {/* Main WhatsApp Chat Pane */}
+              <div className={`${mobileShowList ? "hidden md:flex" : "flex"} md:col-span-8 flex-col`}>
+                {/* WhatsApp Top Bar */}
+                <div className="bg-[#075E54] text-white px-3.5 py-3 flex items-center justify-between gap-2">
+                  <div className="flex items-center gap-2.5 min-w-0">
+                    <button
+                      type="button"
+                      onClick={() => setMobileShowList(true)}
+                      className="md:hidden bg-white/15 hover:bg-white/25 px-2.5 py-1.5 rounded-lg text-xs font-semibold cursor-pointer shrink-0"
+                    >
+                      Chats ({conversations.length})
+                    </button>
+                    <div className="w-9 h-9 rounded-full bg-emerald-400/25 border border-white/30 flex items-center justify-center font-bold text-sm shrink-0">
+                      {(activeBiz?.name || "W").charAt(0).toUpperCase()}
+                    </div>
+                    <div className="min-w-0">
+                      <p className="font-bold text-sm truncate">{activeBiz?.name || "WhatsFlow Business"}</p>
+                      <p className="text-[11px] text-emerald-100 truncate font-mono">
+                        Chatting with {customerPhone}
+                      </p>
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={handleClearChat}
+                    className="text-[11px] bg-white/15 hover:bg-white/25 px-2.5 py-1.5 rounded-lg font-semibold cursor-pointer shrink-0"
+                    title="Clear this customer's messages"
+                  >
+                    Reset Chat
+                  </button>
+                </div>
+
+                {/* WhatsApp Chat Canvas */}
+                <div
+                  ref={chatContainerRef}
+                  className="flex-1 p-3.5 sm:p-5 h-[380px] sm:h-[420px] max-h-[460px] overflow-y-auto space-y-2.5 bg-[#EFEAE2]"
+                >
+                  {messages.length === 0 ? (
+                    <div className="h-full flex flex-col items-center justify-center text-center px-4">
+                      <div className="bg-white/90 border border-gray-200 rounded-2xl px-4 py-3 shadow-2xs max-w-sm">
+                        <p className="text-xs font-semibold text-gray-800">No messages yet with {customerPhone}</p>
+                        <p className="text-[11px] text-gray-500 mt-1">
+                          Try asking a price from your catalog, for example: &quot;How much is iPhone 15 Pro and Lagos delivery?&quot;
+                        </p>
+                      </div>
+                    </div>
+                  ) : (
+                    messages.map((m, i) => (
+                      <div key={i} className={`flex flex-col ${m.role === "user" ? "items-end" : "items-start"}`}>
+                        <div
+                          className={`max-w-[88%] sm:max-w-[78%] rounded-2xl px-3.5 py-2 text-xs sm:text-sm shadow-2xs whitespace-pre-wrap ${
+                            m.role === "user"
+                              ? "bg-[#D9FDD3] text-gray-900 rounded-br-xs"
+                              : "bg-white text-gray-900 rounded-bl-xs border border-gray-200/70"
+                          }`}
+                        >
+                          <div className="leading-relaxed">{m.content}</div>
+                          <div className="text-[10px] text-gray-500 mt-1 flex items-center justify-end gap-1">
+                            <span>{formatChatTime(m.created_at)}</span>
+                            {m.role === "user" && <span className="text-sky-500 font-bold">&#10003;&#10003;</span>}
+                          </div>
+                        </div>
+
+                        {m.order_created && (
+                          <div className="mt-1.5 bg-emerald-50 border border-emerald-300 text-emerald-900 rounded-xl px-3 py-2 text-xs max-w-[88%] sm:max-w-[78%] shadow-2xs">
+                            <span className="font-bold">Order #{m.order_created.order_id} Captured:</span>{" "}
+                            {m.order_created.item_summary} ({formatNgn(m.order_created.amount_ngn)})
+                          </div>
+                        )}
+                      </div>
+                    ))
+                  )}
+                  {sendingChat && (
+                    <div className="flex items-start">
+                      <div className="bg-white border border-gray-200 rounded-2xl px-3.5 py-2 text-xs text-emerald-700 font-medium animate-pulse">
+                        {composerMode === "human_reply" ? "Sending manual reply..." : "AI sales assistant is typing..."}
+                      </div>
+                    </div>
+                  )}
+                </div>
+
+                {/* Composer Mode Toggle + Input */}
+                <div className="bg-gray-100 border-t border-gray-200 p-2.5 sm:p-3 space-y-2">
+                  <div className="flex flex-wrap items-center justify-between gap-2 text-[11px]">
+                    <div className="inline-flex bg-white border border-gray-200 rounded-lg p-0.5">
+                      <button
+                        type="button"
+                        onClick={() => setComposerMode("customer_ai")}
+                        className={`px-2.5 py-1 rounded-md font-semibold cursor-pointer ${
+                          composerMode === "customer_ai" ? "bg-emerald-600 text-white" : "text-gray-600"
+                        }`}
+                      >
+                        Simulate Customer (AI Replies)
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setComposerMode("human_reply")}
+                        className={`px-2.5 py-1 rounded-md font-semibold cursor-pointer ${
+                          composerMode === "human_reply" ? "bg-gray-900 text-white" : "text-gray-600"
+                        }`}
+                      >
+                        Human Takeover (Reply as Store)
+                      </button>
+                    </div>
+                  </div>
+
+                  <form onSubmit={handleSendMessage} className="flex gap-2">
+                    <input
+                      ref={chatInputRef}
+                      value={chatInput}
+                      onChange={(e) => setChatInput(e.target.value)}
+                      placeholder={
+                        composerMode === "human_reply"
+                          ? "Type a manual reply directly from the store..."
+                          : "Type as the WhatsApp customer..."
+                      }
+                      className="flex-1 bg-white border border-gray-300 rounded-xl px-3.5 py-2.5 text-xs sm:text-sm text-gray-900 focus:outline-none focus:ring-2 focus:ring-emerald-500"
+                    />
+                    <button
+                      type="submit"
+                      disabled={sendingChat}
+                      className={`px-4 sm:px-5 py-2.5 rounded-xl text-xs sm:text-sm font-bold text-white shadow-xs disabled:opacity-50 cursor-pointer shrink-0 ${
+                        composerMode === "human_reply"
+                          ? "bg-gray-900 hover:bg-gray-800"
+                          : "bg-emerald-600 hover:bg-emerald-700"
+                      }`}
+                    >
+                      Send
+                    </button>
+                  </form>
+                </div>
+              </div>
+            </div>
+          </section>
+        )}
+
+        {/* TAB 2: ORDERS (Inventory_Jimm ResponsiveMobileCard + Desktop Table + Pagination) */}
+        {activeTab === "orders" && (
+          <section className="space-y-4">
+            {/* Search, Filter Pills & Export Toolbar */}
+            <div className="bg-white rounded-2xl border border-gray-200 p-3.5 sm:p-4 shadow-2xs space-y-3">
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
+                <input
+                  value={orderSearch}
+                  onChange={(e) => {
+                    setOrderSearch(e.target.value);
+                    setOrderPage(1);
+                  }}
+                  placeholder="Search by order #, customer name, phone, or item..."
+                  className="flex-1 bg-gray-50 border border-gray-300 rounded-xl px-3.5 py-2 text-xs sm:text-sm focus:outline-none focus:ring-2 focus:ring-emerald-500"
+                />
+                <div className="flex items-center gap-2 shrink-0">
+                  <button
+                    type="button"
+                    onClick={() => loadOrders(selectedBizId)}
+                    className="px-3 py-2 text-xs font-semibold bg-gray-100 hover:bg-gray-200 text-gray-700 rounded-xl cursor-pointer"
+                  >
+                    Refresh
+                  </button>
+                  <button
+                    type="button"
+                    onClick={handleExportCsv}
+                    disabled={filteredOrders.length === 0}
+                    className="px-3.5 py-2 text-xs font-semibold bg-emerald-600 hover:bg-emerald-700 text-white rounded-xl disabled:opacity-40 cursor-pointer"
+                  >
+                    Export CSV
+                  </button>
+                </div>
+              </div>
+
+              <div className="flex items-center gap-1.5 overflow-x-auto pb-0.5">
+                {["all", "pending", "paid", "fulfilled", "cancelled"].map((st) => (
+                  <button
+                    key={st}
+                    type="button"
+                    onClick={() => {
+                      setOrderStatusFilter(st);
+                      setOrderPage(1);
+                    }}
+                    className={`px-3 py-1 rounded-full text-xs font-semibold capitalize border transition cursor-pointer shrink-0 ${
+                      orderStatusFilter === st
+                        ? "bg-emerald-600 text-white border-emerald-600"
+                        : "bg-gray-50 text-gray-600 border-gray-200 hover:bg-gray-100"
+                    }`}
+                  >
+                    {st}
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            {loadingOrders ? (
+              <div className="bg-white rounded-2xl border border-gray-200 p-10 text-center text-sm text-gray-500">
+                Loading orders...
+              </div>
+            ) : (
+              <>
+                {/* MOBILE VIEW: 3-Tier ResponsiveMobileCard (Inventory_Jimm Standard) */}
+                <div className="block md:hidden space-y-3">
+                  {paginatedOrders.length === 0 ? (
+                    <div className="bg-white rounded-2xl border border-gray-200 py-12 text-center text-gray-400 text-sm">
+                      No orders match your current filter.
+                    </div>
+                  ) : (
+                    paginatedOrders.map((order) => (
+                      <ResponsiveMobileCard
+                        key={order.id}
+                        avatar={<span className="font-extrabold text-xs">#{order.id}</span>}
+                        title={order.customer_name || "WhatsApp Customer"}
+                        onTitleClick={() => setSelectedOrder(order)}
+                        subtitle={`${formatDateTime(order.created_at)} • ${order.customer_phone}`}
+                        badge={getStatusBadge(order.payment_status)}
+                        rows={[
+                          { label: "Order Items", value: order.item_summary },
+                          { label: "Total Amount", value: formatNgn(order.amount_ngn), highlight: true },
+                          ...(order.payment_url
+                            ? [
+                                {
+                                  label: "Payment Link",
+                                  value: (
+                                    <a
+                                      href={order.payment_url}
+                                      target="_blank"
+                                      rel="noreferrer"
+                                      className="text-sky-600 underline font-semibold"
+                                    >
+                                      Open Paystack
+                                    </a>
+                                  ),
+                                },
+                              ]
+                            : []),
+                        ]}
+                        onView={() => setSelectedOrder(order)}
+                        onDelete={() => handleDeleteOrder(order.id)}
+                        extraActions={[
+                          <select
+                            key="status"
+                            value={order.payment_status}
+                            onChange={(e) => handleStatusChange(order.id, e.target.value as Order["payment_status"])}
+                            className="bg-gray-50 border border-gray-300 rounded-lg px-2 py-1 text-xs font-semibold text-gray-800"
+                          >
+                            <option value="pending">pending</option>
+                            <option value="paid">paid</option>
+                            <option value="fulfilled">fulfilled</option>
+                            <option value="cancelled">cancelled</option>
+                          </select>,
+                          {
+                            label: "Chat",
+                            variant: "primary",
+                            onClick: () => {
+                              handleSelectConversation(order.customer_phone);
+                              setActiveTab("chat");
+                            },
+                          },
+                        ]}
+                      />
+                    ))
+                  )}
+                  {filteredOrders.length > 0 && (
+                    <div className="bg-white rounded-2xl border border-gray-200 overflow-hidden">
+                      <Pagination
+                        currentPage={orderPage}
+                        totalItems={filteredOrders.length}
+                        pageSize={orderPageSize}
+                        onPageChange={setOrderPage}
+                        onPageSizeChange={setOrderPageSize}
+                        itemName="orders"
+                      />
+                    </div>
+                  )}
+                </div>
+
+                {/* DESKTOP VIEW: Full Data Table + Pagination */}
+                <div className="hidden md:block bg-white rounded-2xl border border-gray-200 shadow-2xs overflow-hidden">
+                  <div className="overflow-x-auto w-full">
+                    <table className="w-full text-left text-xs [&_th]:px-3.5 [&_th]:py-3 [&_td]:px-3.5 [&_td]:py-3">
+                      <thead>
+                        <tr className="bg-gray-50 border-b border-gray-200 text-gray-700 text-[11px] font-bold uppercase tracking-wider">
+                          <th>Order # / Time</th>
+                          <th>Customer</th>
+                          <th>Order Summary</th>
+                          <th>Amount</th>
+                          <th>Status</th>
+                          <th className="text-right">Actions</th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-gray-200">
+                        {paginatedOrders.length === 0 ? (
+                          <tr>
+                            <td colSpan={6} className="py-12 text-center text-gray-400 text-sm">
+                              No orders match your current search or filter.
+                            </td>
+                          </tr>
+                        ) : (
+                          paginatedOrders.map((order) => (
+                            <tr key={order.id} className="hover:bg-gray-50 transition-colors">
+                              <td className="whitespace-nowrap">
+                                <button
+                                  type="button"
+                                  onClick={() => setSelectedOrder(order)}
+                                  className="font-bold text-emerald-700 hover:underline cursor-pointer"
+                                >
+                                  ORD-{order.id}
+                                </button>
+                                <div className="text-[11px] text-gray-500 mt-0.5">{formatDateTime(order.created_at)}</div>
+                              </td>
+                              <td>
+                                <div className="font-bold text-gray-900">{order.customer_name || "WhatsApp Customer"}</div>
+                                <div className="text-[11px] font-mono text-gray-500">{order.customer_phone}</div>
+                              </td>
+                              <td className="max-w-xs text-gray-800 font-medium">{order.item_summary}</td>
+                              <td className="whitespace-nowrap">
+                                <div className="font-bold text-emerald-700">{formatNgn(order.amount_ngn)}</div>
+                                {order.payment_url && (
+                                  <a
+                                    href={order.payment_url}
+                                    target="_blank"
+                                    rel="noreferrer"
+                                    className="text-[11px] text-sky-600 underline"
+                                  >
+                                    Paystack Link
+                                  </a>
+                                )}
+                              </td>
+                              <td>
+                                <select
+                                  value={order.payment_status}
+                                  onChange={(e) =>
+                                    handleStatusChange(order.id, e.target.value as Order["payment_status"])
+                                  }
+                                  className={`px-2.5 py-1 rounded-full text-[11px] font-semibold border capitalize cursor-pointer ${getStatusPillClass(
+                                    order.payment_status
+                                  )}`}
+                                >
+                                  <option value="pending">pending</option>
+                                  <option value="paid">paid</option>
+                                  <option value="fulfilled">fulfilled</option>
+                                  <option value="cancelled">cancelled</option>
+                                </select>
+                              </td>
+                              <td className="text-right whitespace-nowrap space-x-1.5">
+                                <button
+                                  type="button"
+                                  onClick={() => setSelectedOrder(order)}
+                                  className="px-2.5 py-1 text-xs font-semibold bg-sky-50 hover:bg-sky-100 text-sky-700 border border-sky-200 rounded-lg cursor-pointer"
+                                >
+                                  View
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    handleSelectConversation(order.customer_phone);
+                                    setActiveTab("chat");
+                                  }}
+                                  className="px-2.5 py-1 text-xs font-semibold bg-emerald-50 hover:bg-emerald-100 text-emerald-700 border border-emerald-200 rounded-lg cursor-pointer"
+                                >
+                                  Chat
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => handleDeleteOrder(order.id)}
+                                  className="px-2.5 py-1 text-xs font-semibold bg-red-50 hover:bg-red-100 text-red-700 border border-red-200 rounded-lg cursor-pointer"
+                                >
+                                  Delete
+                                </button>
+                              </td>
+                            </tr>
+                          ))
+                        )}
+                      </tbody>
+                    </table>
+                  </div>
+                  <Pagination
+                    currentPage={orderPage}
+                    totalItems={filteredOrders.length}
+                    pageSize={orderPageSize}
+                    onPageChange={setOrderPage}
+                    onPageSizeChange={setOrderPageSize}
+                    itemName="orders"
+                  />
+                </div>
+              </>
+            )}
+          </section>
+        )}
+
+        {/* TAB 3: CATALOG & KNOWLEDGE BASE */}
+        {activeTab === "catalog" && (
+          <section className="space-y-5">
+            <div className="grid md:grid-cols-2 gap-4 sm:gap-5">
+              <form
+                onSubmit={handleSaveCatalogText}
+                className="bg-white rounded-2xl border border-gray-200 p-4 sm:p-5 shadow-2xs space-y-3.5"
+              >
+                <h2 className="font-bold text-base text-gray-900">Paste Text Price List / FAQs</h2>
+                <div>
+                  <label className="block text-xs font-medium text-gray-600 mb-1">
+                    Source Name (re-uploading same name updates it cleanly)
+                  </label>
+                  <input
+                    value={catalogFilename}
+                    onChange={(e) => setCatalogFilename(e.target.value)}
+                    className="w-full bg-gray-50 border border-gray-300 rounded-xl px-3 py-2 text-sm"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-medium text-gray-600 mb-1">
+                    Products, Prices, Delivery Fees &amp; Policies
+                  </label>
+                  <textarea
+                    rows={6}
+                    value={catalogText}
+                    onChange={(e) => setCatalogText(e.target.value)}
+                    placeholder="Paste your catalog items, prices, stock notes, and delivery fees..."
+                    className="w-full bg-gray-50 border border-gray-300 rounded-xl px-3 py-2 text-sm"
+                    required
+                  />
+                </div>
+                <button
+                  type="submit"
+                  disabled={savingCatalog}
+                  className="w-full bg-emerald-600 hover:bg-emerald-700 text-white py-2.5 rounded-xl text-sm font-bold disabled:opacity-50 cursor-pointer"
+                >
+                  {savingCatalog ? "Indexing..." : "Save & Index Text Catalog"}
+                </button>
+              </form>
+
+              <form
+                onSubmit={handleUploadCatalogPdf}
+                className="bg-white rounded-2xl border border-gray-200 p-4 sm:p-5 shadow-2xs space-y-3.5 flex flex-col justify-between"
+              >
+                <div className="space-y-3">
+                  <h2 className="font-bold text-base text-gray-900">Upload PDF Catalog / Brochure</h2>
+                  <p className="text-xs text-gray-600 leading-relaxed">
+                    Upload a business PDF menu, property brochure, or product price sheet. WhatsFlow AI chunks, embeds,
+                    and isolates it strictly for <strong>{activeBiz?.name}</strong>.
+                  </p>
+                  <input
+                    type="file"
+                    accept=".pdf"
+                    onChange={(e) => setPdfFile(e.target.files?.[0] || null)}
+                    className="block w-full text-xs sm:text-sm text-gray-700 file:mr-3 file:py-2 file:px-4 file:rounded-xl file:border-0 file:bg-emerald-50 file:text-emerald-700 file:font-semibold hover:file:bg-emerald-100"
+                  />
+                </div>
+                <button
+                  type="submit"
+                  disabled={savingCatalog || !pdfFile}
+                  className="w-full bg-sky-600 hover:bg-sky-700 text-white py-2.5 rounded-xl text-sm font-bold disabled:opacity-50 cursor-pointer"
+                >
+                  {savingCatalog ? "Uploading..." : "Upload & Index PDF"}
+                </button>
+              </form>
+            </div>
+
+            {/* Indexed Catalog Sources (Same ResponsiveMobileCard + Desktop Table System) */}
+            <div className="space-y-3">
+              <h3 className="text-sm font-bold text-gray-900">Indexed Knowledge Sources ({catalogSources.length})</h3>
+
+              {/* Mobile Cards */}
+              <div className="block md:hidden space-y-3">
+                {catalogSources.length === 0 ? (
+                  <div className="bg-white rounded-2xl border border-gray-200 py-8 text-center text-xs text-gray-400">
+                    No catalog files indexed yet for this business.
+                  </div>
+                ) : (
+                  catalogSources.map((src) => (
+                    <ResponsiveMobileCard
+                      key={src.filename}
+                      avatar={<span className="text-xs font-bold">DOC</span>}
+                      title={src.filename}
+                      subtitle={`Updated ${formatDateTime(src.updated_at)}`}
+                      badge={{ label: `${src.chunk_count} chunks`, variant: "emerald" }}
+                      rows={[{ label: "Preview", value: `${src.preview}...` }]}
+                      onDelete={() => handleDeleteCatalog(src.filename)}
+                      deleteTitle="Delete Catalog Source"
+                    />
+                  ))
+                )}
+              </div>
+
+              {/* Desktop Table */}
+              <div className="hidden md:block bg-white rounded-2xl border border-gray-200 shadow-2xs overflow-hidden">
+                <table className="w-full text-left text-xs [&_th]:px-4 [&_th]:py-3 [&_td]:px-4 [&_td]:py-3">
+                  <thead>
+                    <tr className="bg-gray-50 border-b border-gray-200 text-gray-700 text-[11px] font-bold uppercase tracking-wider">
+                      <th>Source File</th>
+                      <th>Chunks</th>
+                      <th>Content Preview</th>
+                      <th>Last Indexed</th>
+                      <th className="text-right">Action</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-gray-200">
+                    {catalogSources.length === 0 ? (
+                      <tr>
+                        <td colSpan={5} className="py-10 text-center text-gray-400">
+                          No catalog files indexed yet for this business.
+                        </td>
+                      </tr>
+                    ) : (
+                      catalogSources.map((src) => (
+                        <tr key={src.filename} className="hover:bg-gray-50">
+                          <td className="font-bold text-gray-900">{src.filename}</td>
+                          <td>
+                            <span className="px-2 py-0.5 rounded-full text-[11px] font-semibold bg-emerald-50 text-emerald-700 border border-emerald-200">
+                              {src.chunk_count} chunks
+                            </span>
+                          </td>
+                          <td className="text-gray-600 max-w-md truncate">{src.preview}...</td>
+                          <td className="text-gray-500 whitespace-nowrap">{formatDateTime(src.updated_at)}</td>
+                          <td className="text-right">
+                            <button
+                              type="button"
+                              onClick={() => handleDeleteCatalog(src.filename)}
+                              className="px-2.5 py-1 text-xs font-semibold bg-red-50 hover:bg-red-100 text-red-700 border border-red-200 rounded-lg cursor-pointer"
+                            >
+                              Delete
+                            </button>
+                          </td>
+                        </tr>
+                      ))
+                    )}
+                  </tbody>
+                </table>
+              </div>
+            </div>
+          </section>
+        )}
+
+        {/* TAB 4: AI PERSONALITY SETTINGS + META WHATSAPP & PAYSTACK WEBHOOKS */}
+        {activeTab === "connect" && (
+          <section className="space-y-5">
+            {/* Per-Business AI Personality & Escalation Settings */}
+            <form
+              onSubmit={handleSaveBusinessSettings}
+              className="bg-white rounded-2xl border border-gray-200 p-4 sm:p-5 shadow-2xs space-y-4"
+            >
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div>
+                  <span className="inline-block text-[11px] font-bold uppercase bg-purple-50 text-purple-700 border border-purple-200 px-2.5 py-0.5 rounded-full mb-1">
+                    AI Personality &amp; Escalation
+                  </span>
+                  <h2 className="font-bold text-base text-gray-900">
+                    Customize AI Behavior for {activeBiz?.name || "Business"}
+                  </h2>
+                </div>
+                <button
+                  type="submit"
+                  disabled={savingSettings}
+                  className="bg-emerald-600 hover:bg-emerald-700 text-white text-xs sm:text-sm font-bold px-4 py-2 rounded-xl disabled:opacity-50 cursor-pointer"
+                >
+                  {savingSettings ? "Saving..." : "Save Settings"}
+                </button>
+              </div>
+
+              <div className="grid sm:grid-cols-3 gap-4">
+                <div>
+                  <label className="block text-xs font-semibold text-gray-700 mb-1">AI Sales Tone</label>
+                  <select
+                    value={settingsTone}
+                    onChange={(e) => setSettingsTone(e.target.value as AiTone)}
+                    className="w-full bg-gray-50 border border-gray-300 rounded-xl px-3 py-2 text-sm text-gray-900 focus:outline-none focus:ring-2 focus:ring-emerald-500"
+                  >
+                    <option value="friendly_lagos">Friendly Lagos SME (Warm &amp; Approachable)</option>
+                    <option value="formal">Formal / Corporate (Clinics, B2B &amp; Enterprise)</option>
+                    <option value="concise">Short &amp; Concise (1 to 2 Quick Sentences)</option>
+                    <option value="luxury">Luxury Concierge (High-End Boutique / Real Estate)</option>
+                  </select>
+                </div>
+
+                <div>
+                  <label className="block text-xs font-semibold text-gray-700 mb-1">
+                    Human Escalation Phone / WhatsApp
+                  </label>
+                  <input
+                    value={settingsEscalationPhone}
+                    onChange={(e) => setSettingsEscalationPhone(e.target.value)}
+                    placeholder="e.g. +234 807 217 8062"
+                    className="w-full bg-gray-50 border border-gray-300 rounded-xl px-3 py-2 text-sm text-gray-900 focus:outline-none focus:ring-2 focus:ring-emerald-500"
+                  />
+                </div>
+
+                <div>
+                  <label className="block text-xs font-semibold text-gray-700 mb-1">
+                    Meta WhatsApp Phone Number ID
+                  </label>
+                  <input
+                    value={settingsPhoneId}
+                    onChange={(e) => setSettingsPhoneId(e.target.value)}
+                    placeholder="Optional Meta Phone Number ID"
+                    className="w-full bg-gray-50 border border-gray-300 rounded-xl px-3 py-2 text-sm font-mono text-gray-900 focus:outline-none focus:ring-2 focus:ring-emerald-500"
+                  />
+                </div>
+
+                <div className="sm:col-span-3">
+                  <div className="flex items-center justify-between mb-1">
+                    <label className="block text-xs font-semibold text-gray-700">Welcome Greeting</label>
+                    <span className="text-[11px] text-gray-400 font-mono">{settingsWelcome.length} chars</span>
+                  </div>
+                  <textarea
+                    rows={3}
+                    value={settingsWelcome}
+                    onChange={(e) => setSettingsWelcome(e.target.value)}
+                    placeholder="Welcome to our store! Ask for prices, availability, delivery fees, or place an order anytime."
+                    className="w-full bg-gray-50 border border-gray-300 rounded-xl px-3.5 py-2.5 text-sm text-gray-900 leading-relaxed resize-y focus:outline-none focus:ring-2 focus:ring-emerald-500"
+                  />
+                  <p className="text-[11px] text-gray-500 mt-1">
+                    Used to greet first-time WhatsApp customers and set the opening tone for this business.
+                  </p>
+                </div>
+              </div>
+            </form>
+
+            <div className="grid md:grid-cols-2 gap-4 sm:gap-5">
+              <div className="bg-white rounded-2xl border border-gray-200 p-5 shadow-2xs space-y-3">
+                <span className="inline-block text-[11px] font-bold uppercase bg-emerald-50 text-emerald-700 border border-emerald-200 px-2.5 py-0.5 rounded-full">
+                  Meta WhatsApp Business Cloud API
+                </span>
+                <h2 className="font-bold text-base text-gray-900">Connect a Real WhatsApp Number</h2>
+                <ol className="list-decimal pl-5 space-y-2 text-xs sm:text-sm text-gray-700">
+                  <li>Create a free app at <strong>developers.facebook.com</strong> and add the <strong>WhatsApp</strong> product.</li>
+                  <li>Set your Webhook Callback URL to:
+                    <code className="block mt-1 bg-gray-100 border border-gray-200 px-2.5 py-1.5 rounded-lg text-xs break-all">
+                      {API_BASE}/webhook/whatsapp
+                    </code>
+                  </li>
+                  <li>Set Verify Token to your <code>WHATSAPP_VERIFY_TOKEN</code> env value (default: <code>whatsflow_verify_123</code>).</li>
+                  <li>Subscribe to the <strong>messages</strong> webhook field and add <code>WHATSAPP_ACCESS_TOKEN</code> to your backend <code>.env</code>.</li>
+                  <li>Paste your Meta <strong>Phone Number ID</strong> in the settings form above so WhatsFlow routes incoming messages to the right SME tenant.</li>
+                </ol>
+              </div>
+
+              <div className="bg-white rounded-2xl border border-gray-200 p-5 shadow-2xs space-y-3">
+                <span className="inline-block text-[11px] font-bold uppercase bg-sky-50 text-sky-700 border border-sky-200 px-2.5 py-0.5 rounded-full">
+                  Paystack Automated Checkout &amp; Auto-Paid Webhook
+                </span>
+                <h2 className="font-bold text-base text-gray-900">Enable Live Payment Links &amp; Auto Receipts</h2>
+                <ol className="list-decimal pl-5 space-y-2 text-xs sm:text-sm text-gray-700">
+                  <li>Add <code>PAYSTACK_SECRET_KEY=sk_test_...</code> (or live key) to your backend <code>.env</code> or Render Environment Variables.</li>
+                  <li>In your Paystack Dashboard under <strong>Settings &rarr; API Keys &amp; Webhooks</strong>, set the Webhook URL to:
+                    <code className="block mt-1 bg-gray-100 border border-gray-200 px-2.5 py-1.5 rounded-lg text-xs break-all">
+                      {API_BASE}/webhook/paystack
+                    </code>
+                  </li>
+                  <li>When a customer completes payment, Paystack sends an HMAC-SHA512 signed <code>charge.success</code> event. WhatsFlow verifies the signature, flips the order to <strong>paid</strong> automatically, and sends a WhatsApp payment receipt!</li>
+                </ol>
+              </div>
+            </div>
+          </section>
+        )}
+      </main>
+
+      {/* NEW BUSINESS MODAL */}
+      {showNewBiz && (
+        <div className="fixed inset-0 z-50 bg-black/50 flex items-center justify-center p-4">
+          <div className="bg-white rounded-2xl border border-gray-200 shadow-xl w-full max-w-md p-5 space-y-4">
+            <div className="flex items-center justify-between">
+              <h2 className="font-bold text-base text-gray-900">Onboard New SME Business</h2>
+              <button
+                type="button"
+                onClick={() => setShowNewBiz(false)}
+                className="text-gray-400 hover:text-gray-700 font-bold text-sm cursor-pointer"
+              >
+                Close
+              </button>
+            </div>
+            <form onSubmit={handleCreateBusiness} className="space-y-3">
+              <div>
+                <label className="block text-xs font-semibold text-gray-700 mb-1">Business Name *</label>
+                <input
+                  value={newBizName}
+                  onChange={(e) => setNewBizName(e.target.value)}
+                  placeholder="e.g. Lekki Fashion Hub"
+                  className="w-full bg-gray-50 border border-gray-300 rounded-xl px-3 py-2 text-sm"
+                  required
+                />
+              </div>
+              <div>
+                <label className="block text-xs font-semibold text-gray-700 mb-1">Industry</label>
+                <input
+                  value={newBizIndustry}
+                  onChange={(e) => setNewBizIndustry(e.target.value)}
+                  placeholder="electronics, fashion, real_estate, clinic..."
+                  className="w-full bg-gray-50 border border-gray-300 rounded-xl px-3 py-2 text-sm"
+                />
+              </div>
+              <div>
+                <label className="block text-xs font-semibold text-gray-700 mb-1">
+                  Meta WhatsApp Phone Number ID (Optional)
+                </label>
+                <input
+                  value={newBizPhoneId}
+                  onChange={(e) => setNewBizPhoneId(e.target.value)}
+                  placeholder="Paste later when connecting WhatsApp Cloud API"
+                  className="w-full bg-gray-50 border border-gray-300 rounded-xl px-3 py-2 text-sm"
+                />
+              </div>
+              <div className="flex justify-end gap-2 pt-2">
+                <button
+                  type="button"
+                  onClick={() => setShowNewBiz(false)}
+                  className="px-4 py-2 rounded-xl text-xs font-semibold bg-gray-100 text-gray-700 cursor-pointer"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="submit"
+                  disabled={creatingBiz}
+                  className="px-4 py-2 rounded-xl text-xs font-bold bg-emerald-600 hover:bg-emerald-700 text-white disabled:opacity-50 cursor-pointer"
+                >
+                  {creatingBiz ? "Creating..." : "Create Business"}
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {/* ORDER DETAIL & WHATSAPP FOLLOW-UP MODAL */}
+      {selectedOrder && (
+        <div className="fixed inset-0 z-50 bg-black/50 flex items-center justify-center p-4">
+          <div className="bg-white rounded-2xl border border-gray-200 shadow-xl w-full max-w-md p-5 space-y-4">
+            <div className="flex items-start justify-between gap-3">
+              <div>
+                <h2 className="font-extrabold text-base text-gray-900">Order #{selectedOrder.id}</h2>
+                <p className="text-xs text-gray-500 mt-0.5">{formatDateTime(selectedOrder.created_at)}</p>
+              </div>
+              <span
+                className={`px-2.5 py-0.5 rounded-full text-xs font-semibold border capitalize ${getStatusPillClass(
+                  selectedOrder.payment_status
+                )}`}
+              >
+                {selectedOrder.payment_status}
+              </span>
+            </div>
+
+            <div className="py-3 border-y border-dashed border-gray-200 space-y-2 text-xs sm:text-sm">
+              <div className="flex justify-between gap-3">
+                <span className="text-gray-500">Customer</span>
+                <span className="font-bold text-gray-900 text-right">{selectedOrder.customer_name || "Unknown"}</span>
+              </div>
+              <div className="flex justify-between gap-3">
+                <span className="text-gray-500">Phone</span>
+                <span className="font-mono text-gray-900">{selectedOrder.customer_phone}</span>
+              </div>
+              <div className="flex justify-between gap-3">
+                <span className="text-gray-500">Items</span>
+                <span className="font-semibold text-gray-900 text-right">{selectedOrder.item_summary}</span>
+              </div>
+              <div className="flex justify-between gap-3">
+                <span className="text-gray-500">Amount</span>
+                <span className="font-black text-emerald-700">{formatNgn(selectedOrder.amount_ngn)}</span>
+              </div>
+            </div>
+
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <a
+                href={buildWhatsAppFollowUpUrl(selectedOrder)}
+                target="_blank"
+                rel="noreferrer"
+                className="flex-1 text-center bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold px-3.5 py-2.5 rounded-xl"
+              >
+                Follow Up on WhatsApp
+              </a>
+              <button
+                type="button"
+                onClick={() => {
+                  handleSelectConversation(selectedOrder.customer_phone);
+                  setSelectedOrder(null);
+                  setActiveTab("chat");
+                }}
+                className="px-3.5 py-2.5 rounded-xl text-xs font-semibold bg-gray-100 hover:bg-gray-200 text-gray-800 cursor-pointer"
+              >
+                Open Thread
+              </button>
+              <button
+                type="button"
+                onClick={() => setSelectedOrder(null)}
+                className="px-3.5 py-2.5 rounded-xl text-xs font-semibold border border-gray-300 text-gray-700 cursor-pointer"
+              >
+                Close
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}

@@ -23,6 +23,7 @@ WHATSAPP_ACCESS_TOKEN = os.getenv("WHATSAPP_ACCESS_TOKEN", "").strip()
 PAYSTACK_SECRET_KEY = os.getenv("PAYSTACK_SECRET_KEY", "").strip()
 
 AiTone = Literal["friendly_lagos", "formal", "concise", "luxury"]
+PaymentMode = Literal["bank_transfer", "paystack", "flutterwave", "paystack_and_transfer", "cash_on_delivery"]
 
 app = FastAPI(title="WhatsFlow AI: Multi-Tenant WhatsApp Sales API")
 
@@ -41,6 +42,8 @@ class BusinessCreate(BaseModel):
     welcome_message: str = "Hello! How can I help you today?"
     ai_tone: AiTone = "friendly_lagos"
     escalation_phone: Optional[str] = None
+    payment_mode: PaymentMode = "bank_transfer"
+    bank_details: Optional[str] = None
 
 
 class BusinessSettingsUpdate(BaseModel):
@@ -48,6 +51,8 @@ class BusinessSettingsUpdate(BaseModel):
     welcome_message: str = Field(..., min_length=2)
     escalation_phone: Optional[str] = None
     whatsapp_phone_id: Optional[str] = None
+    payment_mode: PaymentMode = "bank_transfer"
+    bank_details: Optional[str] = None
 
 
 class CatalogTextRequest(BaseModel):
@@ -124,7 +129,8 @@ def list_businesses() -> list[dict]:
         cur.execute(
             """
             SELECT id, name, industry, whatsapp_phone_id, welcome_message,
-                   COALESCE(ai_tone, 'friendly_lagos'), escalation_phone, created_at
+                   COALESCE(ai_tone, 'friendly_lagos'), escalation_phone,
+                   COALESCE(payment_mode, 'bank_transfer'), bank_details, created_at
             FROM whatsflow_businesses
             ORDER BY id ASC
             """
@@ -139,7 +145,9 @@ def list_businesses() -> list[dict]:
             "welcome_message": r[4],
             "ai_tone": r[5],
             "escalation_phone": r[6],
-            "created_at": r[7].isoformat() if r[7] else None,
+            "payment_mode": r[7],
+            "bank_details": r[8],
+            "created_at": r[9].isoformat() if r[9] else None,
         }
         for r in rows
     ]
@@ -148,9 +156,9 @@ def list_businesses() -> list[dict]:
 @app.post("/api/v1/businesses", tags=["Businesses"])
 def create_business(payload: BusinessCreate) -> dict:
     sql = """
-        INSERT INTO whatsflow_businesses (name, industry, whatsapp_phone_id, welcome_message, ai_tone, escalation_phone)
-        VALUES (%s, %s, %s, %s, %s, %s)
-        RETURNING id, name, industry, whatsapp_phone_id, welcome_message, ai_tone, escalation_phone, created_at
+        INSERT INTO whatsflow_businesses (name, industry, whatsapp_phone_id, welcome_message, ai_tone, escalation_phone, payment_mode, bank_details)
+        VALUES (%s, %s, %s, %s, %s, %s, %s, %s)
+        RETURNING id, name, industry, whatsapp_phone_id, welcome_message, ai_tone, escalation_phone, payment_mode, bank_details, created_at
     """
     try:
         with psycopg2.connect(DB_URL) as conn, conn.cursor() as cur:
@@ -163,6 +171,8 @@ def create_business(payload: BusinessCreate) -> dict:
                     payload.welcome_message,
                     payload.ai_tone,
                     payload.escalation_phone,
+                    payload.payment_mode,
+                    payload.bank_details,
                 ),
             )
             r = cur.fetchone()
@@ -176,7 +186,9 @@ def create_business(payload: BusinessCreate) -> dict:
         "welcome_message": r[4],
         "ai_tone": r[5],
         "escalation_phone": r[6],
-        "created_at": r[7].isoformat() if r[7] else None,
+        "payment_mode": r[7],
+        "bank_details": r[8],
+        "created_at": r[9].isoformat() if r[9] else None,
     }
 
 
@@ -187,9 +199,11 @@ def update_business_settings(business_id: int, payload: BusinessSettingsUpdate) 
         SET ai_tone = %s,
             welcome_message = %s,
             escalation_phone = %s,
-            whatsapp_phone_id = %s
+            whatsapp_phone_id = %s,
+            payment_mode = %s,
+            bank_details = %s
         WHERE id = %s
-        RETURNING id, name, industry, whatsapp_phone_id, welcome_message, ai_tone, escalation_phone, created_at
+        RETURNING id, name, industry, whatsapp_phone_id, welcome_message, ai_tone, escalation_phone, payment_mode, bank_details, created_at
     """
     try:
         with psycopg2.connect(DB_URL) as conn, conn.cursor() as cur:
@@ -200,6 +214,8 @@ def update_business_settings(business_id: int, payload: BusinessSettingsUpdate) 
                     payload.welcome_message,
                     payload.escalation_phone or None,
                     payload.whatsapp_phone_id or None,
+                    payload.payment_mode,
+                    payload.bank_details or None,
                     business_id,
                 ),
             )
@@ -216,7 +232,9 @@ def update_business_settings(business_id: int, payload: BusinessSettingsUpdate) 
         "welcome_message": r[4],
         "ai_tone": r[5],
         "escalation_phone": r[6],
-        "created_at": r[7].isoformat() if r[7] else None,
+        "payment_mode": r[7],
+        "bank_details": r[8],
+        "created_at": r[9].isoformat() if r[9] else None,
     }
 
 
@@ -446,7 +464,8 @@ def clear_customer_chat(business_id: int, customer_phone: str) -> dict:
 @app.get("/api/v1/businesses/{business_id}/orders", tags=["Orders"])
 def list_orders(business_id: int) -> list[dict]:
     sql = """
-        SELECT id, customer_phone, customer_name, item_summary, amount_ngn, payment_status, payment_url, created_at
+        SELECT id, customer_phone, customer_name, item_summary, amount_ngn,
+               payment_status, payment_url, COALESCE(payment_method, 'bank_transfer'), created_at
         FROM whatsflow_orders
         WHERE business_id = %s
         ORDER BY created_at DESC
@@ -463,7 +482,8 @@ def list_orders(business_id: int) -> list[dict]:
             "amount_ngn": float(r[4]) if r[4] is not None else 0.0,
             "payment_status": r[5],
             "payment_url": r[6],
-            "created_at": r[7].isoformat() if r[7] else None,
+            "payment_method": r[7],
+            "created_at": r[8].isoformat() if r[8] else None,
         }
         for r in rows
     ]
@@ -542,6 +562,54 @@ async def receive_paystack_webhook(
         )
 
     return {"status": "paid", "order_id": paid_order["order_id"], "receipt_sent": True}
+
+
+# Real Flutterwave Auto-Verification Webhook (verif-hash verified)
+@app.post("/webhook/flutterwave", tags=["Flutterwave Webhook"])
+async def receive_flutterwave_webhook(
+    request: Request,
+    verif_hash: Optional[str] = Header(default=None, alias="verif-hash"),
+) -> dict:
+    expected_hash = os.getenv("FLUTTERWAVE_WEBHOOK_HASH", "").strip()
+    if not expected_hash:
+        raise HTTPException(status_code=503, detail="FLUTTERWAVE_WEBHOOK_HASH is not configured.")
+    if not verif_hash or not hmac.compare_digest(expected_hash, verif_hash):
+        raise HTTPException(status_code=401, detail="Invalid Flutterwave verif-hash.")
+
+    payload = await request.json()
+    event = payload.get("event")
+    data = payload.get("data", {})
+    if event != "charge.completed" or data.get("status") != "successful":
+        return {"status": "ignored", "event": event}
+
+    meta = data.get("meta") or payload.get("meta_data") or {}
+    order_id = meta.get("order_id")
+    if not order_id:
+        ref = str(data.get("tx_ref", ""))
+        m = re.match(r"^WF-\d+-(\d+)-", ref)
+        if m:
+            order_id = int(m.group(1))
+    if not order_id:
+        return {"status": "ignored", "reason": "no_order_id_found"}
+
+    paid_order = await asyncio.to_thread(mark_order_paid_from_paystack, int(order_id))
+    if not paid_order:
+        raise HTTPException(status_code=404, detail=f"Order #{order_id} not found.")
+
+    receipt_text = (
+        f"Flutterwave payment confirmed for Order #{paid_order['order_id']} ({paid_order['item_summary']}, "
+        f"NGN {paid_order['amount_ngn']:,.0f})! Thank you, {paid_order['customer_name'] or 'valued customer'}. "
+        f"Your order at {paid_order['business_name']} is now being prepared."
+    )
+    await asyncio.to_thread(
+        save_message, paid_order["business_id"], paid_order["customer_phone"], "assistant", receipt_text
+    )
+    if paid_order.get("whatsapp_phone_id"):
+        await asyncio.to_thread(
+            send_whatsapp_cloud_reply, paid_order["whatsapp_phone_id"], paid_order["customer_phone"], receipt_text
+        )
+
+    return {"status": "paid", "provider": "flutterwave", "order_id": paid_order["order_id"], "receipt_sent": True}
 
 
 # Real Meta WhatsApp Business Cloud API Verification Endpoint

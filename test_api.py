@@ -114,3 +114,37 @@ def test_twilio_webhook_returns_twiml():
     assert res.status_code == 200
     assert "application/xml" in res.headers["content-type"]
     assert "<Message>AirPods Pro 2 is NGN 320,000 &amp; delivery is NGN 5,000.</Message>" in res.text
+
+
+def test_flutterwave_webhook_rejects_bad_hash(monkeypatch):
+    monkeypatch.setenv("FLUTTERWAVE_WEBHOOK_HASH", "flw_secret_hash_999")
+    res = client.post(
+        "/webhook/flutterwave",
+        json={"event": "charge.completed", "data": {"status": "successful", "tx_ref": "WF-1-2-999"}},
+        headers={"verif-hash": "wrong_hash"},
+    )
+    assert res.status_code == 401
+
+
+def test_flutterwave_webhook_marks_order_paid(monkeypatch):
+    monkeypatch.setenv("FLUTTERWAVE_WEBHOOK_HASH", "flw_secret_hash_999")
+    mock_paid = {
+        "order_id": 2,
+        "business_id": 1,
+        "customer_phone": "+2348072178062",
+        "customer_name": "John Doe",
+        "item_summary": "iPhone 15 Pro 256GB",
+        "amount_ngn": 1450000.0,
+        "business_name": "HayZed Gadgets Lagos",
+        "whatsapp_phone_id": "demo-phone-001",
+    }
+    with patch("api.mark_order_paid_from_paystack", return_value=mock_paid), \
+         patch("api.save_message", return_value="2026-12-04T22:00:00+00:00"), \
+         patch("api.send_whatsapp_cloud_reply", return_value=True):
+        res = client.post(
+            "/webhook/flutterwave",
+            json={"event": "charge.completed", "data": {"status": "successful", "tx_ref": "WF-1-2-1700000"}},
+            headers={"verif-hash": "flw_secret_hash_999"},
+        )
+    assert res.status_code == 200
+    assert res.json() == {"status": "paid", "provider": "flutterwave", "order_id": 2, "receipt_sent": True}

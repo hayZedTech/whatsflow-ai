@@ -1,16 +1,14 @@
 import os
-import time
-import httpx
 import psycopg2
 from dotenv import load_dotenv
 from google import genai
 from google.genai import types
 from catalog_rag import search_business_catalog
+from payment_providers import build_payment_options
 
 load_dotenv()
 client = genai.Client()
 DB_URL = os.environ["DATABASE_URL"]
-PAYSTACK_SECRET_KEY = os.getenv("PAYSTACK_SECRET_KEY", "").strip()
 GEN_MODEL = "gemini-3.5-flash-lite"
 
 TONE_INSTRUCTIONS = {
@@ -34,7 +32,9 @@ def get_business(business_id: int) -> dict | None:
     with psycopg2.connect(DB_URL) as conn, conn.cursor() as cur:
         cur.execute(
             """
-            SELECT id, name, industry, welcome_message, COALESCE(ai_tone, 'friendly_lagos'), escalation_phone
+            SELECT id, name, industry, welcome_message,
+                   COALESCE(ai_tone, 'friendly_lagos'), escalation_phone,
+                   COALESCE(payment_mode, 'bank_transfer'), bank_details
             FROM whatsflow_businesses
             WHERE id = %s
             """,
@@ -50,6 +50,8 @@ def get_business(business_id: int) -> dict | None:
         "welcome_message": row[3],
         "ai_tone": row[4],
         "escalation_phone": row[5],
+        "payment_mode": row[6],
+        "bank_details": row[7],
     }
 
 
@@ -72,7 +74,7 @@ def get_recent_messages(business_id: int, customer_phone: str, limit: int = 8) -
 
 def get_customer_recent_orders(business_id: int, customer_phone: str, limit: int = 5) -> list[dict]:
     sql = """
-        SELECT id, customer_name, item_summary, amount_ngn, payment_status, created_at
+        SELECT id, customer_name, item_summary, amount_ngn, payment_status, COALESCE(payment_method, 'bank_transfer'), created_at
         FROM whatsflow_orders
         WHERE business_id = %s AND customer_phone = %s
         ORDER BY created_at DESC
@@ -88,7 +90,8 @@ def get_customer_recent_orders(business_id: int, customer_phone: str, limit: int
             "item_summary": r[2],
             "amount_ngn": float(r[3]) if r[3] is not None else 0.0,
             "payment_status": r[4],
-            "created_at": r[5].isoformat() if r[5] else None,
+            "payment_method": r[5],
+            "created_at": r[6].isoformat() if r[6] else None,
         }
         for r in rows
     ]
@@ -106,37 +109,6 @@ def save_message(business_id: int, customer_phone: str, role: str, content: str)
     return row[0].isoformat() if row and row[0] else None
 
 
-def create_paystack_link(
-    email: str,
-    amount_ngn: float,
-    reference_note: str,
-    order_id: int,
-    business_id: int,
-) -> str | None:
-    if not PAYSTACK_SECRET_KEY or amount_ngn <= 0:
-        return None
-    reference = f"WF-{business_id}-{order_id}-{int(time.time())}"
-    payload = {
-        "email": email,
-        "amount": int(round(amount_ngn * 100)),  # Paystack expects kobo
-        "reference": reference,
-        "metadata": {
-            "order_id": order_id,
-            "business_id": business_id,
-            "custom_fields": [{"display_name": "Order", "variable_name": "order", "value": reference_note}],
-        },
-    }
-    headers = {"Authorization": f"Bearer {PAYSTACK_SECRET_KEY}", "Content-Type": "application/json"}
-    try:
-        res = httpx.post("https://api.paystack.co/transaction/initialize", json=payload, headers=headers, timeout=15)
-        data = res.json()
-        if res.status_code == 200 and data.get("status"):
-            return data["data"]["authorization_url"]
-    except Exception:
-        return None
-    return None
-
-
 def handle_whatsapp_message(business_id: int, customer_phone: str, incoming_text: str) -> dict:
     business = get_business(business_id)
     if not business:
@@ -150,7 +122,7 @@ def handle_whatsapp_message(business_id: int, customer_phone: str, incoming_text
     history_text = "\n".join(f"{m['role'].upper()}: {m['content']}" for m in history) or "None yet."
     orders_text = (
         "\n".join(
-            f"- Order #{o['order_id']}: {o['item_summary']} | NGN {o['amount_ngn']:,.0f} | status={o['payment_status']} | customer={o['customer_name']}"
+            f"- Order #{o['order_id']}: {o['item_summary']} | NGN {o['amount_ngn']:,.0f} | status={o['payment_status']} | method={o['payment_method']} | customer={o['customer_name']}"
             for o in recent_orders
         )
         or "None yet."
@@ -164,7 +136,7 @@ def handle_whatsapp_message(business_id: int, customer_phone: str, incoming_text
 
         # Hard backend duplicate guard: block duplicate pending order for same customer & amount within 10 minutes
         dup_sql = """
-            SELECT id, customer_name, item_summary, amount_ngn, payment_status, payment_url
+            SELECT id, customer_name, item_summary, amount_ngn, payment_status, payment_url, COALESCE(payment_method, 'bank_transfer')
             FROM whatsflow_orders
             WHERE business_id = %s
               AND customer_phone = %s
@@ -186,31 +158,41 @@ def handle_whatsapp_message(business_id: int, customer_phone: str, incoming_text
                 "amount_ngn": float(existing[3]),
                 "payment_status": existing[4],
                 "payment_url": existing[5],
+                "payment_method": existing[6],
                 "already_exists": True,
             }
 
         insert_sql = """
-            INSERT INTO whatsflow_orders (business_id, customer_phone, customer_name, item_summary, amount_ngn, payment_status, payment_url)
-            VALUES (%s, %s, %s, %s, %s, 'pending', NULL)
+            INSERT INTO whatsflow_orders (business_id, customer_phone, customer_name, item_summary, amount_ngn, payment_status, payment_url, payment_method)
+            VALUES (%s, %s, %s, %s, %s, 'pending', NULL, %s)
             RETURNING id
         """
         with psycopg2.connect(DB_URL) as conn, conn.cursor() as cur:
-            cur.execute(insert_sql, (business_id, customer_phone, customer_name, item_summary, amount_ngn))
+            cur.execute(
+                insert_sql,
+                (business_id, customer_phone, customer_name, item_summary, amount_ngn, business["payment_mode"]),
+            )
             order_id = cur.fetchone()[0]
 
         clean_digits = "".join(ch for ch in customer_phone if ch.isdigit()) or "customer"
         customer_email = f"{clean_digits}@whatsflow.local"
-        payment_url = create_paystack_link(
+        payment_info = build_payment_options(
+            payment_mode=business["payment_mode"],
+            bank_details=business.get("bank_details"),
             email=customer_email,
+            customer_name=customer_name,
             amount_ngn=amount_ngn,
-            reference_note=item_summary,
+            item_summary=item_summary,
             order_id=order_id,
             business_id=business_id,
         )
 
-        if payment_url:
+        if payment_info["payment_url"]:
             with psycopg2.connect(DB_URL) as conn, conn.cursor() as cur:
-                cur.execute("UPDATE whatsflow_orders SET payment_url = %s WHERE id = %s", (payment_url, order_id))
+                cur.execute(
+                    "UPDATE whatsflow_orders SET payment_url = %s WHERE id = %s",
+                    (payment_info["payment_url"], order_id),
+                )
 
         captured_order = {
             "order_id": order_id,
@@ -218,9 +200,11 @@ def handle_whatsapp_message(business_id: int, customer_phone: str, incoming_text
             "item_summary": item_summary,
             "amount_ngn": float(amount_ngn),
             "payment_status": "pending",
-            "payment_url": payment_url,
+            "payment_method": payment_info["payment_method"],
+            "payment_url": payment_info["payment_url"],
+            "payment_instructions": payment_info["instructions"],
         }
-        print(f"[ORDER CAPTURED] #{order_id} | {customer_name} | {item_summary} | NGN {amount_ngn}")
+        print(f"[ORDER CAPTURED] #{order_id} | {customer_name} | {item_summary} | NGN {amount_ngn} | {payment_info['payment_method']}")
         return captured_order
 
     tone_style = TONE_INSTRUCTIONS.get(business["ai_tone"], TONE_INSTRUCTIONS["friendly_lagos"])
@@ -239,11 +223,11 @@ def handle_whatsapp_message(business_id: int, customer_phone: str, incoming_text
         "Never invent prices or products not in the catalog. "
         "Always check EXISTING CUSTOMER ORDERS before acting. "
         f"{escalation_rule} "
-        "STRICT ORDER RULES: "
+        "STRICT ORDER & PAYMENT RULES: "
         "1) NEVER call create_order when the customer is just saying 'thanks', 'alright', 'ok', 'noted', 'goodbye', or asking about an order that already exists. "
         "2) Only call create_order when the customer is explicitly confirming a NEW purchase and has provided their name. "
         "3) If an order is already in EXISTING CUSTOMER ORDERS, simply refer to that existing order ID and do not log it again unless they clearly ask to buy an extra separate item. "
-        "4) If create_order returns a payment_url, share it clearly. If payment_url is null, confirm the order ID is logged and a team member will send payment details shortly."
+        "4) After create_order succeeds, ALWAYS include the exact payment_instructions returned by create_order (bank account details, Paystack/Flutterwave link, or Pay on Delivery instructions) clearly in your reply."
     )
 
     prompt = (
@@ -274,10 +258,3 @@ def handle_whatsapp_message(business_id: int, customer_phone: str, incoming_text
         "created_at": reply_timestamp,
         "order_created": captured_order,
     }
-
-
-if __name__ == "__main__":
-    test_phone = "+2348099990001"
-    turn1 = handle_whatsapp_message(1, test_phone, "Alright thanks!")
-    print("REPLY:", turn1["reply"])
-    print("ORDER CREATED:", turn1["order_created"])

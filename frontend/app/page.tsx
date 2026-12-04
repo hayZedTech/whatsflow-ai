@@ -10,6 +10,13 @@ type TabId = "chat" | "orders" | "catalog" | "connect";
 
 type AiTone = "friendly_lagos" | "formal" | "concise" | "luxury";
 
+type PaymentMode =
+  | "bank_transfer"
+  | "paystack"
+  | "flutterwave"
+  | "paystack_and_transfer"
+  | "cash_on_delivery";
+
 interface Business {
   id: number;
   name: string;
@@ -18,6 +25,8 @@ interface Business {
   welcome_message: string;
   ai_tone?: AiTone;
   escalation_phone?: string | null;
+  payment_mode?: PaymentMode;
+  bank_details?: string | null;
 }
 
 interface Analytics {
@@ -63,6 +72,7 @@ interface Order {
   item_summary: string;
   amount_ngn: number;
   payment_status: "pending" | "paid" | "fulfilled" | "cancelled";
+  payment_method?: string;
   payment_url: string | null;
   created_at: string | null;
 }
@@ -76,6 +86,23 @@ interface CatalogSource {
 
 function formatNgn(amount: number): string {
   return `NGN ${Number(amount || 0).toLocaleString()}`;
+}
+
+function formatPaymentMethod(method?: string | null): string {
+  switch (method) {
+    case "paystack":
+      return "Paystack";
+    case "flutterwave":
+      return "Flutterwave";
+    case "paystack_and_transfer":
+      return "Paystack / Transfer";
+    case "cash_on_delivery":
+      return "Pay on Delivery";
+    case "bank_transfer":
+      return "Bank Transfer";
+    default:
+      return method ? method.replace(/_/g, " ") : "Bank Transfer";
+  }
 }
 
 function formatChatTime(iso?: string | null): string {
@@ -182,11 +209,13 @@ export default function WhatsFlowDashboard() {
   // Tab 3: Catalog Manager
   const [catalogSources, setCatalogSources] = useState<CatalogSource[]>([]);
 
-  // Tab 4: Per-Business AI Personality & Escalation Settings
+  // Tab 4: Per-Business AI Personality, Payments & Escalation Settings
   const [settingsTone, setSettingsTone] = useState<AiTone>("friendly_lagos");
   const [settingsEscalationPhone, setSettingsEscalationPhone] = useState("");
   const [settingsWelcome, setSettingsWelcome] = useState("");
   const [settingsPhoneId, setSettingsPhoneId] = useState("");
+  const [settingsPaymentMode, setSettingsPaymentMode] = useState<PaymentMode>("bank_transfer");
+  const [settingsBankDetails, setSettingsBankDetails] = useState("");
   const [savingSettings, setSavingSettings] = useState(false);
   const [catalogFilename, setCatalogFilename] = useState("price_list.txt");
   const [catalogText, setCatalogText] = useState("");
@@ -310,6 +339,8 @@ export default function WhatsFlowDashboard() {
     setSettingsEscalationPhone(biz.escalation_phone || "");
     setSettingsWelcome(biz.welcome_message || "");
     setSettingsPhoneId(biz.whatsapp_phone_id || "");
+    setSettingsPaymentMode(biz.payment_mode || "bank_transfer");
+    setSettingsBankDetails(biz.bank_details || "");
   }, [businesses, selectedBizId]);
 
   async function handleSaveBusinessSettings(e: React.FormEvent) {
@@ -324,6 +355,8 @@ export default function WhatsFlowDashboard() {
           welcome_message: settingsWelcome.trim() || "Hello! How can I help you today?",
           escalation_phone: settingsEscalationPhone.trim() || null,
           whatsapp_phone_id: settingsPhoneId.trim() || null,
+          payment_mode: settingsPaymentMode,
+          bank_details: settingsBankDetails.trim() || null,
         }),
       });
       if (!res.ok) {
@@ -332,7 +365,7 @@ export default function WhatsFlowDashboard() {
       }
       const updated: Business = await res.json();
       setBusinesses((prev) => prev.map((b) => (b.id === updated.id ? updated : b)));
-      notify("Business AI personality & connection settings saved.");
+      notify("Business AI personality & payment settings saved.");
     } catch (err) {
       setGlobalError(err instanceof Error ? err.message : "Failed to save settings");
     } finally {
@@ -586,13 +619,14 @@ export default function WhatsFlowDashboard() {
 
   function handleExportCsv() {
     if (filteredOrders.length === 0) return;
-    const headers = ["Order ID", "Customer Name", "Phone", "Items", "Amount (NGN)", "Status", "Created At"];
+    const headers = ["Order ID", "Customer Name", "Phone", "Items", "Amount (NGN)", "Payment Method", "Status", "Created At"];
     const rows = filteredOrders.map((o) => [
       `#${o.id}`,
       `"${(o.customer_name || "Unknown").replace(/"/g, '""')}"`,
       `"${o.customer_phone}"`,
       `"${o.item_summary.replace(/"/g, '""')}"`,
       o.amount_ngn,
+      `"${formatPaymentMethod(o.payment_method)}"`,
       o.payment_status,
       `"${formatDateTime(o.created_at)}"`,
     ]);
@@ -1146,6 +1180,7 @@ export default function WhatsFlowDashboard() {
                         rows={[
                           { label: "Order Items", value: order.item_summary },
                           { label: "Total Amount", value: formatNgn(order.amount_ngn), highlight: true },
+                          { label: "Payment Method", value: formatPaymentMethod(order.payment_method) },
                           ...(order.payment_url
                             ? [
                                 {
@@ -1157,7 +1192,7 @@ export default function WhatsFlowDashboard() {
                                       rel="noreferrer"
                                       className="text-sky-600 dark:text-sky-300 underline font-semibold"
                                     >
-                                      Open Paystack
+                                      Open Payment Link
                                     </a>
                                   ),
                                 },
@@ -1245,6 +1280,9 @@ export default function WhatsFlowDashboard() {
                               <td className="max-w-xs text-gray-800 font-medium">{order.item_summary}</td>
                               <td className="whitespace-nowrap">
                                 <div className="font-bold text-emerald-700 dark:text-emerald-300">{formatNgn(order.amount_ngn)}</div>
+                                <div className="text-[11px] font-medium text-gray-600 dark:text-slate-200 mt-0.5">
+                                  {formatPaymentMethod(order.payment_method)}
+                                </div>
                                 {order.payment_url && (
                                   <a
                                     href={order.payment_url}
@@ -1252,7 +1290,7 @@ export default function WhatsFlowDashboard() {
                                     rel="noreferrer"
                                     className="text-[11px] text-sky-600 dark:text-sky-300 underline"
                                   >
-                                    Paystack Link
+                                    Payment Link
                                   </a>
                                 )}
                               </td>
@@ -1472,10 +1510,10 @@ export default function WhatsFlowDashboard() {
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <div>
                   <span className="inline-block text-[11px] font-bold uppercase bg-purple-50 dark:bg-purple-500/20 text-purple-700 dark:text-purple-200 border border-purple-200 dark:border-purple-500/40 px-2.5 py-0.5 rounded-full mb-1">
-                    AI Personality &amp; Escalation
+                    AI Personality, Payments &amp; Escalation
                   </span>
-                  <h2 className="font-bold text-base text-gray-900">
-                    Customize AI Behavior for {activeBiz?.name || "Business"}
+                  <h2 className="font-bold text-base text-gray-900 dark:text-white">
+                    Customize AI &amp; Checkout for {activeBiz?.name || "Business"}
                   </h2>
                 </div>
                 <button
@@ -1515,14 +1553,43 @@ export default function WhatsFlowDashboard() {
                 </div>
 
                 <div>
-                  <label className="block text-xs font-semibold text-gray-700 mb-1">
+                  <label className="block text-xs font-semibold text-gray-700 dark:text-slate-100 mb-1">
                     Meta WhatsApp Phone Number ID
                   </label>
                   <input
                     value={settingsPhoneId}
                     onChange={(e) => setSettingsPhoneId(e.target.value)}
                     placeholder="Optional Meta Phone Number ID"
-                    className="w-full bg-gray-50 dark:bg-slate-800 border border-gray-300 dark:border-slate-700 text-gray-900 dark:text-white placeholder-gray-400 dark:placeholder-slate-300 rounded-xl px-3 py-2 text-sm font-mono text-gray-900 focus:outline-none focus:ring-2 focus:ring-emerald-500"
+                    className="w-full bg-gray-50 dark:bg-slate-800 border border-gray-300 dark:border-slate-700 text-gray-900 dark:text-white placeholder-gray-400 dark:placeholder-slate-300 rounded-xl px-3 py-2 text-sm font-mono focus:outline-none focus:ring-2 focus:ring-emerald-500"
+                  />
+                </div>
+
+                <div>
+                  <label className="block text-xs font-semibold text-gray-700 dark:text-slate-100 mb-1">
+                    Preferred Payment Method
+                  </label>
+                  <select
+                    value={settingsPaymentMode}
+                    onChange={(e) => setSettingsPaymentMode(e.target.value as PaymentMode)}
+                    className="w-full bg-gray-50 dark:bg-slate-800 border border-gray-300 dark:border-slate-700 text-gray-900 dark:text-white rounded-xl px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-emerald-500"
+                  >
+                    <option value="bank_transfer">Direct Bank Transfer (No Gateway Needed)</option>
+                    <option value="paystack">Paystack Checkout Link + Auto-Paid Webhook</option>
+                    <option value="flutterwave">Flutterwave Checkout Link + Auto-Paid Webhook</option>
+                    <option value="paystack_and_transfer">Paystack Link + Bank Transfer Fallback</option>
+                    <option value="cash_on_delivery">Pay on Delivery (Cash / POS)</option>
+                  </select>
+                </div>
+
+                <div className="sm:col-span-2">
+                  <label className="block text-xs font-semibold text-gray-700 dark:text-slate-100 mb-1">
+                    Bank Transfer Account Details (Shown to Customers on Transfer Orders)
+                  </label>
+                  <input
+                    value={settingsBankDetails}
+                    onChange={(e) => setSettingsBankDetails(e.target.value)}
+                    placeholder="e.g. GTBank | 0123456789 | Lekki Fashion Hub Ltd"
+                    className="w-full bg-gray-50 dark:bg-slate-800 border border-gray-300 dark:border-slate-700 text-gray-900 dark:text-white placeholder-gray-400 dark:placeholder-slate-300 rounded-xl px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-emerald-500"
                   />
                 </div>
 
@@ -1566,17 +1633,27 @@ export default function WhatsFlowDashboard() {
 
               <div className="bg-white dark:bg-slate-900 rounded-2xl border border-gray-200 dark:border-slate-700/80 p-5 shadow-2xs space-y-3">
                 <span className="inline-block text-[11px] font-bold uppercase bg-sky-50 dark:bg-sky-500/20 text-sky-700 dark:text-sky-200 border border-sky-200 dark:border-sky-500/40 px-2.5 py-0.5 rounded-full">
-                  Paystack Automated Checkout &amp; Auto-Paid Webhook
+                  Flexible Payments &amp; Auto-Paid Webhooks
                 </span>
-                <h2 className="font-bold text-base text-gray-900">Enable Live Payment Links &amp; Auto Receipts</h2>
-                <ol className="list-decimal pl-5 space-y-2 text-xs sm:text-sm text-gray-700">
-                  <li>Add <code>PAYSTACK_SECRET_KEY=sk_test_...</code> (or live key) to your backend <code>.env</code> or Render Environment Variables.</li>
-                  <li>In your Paystack Dashboard under <strong>Settings &rarr; API Keys &amp; Webhooks</strong>, set the Webhook URL to:
+                <h2 className="font-bold text-base text-gray-900 dark:text-white">
+                  Bank Transfer, Paystack, Flutterwave &amp; Pay on Delivery
+                </h2>
+                <ol className="list-decimal pl-5 space-y-2 text-xs sm:text-sm text-gray-700 dark:text-white">
+                  <li>
+                    <strong>Direct Bank Transfer &amp; Pay on Delivery:</strong> Zero gateway keys needed! Select your mode and paste your bank details above, then mark transfer orders paid in one click from the Orders tab.
+                  </li>
+                  <li>
+                    <strong>Paystack Webhook:</strong> Set <code>PAYSTACK_SECRET_KEY</code> in your backend env and add this URL in Paystack Settings (HMAC-SHA512 verified):
                     <code className="block mt-1 bg-gray-100 dark:bg-slate-800 border border-gray-200 dark:border-slate-700 text-gray-900 dark:text-white px-2.5 py-1.5 rounded-lg text-xs break-all">
                       {API_BASE}/webhook/paystack
                     </code>
                   </li>
-                  <li>When a customer completes payment, Paystack sends an HMAC-SHA512 signed <code>charge.success</code> event. WhatsFlow verifies the signature, flips the order to <strong>paid</strong> automatically, and sends a WhatsApp payment receipt!</li>
+                  <li>
+                    <strong>Flutterwave Webhook:</strong> Set <code>FLUTTERWAVE_SECRET_KEY</code> &amp; <code>FLUTTERWAVE_WEBHOOK_HASH</code> in your backend env and add this URL in Flutterwave Settings (<code>verif-hash</code> verified):
+                    <code className="block mt-1 bg-gray-100 dark:bg-slate-800 border border-gray-200 dark:border-slate-700 text-gray-900 dark:text-white px-2.5 py-1.5 rounded-lg text-xs break-all">
+                      {API_BASE}/webhook/flutterwave
+                    </code>
+                  </li>
                 </ol>
               </div>
 
@@ -1792,6 +1869,25 @@ export default function WhatsFlowDashboard() {
                 <span className="text-gray-500 dark:text-slate-200">Amount</span>
                 <span className="font-black text-emerald-700 dark:text-emerald-300">{formatNgn(selectedOrder.amount_ngn)}</span>
               </div>
+              <div className="flex justify-between gap-3">
+                <span className="text-gray-500 dark:text-slate-200">Payment Method</span>
+                <span className="font-semibold text-gray-900 dark:text-white text-right">
+                  {formatPaymentMethod(selectedOrder.payment_method)}
+                </span>
+              </div>
+              {selectedOrder.payment_url && (
+                <div className="flex justify-between gap-3">
+                  <span className="text-gray-500 dark:text-slate-200">Checkout Link</span>
+                  <a
+                    href={selectedOrder.payment_url}
+                    target="_blank"
+                    rel="noreferrer"
+                    className="font-semibold text-sky-600 dark:text-sky-300 underline text-right"
+                  >
+                    Open Payment Link
+                  </a>
+                </div>
+              )}
             </div>
 
             <div className="flex flex-wrap items-center justify-between gap-2">

@@ -1,8 +1,15 @@
 "use client";
 
-import React, { useEffect, useMemo, useRef, useState } from "react";
+import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import ResponsiveMobileCard, { MobileCardBadge } from "../components/ResponsiveMobileCard";
 import Pagination from "../components/Pagination";
+import {
+  AlertVariant,
+  ConfirmAlertModal,
+  ConfirmDialogOptions,
+  ToastItem,
+  ToastStack,
+} from "../components/AlertSystem";
 
 const API_BASE = process.env.NEXT_PUBLIC_API_URL || "http://127.0.0.1:8000";
 
@@ -172,8 +179,9 @@ export default function WhatsFlowDashboard() {
   const [businesses, setBusinesses] = useState<Business[]>([]);
   const [selectedBizId, setSelectedBizId] = useState<number>(1);
   const [analytics, setAnalytics] = useState<Analytics | null>(null);
-  const [globalError, setGlobalError] = useState<string | null>(null);
-  const [toastMsg, setToastMsg] = useState<string | null>(null);
+  const [toasts, setToasts] = useState<ToastItem[]>([]);
+  const [confirmDialog, setConfirmDialog] = useState<ConfirmDialogOptions | null>(null);
+  const [confirmBusy, setConfirmBusy] = useState(false);
 
   // New Business Modal
   const [showNewBiz, setShowNewBiz] = useState(false);
@@ -222,14 +230,49 @@ export default function WhatsFlowDashboard() {
   const [pdfFile, setPdfFile] = useState<File | null>(null);
   const [savingCatalog, setSavingCatalog] = useState(false);
 
-  function notify(msg: string) {
-    setToastMsg(msg);
-    setTimeout(() => setToastMsg((prev) => (prev === msg ? null : prev)), 3500);
+  const dismissToast = useCallback((id: string) => {
+    setToasts((prev) => prev.filter((t) => t.id !== id));
+  }, []);
+
+  const pushToast = useCallback((variant: AlertVariant, title: string, message?: string) => {
+    const id = `${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
+    setToasts((prev) => [...prev.slice(-3), { id, variant, title, message }]);
+    setTimeout(() => {
+      setToasts((prev) => prev.filter((t) => t.id !== id));
+    }, 4000);
+  }, []);
+
+  const notify = useCallback(
+    (msg: string, title = "Done") => {
+      pushToast("success", title, msg);
+    },
+    [pushToast]
+  );
+
+  const notifyError = useCallback(
+    (msg: string, title = "Action Failed") => {
+      pushToast("error", title, msg);
+    },
+    [pushToast]
+  );
+
+  const confirmAction = useCallback((opts: ConfirmDialogOptions) => {
+    setConfirmDialog(opts);
+  }, []);
+
+  async function runConfirm() {
+    if (!confirmDialog) return;
+    setConfirmBusy(true);
+    try {
+      await confirmDialog.onConfirm();
+      setConfirmDialog(null);
+    } finally {
+      setConfirmBusy(false);
+    }
   }
 
   async function loadBusinesses() {
     try {
-      setGlobalError(null);
       const res = await fetch(`${API_BASE}/api/v1/businesses`);
       if (!res.ok) throw new Error(`HTTP ${res.status}`);
       const data: Business[] = await res.json();
@@ -238,7 +281,10 @@ export default function WhatsFlowDashboard() {
         setSelectedBizId(data[0].id);
       }
     } catch {
-      setGlobalError(`Could not connect to backend at ${API_BASE}. Make sure FastAPI (uvicorn api:app --reload) is running.`);
+      notifyError(
+        `Could not connect to backend at ${API_BASE}. Make sure FastAPI (uvicorn api:app --reload) is running.`,
+        "Backend Offline"
+      );
     }
   }
 
@@ -281,7 +327,7 @@ export default function WhatsFlowDashboard() {
       if (!res.ok) throw new Error(`HTTP ${res.status}`);
       setOrders(await res.json());
     } catch (err) {
-      setGlobalError(err instanceof Error ? err.message : "Failed to load orders");
+      notifyError(err instanceof Error ? err.message : "Failed to load orders");
     } finally {
       setLoadingOrders(false);
     }
@@ -365,9 +411,9 @@ export default function WhatsFlowDashboard() {
       }
       const updated: Business = await res.json();
       setBusinesses((prev) => prev.map((b) => (b.id === updated.id ? updated : b)));
-      notify("Business AI personality & payment settings saved.");
+      notify("Business AI personality & payment settings saved.", "Settings Saved");
     } catch (err) {
-      setGlobalError(err instanceof Error ? err.message : "Failed to save settings");
+      notifyError(err instanceof Error ? err.message : "Failed to save settings");
     } finally {
       setSavingSettings(false);
     }
@@ -418,7 +464,7 @@ export default function WhatsFlowDashboard() {
       setShowNewBiz(false);
       notify(`Business "${created.name}" onboarded successfully.`);
     } catch (err) {
-      setGlobalError(err instanceof Error ? err.message : "Error creating business");
+      notifyError(err instanceof Error ? err.message : "Error creating business");
     } finally {
       setCreatingBiz(false);
     }
@@ -431,7 +477,6 @@ export default function WhatsFlowDashboard() {
     const phone = customerPhone.trim();
     setChatInput("");
     setSendingChat(true);
-    setGlobalError(null);
 
     try {
       if (composerMode === "human_reply") {
@@ -477,33 +522,41 @@ export default function WhatsFlowDashboard() {
         loadAnalytics(selectedBizId);
         if (data.order_created) {
           loadOrders(selectedBizId);
-          notify(`New Order #${data.order_created.order_id} captured!`);
+          notify(`New Order #${data.order_created.order_id} captured!`, "Order Captured");
         }
       }
     } catch (err) {
-      setGlobalError(err instanceof Error ? err.message : "Message failed");
+      notifyError(err instanceof Error ? err.message : "Message failed", "Reply Failed");
     } finally {
       setSendingChat(false);
       chatInputRef.current?.focus();
     }
   }
 
-  async function handleClearChat() {
-    if (!window.confirm(`Clear all chat history for ${customerPhone}?`)) return;
-    try {
-      const res = await fetch(
-        `${API_BASE}/api/v1/businesses/${selectedBizId}/messages?customer_phone=${encodeURIComponent(customerPhone)}`,
-        { method: "DELETE" }
-      );
-      if (res.ok) {
-        setMessages([]);
-        loadConversations(selectedBizId);
-        loadAnalytics(selectedBizId);
-        notify(`Chat history cleared for ${customerPhone}.`);
-      }
-    } catch {
-      setGlobalError("Failed to clear chat history.");
-    }
+  function handleClearChat() {
+    confirmAction({
+      title: "Clear Chat History?",
+      message: `Are you sure you want to permanently clear all messages with ${customerPhone}?`,
+      confirmLabel: "Yes, Clear Chat",
+      cancelLabel: "Keep Messages",
+      variant: "warning",
+      onConfirm: async () => {
+        try {
+          const res = await fetch(
+            `${API_BASE}/api/v1/businesses/${selectedBizId}/messages?customer_phone=${encodeURIComponent(customerPhone)}`,
+            { method: "DELETE" }
+          );
+          if (!res.ok) throw new Error(`HTTP ${res.status}`);
+          setMessages([]);
+          setConversations((prev) => prev.filter((c) => c.customer_phone !== customerPhone));
+          loadConversations(selectedBizId);
+          loadAnalytics(selectedBizId);
+          notify(`Chat history cleared for ${customerPhone}.`, "Chat Cleared");
+        } catch {
+          notifyError("Failed to clear chat history.");
+        }
+      },
+    });
   }
 
   function handleSelectConversation(phone: string) {
@@ -535,9 +588,9 @@ export default function WhatsFlowDashboard() {
       setCatalogText("");
       await loadCatalogSources(selectedBizId);
       await loadAnalytics(selectedBizId);
-      notify(`Indexed ${data.chunks_stored} chunks for ${data.filename}.`);
+      notify(`Indexed ${data.chunks_stored} chunks for ${data.filename}.`, "Catalog Indexed");
     } catch (err) {
-      setGlobalError(err instanceof Error ? err.message : "Upload failed");
+      notifyError(err instanceof Error ? err.message : "Upload failed");
     } finally {
       setSavingCatalog(false);
     }
@@ -559,32 +612,45 @@ export default function WhatsFlowDashboard() {
       setPdfFile(null);
       await loadCatalogSources(selectedBizId);
       await loadAnalytics(selectedBizId);
-      notify(`Uploaded ${data.filename} (${data.chunks_stored} chunks).`);
+      notify(`Uploaded ${data.filename} (${data.chunks_stored} chunks).`, "PDF Indexed");
     } catch (err) {
-      setGlobalError(err instanceof Error ? err.message : "PDF upload failed");
+      notifyError(err instanceof Error ? err.message : "PDF upload failed");
     } finally {
       setSavingCatalog(false);
     }
   }
 
-  async function handleDeleteCatalog(filename: string) {
-    if (!window.confirm(`Delete "${filename}" from this business's AI knowledge base?`)) return;
-    try {
-      const res = await fetch(
-        `${API_BASE}/api/v1/businesses/${selectedBizId}/catalog/${encodeURIComponent(filename)}`,
-        { method: "DELETE" }
-      );
-      if (res.ok) {
-        await loadCatalogSources(selectedBizId);
-        await loadAnalytics(selectedBizId);
-        notify(`Removed "${filename}".`);
-      }
-    } catch {
-      setGlobalError("Failed to delete catalog source.");
-    }
+  function handleDeleteCatalog(filename: string) {
+    confirmAction({
+      title: "Delete Catalog File?",
+      message: `Remove "${filename}" from this business's AI knowledge base?`,
+      confirmLabel: "Yes, Delete",
+      cancelLabel: "Cancel",
+      variant: "danger",
+      onConfirm: async () => {
+        try {
+          const res = await fetch(
+            `${API_BASE}/api/v1/businesses/${selectedBizId}/catalog/${encodeURIComponent(filename)}`,
+            { method: "DELETE" }
+          );
+          if (!res.ok) throw new Error(`HTTP ${res.status}`);
+          setCatalogSources((prev) => prev.filter((c) => c.filename !== filename));
+          loadAnalytics(selectedBizId);
+          notify(`Removed "${filename}".`, "Catalog Removed");
+        } catch {
+          notifyError("Failed to delete catalog source.");
+        }
+      },
+    });
   }
 
   async function handleStatusChange(orderId: number, status: Order["payment_status"]) {
+    const prevOrders = orders;
+    const prevSelected = selectedOrder;
+    setOrders((prev) => prev.map((o) => (o.id === orderId ? { ...o, payment_status: status } : o)));
+    if (selectedOrder && selectedOrder.id === orderId) {
+      setSelectedOrder({ ...selectedOrder, payment_status: status });
+    }
     try {
       const res = await fetch(`${API_BASE}/api/v1/orders/${orderId}/status`, {
         method: "PATCH",
@@ -592,29 +658,35 @@ export default function WhatsFlowDashboard() {
         body: JSON.stringify({ payment_status: status }),
       });
       if (!res.ok) throw new Error("Failed to update status");
-      setOrders((prev) => prev.map((o) => (o.id === orderId ? { ...o, payment_status: status } : o)));
-      if (selectedOrder && selectedOrder.id === orderId) {
-        setSelectedOrder({ ...selectedOrder, payment_status: status });
-      }
       loadAnalytics(selectedBizId);
-      notify(`Order #${orderId} updated to ${status}.`);
+      notify(`Order #${orderId} updated to ${status}.`, "Order Updated");
     } catch (err) {
-      setGlobalError(err instanceof Error ? err.message : "Status update failed");
+      setOrders(prevOrders);
+      setSelectedOrder(prevSelected);
+      notifyError(err instanceof Error ? err.message : "Status update failed");
     }
   }
 
-  async function handleDeleteOrder(orderId: number) {
-    if (!window.confirm(`Permanently delete Order #${orderId}?`)) return;
-    try {
-      const res = await fetch(`${API_BASE}/api/v1/orders/${orderId}`, { method: "DELETE" });
-      if (!res.ok) throw new Error("Failed to delete order");
-      setOrders((prev) => prev.filter((o) => o.id !== orderId));
-      if (selectedOrder?.id === orderId) setSelectedOrder(null);
-      loadAnalytics(selectedBizId);
-      notify(`Order #${orderId} deleted.`);
-    } catch (err) {
-      setGlobalError(err instanceof Error ? err.message : "Delete failed");
-    }
+  function handleDeleteOrder(orderId: number) {
+    confirmAction({
+      title: `Delete Order #${orderId}?`,
+      message: `Are you sure you want to permanently delete Order #${orderId}? This cannot be undone.`,
+      confirmLabel: "Yes, Delete",
+      cancelLabel: "Keep Order",
+      variant: "danger",
+      onConfirm: async () => {
+        try {
+          const res = await fetch(`${API_BASE}/api/v1/orders/${orderId}`, { method: "DELETE" });
+          if (!res.ok) throw new Error("Failed to delete order");
+          setOrders((prev) => prev.filter((o) => o.id !== orderId));
+          if (selectedOrder?.id === orderId) setSelectedOrder(null);
+          loadAnalytics(selectedBizId);
+          notify(`Order #${orderId} deleted.`, "Order Deleted");
+        } catch (err) {
+          notifyError(err instanceof Error ? err.message : "Delete failed");
+        }
+      },
+    });
   }
 
   function handleExportCsv() {
@@ -783,25 +855,6 @@ export default function WhatsFlowDashboard() {
       </header>
 
       <main className="max-w-6xl mx-auto px-3 sm:px-6 pt-4 sm:pt-6 space-y-5">
-        {/* Alerts & Toast */}
-        {globalError && (
-          <div className="bg-red-50 dark:bg-rose-500/20 border border-red-200 dark:border-rose-500/40 text-red-700 dark:text-rose-200 px-4 py-3 rounded-xl text-xs sm:text-sm flex items-center justify-between gap-3">
-            <span>{globalError}</span>
-            <button
-              type="button"
-              onClick={() => setGlobalError(null)}
-              className="text-red-500 font-bold text-xs cursor-pointer"
-            >
-              Dismiss
-            </button>
-          </div>
-        )}
-        {toastMsg && (
-          <div className="bg-emerald-50 dark:bg-emerald-500/20 border border-emerald-200 dark:border-emerald-500/40 text-emerald-800 dark:text-emerald-200 px-4 py-2.5 rounded-xl text-xs sm:text-sm font-medium">
-            {toastMsg}
-          </div>
-        )}
-
         {/* KPI Cards Strip */}
         <section className="grid grid-cols-2 lg:grid-cols-4 gap-3 sm:gap-4">
           <div className="bg-white dark:bg-slate-900 rounded-2xl border border-gray-200 dark:border-slate-700/80 p-3.5 sm:p-4 shadow-2xs">
@@ -1921,6 +1974,16 @@ export default function WhatsFlowDashboard() {
           </div>
         </div>
       )}
+
+      <ToastStack toasts={toasts} onDismiss={dismissToast} />
+      <ConfirmAlertModal
+        dialog={confirmDialog}
+        busy={confirmBusy}
+        onClose={() => {
+          if (!confirmBusy) setConfirmDialog(null);
+        }}
+        onConfirm={runConfirm}
+      />
     </div>
   );
 }

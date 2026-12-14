@@ -1,15 +1,14 @@
 import io
 import os
 import re
-import psycopg2
 from dotenv import load_dotenv
 from google import genai
 from google.genai import types
 from pypdf import PdfReader
+from db import get_conn
 
 load_dotenv()
 client = genai.Client()
-DB_URL = os.environ["DATABASE_URL"]
 EMBED_MODEL = "gemini-embedding-001"
 
 
@@ -17,6 +16,14 @@ def get_embedding(text: str, task_type: str = "RETRIEVAL_DOCUMENT") -> list[floa
     cfg = types.EmbedContentConfig(output_dimensionality=768, task_type=task_type)
     res = client.models.embed_content(model=EMBED_MODEL, contents=text, config=cfg)
     return res.embeddings[0].values
+
+
+def get_embeddings_batch(texts: list[str], task_type: str = "RETRIEVAL_DOCUMENT") -> list[list[float]]:
+    if not texts:
+        return []
+    cfg = types.EmbedContentConfig(output_dimensionality=768, task_type=task_type)
+    res = client.models.embed_content(model=EMBED_MODEL, contents=texts, config=cfg)
+    return [e.values for e in res.embeddings]
 
 
 def to_pgvector(vec: list[float]) -> str:
@@ -36,18 +43,18 @@ def chunk_text(text: str, chunk_size: int = 500, overlap: int = 80) -> list[str]
 
 def ingest_catalog_text(business_id: int, raw_text: str, filename: str = "catalog.txt") -> dict:
     chunks = chunk_text(raw_text)
+    vectors = get_embeddings_batch(chunks, task_type="RETRIEVAL_DOCUMENT")
     sql = """
         INSERT INTO whatsflow_catalog_chunks (business_id, filename, chunk_index, content, embedding)
         VALUES (%s, %s, %s, %s, %s::vector)
     """
-    with psycopg2.connect(DB_URL) as conn, conn.cursor() as cur:
+    with get_conn() as conn, conn.cursor() as cur:
         cur.execute(
             "DELETE FROM whatsflow_catalog_chunks WHERE business_id = %s AND filename = %s",
             (business_id, filename),
         )
-        for idx, chunk in enumerate(chunks):
-            vec_str = to_pgvector(get_embedding(chunk, task_type="RETRIEVAL_DOCUMENT"))
-            cur.execute(sql, (business_id, filename, idx, chunk, vec_str))
+        for idx, (chunk, vec) in enumerate(zip(chunks, vectors)):
+            cur.execute(sql, (business_id, filename, idx, chunk, to_pgvector(vec)))
     return {"business_id": business_id, "filename": filename, "chunks_stored": len(chunks)}
 
 
@@ -77,7 +84,7 @@ def search_business_catalog(business_id: int, query: str, top_k: int = 5) -> lis
         ORDER BY similarity DESC
         LIMIT %s
     """
-    with psycopg2.connect(DB_URL) as conn, conn.cursor() as cur:
+    with get_conn() as conn, conn.cursor() as cur:
         cur.execute(sql, (q_vec_str, or_tsquery, business_id, top_k))
         rows = cur.fetchall()
 

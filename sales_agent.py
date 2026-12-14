@@ -1,15 +1,17 @@
 import os
-import psycopg2
+import time
+from concurrent.futures import ThreadPoolExecutor
 from dotenv import load_dotenv
 from google import genai
 from google.genai import types
 from catalog_rag import search_business_catalog
+from db import get_conn
 from payment_providers import build_payment_options
 
 load_dotenv()
 client = genai.Client()
-DB_URL = os.environ["DATABASE_URL"]
-GEN_MODEL = "gemini-3.5-flash-lite"
+GEN_MODEL = os.getenv("GEMINI_MODEL", "gemini-3.5-flash-lite")
+FALLBACK_MODELS = ["gemini-2.5-flash", "gemini-2.5-flash-lite"]
 
 TONE_INSTRUCTIONS = {
     "friendly_lagos": (
@@ -29,7 +31,7 @@ TONE_INSTRUCTIONS = {
 
 
 def get_business(business_id: int) -> dict | None:
-    with psycopg2.connect(DB_URL) as conn, conn.cursor() as cur:
+    with get_conn() as conn, conn.cursor() as cur:
         cur.execute(
             """
             SELECT id, name, industry, welcome_message,
@@ -55,46 +57,74 @@ def get_business(business_id: int) -> dict | None:
     }
 
 
-def get_recent_messages(business_id: int, customer_phone: str, limit: int = 8) -> list[dict]:
-    sql = """
-        SELECT role, content, created_at
-        FROM whatsflow_messages
-        WHERE business_id = %s AND customer_phone = %s
-        ORDER BY created_at DESC
-        LIMIT %s
-    """
-    with psycopg2.connect(DB_URL) as conn, conn.cursor() as cur:
-        cur.execute(sql, (business_id, customer_phone, limit))
-        rows = cur.fetchall()
-    return [
-        {"role": r[0], "content": r[1], "created_at": r[2].isoformat() if r[2] else None}
-        for r in reversed(rows)
-    ]
+def get_chat_context(business_id: int, customer_phone: str, msg_limit: int = 8, order_limit: int = 5) -> tuple[dict | None, list[dict], list[dict]]:
+    """Fetch business profile, recent messages, and recent orders on a single pooled connection."""
+    with get_conn() as conn, conn.cursor() as cur:
+        cur.execute(
+            """
+            SELECT id, name, industry, welcome_message,
+                   COALESCE(ai_tone, 'friendly_lagos'), escalation_phone,
+                   COALESCE(payment_mode, 'bank_transfer'), bank_details
+            FROM whatsflow_businesses
+            WHERE id = %s
+            """,
+            (business_id,),
+        )
+        b_row = cur.fetchone()
+        if not b_row:
+            return None, [], []
 
-
-def get_customer_recent_orders(business_id: int, customer_phone: str, limit: int = 5) -> list[dict]:
-    sql = """
-        SELECT id, customer_name, item_summary, amount_ngn, payment_status, COALESCE(payment_method, 'bank_transfer'), created_at
-        FROM whatsflow_orders
-        WHERE business_id = %s AND customer_phone = %s
-        ORDER BY created_at DESC
-        LIMIT %s
-    """
-    with psycopg2.connect(DB_URL) as conn, conn.cursor() as cur:
-        cur.execute(sql, (business_id, customer_phone, limit))
-        rows = cur.fetchall()
-    return [
-        {
-            "order_id": r[0],
-            "customer_name": r[1],
-            "item_summary": r[2],
-            "amount_ngn": float(r[3]) if r[3] is not None else 0.0,
-            "payment_status": r[4],
-            "payment_method": r[5],
-            "created_at": r[6].isoformat() if r[6] else None,
+        business = {
+            "id": b_row[0],
+            "name": b_row[1],
+            "industry": b_row[2],
+            "welcome_message": b_row[3],
+            "ai_tone": b_row[4],
+            "escalation_phone": b_row[5],
+            "payment_mode": b_row[6],
+            "bank_details": b_row[7],
         }
-        for r in rows
-    ]
+
+        cur.execute(
+            """
+            SELECT role, content, created_at
+            FROM whatsflow_messages
+            WHERE business_id = %s AND customer_phone = %s
+            ORDER BY created_at DESC
+            LIMIT %s
+            """,
+            (business_id, customer_phone, msg_limit),
+        )
+        msg_rows = cur.fetchall()
+        history = [
+            {"role": r[0], "content": r[1], "created_at": r[2].isoformat() if r[2] else None}
+            for r in reversed(msg_rows)
+        ]
+
+        cur.execute(
+            """
+            SELECT id, customer_name, item_summary, amount_ngn, payment_status, COALESCE(payment_method, 'bank_transfer'), created_at
+            FROM whatsflow_orders
+            WHERE business_id = %s AND customer_phone = %s
+            ORDER BY created_at DESC
+            LIMIT %s
+            """,
+            (business_id, customer_phone, order_limit),
+        )
+        order_rows = cur.fetchall()
+        recent_orders = [
+            {
+                "order_id": r[0],
+                "customer_name": r[1],
+                "item_summary": r[2],
+                "amount_ngn": float(r[3]) if r[3] is not None else 0.0,
+                "payment_status": r[4],
+                "payment_method": r[5],
+                "created_at": r[6].isoformat() if r[6] else None,
+            }
+            for r in order_rows
+        ]
+    return business, history, recent_orders
 
 
 def save_message(business_id: int, customer_phone: str, role: str, content: str) -> str | None:
@@ -103,20 +133,40 @@ def save_message(business_id: int, customer_phone: str, role: str, content: str)
         VALUES (%s, %s, %s, %s)
         RETURNING created_at
     """
-    with psycopg2.connect(DB_URL) as conn, conn.cursor() as cur:
+    with get_conn() as conn, conn.cursor() as cur:
         cur.execute(sql, (business_id, customer_phone, role, content))
         row = cur.fetchone()
     return row[0].isoformat() if row and row[0] else None
 
 
-def handle_whatsapp_message(business_id: int, customer_phone: str, incoming_text: str) -> dict:
-    business = get_business(business_id)
-    if not business:
-        raise ValueError(f"Business ID {business_id} not found.")
+def save_conversation_turn(business_id: int, customer_phone: str, user_text: str, assistant_text: str) -> str | None:
+    """Save both user and assistant messages in one pooled DB roundtrip."""
+    sql = """
+        INSERT INTO whatsflow_messages (business_id, customer_phone, role, content)
+        VALUES (%s, %s, %s, %s)
+        RETURNING created_at
+    """
+    with get_conn() as conn, conn.cursor() as cur:
+        cur.execute(sql, (business_id, customer_phone, "user", user_text))
+        cur.execute(sql, (business_id, customer_phone, "assistant", assistant_text))
+        row = cur.fetchone()
+    return row[0].isoformat() if row and row[0] else None
 
-    history = get_recent_messages(business_id, customer_phone, limit=8)
-    recent_orders = get_customer_recent_orders(business_id, customer_phone, limit=5)
-    catalog_matches = search_business_catalog(business_id, incoming_text, top_k=4)
+
+def _is_transient_ai_error(exc: Exception) -> bool:
+    msg = str(exc).upper()
+    return any(tok in msg for tok in ("503", "UNAVAILABLE", "429", "RESOURCE_EXHAUSTED", "DEADLINE_EXCEEDED", "TIMEOUT"))
+
+
+def handle_whatsapp_message(business_id: int, customer_phone: str, incoming_text: str) -> dict:
+    # Run DB context load and catalog embedding/vector search in parallel
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        ctx_future = pool.submit(get_chat_context, business_id, customer_phone, 8, 5)
+        cat_future = pool.submit(search_business_catalog, business_id, incoming_text, 4)
+        business, history, recent_orders = ctx_future.result()
+        if not business:
+            raise ValueError(f"Business ID {business_id} not found.")
+        catalog_matches = cat_future.result()
 
     catalog_context = "\n".join(f"- {m['content']}" for m in catalog_matches) or "No catalog items uploaded yet."
     history_text = "\n".join(f"{m['role'].upper()}: {m['content']}" for m in history) or "None yet."
@@ -134,7 +184,12 @@ def handle_whatsapp_message(business_id: int, customer_phone: str, incoming_text
         """Create and save a NEW confirmed customer order in the database. NEVER call this for polite closings like 'thanks', 'alright', or 'ok', and NEVER call it if an identical pending order already exists for this customer unless they explicitly ask for a second additional order."""
         nonlocal captured_order
 
-        # Hard backend duplicate guard: block duplicate pending order for same customer & amount within 10 minutes
+        insert_sql = """
+        INSERT INTO whatsflow_orders (business_id, customer_phone, customer_name, item_summary, amount_ngn, payment_status, payment_url, payment_method)
+        VALUES (%s, %s, %s, %s, %s, 'pending', NULL, %s)
+        RETURNING id
+    """
+    # Hard backend duplicate guard: block duplicate pending order for same customer & amount within 10 minutes
         dup_sql = """
             SELECT id, customer_name, item_summary, amount_ngn, payment_status, payment_url, COALESCE(payment_method, 'bank_transfer')
             FROM whatsflow_orders
@@ -146,49 +201,42 @@ def handle_whatsapp_message(business_id: int, customer_phone: str, incoming_text
             ORDER BY created_at DESC
             LIMIT 1
         """
-        with psycopg2.connect(DB_URL) as conn, conn.cursor() as cur:
+        with get_conn() as conn, conn.cursor() as cur:
             cur.execute(dup_sql, (business_id, customer_phone, amount_ngn))
             existing = cur.fetchone()
 
-        if existing:
-            return {
-                "order_id": existing[0],
-                "customer_name": existing[1],
-                "item_summary": existing[2],
-                "amount_ngn": float(existing[3]),
-                "payment_status": existing[4],
-                "payment_url": existing[5],
-                "payment_method": existing[6],
-                "already_exists": True,
-            }
+            if existing:
+                return {
+                    "order_id": existing[0],
+                    "customer_name": existing[1],
+                    "item_summary": existing[2],
+                    "amount_ngn": float(existing[3]),
+                    "payment_status": existing[4],
+                    "payment_url": existing[5],
+                    "payment_method": existing[6],
+                    "already_exists": True,
+                }
 
-        insert_sql = """
-            INSERT INTO whatsflow_orders (business_id, customer_phone, customer_name, item_summary, amount_ngn, payment_status, payment_url, payment_method)
-            VALUES (%s, %s, %s, %s, %s, 'pending', NULL, %s)
-            RETURNING id
-        """
-        with psycopg2.connect(DB_URL) as conn, conn.cursor() as cur:
             cur.execute(
                 insert_sql,
                 (business_id, customer_phone, customer_name, item_summary, amount_ngn, business["payment_mode"]),
             )
             order_id = cur.fetchone()[0]
 
-        clean_digits = "".join(ch for ch in customer_phone if ch.isdigit()) or "customer"
-        customer_email = f"{clean_digits}@whatsflow.local"
-        payment_info = build_payment_options(
-            payment_mode=business["payment_mode"],
-            bank_details=business.get("bank_details"),
-            email=customer_email,
-            customer_name=customer_name,
-            amount_ngn=amount_ngn,
-            item_summary=item_summary,
-            order_id=order_id,
-            business_id=business_id,
-        )
+            clean_digits = "".join(ch for ch in customer_phone if ch.isdigit()) or "customer"
+            customer_email = f"{clean_digits}@whatsflow.local"
+            payment_info = build_payment_options(
+                payment_mode=business["payment_mode"],
+                bank_details=business.get("bank_details"),
+                email=customer_email,
+                customer_name=customer_name,
+                amount_ngn=amount_ngn,
+                item_summary=item_summary,
+                order_id=order_id,
+                business_id=business_id,
+            )
 
-        if payment_info["payment_url"]:
-            with psycopg2.connect(DB_URL) as conn, conn.cursor() as cur:
+            if payment_info["payment_url"]:
                 cur.execute(
                     "UPDATE whatsflow_orders SET payment_url = %s WHERE id = %s",
                     (payment_info["payment_url"], order_id),
@@ -237,19 +285,44 @@ def handle_whatsapp_message(business_id: int, customer_phone: str, incoming_text
         f"LATEST CUSTOMER MESSAGE:\n{incoming_text}"
     )
 
-    response = client.models.generate_content(
-        model=GEN_MODEL,
-        contents=prompt,
-        config=types.GenerateContentConfig(
-            system_instruction=system_instruction,
-            tools=[create_order],
-            temperature=0.1,
-        ),
-    )
+    candidate_models: list[str] = []
+    for m in [GEN_MODEL, *FALLBACK_MODELS]:
+        if m and m not in candidate_models:
+            candidate_models.append(m)
+
+    response = None
+    last_err: Exception | None = None
+    for idx, model_name in enumerate(candidate_models):
+        for attempt in range(2):
+            try:
+                response = client.models.generate_content(
+                    model=model_name,
+                    contents=prompt,
+                    config=types.GenerateContentConfig(
+                        system_instruction=system_instruction,
+                        tools=[create_order],
+                        temperature=0.1,
+                    ),
+                )
+                break
+            except Exception as exc:
+                last_err = exc
+                if not _is_transient_ai_error(exc):
+                    raise
+                if idx == 0 and attempt == 0:
+                    time.sleep(0.6)
+                    continue
+                break
+        if response is not None:
+            break
+
+    if response is None:
+        raise RuntimeError(
+            "AI engine is temporarily busy right now. Please try sending your message again in a few seconds."
+        ) from last_err
 
     reply_text = (response.text or "").strip()
-    save_message(business_id, customer_phone, "user", incoming_text)
-    reply_timestamp = save_message(business_id, customer_phone, "assistant", reply_text)
+    reply_timestamp = save_conversation_turn(business_id, customer_phone, incoming_text, reply_text)
 
     return {
         "business_id": business_id,

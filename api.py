@@ -7,17 +7,16 @@ import re
 from typing import Literal, Optional
 from xml.sax.saxutils import escape as xml_escape
 import httpx
-import psycopg2
 from dotenv import load_dotenv
 from fastapi import FastAPI, File, Form, Header, HTTPException, Query, Request, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import PlainTextResponse, Response
 from pydantic import BaseModel, Field
 from catalog_rag import ingest_catalog_pdf, ingest_catalog_text
+from db import get_conn
 from sales_agent import handle_whatsapp_message, save_message
 
 load_dotenv()
-DB_URL = os.environ["DATABASE_URL"]
 WHATSAPP_VERIFY_TOKEN = os.getenv("WHATSAPP_VERIFY_TOKEN", "whatsflow_verify_123")
 WHATSAPP_ACCESS_TOKEN = os.getenv("WHATSAPP_ACCESS_TOKEN", "").strip()
 PAYSTACK_SECRET_KEY = os.getenv("PAYSTACK_SECRET_KEY", "").strip()
@@ -101,7 +100,7 @@ def mark_order_paid_from_paystack(order_id: int) -> dict | None:
         WHERE o.id = %s AND b.id = o.business_id
         RETURNING o.id, o.business_id, o.customer_phone, o.customer_name, o.item_summary, o.amount_ngn, b.name, b.whatsapp_phone_id
     """
-    with psycopg2.connect(DB_URL) as conn, conn.cursor() as cur:
+    with get_conn() as conn, conn.cursor() as cur:
         cur.execute(sql, (order_id,))
         row = cur.fetchone()
     if not row:
@@ -125,7 +124,7 @@ def health() -> dict[str, str]:
 
 @app.get("/api/v1/businesses", tags=["Businesses"])
 def list_businesses() -> list[dict]:
-    with psycopg2.connect(DB_URL) as conn, conn.cursor() as cur:
+    with get_conn() as conn, conn.cursor() as cur:
         cur.execute(
             """
             SELECT id, name, industry, whatsapp_phone_id, welcome_message,
@@ -161,7 +160,7 @@ def create_business(payload: BusinessCreate) -> dict:
         RETURNING id, name, industry, whatsapp_phone_id, welcome_message, ai_tone, escalation_phone, payment_mode, bank_details, created_at
     """
     try:
-        with psycopg2.connect(DB_URL) as conn, conn.cursor() as cur:
+        with get_conn() as conn, conn.cursor() as cur:
             cur.execute(
                 sql,
                 (
@@ -206,7 +205,7 @@ def update_business_settings(business_id: int, payload: BusinessSettingsUpdate) 
         RETURNING id, name, industry, whatsapp_phone_id, welcome_message, ai_tone, escalation_phone, payment_mode, bank_details, created_at
     """
     try:
-        with psycopg2.connect(DB_URL) as conn, conn.cursor() as cur:
+        with get_conn() as conn, conn.cursor() as cur:
             cur.execute(
                 sql,
                 (
@@ -240,7 +239,7 @@ def update_business_settings(business_id: int, payload: BusinessSettingsUpdate) 
 
 @app.get("/api/v1/businesses/{business_id}/analytics", tags=["Analytics"])
 def get_business_analytics(business_id: int) -> dict:
-    with psycopg2.connect(DB_URL) as conn, conn.cursor() as cur:
+    with get_conn() as conn, conn.cursor() as cur:
         cur.execute(
             """
             SELECT
@@ -298,7 +297,7 @@ def list_catalog_sources(business_id: int) -> list[dict]:
         GROUP BY filename
         ORDER BY MAX(created_at) DESC
     """
-    with psycopg2.connect(DB_URL) as conn, conn.cursor() as cur:
+    with get_conn() as conn, conn.cursor() as cur:
         cur.execute(sql, (business_id,))
         rows = cur.fetchall()
     return [
@@ -314,7 +313,7 @@ def list_catalog_sources(business_id: int) -> list[dict]:
 
 @app.delete("/api/v1/businesses/{business_id}/catalog/{filename}", tags=["Catalog"])
 def delete_catalog_source(business_id: int, filename: str) -> dict:
-    with psycopg2.connect(DB_URL) as conn, conn.cursor() as cur:
+    with get_conn() as conn, conn.cursor() as cur:
         cur.execute(
             "DELETE FROM whatsflow_catalog_chunks WHERE business_id = %s AND filename = %s",
             (business_id, filename),
@@ -359,7 +358,7 @@ def list_conversations(business_id: int) -> list[dict]:
         WHERE m.business_id = %s
         ORDER BY m.customer_phone, m.created_at DESC
     """
-    with psycopg2.connect(DB_URL) as conn, conn.cursor() as cur:
+    with get_conn() as conn, conn.cursor() as cur:
         cur.execute(sql, (business_id,))
         rows = cur.fetchall()
     convs = [
@@ -393,7 +392,7 @@ async def simulate_chat(payload: SimulateChatRequest) -> dict:
 @app.post("/api/v1/businesses/{business_id}/messages/manual", tags=["WhatsApp Chat"])
 async def send_manual_reply(business_id: int, payload: ManualReplyRequest) -> dict:
     """Human Takeover: allows the business owner to send a direct manual reply to the customer."""
-    with psycopg2.connect(DB_URL) as conn, conn.cursor() as cur:
+    with get_conn() as conn, conn.cursor() as cur:
         cur.execute("SELECT whatsapp_phone_id FROM whatsflow_businesses WHERE id = %s", (business_id,))
         row = cur.fetchone()
     if not row:
@@ -416,7 +415,7 @@ async def send_manual_reply(business_id: int, payload: ManualReplyRequest) -> di
 
 @app.get("/api/v1/businesses/{business_id}/messages", tags=["WhatsApp Chat"])
 def list_messages(business_id: int, customer_phone: Optional[str] = None, limit: int = 80) -> list[dict]:
-    with psycopg2.connect(DB_URL) as conn, conn.cursor() as cur:
+    with get_conn() as conn, conn.cursor() as cur:
         if customer_phone:
             cur.execute(
                 """
@@ -452,7 +451,7 @@ def list_messages(business_id: int, customer_phone: Optional[str] = None, limit:
 
 @app.delete("/api/v1/businesses/{business_id}/messages", tags=["WhatsApp Chat"])
 def clear_customer_chat(business_id: int, customer_phone: str) -> dict:
-    with psycopg2.connect(DB_URL) as conn, conn.cursor() as cur:
+    with get_conn() as conn, conn.cursor() as cur:
         cur.execute(
             "DELETE FROM whatsflow_messages WHERE business_id = %s AND customer_phone = %s",
             (business_id, customer_phone),
@@ -470,7 +469,7 @@ def list_orders(business_id: int) -> list[dict]:
         WHERE business_id = %s
         ORDER BY created_at DESC
     """
-    with psycopg2.connect(DB_URL) as conn, conn.cursor() as cur:
+    with get_conn() as conn, conn.cursor() as cur:
         cur.execute(sql, (business_id,))
         rows = cur.fetchall()
     return [
@@ -491,7 +490,7 @@ def list_orders(business_id: int) -> list[dict]:
 
 @app.patch("/api/v1/orders/{order_id}/status", tags=["Orders"])
 def update_order_status(order_id: int, payload: OrderStatusUpdate) -> dict:
-    with psycopg2.connect(DB_URL) as conn, conn.cursor() as cur:
+    with get_conn() as conn, conn.cursor() as cur:
         cur.execute(
             "UPDATE whatsflow_orders SET payment_status = %s WHERE id = %s RETURNING id, payment_status",
             (payload.payment_status, order_id),
@@ -504,7 +503,7 @@ def update_order_status(order_id: int, payload: OrderStatusUpdate) -> dict:
 
 @app.delete("/api/v1/orders/{order_id}", tags=["Orders"])
 def delete_order(order_id: int) -> dict:
-    with psycopg2.connect(DB_URL) as conn, conn.cursor() as cur:
+    with get_conn() as conn, conn.cursor() as cur:
         cur.execute("DELETE FROM whatsflow_orders WHERE id = %s RETURNING id", (order_id,))
         row = cur.fetchone()
     if not row:
@@ -642,7 +641,7 @@ async def receive_whatsapp_webhook(request: Request) -> dict:
         from_phone = msg["from"]
         text_body = msg["text"]["body"]
 
-        with psycopg2.connect(DB_URL) as conn, conn.cursor() as cur:
+        with get_conn() as conn, conn.cursor() as cur:
             cur.execute("SELECT id FROM whatsflow_businesses WHERE whatsapp_phone_id = %s", (phone_number_id,))
             row = cur.fetchone()
             business_id = row[0] if row else 1
@@ -668,7 +667,7 @@ async def receive_twilio_whatsapp_webhook(
     business_id = 1
     if to_number:
         try:
-            with psycopg2.connect(DB_URL) as conn, conn.cursor() as cur:
+            with get_conn() as conn, conn.cursor() as cur:
                 cur.execute(
                     "SELECT id FROM whatsflow_businesses WHERE whatsapp_phone_id IN (%s, %s) LIMIT 1",
                     (to_number, To.strip()),

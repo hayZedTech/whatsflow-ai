@@ -1164,18 +1164,34 @@ export default function WhatsFlowDashboard() {
                   Unlock
                 </button>
               ) : (
-                <button
+                <>
+                  <button
                   type="button"
                   onClick={() => setShowNewBiz(true)}
-                  className="inline-flex items-center gap-1 bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-semibold px-3 py-2 rounded-xl shadow-xs cursor-pointer"
+                  className="inline-flex items-center gap-1 bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-semibold px-2.5 py-2 rounded-xl shadow-xs cursor-pointer"
                 >
                   + Business
                 </button>
-              )}
+                {authStatus?.auth_enabled && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      clearOwnerToken();
+                      loadBusinesses();
+                      notify("Workspace locked.", "Locked");
+                    }}
+                    className="inline-flex items-center gap-1 bg-gray-100 dark:bg-slate-800 hover:bg-gray-200 dark:hover:bg-slate-700 text-gray-800 dark:text-white border border-gray-200 dark:border-slate-700 text-xs font-semibold px-2.5 py-2 rounded-xl cursor-pointer"
+                    title="Lock Workspace"
+                  >
+                    Lock
+                  </button>
+                )}
+              </>
+            )}
             </div>
           </div>
 
-          <div className="flex items-center gap-2">
+          <div className="flex items-center gap-2 min-w-0">
             {isDemoSandbox ? (
               <span className="inline-flex items-center gap-1.5 bg-amber-50 dark:bg-amber-500/20 border border-amber-200 dark:border-amber-500/40 text-amber-800 dark:text-amber-200 rounded-xl px-3 py-2 text-xs font-bold">
                 Public Demo Sandbox
@@ -1184,7 +1200,7 @@ export default function WhatsFlowDashboard() {
               <select
                 value={selectedBizId}
                 onChange={(e) => setSelectedBizId(Number(e.target.value))}
-                className="flex-1 sm:flex-none bg-gray-50 dark:bg-slate-800 border border-gray-300 dark:border-slate-700 rounded-xl px-3 py-2 text-xs sm:text-sm font-semibold text-gray-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-emerald-500"
+                className="w-full min-w-0 sm:w-auto flex-1 sm:flex-none bg-gray-50 dark:bg-slate-800 border border-gray-300 dark:border-slate-700 rounded-xl px-3 py-2 text-xs sm:text-sm font-semibold text-gray-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-emerald-500"
               >
                 {businesses.map((b) => (
                   <option key={b.id} value={b.id}>
@@ -1245,26 +1261,27 @@ export default function WhatsFlowDashboard() {
           </div>
         </div>
 
-        {/* Scrollable Navigation Tabs */}
+        {/* Responsive Navigation Tabs */}
         <div className="max-w-6xl mx-auto px-3 sm:px-6 border-t border-gray-100 dark:border-slate-800">
-          <nav className="flex items-center gap-1 sm:gap-2 overflow-x-auto py-2 whitespace-nowrap">
+          <nav className="grid grid-cols-2 sm:flex sm:items-center gap-1.5 sm:gap-2 py-2">
             {[
-              { id: "chat", label: `WhatsApp Inbox (${conversations.length})` },
-              { id: "orders", label: `Orders (${orders.length})` },
-              { id: "catalog", label: `Catalog (${catalogSources.length})` },
-              { id: "connect", label: "Business & AI Settings" },
+              { id: "chat", mobileLabel: `Inbox (${conversations.length})`, label: `WhatsApp Inbox (${conversations.length})` },
+              { id: "orders", mobileLabel: `Orders (${orders.length})`, label: `Orders (${orders.length})` },
+              { id: "catalog", mobileLabel: `Catalog (${catalogSources.length})`, label: `Catalog (${catalogSources.length})` },
+              { id: "connect", mobileLabel: "Business Settings", label: "Business & AI Settings" },
             ].map((tab) => (
               <button
                 key={tab.id}
                 type="button"
                 onClick={() => setActiveTab(tab.id as TabId)}
-                className={`px-3.5 py-1.5 rounded-xl text-xs sm:text-sm font-semibold transition cursor-pointer shrink-0 ${
+                className={`px-3 py-1.5 rounded-xl text-xs sm:text-sm font-semibold transition cursor-pointer text-center truncate ${
                   activeTab === tab.id
                     ? "bg-emerald-600 text-white shadow-xs"
-                    : "text-gray-600 dark:text-slate-100 hover:bg-gray-100 dark:hover:bg-slate-800 hover:text-gray-900 dark:hover:text-white"
+                    : "text-gray-600 dark:text-slate-100 bg-gray-50 sm:bg-transparent dark:bg-slate-800/60 sm:dark:bg-transparent hover:bg-gray-100 dark:hover:bg-slate-800 hover:text-gray-900 dark:hover:text-white"
                 }`}
               >
-                {tab.label}
+                <span className="sm:hidden">{tab.mobileLabel}</span>
+                <span className="hidden sm:inline">{tab.label}</span>
               </button>
             ))}
           </nav>
@@ -1352,10 +1369,10 @@ export default function WhatsFlowDashboard() {
               {!isDemoSandbox && (
               <aside
                 className={`${
-                  mobileShowList ? "block" : "hidden"
-                } md:block md:col-span-4 border-b md:border-b-0 md:border-r border-gray-200 dark:border-slate-700/80 bg-white dark:bg-slate-900 flex flex-col`}
+                  mobileShowList ? "flex" : "hidden"
+                } md:flex md:col-span-4 min-w-0 w-full border-b md:border-b-0 md:border-r border-gray-200 dark:border-slate-700/80 bg-white dark:bg-slate-900 flex-col overflow-hidden`}
               >
-                <div className="p-3 border-b border-gray-200 dark:border-slate-700/80 bg-gray-50 dark:bg-slate-800/80 space-y-2">
+                <div className="p-3 border-b border-gray-200 dark:border-slate-700/80 bg-gray-50 dark:bg-slate-800/80 space-y-2 min-w-0">
                   <div className="flex items-center justify-between">
                     <h2 className="text-xs font-bold uppercase tracking-wider text-gray-700">Customer Threads</h2>
                     <button
@@ -1397,16 +1414,16 @@ export default function WhatsFlowDashboard() {
                       </button>
                     )}
                   </div>
-                  <form onSubmit={handleStartNewPhone} className="flex gap-1.5">
+                  <form onSubmit={handleStartNewPhone} className="flex items-center gap-1.5 min-w-0 w-full">
                     <input
                       value={newPhoneInput}
                       onChange={(e) => setNewPhoneInput(e.target.value)}
                       placeholder="Start new chat (+234...)"
-                      className="flex-1 bg-white dark:bg-slate-800 border border-gray-200 dark:border-slate-700 rounded-xl px-2.5 py-1.5 text-xs focus:outline-none focus:ring-2 focus:ring-emerald-500/40 focus:border-emerald-500 transition"
+                      className="flex-1 min-w-0 w-full bg-white dark:bg-slate-800 border border-gray-200 dark:border-slate-700 rounded-xl px-2.5 py-1.5 text-xs focus:outline-none focus:ring-2 focus:ring-emerald-500/40 focus:border-emerald-500 transition"
                     />
                     <button
                       type="submit"
-                      className="bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-semibold px-3 py-1.5 rounded-xl cursor-pointer"
+                      className="bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-semibold px-3 py-1.5 rounded-xl cursor-pointer shrink-0"
                     >
                       Open
                     </button>
@@ -1451,12 +1468,12 @@ export default function WhatsFlowDashboard() {
                           onKeyDown={(e) => {
                             if (e.key === "Enter" || e.key === " ") handleSelectConversation(c.customer_phone);
                           }}
-                          className={`w-full text-left p-3 transition cursor-pointer ${
+                          className={`w-full min-w-0 overflow-hidden text-left p-3 transition cursor-pointer ${
                             active ? "bg-emerald-50/90 dark:bg-emerald-500/20 border-l-4 border-emerald-600 dark:border-emerald-400" : "hover:bg-gray-50 dark:hover:bg-slate-800/70"
                           }`}
                         >
-                          <div className="flex items-center justify-between gap-2">
-                            <span className="font-bold text-xs text-gray-900 dark:text-white truncate">
+                          <div className="flex items-center justify-between gap-2 min-w-0">
+                            <span className="font-bold text-xs text-gray-900 dark:text-white truncate min-w-0 flex-1">
                               {c.customer_name || c.customer_phone}
                             </span>
                             <span className="text-[10px] text-gray-400 shrink-0">
@@ -1464,11 +1481,11 @@ export default function WhatsFlowDashboard() {
                             </span>
                           </div>
                           {c.customer_name && (
-                            <p className="text-[10px] font-mono text-gray-500 dark:text-slate-200">{c.customer_phone}</p>
+                            <p className="text-[10px] font-mono text-gray-500 dark:text-slate-200 truncate">{c.customer_phone}</p>
                           )}
                           <p className="text-xs text-gray-600 dark:text-slate-100 truncate mt-1">{c.last_message}</p>
-                          <div className="flex items-center justify-between gap-2 mt-1.5">
-                            <div className="flex items-center gap-1.5 flex-wrap">
+                          <div className="flex items-center justify-between gap-2 mt-1.5 min-w-0">
+                            <div className="flex items-center gap-1.5 flex-wrap min-w-0">
                               <span className="text-[10px] bg-gray-100 dark:bg-slate-800 text-gray-700 dark:text-slate-200 px-1.5 py-0.5 rounded font-medium">
                                 {c.message_count} msgs
                               </span>
@@ -1525,8 +1542,8 @@ export default function WhatsFlowDashboard() {
               {/* Main WhatsApp Chat Pane */}
               <div className={`${mobileShowList ? "hidden md:flex" : "flex"} ${isDemoSandbox ? "md:col-span-12" : "md:col-span-8"} min-w-0 w-full flex-col`}>
                 {/* WhatsApp Top Bar */}
-                <div className="bg-[#075E54] text-white px-3 sm:px-4 py-3 flex items-center justify-between gap-2 min-w-0">
-                  <div className="flex items-center gap-2.5 min-w-0 flex-1">
+                <div className="bg-[#075E54] text-white px-3 sm:px-4 py-3 flex flex-wrap sm:flex-nowrap items-center justify-between gap-2 min-w-0">
+                  <div className="flex items-center gap-2 min-w-0 flex-1">
                     {!isDemoSandbox && (
                       <button
                         type="button"
@@ -1548,7 +1565,7 @@ export default function WhatsFlowDashboard() {
                       </p>
                     </div>
                   </div>
-                  <div className="flex items-center gap-1.5 shrink-0">
+                  <div className="flex items-center gap-1.5 shrink-0 w-full sm:w-auto justify-end">
                     {!isDemoSandbox && (() => {
                       const activeConv = conversations.find((c) => c.customer_phone === customerPhone);
                       const paused = Boolean(activeConv?.ai_paused);
@@ -1730,7 +1747,7 @@ export default function WhatsFlowDashboard() {
                     setOrderPage(1);
                   }}
                   placeholder="Search by order #, customer name, phone, or item..."
-                  className="flex-1 bg-gray-50 dark:bg-slate-800 border border-gray-300 dark:border-slate-700 text-gray-900 dark:text-white placeholder-gray-400 dark:placeholder-slate-300 rounded-xl px-3.5 py-2 text-xs sm:text-sm focus:outline-none focus:ring-2 focus:ring-emerald-500"
+                  className="flex-1 min-w-0 w-full bg-gray-50 dark:bg-slate-800 border border-gray-300 dark:border-slate-700 text-gray-900 dark:text-white placeholder-gray-400 dark:placeholder-slate-300 rounded-xl px-3.5 py-2 text-xs sm:text-sm focus:outline-none focus:ring-2 focus:ring-emerald-500"
                 />
                 <div className="flex items-center gap-2 shrink-0">
                   <button

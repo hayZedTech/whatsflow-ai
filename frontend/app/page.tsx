@@ -1552,16 +1552,24 @@ export default function WhatsFlowDashboard() {
                     {!isDemoSandbox && (() => {
                       const activeConv = conversations.find((c) => c.customer_phone === customerPhone);
                       const paused = Boolean(activeConv?.ai_paused);
+                      const hasLoadedThread = Boolean(activeConv) || messages.length > 0;
                       return (
                         <button
                           type="button"
+                          disabled={!hasLoadedThread || loadingMessages}
                           onClick={() => handleToggleAiPause(customerPhone, !paused)}
-                          className={`text-[11px] px-2.5 py-1.5 rounded-lg font-semibold cursor-pointer shrink-0 transition ${
+                          className={`text-[11px] px-2.5 py-1.5 rounded-lg font-semibold cursor-pointer shrink-0 transition disabled:opacity-40 disabled:cursor-not-allowed ${
                             paused
                               ? "bg-amber-400 text-slate-950 hover:bg-amber-300"
                               : "bg-white/15 hover:bg-white/25 text-white"
                           }`}
-                          title={paused ? "AI is paused for this chat. Click to resume." : "Pause AI so you can handle this chat manually"}
+                          title={
+                            !hasLoadedThread
+                              ? "Select or start a chat thread first"
+                              : paused
+                              ? "AI is paused for this chat. Click to resume."
+                              : "Pause AI so you can handle this chat manually"
+                          }
                         >
                           {paused ? "Resume AI" : "Pause AI"}
                         </button>
@@ -1569,9 +1577,9 @@ export default function WhatsFlowDashboard() {
                     })()}
                     <button
                       type="button"
-                      disabled={clearingChat}
+                      disabled={clearingChat || (!isDemoSandbox && messages.length === 0)}
                       onClick={handleClearChat}
-                      className="text-[11px] bg-white/15 hover:bg-white/25 px-2.5 py-1.5 rounded-lg font-semibold cursor-pointer disabled:opacity-50 shrink-0"
+                      className="text-[11px] bg-white/15 hover:bg-white/25 px-2.5 py-1.5 rounded-lg font-semibold cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed shrink-0"
                       title="Clear this customer's messages"
                     >
                       {clearingChat ? "Clearing..." : "Reset Chat"}

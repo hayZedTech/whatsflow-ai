@@ -5,7 +5,7 @@ from dotenv import load_dotenv
 from google import genai
 from google.genai import types
 from catalog_rag import search_business_catalog
-from db import get_conn
+from db import get_conn, normalize_phone
 from payment_providers import build_payment_options
 
 load_dotenv()
@@ -142,27 +142,29 @@ def get_chat_context(business_id: int, customer_phone: str, msg_limit: int = 8, 
 
 
 def save_message(business_id: int, customer_phone: str, role: str, content: str) -> str | None:
+    norm_phone = normalize_phone(customer_phone)
     sql = """
         INSERT INTO whatsflow_messages (business_id, customer_phone, role, content)
         VALUES (%s, %s, %s, %s)
         RETURNING created_at
     """
     with get_conn() as conn, conn.cursor() as cur:
-        cur.execute(sql, (business_id, customer_phone, role, content))
+        cur.execute(sql, (business_id, norm_phone, role, content))
         row = cur.fetchone()
     return row[0].isoformat() if row and row[0] else None
 
 
 def save_conversation_turn(business_id: int, customer_phone: str, user_text: str, assistant_text: str) -> str | None:
     """Save both user and assistant messages in one pooled DB roundtrip."""
+    norm_phone = normalize_phone(customer_phone)
     sql = """
         INSERT INTO whatsflow_messages (business_id, customer_phone, role, content)
         VALUES (%s, %s, %s, %s)
         RETURNING created_at
     """
     with get_conn() as conn, conn.cursor() as cur:
-        cur.execute(sql, (business_id, customer_phone, "user", user_text))
-        cur.execute(sql, (business_id, customer_phone, "assistant", assistant_text))
+        cur.execute(sql, (business_id, norm_phone, "user", user_text))
+        cur.execute(sql, (business_id, norm_phone, "assistant", assistant_text))
         row = cur.fetchone()
     return row[0].isoformat() if row and row[0] else None
 
@@ -172,7 +174,33 @@ def _is_transient_ai_error(exc: Exception) -> bool:
     return any(tok in msg for tok in ("503", "UNAVAILABLE", "429", "RESOURCE_EXHAUSTED", "DEADLINE_EXCEEDED", "TIMEOUT"))
 
 
+def transcribe_whatsapp_audio(audio_bytes: bytes, mime_type: str = "audio/ogg") -> str:
+    """Transcribe an incoming WhatsApp voice note using Gemini multimodal audio."""
+    candidate_models = [m for m in [GEN_MODEL, *FALLBACK_MODELS] if m]
+    part = types.Part.from_bytes(data=audio_bytes, mime_type=mime_type or "audio/ogg")
+    last_err: Exception | None = None
+    for idx, model_name in enumerate(candidate_models):
+        try:
+            resp = client.models.generate_content(
+                model=model_name,
+                contents=[
+                    part,
+                    "Transcribe this WhatsApp customer voice note accurately into plain text. Return only the spoken words.",
+                ],
+                config=types.GenerateContentConfig(temperature=0.0),
+            )
+            return (resp.text or "").strip()
+        except Exception as exc:
+            last_err = exc
+            if not _is_transient_ai_error(exc):
+                raise
+            if idx == 0:
+                time.sleep(0.4)
+    raise RuntimeError(f"Audio transcription failed: {last_err}") from last_err
+
+
 def handle_whatsapp_message(business_id: int, customer_phone: str, incoming_text: str) -> dict:
+    customer_phone = normalize_phone(customer_phone)
     # Run DB context load and catalog embedding/vector search in parallel
     with ThreadPoolExecutor(max_workers=2) as pool:
         ctx_future = pool.submit(get_chat_context, business_id, customer_phone, 8, 5)

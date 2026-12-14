@@ -97,6 +97,7 @@ interface ConversationSummary {
   message_count: number;
   customer_name: string | null;
   order_count: number;
+  ai_paused?: boolean;
 }
 
 interface ChatMessage {
@@ -274,6 +275,8 @@ export default function WhatsFlowDashboard() {
   const [settingsBankDetails, setSettingsBankDetails] = useState("");
   const [settingsAssistantName, setSettingsAssistantName] = useState("");
   const [settingsBusinessSummary, setSettingsBusinessSummary] = useState("");
+  const [settingsBizName, setSettingsBizName] = useState("");
+  const [settingsBizIndustry, setSettingsBizIndustry] = useState("retail");
   const [savingSettings, setSavingSettings] = useState(false);
   const [catalogFilename, setCatalogFilename] = useState("price_list.txt");
   const [catalogText, setCatalogText] = useState("");
@@ -491,6 +494,8 @@ export default function WhatsFlowDashboard() {
     setSettingsBankDetails(biz.bank_details || "");
     setSettingsAssistantName(biz.assistant_name || "");
     setSettingsBusinessSummary(biz.business_summary || "");
+    setSettingsBizName(biz.name || "");
+    setSettingsBizIndustry(biz.industry || "retail");
   }, [businesses, selectedBizId]);
 
   async function handleSaveBusinessSettings(e: React.FormEvent) {
@@ -501,6 +506,8 @@ export default function WhatsFlowDashboard() {
         method: "PATCH",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
+          name: settingsBizName.trim() || undefined,
+          industry: settingsBizIndustry.trim() || undefined,
           ai_tone: settingsTone,
           welcome_message: settingsWelcome.trim() || "Hello! How can I help you today?",
           escalation_phone: settingsEscalationPhone.trim() || null,
@@ -524,6 +531,112 @@ export default function WhatsFlowDashboard() {
     } finally {
       setSavingSettings(false);
     }
+  }
+
+  function handleDeleteBusiness() {
+    if (!activeBiz) return;
+    confirmAction({
+      title: `Delete "${activeBiz.name}"?`,
+      message: `This will permanently delete "${activeBiz.name}", all its chats, orders, and catalog files. This cannot be undone.`,
+      confirmLabel: "Yes, Delete Store",
+      cancelLabel: "Keep Store",
+      variant: "danger",
+      onConfirm: async () => {
+        try {
+          const res = await apiFetch(`/api/v1/businesses/${activeBiz.id}`, { method: "DELETE" });
+          const data = await res.json().catch(() => ({}));
+          if (!res.ok) throw new Error(data.detail || "Could not delete business");
+          const remaining = businesses.filter((b) => b.id !== activeBiz.id);
+          setBusinesses(remaining);
+          if (remaining.length > 0) setSelectedBizId(remaining[0].id);
+          notify(`Deleted "${activeBiz.name}".`, "Store Removed");
+        } catch (err) {
+          notifyError(err instanceof Error ? err.message : "Delete failed");
+        }
+      },
+    });
+  }
+
+  function handleDeleteThread(phone: string) {
+    confirmAction({
+      title: "Delete Conversation?",
+      message: `Permanently delete all chat messages with ${phone}?`,
+      confirmLabel: "Yes, Delete Chat",
+      cancelLabel: "Cancel",
+      variant: "danger",
+      onConfirm: () => {
+        const prevConvs = conversations;
+        setConversations((prev) => prev.filter((c) => c.customer_phone !== phone));
+        if (customerPhone === phone) setMessages([]);
+        void (async () => {
+          try {
+            const res = await apiFetch(
+              `/api/v1/businesses/${selectedBizId}/messages?customer_phone=${encodeURIComponent(phone)}`,
+              { method: "DELETE" }
+            );
+            if (!res.ok) throw new Error(`HTTP ${res.status}`);
+            void loadAnalytics(selectedBizId);
+            notify(`Deleted chat with ${phone}.`, "Chat Deleted");
+          } catch {
+            setConversations(prevConvs);
+            notifyError("Failed to delete conversation.");
+          }
+        })();
+      },
+    });
+  }
+
+  async function handleToggleAiPause(phone: string, nextPaused: boolean) {
+    setConversations((prev) =>
+      prev.map((c) => (c.customer_phone === phone ? { ...c, ai_paused: nextPaused } : c))
+    );
+    try {
+      const res = await apiFetch(`/api/v1/businesses/${selectedBizId}/conversations/ai-toggle`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ customer_phone: phone, ai_paused: nextPaused }),
+      });
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      notify(
+        nextPaused
+          ? `AI paused for ${phone}. You can reply manually.`
+          : `AI resumed for ${phone}.`,
+        nextPaused ? "AI Paused" : "AI Active"
+      );
+    } catch {
+      setConversations((prev) =>
+        prev.map((c) => (c.customer_phone === phone ? { ...c, ai_paused: !nextPaused } : c))
+      );
+      notifyError("Could not update AI status for this chat.");
+    }
+  }
+
+  function handleRemindOrder(order: Order) {
+    confirmAction({
+      title: `Send Payment Reminder?`,
+      message: `Send a polite WhatsApp payment reminder to ${order.customer_name || order.customer_phone} for Order #${order.id} (${formatNgn(order.amount_ngn)})?`,
+      confirmLabel: "Send Reminder",
+      cancelLabel: "Cancel",
+      variant: "emerald",
+      onConfirm: async () => {
+        try {
+          const res = await apiFetch(`/api/v1/orders/${order.id}/remind`, { method: "POST" });
+          const data = await res.json().catch(() => ({}));
+          if (!res.ok) throw new Error(data.detail || "Failed to send reminder");
+          if (customerPhone === order.customer_phone) {
+            void loadMessages(selectedBizId, order.customer_phone);
+          }
+          notify(
+            data.sent_via_whatsapp_cloud
+              ? `Payment reminder sent via WhatsApp to ${order.customer_phone}.`
+              : `Reminder saved to chat for ${order.customer_phone}.`,
+            "Reminder Sent"
+          );
+        } catch (err) {
+          notifyError(err instanceof Error ? err.message : "Reminder failed");
+        }
+      },
+    });
   }
 
   useEffect(() => {
@@ -898,9 +1011,9 @@ export default function WhatsFlowDashboard() {
         <div className="w-12 h-12 rounded-2xl bg-emerald-600 text-white flex items-center justify-center font-black text-xl shadow-md animate-pulse">
           W
         </div>
-        <p className="text-sm font-bold text-gray-800 dark:text-white mt-4">Waking up WhatsFlow AI...</p>
+        <p className="text-sm font-bold text-gray-800 dark:text-white mt-4">Loading WhatsFlow AI...</p>
         <p className="text-xs text-gray-500 dark:text-slate-300 mt-1 max-w-sm">
-          If the free cloud server was asleep, the first wake-up takes 20 to 40 seconds.
+          Preparing your workspace and syncing store data.
         </p>
       </div>
     );
@@ -1288,16 +1401,20 @@ export default function WhatsFlowDashboard() {
                     return filteredConvs.map((c) => {
                       const active = c.customer_phone === customerPhone;
                       return (
-                        <button
+                        <div
                           key={c.customer_phone}
-                          type="button"
                           onClick={() => handleSelectConversation(c.customer_phone)}
+                          role="button"
+                          tabIndex={0}
+                          onKeyDown={(e) => {
+                            if (e.key === "Enter" || e.key === " ") handleSelectConversation(c.customer_phone);
+                          }}
                           className={`w-full text-left p-3 transition cursor-pointer ${
                             active ? "bg-emerald-50/90 dark:bg-emerald-500/20 border-l-4 border-emerald-600 dark:border-emerald-400" : "hover:bg-gray-50 dark:hover:bg-slate-800/70"
                           }`}
                         >
                           <div className="flex items-center justify-between gap-2">
-                            <span className="font-bold text-xs text-gray-900 truncate">
+                            <span className="font-bold text-xs text-gray-900 dark:text-white truncate">
                               {c.customer_name || c.customer_phone}
                             </span>
                             <span className="text-[10px] text-gray-400 shrink-0">
@@ -1308,17 +1425,38 @@ export default function WhatsFlowDashboard() {
                             <p className="text-[10px] font-mono text-gray-500 dark:text-slate-200">{c.customer_phone}</p>
                           )}
                           <p className="text-xs text-gray-600 dark:text-slate-100 truncate mt-1">{c.last_message}</p>
-                          <div className="flex items-center gap-2 mt-1.5">
-                            <span className="text-[10px] bg-gray-100 dark:bg-slate-800 text-gray-700 dark:text-slate-200 px-1.5 py-0.5 rounded font-medium">
-                              {c.message_count} msgs
-                            </span>
-                            {c.order_count > 0 && (
-                              <span className="text-[10px] bg-emerald-100 dark:bg-emerald-500/25 text-emerald-700 dark:text-emerald-300 dark:text-emerald-200 px-1.5 py-0.5 rounded font-semibold">
-                                {c.order_count} order(s)
+                          <div className="flex items-center justify-between gap-2 mt-1.5">
+                            <div className="flex items-center gap-1.5 flex-wrap">
+                              <span className="text-[10px] bg-gray-100 dark:bg-slate-800 text-gray-700 dark:text-slate-200 px-1.5 py-0.5 rounded font-medium">
+                                {c.message_count} msgs
                               </span>
-                            )}
+                              {c.order_count > 0 && (
+                                <span className="text-[10px] bg-emerald-100 dark:bg-emerald-500/25 text-emerald-700 dark:text-emerald-200 px-1.5 py-0.5 rounded font-semibold">
+                                  {c.order_count} order(s)
+                                </span>
+                              )}
+                              {c.ai_paused && (
+                                <span className="text-[10px] bg-amber-100 dark:bg-amber-500/25 text-amber-800 dark:text-amber-200 px-1.5 py-0.5 rounded font-semibold">
+                                  AI Paused
+                                </span>
+                              )}
+                            </div>
+                            <button
+                              type="button"
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                handleDeleteThread(c.customer_phone);
+                              }}
+                              title="Delete chat thread"
+                              aria-label="Delete chat thread"
+                              className="text-gray-400 hover:text-rose-600 dark:hover:text-rose-300 p-1 rounded-md hover:bg-rose-50 dark:hover:bg-rose-500/15 transition cursor-pointer shrink-0"
+                            >
+                              <svg className="w-3.5 h-3.5" fill="none" stroke="currentColor" strokeWidth={2} viewBox="0 0 24 24">
+                                <path strokeLinecap="round" strokeLinejoin="round" d="M14.74 9l-.346 9m-4.788 0L9.26 9m9.968-3.21c.342.052.682.107 1.022.166m-1.022-.165L18.16 19.673a2.25 2.25 0 01-2.244 2.077H8.084a2.25 2.25 0 01-2.244-2.077L4.772 5.79m14.456 0a48.108 48.108 0 00-3.478-.397m-12 .562c.34-.059.68-.114 1.022-.165m0 0a48.11 48.11 0 013.478-.397m7.5 0v-.916c0-1.18-.91-2.164-2.09-2.201a51.964 51.964 0 00-3.32 0c-1.18.037-2.09 1.022-2.09 2.201v.916m7.5 0a48.667 48.667 0 00-7.5 0" />
+                              </svg>
+                            </button>
                           </div>
-                        </button>
+                        </div>
                       );
                     });
                   })()}
@@ -1352,15 +1490,35 @@ export default function WhatsFlowDashboard() {
                       </p>
                     </div>
                   </div>
-                  <button
-                    type="button"
-                    disabled={clearingChat}
-                    onClick={handleClearChat}
-                    className="text-[11px] bg-white/15 hover:bg-white/25 px-2.5 py-1.5 rounded-lg font-semibold cursor-pointer disabled:opacity-50 shrink-0"
-                    title="Clear this customer's messages"
-                  >
-                    {clearingChat ? "Clearing..." : "Reset Chat"}
-                  </button>
+                  <div className="flex items-center gap-1.5 shrink-0">
+                    {!isDemoSandbox && (() => {
+                      const activeConv = conversations.find((c) => c.customer_phone === customerPhone);
+                      const paused = Boolean(activeConv?.ai_paused);
+                      return (
+                        <button
+                          type="button"
+                          onClick={() => handleToggleAiPause(customerPhone, !paused)}
+                          className={`text-[11px] px-2.5 py-1.5 rounded-lg font-semibold cursor-pointer shrink-0 transition ${
+                            paused
+                              ? "bg-amber-400 text-slate-950 hover:bg-amber-300"
+                              : "bg-white/15 hover:bg-white/25 text-white"
+                          }`}
+                          title={paused ? "AI is paused for this chat. Click to resume." : "Pause AI so you can handle this chat manually"}
+                        >
+                          {paused ? "Resume AI" : "Pause AI"}
+                        </button>
+                      );
+                    })()}
+                    <button
+                      type="button"
+                      disabled={clearingChat}
+                      onClick={handleClearChat}
+                      className="text-[11px] bg-white/15 hover:bg-white/25 px-2.5 py-1.5 rounded-lg font-semibold cursor-pointer disabled:opacity-50 shrink-0"
+                      title="Clear this customer's messages"
+                    >
+                      {clearingChat ? "Clearing..." : "Reset Chat"}
+                    </button>
+                  </div>
                 </div>
 
                 {/* WhatsApp Chat Canvas */}
@@ -1716,10 +1874,19 @@ export default function WhatsFlowDashboard() {
                                     handleSelectConversation(order.customer_phone);
                                     setActiveTab("chat");
                                   }}
-                                  className="px-2.5 py-1 text-xs font-semibold bg-emerald-50 dark:bg-emerald-500/20 hover:bg-emerald-100 dark:hover:bg-emerald-500/30 text-emerald-700 dark:text-emerald-300 dark:text-emerald-200 border border-emerald-200 dark:border-emerald-500/40 rounded-lg cursor-pointer"
+                                  className="px-2.5 py-1 text-xs font-semibold bg-emerald-50 dark:bg-emerald-500/20 hover:bg-emerald-100 dark:hover:bg-emerald-500/30 text-emerald-700 dark:text-emerald-200 border border-emerald-200 dark:border-emerald-500/40 rounded-lg cursor-pointer"
                                 >
                                   Chat
                                 </button>
+                                {order.payment_status === "pending" && (
+                                  <button
+                                    type="button"
+                                    onClick={() => handleRemindOrder(order)}
+                                    className="px-2.5 py-1 text-xs font-semibold bg-amber-50 dark:bg-amber-500/20 hover:bg-amber-100 dark:hover:bg-amber-500/30 text-amber-800 dark:text-amber-200 border border-amber-200 dark:border-amber-500/40 rounded-lg cursor-pointer"
+                                  >
+                                    Remind
+                                  </button>
+                                )}
                                 <button
                                   type="button"
                                   onClick={() => handleDeleteOrder(order.id)}
@@ -1988,6 +2155,34 @@ export default function WhatsFlowDashboard() {
               <div className="grid sm:grid-cols-3 gap-4">
                 <div>
                   <label className="block text-xs font-semibold text-gray-700 dark:text-slate-100 mb-1">
+                    Business / Store Name
+                  </label>
+                  <input
+                    value={settingsBizName}
+                    onChange={(e) => setSettingsBizName(e.target.value)}
+                    className="w-full bg-gray-50 dark:bg-slate-800 border border-gray-300 dark:border-slate-700 text-gray-900 dark:text-white rounded-xl px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-emerald-500"
+                  />
+                </div>
+
+                <div>
+                  <label className="block text-xs font-semibold text-gray-700 dark:text-slate-100 mb-1">
+                    Industry
+                  </label>
+                  <select
+                    value={settingsBizIndustry}
+                    onChange={(e) => setSettingsBizIndustry(e.target.value)}
+                    className="w-full bg-gray-50 dark:bg-slate-800 border border-gray-300 dark:border-slate-700 text-gray-900 dark:text-white rounded-xl px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-emerald-500"
+                  >
+                    {INDUSTRY_OPTIONS.map((opt) => (
+                      <option key={opt.value} value={opt.value}>
+                        {opt.label}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+
+                <div>
+                  <label className="block text-xs font-semibold text-gray-700 dark:text-slate-100 mb-1">
                     Sales Rep Persona Name (Optional)
                   </label>
                   <input
@@ -2116,6 +2311,21 @@ export default function WhatsFlowDashboard() {
                   </p>
                 </div>
               </details>
+
+              {businesses.length > 1 && (
+                <div className="pt-2 border-t border-gray-200 dark:border-slate-800 flex items-center justify-between gap-3">
+                  <span className="text-xs text-gray-500 dark:text-slate-300">
+                    Remove this business and all of its data permanently
+                  </span>
+                  <button
+                    type="button"
+                    onClick={handleDeleteBusiness}
+                    className="px-3.5 py-2 rounded-xl text-xs font-bold bg-rose-50 dark:bg-rose-500/20 hover:bg-rose-100 dark:hover:bg-rose-500/30 text-rose-700 dark:text-rose-200 border border-rose-200 dark:border-rose-500/40 cursor-pointer shrink-0"
+                  >
+                    Delete Store
+                  </button>
+                </div>
+              )}
             </form>
           </section>
           ))}

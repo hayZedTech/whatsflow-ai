@@ -235,3 +235,97 @@ def test_twilio_webhook_rejects_bad_signature(monkeypatch):
     )
     assert res.status_code == 401
 
+
+def test_normalize_phone_merges_plus_and_plain_digits():
+    from db import normalize_phone
+
+    assert normalize_phone("2348072178062") == "+2348072178062"
+    assert normalize_phone("+234 807 217 8062") == "+2348072178062"
+
+
+def test_whatsapp_voice_note_transcription_and_reply(monkeypatch):
+    monkeypatch.delenv("WHATSAPP_APP_SECRET", raising=False)
+    monkeypatch.delenv("META_APP_SECRET", raising=False)
+
+    payload = {
+        "entry": [
+            {
+                "changes": [
+                    {
+                        "value": {
+                            "metadata": {"phone_number_id": "1555260094339049"},
+                            "messages": [
+                                {
+                                    "from": "2348072178062",
+                                    "type": "audio",
+                                    "audio": {"id": "media_audio_123"},
+                                }
+                            ],
+                        }
+                    }
+                ]
+            }
+        ]
+    }
+
+    mock_reply = {
+        "business_id": 1,
+        "customer_phone": "+2348072178062",
+        "reply": "AirPods Pro 2nd Gen is NGN 320,000.",
+        "created_at": "2026-12-14T22:00:00+00:00",
+        "order_created": None,
+    }
+    with patch("api.get_conn") as mock_conn, \
+         patch("api.download_whatsapp_media", return_value=(b"OggSfake", "audio/ogg")), \
+         patch("api.transcribe_whatsapp_audio", return_value="How much is AirPods Pro?"), \
+         patch("api.is_chat_ai_paused", return_value=False), \
+         patch("api.handle_whatsapp_message", return_value=mock_reply) as mock_handle, \
+         patch("api.send_whatsapp_cloud_reply", return_value=True):
+        mock_cur = mock_conn.return_value.__enter__.return_value.cursor.return_value.__enter__.return_value
+        mock_cur.fetchone.return_value = (1,)
+        res = client.post("/webhook/whatsapp", json=payload)
+
+    assert res.status_code == 200
+    assert res.json()["status"] == "processed"
+    mock_handle.assert_called_once_with(1, "+2348072178062", "[Voice Note]: How much is AirPods Pro?")
+
+
+def test_whatsapp_webhook_skips_ai_when_paused(monkeypatch):
+    monkeypatch.delenv("WHATSAPP_APP_SECRET", raising=False)
+    monkeypatch.delenv("META_APP_SECRET", raising=False)
+
+    payload = {
+        "entry": [
+            {
+                "changes": [
+                    {
+                        "value": {
+                            "metadata": {"phone_number_id": "1555260094339049"},
+                            "messages": [
+                                {
+                                    "from": "2348072178062",
+                                    "type": "text",
+                                    "text": {"body": "Hello boss"},
+                                }
+                            ],
+                        }
+                    }
+                ]
+            }
+        ]
+    }
+
+    with patch("api.get_conn") as mock_conn, \
+         patch("api.is_chat_ai_paused", return_value=True), \
+         patch("api.save_message", return_value="2026-12-14T22:05:00+00:00") as mock_save, \
+         patch("api.handle_whatsapp_message") as mock_handle:
+        mock_cur = mock_conn.return_value.__enter__.return_value.cursor.return_value.__enter__.return_value
+        mock_cur.fetchone.return_value = (1,)
+        res = client.post("/webhook/whatsapp", json=payload)
+
+    assert res.status_code == 200
+    assert res.json() == {"status": "saved_ai_paused"}
+    mock_save.assert_called_once_with(1, "+2348072178062", "user", "Hello boss")
+    mock_handle.assert_not_called()
+
+

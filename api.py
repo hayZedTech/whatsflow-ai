@@ -15,8 +15,8 @@ from fastapi.responses import PlainTextResponse, Response
 from pydantic import BaseModel, Field
 import auth
 from catalog_rag import ingest_catalog_pdf, ingest_catalog_text
-from db import ensure_schema_updates, get_conn
-from sales_agent import handle_demo_whatsapp_message, handle_whatsapp_message, save_message
+from db import ensure_schema_updates, get_conn, normalize_phone
+from sales_agent import handle_demo_whatsapp_message, handle_whatsapp_message, save_message, transcribe_whatsapp_audio
 
 load_dotenv()
 WHATSAPP_VERIFY_TOKEN = os.getenv("WHATSAPP_VERIFY_TOKEN", "whatsflow_verify_123")
@@ -50,6 +50,8 @@ class BusinessCreate(BaseModel):
 
 
 class BusinessSettingsUpdate(BaseModel):
+    name: Optional[str] = Field(default=None, min_length=2)
+    industry: Optional[str] = None
     ai_tone: AiTone = "friendly_lagos"
     welcome_message: str = Field(..., min_length=2)
     escalation_phone: Optional[str] = None
@@ -58,6 +60,11 @@ class BusinessSettingsUpdate(BaseModel):
     bank_details: Optional[str] = None
     assistant_name: Optional[str] = None
     business_summary: Optional[str] = None
+
+
+class AiToggleRequest(BaseModel):
+    customer_phone: str = Field(..., min_length=6)
+    ai_paused: bool
 
 
 class CatalogTextRequest(BaseModel):
@@ -91,13 +98,14 @@ class DemoChatRequest(BaseModel):
 
 
 def send_whatsapp_cloud_reply(phone_number_id: str, to_phone: str, text: str) -> bool:
-    if not WHATSAPP_ACCESS_TOKEN:
+    token = os.getenv("WHATSAPP_ACCESS_TOKEN", WHATSAPP_ACCESS_TOKEN).strip()
+    if not token:
         return False
     url = f"https://graph.facebook.com/v21.0/{phone_number_id}/messages"
-    headers = {"Authorization": f"Bearer {WHATSAPP_ACCESS_TOKEN}", "Content-Type": "application/json"}
+    headers = {"Authorization": f"Bearer {token}", "Content-Type": "application/json"}
     payload = {
         "messaging_product": "whatsapp",
-        "to": to_phone,
+        "to": to_phone.lstrip("+").strip(),
         "type": "text",
         "text": {"body": text},
     }
@@ -106,6 +114,38 @@ def send_whatsapp_cloud_reply(phone_number_id: str, to_phone: str, text: str) ->
         return res.status_code in (200, 201)
     except Exception:
         return False
+
+
+def download_whatsapp_media(media_id: str) -> tuple[bytes, str] | None:
+    """Fetch audio/media bytes from Meta WhatsApp Cloud API."""
+    token = os.getenv("WHATSAPP_ACCESS_TOKEN", WHATSAPP_ACCESS_TOKEN).strip()
+    if not token or not media_id:
+        return None
+    headers = {"Authorization": f"Bearer {token}"}
+    meta_res = httpx.get(f"https://graph.facebook.com/v21.0/{media_id}", headers=headers, timeout=15)
+    if meta_res.status_code != 200:
+        return None
+    info = meta_res.json()
+    media_url = info.get("url")
+    mime_type = (info.get("mime_type") or "audio/ogg").split(";")[0].strip()
+    if not media_url:
+        return None
+    file_res = httpx.get(media_url, headers=headers, timeout=25)
+    if file_res.status_code != 200:
+        return None
+    return file_res.content, mime_type
+
+
+def is_chat_ai_paused(business_id: int, customer_phone: str) -> bool:
+    ensure_schema_updates()
+    norm = normalize_phone(customer_phone)
+    with get_conn() as conn, conn.cursor() as cur:
+        cur.execute(
+            "SELECT ai_paused FROM whatsflow_chat_states WHERE business_id = %s AND customer_phone = %s",
+            (business_id, norm),
+        )
+        row = cur.fetchone()
+    return bool(row[0]) if row else False
 
 
 def mark_order_paid_from_paystack(order_id: int) -> dict | None:
@@ -257,12 +297,32 @@ def create_business(payload: BusinessCreate) -> dict:
     }
 
 
+@app.delete("/api/v1/businesses/{business_id}", tags=["Businesses"], dependencies=[Depends(auth.require_owner)])
+def delete_business(business_id: int) -> dict:
+    with get_conn() as conn, conn.cursor() as cur:
+        cur.execute("SELECT COUNT(*) FROM whatsflow_businesses")
+        total = int(cur.fetchone()[0] or 0)
+        if total <= 1:
+            raise HTTPException(status_code=400, detail="Cannot delete your only business. Create another store first.")
+        cur.execute("DELETE FROM whatsflow_catalog_chunks WHERE business_id = %s", (business_id,))
+        cur.execute("DELETE FROM whatsflow_chat_states WHERE business_id = %s", (business_id,))
+        cur.execute("DELETE FROM whatsflow_messages WHERE business_id = %s", (business_id,))
+        cur.execute("DELETE FROM whatsflow_orders WHERE business_id = %s", (business_id,))
+        cur.execute("DELETE FROM whatsflow_businesses WHERE id = %s RETURNING id, name", (business_id,))
+        deleted = cur.fetchone()
+    if not deleted:
+        raise HTTPException(status_code=404, detail="Business not found.")
+    return {"deleted_id": deleted[0], "name": deleted[1]}
+
+
 @app.patch("/api/v1/businesses/{business_id}/settings", tags=["Businesses"], dependencies=[Depends(auth.require_owner)])
 def update_business_settings(business_id: int, payload: BusinessSettingsUpdate) -> dict:
     ensure_schema_updates()
     sql = """
         UPDATE whatsflow_businesses
-        SET ai_tone = %s,
+        SET name = COALESCE(NULLIF(%s, ''), name),
+            industry = COALESCE(NULLIF(%s, ''), industry),
+            ai_tone = %s,
             welcome_message = %s,
             escalation_phone = %s,
             whatsapp_phone_id = COALESCE(NULLIF(%s, ''), whatsapp_phone_id),
@@ -278,6 +338,8 @@ def update_business_settings(business_id: int, payload: BusinessSettingsUpdate) 
             cur.execute(
                 sql,
                 (
+                    (payload.name or "").strip(),
+                    (payload.industry or "").strip(),
                     payload.ai_tone,
                     payload.welcome_message,
                     payload.escalation_phone or None,
@@ -309,6 +371,24 @@ def update_business_settings(business_id: int, payload: BusinessSettingsUpdate) 
         "assistant_name": r[10],
         "business_summary": r[11],
     }
+
+
+@app.delete("/api/v1/businesses/{business_id}", tags=["Businesses"], dependencies=[Depends(auth.require_owner)])
+def delete_business(business_id: int) -> dict:
+    with get_conn() as conn, conn.cursor() as cur:
+        cur.execute("SELECT COUNT(*) FROM whatsflow_businesses")
+        total = int(cur.fetchone()[0] or 0)
+        if total <= 1:
+            raise HTTPException(status_code=400, detail="Cannot delete your only business. Create another store first.")
+        cur.execute("DELETE FROM whatsflow_catalog_chunks WHERE business_id = %s", (business_id,))
+        cur.execute("DELETE FROM whatsflow_chat_states WHERE business_id = %s", (business_id,))
+        cur.execute("DELETE FROM whatsflow_messages WHERE business_id = %s", (business_id,))
+        cur.execute("DELETE FROM whatsflow_orders WHERE business_id = %s", (business_id,))
+        cur.execute("DELETE FROM whatsflow_businesses WHERE id = %s RETURNING id, name", (business_id,))
+        deleted = cur.fetchone()
+    if not deleted:
+        raise HTTPException(status_code=404, detail="Business not found.")
+    return {"deleted_id": deleted[0], "name": deleted[1]}
 
 
 @app.get("/api/v1/businesses/{business_id}/analytics", tags=["Analytics"], dependencies=[Depends(auth.require_owner)])
@@ -419,6 +499,7 @@ async def upload_catalog_pdf(business_id: int, file: UploadFile = File(...)) -> 
 
 @app.get("/api/v1/businesses/{business_id}/conversations", tags=["WhatsApp Chat"], dependencies=[Depends(auth.require_owner)])
 def list_conversations(business_id: int) -> list[dict]:
+    ensure_schema_updates()
     sql = """
         SELECT DISTINCT ON (m.customer_phone)
             m.customer_phone,
@@ -427,7 +508,8 @@ def list_conversations(business_id: int) -> list[dict]:
             m.created_at AS last_message_at,
             (SELECT COUNT(*) FROM whatsflow_messages m2 WHERE m2.business_id = m.business_id AND m2.customer_phone = m.customer_phone) AS message_count,
             (SELECT o.customer_name FROM whatsflow_orders o WHERE o.business_id = m.business_id AND o.customer_phone = m.customer_phone ORDER BY o.created_at DESC LIMIT 1) AS customer_name,
-            (SELECT COUNT(*) FROM whatsflow_orders o WHERE o.business_id = m.business_id AND o.customer_phone = m.customer_phone AND o.payment_status != 'cancelled') AS order_count
+            (SELECT COUNT(*) FROM whatsflow_orders o WHERE o.business_id = m.business_id AND o.customer_phone = m.customer_phone AND o.payment_status != 'cancelled') AS order_count,
+            COALESCE((SELECT cs.ai_paused FROM whatsflow_chat_states cs WHERE cs.business_id = m.business_id AND cs.customer_phone = m.customer_phone), FALSE) AS ai_paused
         FROM whatsflow_messages m
         WHERE m.business_id = %s
         ORDER BY m.customer_phone, m.created_at DESC
@@ -444,11 +526,29 @@ def list_conversations(business_id: int) -> list[dict]:
             "message_count": int(r[4] or 0),
             "customer_name": r[5],
             "order_count": int(r[6] or 0),
+            "ai_paused": bool(r[7]),
         }
         for r in rows
     ]
     convs.sort(key=lambda c: c["last_message_at"] or "", reverse=True)
     return convs
+
+
+@app.post("/api/v1/businesses/{business_id}/conversations/ai-toggle", tags=["WhatsApp Chat"], dependencies=[Depends(auth.require_owner)])
+def toggle_conversation_ai(business_id: int, payload: AiToggleRequest) -> dict:
+    ensure_schema_updates()
+    norm_phone = normalize_phone(payload.customer_phone)
+    sql = """
+        INSERT INTO whatsflow_chat_states (business_id, customer_phone, ai_paused, updated_at)
+        VALUES (%s, %s, %s, NOW())
+        ON CONFLICT (business_id, customer_phone)
+        DO UPDATE SET ai_paused = EXCLUDED.ai_paused, updated_at = NOW()
+        RETURNING customer_phone, ai_paused
+    """
+    with get_conn() as conn, conn.cursor() as cur:
+        cur.execute(sql, (business_id, norm_phone, payload.ai_paused))
+        row = cur.fetchone()
+    return {"customer_phone": row[0], "ai_paused": bool(row[1])}
 
 
 @app.post("/api/v1/chat/simulate", tags=["WhatsApp Chat"], dependencies=[Depends(auth.require_owner)])
@@ -489,8 +589,9 @@ async def send_manual_reply(business_id: int, payload: ManualReplyRequest) -> di
 
 @app.get("/api/v1/businesses/{business_id}/messages", tags=["WhatsApp Chat"], dependencies=[Depends(auth.require_owner)])
 def list_messages(business_id: int, customer_phone: Optional[str] = None, limit: int = 80) -> list[dict]:
-    with get_conn() as conn, conn.cursor() as cur:
-        if customer_phone:
+    if customer_phone:
+        norm_phone = normalize_phone(customer_phone)
+        with get_conn() as conn, conn.cursor() as cur:
             cur.execute(
                 """
                 SELECT id, customer_phone, role, content, created_at
@@ -498,9 +599,11 @@ def list_messages(business_id: int, customer_phone: Optional[str] = None, limit:
                 WHERE business_id = %s AND customer_phone = %s
                 ORDER BY created_at ASC LIMIT %s
                 """,
-                (business_id, customer_phone, limit),
+                (business_id, norm_phone, limit),
             )
-        else:
+            rows = cur.fetchall()
+    else:
+        with get_conn() as conn, conn.cursor() as cur:
             cur.execute(
                 """
                 SELECT id, customer_phone, role, content, created_at
@@ -510,7 +613,7 @@ def list_messages(business_id: int, customer_phone: Optional[str] = None, limit:
                 """,
                 (business_id, limit),
             )
-        rows = cur.fetchall()
+            rows = cur.fetchall()
     return [
         {
             "id": r[0],
@@ -525,13 +628,18 @@ def list_messages(business_id: int, customer_phone: Optional[str] = None, limit:
 
 @app.delete("/api/v1/businesses/{business_id}/messages", tags=["WhatsApp Chat"], dependencies=[Depends(auth.require_owner)])
 def clear_customer_chat(business_id: int, customer_phone: str) -> dict:
+    norm_phone = normalize_phone(customer_phone)
     with get_conn() as conn, conn.cursor() as cur:
         cur.execute(
             "DELETE FROM whatsflow_messages WHERE business_id = %s AND customer_phone = %s",
-            (business_id, customer_phone),
+            (business_id, norm_phone),
         )
         deleted = cur.rowcount
-    return {"customer_phone": customer_phone, "messages_deleted": deleted}
+        cur.execute(
+            "DELETE FROM whatsflow_chat_states WHERE business_id = %s AND customer_phone = %s",
+            (business_id, norm_phone),
+        )
+    return {"customer_phone": norm_phone, "messages_deleted": deleted}
 
 
 @app.get("/api/v1/businesses/{business_id}/orders", tags=["Orders"], dependencies=[Depends(auth.require_owner)])
@@ -583,6 +691,49 @@ def delete_order(order_id: int) -> dict:
     if not row:
         raise HTTPException(status_code=404, detail="Order not found.")
     return {"deleted_id": row[0]}
+
+
+@app.post("/api/v1/orders/{order_id}/remind", tags=["Orders"], dependencies=[Depends(auth.require_owner)])
+async def send_order_payment_reminder(order_id: int) -> dict:
+    """Send a polite WhatsApp payment reminder for a pending order."""
+    with get_conn() as conn, conn.cursor() as cur:
+        cur.execute(
+            """
+            SELECT o.id, o.business_id, o.customer_phone, o.customer_name, o.item_summary, o.amount_ngn,
+                   o.payment_status, o.payment_url, COALESCE(o.payment_method, 'bank_transfer'),
+                   b.name, b.whatsapp_phone_id, b.bank_details
+            FROM whatsflow_orders o
+            JOIN whatsflow_businesses b ON b.id = o.business_id
+            WHERE o.id = %s
+            """,
+            (order_id,),
+        )
+        row = cur.fetchone()
+    if not row:
+        raise HTTPException(status_code=404, detail="Order not found.")
+
+    cust_name = row[3] or "there"
+    payment_url = row[7]
+    bank_details = row[11]
+    extra = (
+        f" You can complete payment here: {payment_url}"
+        if payment_url
+        else (f" Transfer details: {bank_details}" if bank_details else "")
+    )
+    reminder_text = (
+        f"Hi {cust_name}, gentle reminder from {row[9]} regarding your pending Order #{row[0]} "
+        f"({row[4]}, NGN {float(row[5] or 0):,.0f}).{extra} Let us know if you need any help."
+    )
+    await asyncio.to_thread(save_message, row[1], row[2], "assistant", reminder_text)
+    sent_live = False
+    if row[10]:
+        sent_live = await asyncio.to_thread(send_whatsapp_cloud_reply, row[10], row[2], reminder_text)
+    return {
+        "order_id": row[0],
+        "customer_phone": normalize_phone(row[2]),
+        "message": reminder_text,
+        "sent_via_whatsapp_cloud": sent_live,
+    }
 
 
 # Real Paystack Auto-Verification Webhook (HMAC-SHA512 verified)
@@ -746,16 +897,31 @@ async def receive_whatsapp_webhook(
 
         phone_number_id = entry["metadata"]["phone_number_id"]
         msg = messages[0]
-        if msg.get("type") != "text":
-            return {"status": "non_text_ignored"}
+        msg_type = msg.get("type")
+        from_phone = normalize_phone(msg["from"])
 
-        from_phone = msg["from"]
-        text_body = msg["text"]["body"]
+        if msg_type == "text":
+            text_body = msg["text"]["body"]
+        elif msg_type == "audio":
+            media_id = (msg.get("audio") or {}).get("id")
+            media = await asyncio.to_thread(download_whatsapp_media, media_id)
+            if not media:
+                return {"status": "audio_download_failed"}
+            transcript = await asyncio.to_thread(transcribe_whatsapp_audio, media[0], media[1])
+            if not transcript:
+                return {"status": "audio_empty"}
+            text_body = f"[Voice Note]: {transcript}"
+        else:
+            return {"status": "unsupported_type_ignored", "type": msg_type}
 
         with get_conn() as conn, conn.cursor() as cur:
             cur.execute("SELECT id FROM whatsflow_businesses WHERE whatsapp_phone_id = %s", (phone_number_id,))
             row = cur.fetchone()
             business_id = row[0] if row else 1
+
+        if await asyncio.to_thread(is_chat_ai_paused, business_id, from_phone):
+            await asyncio.to_thread(save_message, business_id, from_phone, "user", text_body)
+            return {"status": "saved_ai_paused"}
 
         result = await asyncio.to_thread(handle_whatsapp_message, business_id, from_phone, text_body)
         await asyncio.to_thread(send_whatsapp_cloud_reply, phone_number_id, from_phone, result["reply"])
@@ -776,7 +942,7 @@ async def receive_twilio_whatsapp_webhook(
     form_obj = await request.form()
     _verify_twilio_signature(request, {k: str(v) for k, v in form_obj.items()}, x_twilio_signature)
 
-    from_phone = From.replace("whatsapp:", "").strip()
+    from_phone = normalize_phone(From.replace("whatsapp:", "").strip())
     to_number = To.replace("whatsapp:", "").strip()
     text_body = Body.strip()
 
@@ -793,6 +959,10 @@ async def receive_twilio_whatsapp_webhook(
                     business_id = row[0]
         except Exception:
             business_id = 1
+
+    if await asyncio.to_thread(is_chat_ai_paused, business_id, from_phone):
+        await asyncio.to_thread(save_message, business_id, from_phone, "user", text_body)
+        return Response(content='<?xml version="1.0" encoding="UTF-8"?><Response></Response>', media_type="application/xml")
 
     try:
         result = await asyncio.to_thread(handle_whatsapp_message, business_id, from_phone, text_body)

@@ -52,6 +52,12 @@ def get_conn():
 _schema_updated = False
 
 
+def normalize_phone(raw: str | None) -> str:
+    """Normalize phone numbers so '234807...' and '+234 807...' resolve to '+234807...'."""
+    digits = "".join(ch for ch in (raw or "") if ch.isdigit())
+    return f"+{digits}" if digits else (raw or "").strip()
+
+
 def ensure_schema_updates() -> None:
     """Run idempotent schema migration once per server process."""
     global _schema_updated
@@ -60,4 +66,22 @@ def ensure_schema_updates() -> None:
     with get_conn() as conn, conn.cursor() as cur:
         cur.execute("ALTER TABLE whatsflow_businesses ADD COLUMN IF NOT EXISTS assistant_name TEXT")
         cur.execute("ALTER TABLE whatsflow_businesses ADD COLUMN IF NOT EXISTS business_summary TEXT")
+        cur.execute(
+            """
+            CREATE TABLE IF NOT EXISTS whatsflow_chat_states (
+                business_id INTEGER NOT NULL,
+                customer_phone TEXT NOT NULL,
+                ai_paused BOOLEAN NOT NULL DEFAULT FALSE,
+                updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+                PRIMARY KEY (business_id, customer_phone)
+            )
+            """
+        )
+        # Merge legacy un-prefixed numeric phones (e.g. '23480...') with '+23480...'
+        cur.execute(
+            "UPDATE whatsflow_messages SET customer_phone = '+' || customer_phone WHERE customer_phone ~ '^[0-9]{7,}$'"
+        )
+        cur.execute(
+            "UPDATE whatsflow_orders SET customer_phone = '+' || customer_phone WHERE customer_phone ~ '^[0-9]{7,}$'"
+        )
     _schema_updated = True

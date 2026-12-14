@@ -30,6 +30,7 @@ interface Business {
   id: number;
   name: string;
   industry: string;
+  has_whatsapp_phone?: boolean;
   whatsapp_phone_id: string | null;
   welcome_message: string;
   ai_tone?: AiTone;
@@ -485,7 +486,7 @@ export default function WhatsFlowDashboard() {
     setSettingsTone(biz.ai_tone || "friendly_lagos");
     setSettingsEscalationPhone(biz.escalation_phone || "");
     setSettingsWelcome(biz.welcome_message || "");
-    setSettingsPhoneId(biz.whatsapp_phone_id || "");
+    setSettingsPhoneId("");
     setSettingsPaymentMode(biz.payment_mode || "bank_transfer");
     setSettingsBankDetails(biz.bank_details || "");
     setSettingsAssistantName(biz.assistant_name || "");
@@ -516,7 +517,8 @@ export default function WhatsFlowDashboard() {
       }
       const updated: Business = await res.json();
       setBusinesses((prev) => prev.map((b) => (b.id === updated.id ? updated : b)));
-      notify("Business AI personality & payment settings saved.", "Settings Saved");
+      setSettingsPhoneId("");
+      notify("Business & AI settings saved.", "Settings Saved");
     } catch (err) {
       notifyError(err instanceof Error ? err.message : "Failed to save settings");
     } finally {
@@ -1095,7 +1097,7 @@ export default function WhatsFlowDashboard() {
               { id: "chat", label: `WhatsApp Inbox (${conversations.length})` },
               { id: "orders", label: `Orders (${orders.length})` },
               { id: "catalog", label: `Catalog (${catalogSources.length})` },
-              { id: "connect", label: "AI Settings & Webhooks" },
+              { id: "connect", label: "Business & AI Settings" },
             ].map((tab) => (
               <button
                 key={tab.id}
@@ -2026,18 +2028,6 @@ export default function WhatsFlowDashboard() {
 
                 <div>
                   <label className="block text-xs font-semibold text-gray-700 dark:text-slate-100 mb-1">
-                    Meta WhatsApp Phone Number ID
-                  </label>
-                  <input
-                    value={settingsPhoneId}
-                    onChange={(e) => setSettingsPhoneId(e.target.value)}
-                    placeholder="Optional Meta Phone Number ID"
-                    className="w-full bg-gray-50 dark:bg-slate-800 border border-gray-300 dark:border-slate-700 text-gray-900 dark:text-white placeholder-gray-400 dark:placeholder-slate-300 rounded-xl px-3 py-2 text-sm font-mono focus:outline-none focus:ring-2 focus:ring-emerald-500"
-                  />
-                </div>
-
-                <div>
-                  <label className="block text-xs font-semibold text-gray-700 dark:text-slate-100 mb-1">
                     Preferred Payment Method
                   </label>
                   <select
@@ -2053,6 +2043,18 @@ export default function WhatsFlowDashboard() {
                   </select>
                 </div>
 
+                <div className="sm:col-span-2">
+                  <label className="block text-xs font-semibold text-gray-700 dark:text-slate-100 mb-1">
+                    Bank Transfer Account Details (Shown to Customers on Transfer Orders)
+                  </label>
+                  <input
+                    value={settingsBankDetails}
+                    onChange={(e) => setSettingsBankDetails(e.target.value)}
+                    placeholder="e.g. Sample Bank | 0123456789 | Business Name Ltd"
+                    className="w-full bg-gray-50 dark:bg-slate-800 border border-gray-300 dark:border-slate-700 text-gray-900 dark:text-white placeholder-gray-400 dark:placeholder-slate-300 rounded-xl px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-emerald-500"
+                  />
+                </div>
+
                 <div className="sm:col-span-3">
                   <label className="block text-xs font-semibold text-gray-700 dark:text-slate-100 mb-1">
                     Business Overview, Services &amp; Store Address (Always Visible to AI)
@@ -2066,21 +2068,9 @@ export default function WhatsFlowDashboard() {
                   />
                 </div>
 
-                <div className="sm:col-span-2">
-                  <label className="block text-xs font-semibold text-gray-700 dark:text-slate-100 mb-1">
-                    Bank Transfer Account Details (Shown to Customers on Transfer Orders)
-                  </label>
-                  <input
-                    value={settingsBankDetails}
-                    onChange={(e) => setSettingsBankDetails(e.target.value)}
-                    placeholder="e.g. GTBank | 0123456789 | Lekki Fashion Hub Ltd"
-                    className="w-full bg-gray-50 dark:bg-slate-800 border border-gray-300 dark:border-slate-700 text-gray-900 dark:text-white placeholder-gray-400 dark:placeholder-slate-300 rounded-xl px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-emerald-500"
-                  />
-                </div>
-
                 <div className="sm:col-span-3">
                   <div className="flex items-center justify-between mb-1">
-                    <label className="block text-xs font-semibold text-gray-700">Welcome Greeting</label>
+                    <label className="block text-xs font-semibold text-gray-700 dark:text-slate-100">Welcome Greeting</label>
                     <span className="text-[11px] text-gray-400 font-mono">{settingsWelcome.length} chars</span>
                   </div>
                   <textarea
@@ -2088,79 +2078,45 @@ export default function WhatsFlowDashboard() {
                     value={settingsWelcome}
                     onChange={(e) => setSettingsWelcome(e.target.value)}
                     placeholder="Welcome to our store! Ask for prices, availability, delivery fees, or place an order anytime."
-                    className="w-full bg-gray-50 dark:bg-slate-800 border border-gray-300 dark:border-slate-700 text-gray-900 dark:text-white placeholder-gray-400 dark:placeholder-slate-300 rounded-xl px-3.5 py-2.5 text-sm text-gray-900 leading-relaxed resize-y focus:outline-none focus:ring-2 focus:ring-emerald-500"
+                    className="w-full bg-gray-50 dark:bg-slate-800 border border-gray-300 dark:border-slate-700 text-gray-900 dark:text-white placeholder-gray-400 dark:placeholder-slate-300 rounded-xl px-3.5 py-2.5 text-sm leading-relaxed resize-y focus:outline-none focus:ring-2 focus:ring-emerald-500"
                   />
                   <p className="text-[11px] text-gray-500 dark:text-slate-200 mt-1">
                     Used to greet first-time WhatsApp customers and set the opening tone for this business.
                   </p>
                 </div>
               </div>
+
+              {/* Developer Options (Last & Minimized by Default) */}
+              <details className="rounded-xl border border-gray-200 dark:border-slate-700/80 bg-gray-50/70 dark:bg-slate-800/50 p-3.5">
+                <summary className="cursor-pointer text-xs font-bold text-gray-700 dark:text-slate-200 flex items-center justify-between">
+                  <span>Developer Options (WhatsApp Connection)</span>
+                  {activeBiz?.has_whatsapp_phone && (
+                    <span className="text-[10px] font-bold uppercase px-2 py-0.5 rounded-full bg-emerald-100 dark:bg-emerald-500/20 text-emerald-700 dark:text-emerald-200 border border-emerald-200 dark:border-emerald-500/40">
+                      Connected
+                    </span>
+                  )}
+                </summary>
+                <div className="mt-3 space-y-1.5">
+                  <label className="block text-xs font-semibold text-gray-700 dark:text-slate-100">
+                    Meta WhatsApp Phone Number ID
+                  </label>
+                  <input
+                    value={settingsPhoneId}
+                    onChange={(e) => setSettingsPhoneId(e.target.value)}
+                    autoComplete="off"
+                    placeholder={
+                      activeBiz?.has_whatsapp_phone
+                        ? "Saved securely (leave blank to keep current ID, or paste a new ID to replace)"
+                        : "Paste Meta Phone Number ID to connect..."
+                    }
+                    className="w-full bg-white dark:bg-slate-900 border border-gray-300 dark:border-slate-700 text-gray-900 dark:text-white placeholder-gray-400 dark:placeholder-slate-300 rounded-xl px-3 py-2 text-sm font-mono focus:outline-none focus:ring-2 focus:ring-emerald-500"
+                  />
+                  <p className="text-[11px] text-gray-500 dark:text-slate-300">
+                    Cleared automatically after saving for privacy. Leave blank when updating other store settings.
+                  </p>
+                </div>
+              </details>
             </form>
-
-            <div className="grid md:grid-cols-2 gap-4 sm:gap-5">
-              <div className="bg-white dark:bg-slate-900 rounded-2xl border border-gray-200 dark:border-slate-700/80 p-5 shadow-2xs space-y-3">
-                <span className="inline-block text-[11px] font-bold uppercase bg-emerald-50 dark:bg-emerald-500/20 text-emerald-700 dark:text-emerald-300 dark:text-emerald-200 border border-emerald-200 dark:border-emerald-500/40 px-2.5 py-0.5 rounded-full">
-                  Meta WhatsApp Business Cloud API
-                </span>
-                <h2 className="font-bold text-base text-gray-900">Connect a Real WhatsApp Number</h2>
-                <ol className="list-decimal pl-5 space-y-2 text-xs sm:text-sm text-gray-700">
-                  <li>Create a free app at <strong>developers.facebook.com</strong> and add the <strong>WhatsApp</strong> product.</li>
-                  <li>Set your Webhook Callback URL to:
-                    <code className="block mt-1 bg-gray-100 dark:bg-slate-800 border border-gray-200 dark:border-slate-700 text-gray-900 dark:text-white px-2.5 py-1.5 rounded-lg text-xs break-all">
-                      {API_BASE}/webhook/whatsapp
-                    </code>
-                  </li>
-                  <li>Set Verify Token to your <code>WHATSAPP_VERIFY_TOKEN</code> env value (default: <code>whatsflow_verify_123</code>).</li>
-                  <li>Subscribe to the <strong>messages</strong> webhook field and add <code>WHATSAPP_ACCESS_TOKEN</code> to your backend <code>.env</code>.</li>
-                  <li>Paste your Meta <strong>Phone Number ID</strong> in the settings form above so WhatsFlow routes incoming messages to the right SME tenant.</li>
-                </ol>
-              </div>
-
-              <div className="bg-white dark:bg-slate-900 rounded-2xl border border-gray-200 dark:border-slate-700/80 p-5 shadow-2xs space-y-3">
-                <span className="inline-block text-[11px] font-bold uppercase bg-sky-50 dark:bg-sky-500/20 text-sky-700 dark:text-sky-200 border border-sky-200 dark:border-sky-500/40 px-2.5 py-0.5 rounded-full">
-                  Flexible Payments &amp; Auto-Paid Webhooks
-                </span>
-                <h2 className="font-bold text-base text-gray-900 dark:text-white">
-                  Bank Transfer, Paystack, Flutterwave &amp; Pay on Delivery
-                </h2>
-                <ol className="list-decimal pl-5 space-y-2 text-xs sm:text-sm text-gray-700 dark:text-white">
-                  <li>
-                    <strong>Direct Bank Transfer &amp; Pay on Delivery:</strong> Zero gateway keys needed! Select your mode and paste your bank details above, then mark transfer orders paid in one click from the Orders tab.
-                  </li>
-                  <li>
-                    <strong>Paystack Webhook:</strong> Set <code>PAYSTACK_SECRET_KEY</code> in your backend env and add this URL in Paystack Settings (HMAC-SHA512 verified):
-                    <code className="block mt-1 bg-gray-100 dark:bg-slate-800 border border-gray-200 dark:border-slate-700 text-gray-900 dark:text-white px-2.5 py-1.5 rounded-lg text-xs break-all">
-                      {API_BASE}/webhook/paystack
-                    </code>
-                  </li>
-                  <li>
-                    <strong>Flutterwave Webhook:</strong> Set <code>FLUTTERWAVE_SECRET_KEY</code> &amp; <code>FLUTTERWAVE_WEBHOOK_HASH</code> in your backend env and add this URL in Flutterwave Settings (<code>verif-hash</code> verified):
-                    <code className="block mt-1 bg-gray-100 dark:bg-slate-800 border border-gray-200 dark:border-slate-700 text-gray-900 dark:text-white px-2.5 py-1.5 rounded-lg text-xs break-all">
-                      {API_BASE}/webhook/flutterwave
-                    </code>
-                  </li>
-                </ol>
-              </div>
-
-              <div className="bg-white dark:bg-slate-900 rounded-2xl border border-gray-200 dark:border-slate-700/80 p-5 shadow-2xs space-y-3 md:col-span-2">
-                <span className="inline-block text-[11px] font-bold uppercase bg-amber-50 dark:bg-amber-500/20 text-amber-700 dark:text-amber-200 border border-amber-200 dark:border-amber-500/40 px-2.5 py-0.5 rounded-full">
-                  Twilio WhatsApp Sandbox (Fastest Live Phone Test)
-                </span>
-                <h2 className="font-bold text-base text-gray-900 dark:text-white">
-                  Test Live on Your Real WhatsApp in 3 Minutes (No Meta Verification Needed)
-                </h2>
-                <ol className="list-decimal pl-5 space-y-2 text-xs sm:text-sm text-gray-700 dark:text-white">
-                  <li>Create a free account at <strong>twilio.com</strong> and open <strong>Messaging &rarr; Try it out &rarr; Send a WhatsApp message</strong>.</li>
-                  <li>Send the 2-word join code shown by Twilio from your real WhatsApp to Twilio&apos;s official number (<code>+1 415 523 8886</code>).</li>
-                  <li>Open <strong>Sandbox settings</strong> and paste this URL into <strong>When a message comes in</strong> (Method: <code>POST</code>):
-                    <code className="block mt-1 bg-gray-100 dark:bg-slate-800 border border-gray-200 dark:border-slate-700 text-gray-900 dark:text-white px-2.5 py-1.5 rounded-lg text-xs break-all">
-                      {API_BASE}/webhook/twilio
-                    </code>
-                  </li>
-                  <li>Click <strong>Save</strong> and message Twilio&apos;s WhatsApp number directly from your phone! WhatsFlow AI replies automatically via TwiML with zero extra API keys required.</li>
-                </ol>
-              </div>
-            </div>
           </section>
           ))}
       </main>

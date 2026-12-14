@@ -67,6 +67,11 @@ class AiToggleRequest(BaseModel):
     ai_paused: bool
 
 
+class RenameChatRequest(BaseModel):
+    customer_phone: str = Field(..., min_length=6)
+    customer_name: str = Field(default="")
+
+
 class CatalogTextRequest(BaseModel):
     filename: str = "price_list.txt"
     raw_text: str = Field(..., min_length=10)
@@ -507,7 +512,10 @@ def list_conversations(business_id: int) -> list[dict]:
             m.role AS last_role,
             m.created_at AS last_message_at,
             (SELECT COUNT(*) FROM whatsflow_messages m2 WHERE m2.business_id = m.business_id AND m2.customer_phone = m.customer_phone) AS message_count,
-            (SELECT o.customer_name FROM whatsflow_orders o WHERE o.business_id = m.business_id AND o.customer_phone = m.customer_phone ORDER BY o.created_at DESC LIMIT 1) AS customer_name,
+            COALESCE(
+                NULLIF((SELECT cs.customer_name FROM whatsflow_chat_states cs WHERE cs.business_id = m.business_id AND cs.customer_phone = m.customer_phone), ''),
+                (SELECT o.customer_name FROM whatsflow_orders o WHERE o.business_id = m.business_id AND o.customer_phone = m.customer_phone ORDER BY o.created_at DESC LIMIT 1)
+            ) AS customer_name,
             (SELECT COUNT(*) FROM whatsflow_orders o WHERE o.business_id = m.business_id AND o.customer_phone = m.customer_phone AND o.payment_status != 'cancelled') AS order_count,
             COALESCE((SELECT cs.ai_paused FROM whatsflow_chat_states cs WHERE cs.business_id = m.business_id AND cs.customer_phone = m.customer_phone), FALSE) AS ai_paused
         FROM whatsflow_messages m
@@ -549,6 +557,29 @@ def toggle_conversation_ai(business_id: int, payload: AiToggleRequest) -> dict:
         cur.execute(sql, (business_id, norm_phone, payload.ai_paused))
         row = cur.fetchone()
     return {"customer_phone": row[0], "ai_paused": bool(row[1])}
+
+
+@app.post("/api/v1/businesses/{business_id}/conversations/rename", tags=["WhatsApp Chat"], dependencies=[Depends(auth.require_owner)])
+def rename_conversation_contact(business_id: int, payload: RenameChatRequest) -> dict:
+    ensure_schema_updates()
+    norm_phone = normalize_phone(payload.customer_phone)
+    clean_name = payload.customer_name.strip()
+    sql = """
+        INSERT INTO whatsflow_chat_states (business_id, customer_phone, ai_paused, customer_name, updated_at)
+        VALUES (%s, %s, FALSE, %s, NOW())
+        ON CONFLICT (business_id, customer_phone)
+        DO UPDATE SET customer_name = EXCLUDED.customer_name, updated_at = NOW()
+        RETURNING customer_phone, customer_name
+    """
+    with get_conn() as conn, conn.cursor() as cur:
+        cur.execute(sql, (business_id, norm_phone, clean_name or None))
+        row = cur.fetchone()
+        if clean_name:
+            cur.execute(
+                "UPDATE whatsflow_orders SET customer_name = %s WHERE business_id = %s AND customer_phone = %s",
+                (clean_name, business_id, norm_phone),
+            )
+    return {"customer_phone": row[0], "customer_name": row[1]}
 
 
 @app.post("/api/v1/chat/simulate", tags=["WhatsApp Chat"], dependencies=[Depends(auth.require_owner)])

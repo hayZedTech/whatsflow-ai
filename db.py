@@ -72,11 +72,13 @@ def ensure_schema_updates() -> None:
                 business_id INTEGER NOT NULL,
                 customer_phone TEXT NOT NULL,
                 ai_paused BOOLEAN NOT NULL DEFAULT FALSE,
+                customer_name TEXT,
                 updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
                 PRIMARY KEY (business_id, customer_phone)
             )
             """
         )
+        cur.execute("ALTER TABLE whatsflow_chat_states ADD COLUMN IF NOT EXISTS customer_name TEXT")
         # Merge legacy un-prefixed numeric phones (e.g. '23480...') with '+23480...'
         cur.execute(
             "UPDATE whatsflow_messages SET customer_phone = '+' || customer_phone WHERE customer_phone ~ '^[0-9]{7,}$'"

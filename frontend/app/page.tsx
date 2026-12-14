@@ -249,6 +249,8 @@ export default function WhatsFlowDashboard() {
   const [loadingMessages, setLoadingMessages] = useState(false);
   const [clearingChat, setClearingChat] = useState(false);
   const [loadingCatalog, setLoadingCatalog] = useState(false);
+  const [renameModal, setRenameModal] = useState<{ phone: string; name: string } | null>(null);
+  const [savingRename, setSavingRename] = useState(false);
   const [chatInput, setChatInput] = useState("");
   const [sendingChat, setSendingChat] = useState(false);
   const chatContainerRef = useRef<HTMLDivElement | null>(null);
@@ -586,28 +588,68 @@ export default function WhatsFlowDashboard() {
     });
   }
 
-  async function handleToggleAiPause(phone: string, nextPaused: boolean) {
-    setConversations((prev) =>
-      prev.map((c) => (c.customer_phone === phone ? { ...c, ai_paused: nextPaused } : c))
-    );
+  function handleToggleAiPause(phone: string, nextPaused: boolean) {
+    confirmAction({
+      title: nextPaused ? "Pause AI for This Chat?" : "Resume AI for This Chat?",
+      message: nextPaused
+        ? `The AI will stop replying automatically to ${phone} so you can handle the conversation manually.`
+        : `The AI sales assistant will resume replying automatically to ${phone}.`,
+      confirmLabel: nextPaused ? "Yes, Pause AI" : "Yes, Resume AI",
+      cancelLabel: "Cancel",
+      variant: nextPaused ? "warning" : "emerald",
+      onConfirm: async () => {
+        setConversations((prev) =>
+          prev.map((c) => (c.customer_phone === phone ? { ...c, ai_paused: nextPaused } : c))
+        );
+        try {
+          const res = await apiFetch(`/api/v1/businesses/${selectedBizId}/conversations/ai-toggle`, {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ customer_phone: phone, ai_paused: nextPaused }),
+          });
+          if (!res.ok) throw new Error(`HTTP ${res.status}`);
+          notify(
+            nextPaused
+              ? `AI paused for ${phone}. You can reply manually.`
+              : `AI resumed for ${phone}.`,
+            nextPaused ? "AI Paused" : "AI Active"
+          );
+        } catch {
+          setConversations((prev) =>
+            prev.map((c) => (c.customer_phone === phone ? { ...c, ai_paused: !nextPaused } : c))
+          );
+          notifyError("Could not update AI status for this chat.");
+        }
+      },
+    });
+  }
+
+  async function handleRenameContact(e: React.FormEvent) {
+    e.preventDefault();
+    if (!renameModal) return;
+    setSavingRename(true);
     try {
-      const res = await apiFetch(`/api/v1/businesses/${selectedBizId}/conversations/ai-toggle`, {
+      const cleanName = renameModal.name.trim();
+      const res = await apiFetch(`/api/v1/businesses/${selectedBizId}/conversations/rename`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ customer_phone: phone, ai_paused: nextPaused }),
+        body: JSON.stringify({ customer_phone: renameModal.phone, customer_name: cleanName }),
       });
       if (!res.ok) throw new Error(`HTTP ${res.status}`);
-      notify(
-        nextPaused
-          ? `AI paused for ${phone}. You can reply manually.`
-          : `AI resumed for ${phone}.`,
-        nextPaused ? "AI Paused" : "AI Active"
-      );
-    } catch {
       setConversations((prev) =>
-        prev.map((c) => (c.customer_phone === phone ? { ...c, ai_paused: !nextPaused } : c))
+        prev.map((c) => (c.customer_phone === renameModal.phone ? { ...c, customer_name: cleanName || null } : c))
       );
-      notifyError("Could not update AI status for this chat.");
+      if (cleanName) {
+        setOrders((prev) =>
+          prev.map((o) => (o.customer_phone === renameModal.phone ? { ...o, customer_name: cleanName } : o))
+        );
+      }
+      setRenameModal(null);
+      notify(cleanName ? `Contact renamed to ${cleanName}.` : "Contact name cleared.", "Contact Updated");
+    } catch {
+      notifyError("Could not update contact name.");
+    } finally {
+      setSavingRename(false);
     }
   }
 
@@ -1441,20 +1483,36 @@ export default function WhatsFlowDashboard() {
                                 </span>
                               )}
                             </div>
-                            <button
-                              type="button"
-                              onClick={(e) => {
-                                e.stopPropagation();
-                                handleDeleteThread(c.customer_phone);
-                              }}
-                              title="Delete chat thread"
-                              aria-label="Delete chat thread"
-                              className="text-gray-400 hover:text-rose-600 dark:hover:text-rose-300 p-1 rounded-md hover:bg-rose-50 dark:hover:bg-rose-500/15 transition cursor-pointer shrink-0"
-                            >
-                              <svg className="w-3.5 h-3.5" fill="none" stroke="currentColor" strokeWidth={2} viewBox="0 0 24 24">
-                                <path strokeLinecap="round" strokeLinejoin="round" d="M14.74 9l-.346 9m-4.788 0L9.26 9m9.968-3.21c.342.052.682.107 1.022.166m-1.022-.165L18.16 19.673a2.25 2.25 0 01-2.244 2.077H8.084a2.25 2.25 0 01-2.244-2.077L4.772 5.79m14.456 0a48.108 48.108 0 00-3.478-.397m-12 .562c.34-.059.68-.114 1.022-.165m0 0a48.11 48.11 0 013.478-.397m7.5 0v-.916c0-1.18-.91-2.164-2.09-2.201a51.964 51.964 0 00-3.32 0c-1.18.037-2.09 1.022-2.09 2.201v.916m7.5 0a48.667 48.667 0 00-7.5 0" />
-                              </svg>
-                            </button>
+                            <div className="flex items-center gap-1 shrink-0">
+                              <button
+                                type="button"
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  setRenameModal({ phone: c.customer_phone, name: c.customer_name || "" });
+                                }}
+                                title="Edit contact name"
+                                aria-label="Edit contact name"
+                                className="text-gray-400 hover:text-emerald-600 dark:hover:text-emerald-300 p-1 rounded-md hover:bg-emerald-50 dark:hover:bg-emerald-500/15 transition cursor-pointer shrink-0"
+                              >
+                                <svg className="w-3.5 h-3.5" fill="none" stroke="currentColor" strokeWidth={2} viewBox="0 0 24 24">
+                                  <path strokeLinecap="round" strokeLinejoin="round" d="M16.862 4.487l1.687-1.688a1.875 1.875 0 112.652 2.652L10.582 16.07a4.5 4.5 0 01-1.897 1.13L6 18l.8-2.685a4.5 4.5 0 011.13-1.897l8.932-8.931z" />
+                                </svg>
+                              </button>
+                              <button
+                                type="button"
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  handleDeleteThread(c.customer_phone);
+                                }}
+                                title="Delete chat thread"
+                                aria-label="Delete chat thread"
+                                className="text-gray-400 hover:text-rose-600 dark:hover:text-rose-300 p-1 rounded-md hover:bg-rose-50 dark:hover:bg-rose-500/15 transition cursor-pointer shrink-0"
+                              >
+                                <svg className="w-3.5 h-3.5" fill="none" stroke="currentColor" strokeWidth={2} viewBox="0 0 24 24">
+                                  <path strokeLinecap="round" strokeLinejoin="round" d="M14.74 9l-.346 9m-4.788 0L9.26 9m9.968-3.21c.342.052.682.107 1.022.166m-1.022-.165L18.16 19.673a2.25 2.25 0 01-2.244 2.077H8.084a2.25 2.25 0 01-2.244-2.077L4.772 5.79m14.456 0a48.108 48.108 0 00-3.478-.397m-12 .562c.34-.059.68-.114 1.022-.165m0 0a48.11 48.11 0 013.478-.397m7.5 0v-.916c0-1.18-.91-2.164-2.09-2.201a51.964 51.964 0 00-3.32 0c-1.18.037-2.09 1.022-2.09 2.201v.916m7.5 0a48.667 48.667 0 00-7.5 0" />
+                                </svg>
+                              </button>
+                            </div>
                           </div>
                         </div>
                       );
@@ -2589,6 +2647,50 @@ export default function WhatsFlowDashboard() {
         }}
         onConfirm={runConfirm}
       />
+
+      {renameModal && (
+        <div
+          className="fixed inset-0 z-[80] bg-slate-950/70 backdrop-blur-xs flex items-center justify-center p-4"
+          onClick={() => {
+            if (!savingRename) setRenameModal(null);
+          }}
+        >
+          <form
+            onSubmit={handleRenameContact}
+            onClick={(e) => e.stopPropagation()}
+            className="bg-white dark:bg-slate-900 rounded-3xl border border-gray-200 dark:border-slate-700/80 shadow-2xl w-full max-w-sm p-6 space-y-4 animate-modal-pop"
+          >
+            <div>
+              <h3 className="text-base font-black text-gray-900 dark:text-white">Edit Contact Name</h3>
+              <p className="text-xs text-gray-500 dark:text-slate-300 font-mono mt-0.5">{renameModal.phone}</p>
+            </div>
+            <input
+              autoFocus
+              value={renameModal.name}
+              onChange={(e) => setRenameModal({ ...renameModal, name: e.target.value })}
+              placeholder="Enter customer name..."
+              className="w-full bg-gray-50 dark:bg-slate-800 border border-gray-300 dark:border-slate-700 text-gray-900 dark:text-white rounded-xl px-3.5 py-2.5 text-sm focus:outline-none focus:ring-2 focus:ring-emerald-500"
+            />
+            <div className="flex items-center gap-2.5">
+              <button
+                type="button"
+                disabled={savingRename}
+                onClick={() => setRenameModal(null)}
+                className="flex-1 py-2.5 px-4 rounded-xl text-xs font-bold bg-gray-100 dark:bg-slate-800 hover:bg-gray-200 dark:hover:bg-slate-700 text-gray-800 dark:text-white cursor-pointer"
+              >
+                Cancel
+              </button>
+              <button
+                type="submit"
+                disabled={savingRename}
+                className="flex-1 py-2.5 px-4 rounded-xl text-xs font-extrabold bg-emerald-600 hover:bg-emerald-700 text-white cursor-pointer disabled:opacity-50"
+              >
+                {savingRename ? "Saving..." : "Save Name"}
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
     </div>
   );
 }

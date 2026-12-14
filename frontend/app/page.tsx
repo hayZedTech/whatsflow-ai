@@ -36,7 +36,45 @@ interface Business {
   escalation_phone?: string | null;
   payment_mode?: PaymentMode;
   bank_details?: string | null;
+  assistant_name?: string | null;
+  business_summary?: string | null;
 }
+
+const KNOWLEDGE_TEMPLATES: { label: string; filename: string; content: string }[] = [
+  {
+    label: "Price List & Stock",
+    filename: "price_list.txt",
+    content: `Products & Current Prices:
+- Product 1 (Variant/Size): NGN 00,000 (In Stock)
+- Product 2 (Variant/Size): NGN 00,000 (In Stock)
+- Warranty / Guarantee: e.g. 6-month replacement warranty covering factory defects.`,
+  },
+  {
+    label: "Delivery, Pickup & Hours",
+    filename: "delivery_and_hours.txt",
+    content: `Delivery & Pickup Information:
+- Same-day delivery within Lagos: NGN 5,000 (orders before 3 PM).
+- Outside Lagos (Nationwide via DHL/GIGL): 2 to 3 business days, fee depends on state.
+- Store Pickup Address: Shop 12, Sample Plaza, Ikeja, Lagos.
+- Opening Hours: Monday to Saturday, 9:00 AM to 6:00 PM.`,
+  },
+  {
+    label: "Services & FAQs",
+    filename: "services_and_faq.txt",
+    content: `What We Do & Other Services:
+- Primary Sales: List what you sell (e.g. UK-used & brand-new iPhones, AirPods, accessories).
+- Extra Services: e.g. Phone swaps/trade-ins, screen/battery repairs, corporate bulk supply, gift wrapping.
+- Common Questions: Yes, all items can be tested on delivery or at pickup before final payment.`,
+  },
+  {
+    label: "Policies & Bulk Orders",
+    filename: "policies_and_bulk.txt",
+    content: `Store Policies & Wholesale:
+- Return / Exchange Policy: 7-day return window if sealed or factory defect is found.
+- Bulk / Reseller Discounts: Available from 5+ units upward.
+- Payment Rules: Bank transfer, Paystack/Flutterwave card checkout, or Pay on Delivery within Lagos.`,
+  },
+];
 
 interface Analytics {
   total_orders: number;
@@ -229,6 +267,8 @@ export default function WhatsFlowDashboard() {
   const [settingsPhoneId, setSettingsPhoneId] = useState("");
   const [settingsPaymentMode, setSettingsPaymentMode] = useState<PaymentMode>("bank_transfer");
   const [settingsBankDetails, setSettingsBankDetails] = useState("");
+  const [settingsAssistantName, setSettingsAssistantName] = useState("");
+  const [settingsBusinessSummary, setSettingsBusinessSummary] = useState("");
   const [savingSettings, setSavingSettings] = useState(false);
   const [catalogFilename, setCatalogFilename] = useState("price_list.txt");
   const [catalogText, setCatalogText] = useState("");
@@ -434,6 +474,8 @@ export default function WhatsFlowDashboard() {
     setSettingsPhoneId(biz.whatsapp_phone_id || "");
     setSettingsPaymentMode(biz.payment_mode || "bank_transfer");
     setSettingsBankDetails(biz.bank_details || "");
+    setSettingsAssistantName(biz.assistant_name || "");
+    setSettingsBusinessSummary(biz.business_summary || "");
   }, [businesses, selectedBizId]);
 
   async function handleSaveBusinessSettings(e: React.FormEvent) {
@@ -450,6 +492,8 @@ export default function WhatsFlowDashboard() {
           whatsapp_phone_id: settingsPhoneId.trim() || null,
           payment_mode: settingsPaymentMode,
           bank_details: settingsBankDetails.trim() || null,
+          assistant_name: settingsAssistantName.trim() || null,
+          business_summary: settingsBusinessSummary.trim() || null,
         }),
       });
       if (!res.ok) {
@@ -1663,21 +1707,63 @@ export default function WhatsFlowDashboard() {
             />
           ) : (
           <section className="space-y-5">
+            {/* Guide for Business Owners / Buyers */}
+            <div className="bg-emerald-50/80 dark:bg-emerald-950/40 border border-emerald-200 dark:border-emerald-500/30 rounded-2xl p-4 space-y-2">
+              <div className="text-xs sm:text-sm font-extrabold text-emerald-950 dark:text-emerald-100">
+                What to Upload So Your AI Feels 100% Real &amp; Accurate
+              </div>
+              <p className="text-xs text-emerald-900 dark:text-emerald-200 leading-relaxed">
+                For best results, upload separate files (or PDF brochures/menus) for: <strong>1) Price List &amp; Stock</strong>,{" "}
+                <strong>2) Delivery Fees, Pickup Address &amp; Hours</strong>, <strong>3) Extra Services (repairs, swaps, custom orders) &amp; FAQs</strong>, and{" "}
+                <strong>4) Return &amp; Bulk Discount Policies</strong>. Click any template below to pre-fill and edit!
+              </p>
+            </div>
+
             <div className="grid md:grid-cols-2 gap-4 sm:gap-5">
               <form
                 onSubmit={handleSaveCatalogText}
                 className="bg-white dark:bg-slate-900 rounded-2xl border border-gray-200 dark:border-slate-700/80 p-4 sm:p-5 shadow-2xs space-y-3.5"
               >
-                <h2 className="font-bold text-base text-gray-900">Paste Text Price List / FAQs</h2>
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <h2 className="font-bold text-base text-gray-900 dark:text-white">Paste Text Price List / Business Info</h2>
+                </div>
+                <div className="flex flex-wrap gap-1.5">
+                  {KNOWLEDGE_TEMPLATES.map((tpl) => (
+                    <button
+                      key={tpl.filename}
+                      type="button"
+                      onClick={() => {
+                        setCatalogFilename(tpl.filename);
+                        setCatalogText(tpl.content);
+                      }}
+                      className="text-[11px] font-semibold px-2.5 py-1 rounded-full bg-emerald-50 dark:bg-emerald-500/20 text-emerald-700 dark:text-emerald-200 border border-emerald-200 dark:border-emerald-500/40 hover:bg-emerald-100 dark:hover:bg-emerald-500/30 transition cursor-pointer"
+                    >
+                      + {tpl.label}
+                    </button>
+                  ))}
+                </div>
                 <div>
                   <label className="block text-xs font-medium text-gray-600 dark:text-slate-100 mb-1">
                     Source Name (re-uploading same name updates it cleanly)
                   </label>
-                  <input
-                    value={catalogFilename}
-                    onChange={(e) => setCatalogFilename(e.target.value)}
-                    className="w-full bg-gray-50 dark:bg-slate-800 border border-gray-300 dark:border-slate-700 text-gray-900 dark:text-white placeholder-gray-400 dark:placeholder-slate-300 rounded-xl px-3 py-2 text-sm"
-                  />
+                  <div className="relative">
+                    <input
+                      value={catalogFilename}
+                      onChange={(e) => setCatalogFilename(e.target.value)}
+                      placeholder="e.g. price_list.txt or services_and_faq.txt"
+                      className="w-full bg-gray-50 dark:bg-slate-800 border border-gray-300 dark:border-slate-700 text-gray-900 dark:text-white placeholder-gray-400 dark:placeholder-slate-300 rounded-xl px-3 py-2 pr-8 text-sm"
+                    />
+                    {catalogFilename && (
+                      <button
+                        type="button"
+                        onClick={() => setCatalogFilename("")}
+                        aria-label="Clear source name"
+                        className="absolute right-2.5 top-1/2 -translate-y-1/2 text-gray-400 hover:text-rose-500 text-sm font-bold cursor-pointer"
+                      >
+                        &times;
+                      </button>
+                    )}
+                  </div>
                 </div>
                 <div>
                   <label className="block text-xs font-medium text-gray-600 dark:text-slate-100 mb-1">
@@ -1842,7 +1928,19 @@ export default function WhatsFlowDashboard() {
 
               <div className="grid sm:grid-cols-3 gap-4">
                 <div>
-                  <label className="block text-xs font-semibold text-gray-700 mb-1">AI Sales Tone</label>
+                  <label className="block text-xs font-semibold text-gray-700 dark:text-slate-100 mb-1">
+                    Sales Rep Persona Name (Optional)
+                  </label>
+                  <input
+                    value={settingsAssistantName}
+                    onChange={(e) => setSettingsAssistantName(e.target.value)}
+                    placeholder="e.g. Tunde, Amaka, Sarah"
+                    className="w-full bg-gray-50 dark:bg-slate-800 border border-gray-300 dark:border-slate-700 text-gray-900 dark:text-white placeholder-gray-400 dark:placeholder-slate-300 rounded-xl px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-emerald-500"
+                  />
+                </div>
+
+                <div>
+                  <label className="block text-xs font-semibold text-gray-700 dark:text-slate-100 mb-1">AI Sales Tone</label>
                   <select
                     value={settingsTone}
                     onChange={(e) => setSettingsTone(e.target.value as AiTone)}
@@ -1894,6 +1992,19 @@ export default function WhatsFlowDashboard() {
                     <option value="paystack_and_transfer">Paystack Link + Bank Transfer Fallback</option>
                     <option value="cash_on_delivery">Pay on Delivery (Cash / POS)</option>
                   </select>
+                </div>
+
+                <div className="sm:col-span-3">
+                  <label className="block text-xs font-semibold text-gray-700 dark:text-slate-100 mb-1">
+                    Business Overview, Services &amp; Store Address (Always Visible to AI)
+                  </label>
+                  <textarea
+                    rows={3}
+                    value={settingsBusinessSummary}
+                    onChange={(e) => setSettingsBusinessSummary(e.target.value)}
+                    placeholder="Describe what your business does, other services (e.g. repairs, swaps, bulk supply), store address, and opening hours so the AI answers general questions naturally."
+                    className="w-full bg-gray-50 dark:bg-slate-800 border border-gray-300 dark:border-slate-700 text-gray-900 dark:text-white placeholder-gray-400 dark:placeholder-slate-300 rounded-xl px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-emerald-500"
+                  />
                 </div>
 
                 <div className="sm:col-span-2">

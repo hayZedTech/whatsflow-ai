@@ -36,7 +36,8 @@ def get_business(business_id: int) -> dict | None:
             """
             SELECT id, name, industry, welcome_message,
                    COALESCE(ai_tone, 'friendly_lagos'), escalation_phone,
-                   COALESCE(payment_mode, 'bank_transfer'), bank_details
+                   COALESCE(payment_mode, 'bank_transfer'), bank_details,
+                   COALESCE(assistant_name, ''), COALESCE(business_summary, '')
             FROM whatsflow_businesses
             WHERE id = %s
             """,
@@ -54,6 +55,8 @@ def get_business(business_id: int) -> dict | None:
         "escalation_phone": row[5],
         "payment_mode": row[6],
         "bank_details": row[7],
+        "assistant_name": row[8],
+        "business_summary": row[9],
     }
 
 
@@ -64,7 +67,8 @@ def get_chat_context(business_id: int, customer_phone: str, msg_limit: int = 8, 
             """
             SELECT id, name, industry, welcome_message,
                    COALESCE(ai_tone, 'friendly_lagos'), escalation_phone,
-                   COALESCE(payment_mode, 'bank_transfer'), bank_details
+                   COALESCE(payment_mode, 'bank_transfer'), bank_details,
+                   COALESCE(assistant_name, ''), COALESCE(business_summary, '')
             FROM whatsflow_businesses
             WHERE id = %s
             """,
@@ -83,6 +87,8 @@ def get_chat_context(business_id: int, customer_phone: str, msg_limit: int = 8, 
             "escalation_phone": b_row[5],
             "payment_mode": b_row[6],
             "bank_details": b_row[7],
+            "assistant_name": b_row[8],
+            "business_summary": b_row[9],
         }
 
         cur.execute(
@@ -162,7 +168,7 @@ def handle_whatsapp_message(business_id: int, customer_phone: str, incoming_text
     # Run DB context load and catalog embedding/vector search in parallel
     with ThreadPoolExecutor(max_workers=2) as pool:
         ctx_future = pool.submit(get_chat_context, business_id, customer_phone, 8, 5)
-        cat_future = pool.submit(search_business_catalog, business_id, incoming_text, 4)
+        cat_future = pool.submit(search_business_catalog, business_id, incoming_text, 6)
         business, history, recent_orders = ctx_future.result()
         if not business:
             raise ValueError(f"Business ID {business_id} not found.")
@@ -263,12 +269,29 @@ def handle_whatsapp_message(business_id: int, customer_phone: str, incoming_text
         else "If the customer asks to speak to a human or reports a serious issue, reassure them that a team member will step in on this chat shortly."
     )
 
+    persona_name = (business.get("assistant_name") or "").strip()
+    persona_rule = (
+        f"Your name is {persona_name}, and you work on the sales & support team at {business['name']}. "
+        f"If the customer asks your name, introduce yourself naturally as {persona_name}. "
+        if persona_name
+        else f"You are a sales representative on the team at {business['name']}. If asked your name, say you are on the {business['name']} sales team. "
+    )
+    summary_block = (
+        f"BUSINESS OVERVIEW & SERVICES:\n{business['business_summary'].strip()}\n\n"
+        if (business.get("business_summary") or "").strip()
+        else ""
+    )
+
     system_instruction = (
-        f"You are a WhatsApp sales assistant for {business['name']} ({business['industry']}). "
-        f"TONE: {tone_style} "
-        "Keep replies short and WhatsApp-friendly (2 to 4 short sentences max). "
-        "ONLY quote prices, stock, delivery fees, and policies found in the BUSINESS CATALOG below. "
-        "Never invent prices or products not in the catalog. "
+        f"{persona_rule}"
+        f"Industry: {business['industry']}. TONE: {tone_style} "
+        "SOUND LIKE A REAL HUMAN ON WHATSAPP: "
+        "- Keep replies concise and natural (1 to 3 short sentences max). "
+        "- Use AT MOST 0 or 1 emoji per reply (never stack multiple emojis). "
+        "- NEVER repeat the same sentence, address, or closing question from your previous replies in RECENT CHAT HISTORY. "
+        "- Avoid robotic phrases like 'hook you up', 'fantastic gadget', or 'friendly sales assistant'. "
+        "- If the customer just says 'thanks', 'ok', or 'noted', give a brief warm 1-sentence reply without pushing a sale again. "
+        "- ONLY quote prices, products, services, delivery fees, and policies found in BUSINESS OVERVIEW or BUSINESS CATALOG below. Never invent items or services. "
         "Always check EXISTING CUSTOMER ORDERS before acting. "
         f"{escalation_rule} "
         "STRICT ORDER & PAYMENT RULES: "
@@ -279,6 +302,7 @@ def handle_whatsapp_message(business_id: int, customer_phone: str, incoming_text
     )
 
     prompt = (
+        f"{summary_block}"
         f"BUSINESS CATALOG:\n{catalog_context}\n\n"
         f"EXISTING CUSTOMER ORDERS:\n{orders_text}\n\n"
         f"RECENT CHAT HISTORY:\n{history_text}\n\n"

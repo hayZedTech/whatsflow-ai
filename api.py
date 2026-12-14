@@ -15,7 +15,7 @@ from fastapi.responses import PlainTextResponse, Response
 from pydantic import BaseModel, Field
 import auth
 from catalog_rag import ingest_catalog_pdf, ingest_catalog_text
-from db import get_conn
+from db import ensure_schema_updates, get_conn
 from sales_agent import handle_demo_whatsapp_message, handle_whatsapp_message, save_message
 
 load_dotenv()
@@ -45,6 +45,8 @@ class BusinessCreate(BaseModel):
     escalation_phone: Optional[str] = None
     payment_mode: PaymentMode = "bank_transfer"
     bank_details: Optional[str] = None
+    assistant_name: Optional[str] = None
+    business_summary: Optional[str] = None
 
 
 class BusinessSettingsUpdate(BaseModel):
@@ -54,6 +56,8 @@ class BusinessSettingsUpdate(BaseModel):
     whatsapp_phone_id: Optional[str] = None
     payment_mode: PaymentMode = "bank_transfer"
     bank_details: Optional[str] = None
+    assistant_name: Optional[str] = None
+    business_summary: Optional[str] = None
 
 
 class CatalogTextRequest(BaseModel):
@@ -175,12 +179,14 @@ async def demo_sandbox_chat(payload: DemoChatRequest, request: Request) -> dict:
 
 @app.get("/api/v1/businesses", tags=["Businesses"], dependencies=[Depends(auth.require_owner)])
 def list_businesses() -> list[dict]:
+    ensure_schema_updates()
     with get_conn() as conn, conn.cursor() as cur:
         cur.execute(
             """
             SELECT id, name, industry, whatsapp_phone_id, welcome_message,
                    COALESCE(ai_tone, 'friendly_lagos'), escalation_phone,
-                   COALESCE(payment_mode, 'bank_transfer'), bank_details, created_at
+                   COALESCE(payment_mode, 'bank_transfer'), bank_details, created_at,
+                   COALESCE(assistant_name, ''), COALESCE(business_summary, '')
             FROM whatsflow_businesses
             ORDER BY id ASC
             """
@@ -198,6 +204,8 @@ def list_businesses() -> list[dict]:
             "payment_mode": r[7],
             "bank_details": r[8],
             "created_at": r[9].isoformat() if r[9] else None,
+            "assistant_name": r[10],
+            "business_summary": r[11],
         }
         for r in rows
     ]
@@ -205,10 +213,11 @@ def list_businesses() -> list[dict]:
 
 @app.post("/api/v1/businesses", tags=["Businesses"], dependencies=[Depends(auth.require_owner)])
 def create_business(payload: BusinessCreate) -> dict:
+    ensure_schema_updates()
     sql = """
-        INSERT INTO whatsflow_businesses (name, industry, whatsapp_phone_id, welcome_message, ai_tone, escalation_phone, payment_mode, bank_details)
-        VALUES (%s, %s, %s, %s, %s, %s, %s, %s)
-        RETURNING id, name, industry, whatsapp_phone_id, welcome_message, ai_tone, escalation_phone, payment_mode, bank_details, created_at
+        INSERT INTO whatsflow_businesses (name, industry, whatsapp_phone_id, welcome_message, ai_tone, escalation_phone, payment_mode, bank_details, assistant_name, business_summary)
+        VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
+        RETURNING id, name, industry, whatsapp_phone_id, welcome_message, ai_tone, escalation_phone, payment_mode, bank_details, created_at, COALESCE(assistant_name, ''), COALESCE(business_summary, '')
     """
     try:
         with get_conn() as conn, conn.cursor() as cur:
@@ -223,6 +232,8 @@ def create_business(payload: BusinessCreate) -> dict:
                     payload.escalation_phone,
                     payload.payment_mode,
                     payload.bank_details,
+                    payload.assistant_name or None,
+                    payload.business_summary or None,
                 ),
             )
             r = cur.fetchone()
@@ -239,11 +250,14 @@ def create_business(payload: BusinessCreate) -> dict:
         "payment_mode": r[7],
         "bank_details": r[8],
         "created_at": r[9].isoformat() if r[9] else None,
+        "assistant_name": r[10],
+        "business_summary": r[11],
     }
 
 
 @app.patch("/api/v1/businesses/{business_id}/settings", tags=["Businesses"], dependencies=[Depends(auth.require_owner)])
 def update_business_settings(business_id: int, payload: BusinessSettingsUpdate) -> dict:
+    ensure_schema_updates()
     sql = """
         UPDATE whatsflow_businesses
         SET ai_tone = %s,
@@ -251,9 +265,11 @@ def update_business_settings(business_id: int, payload: BusinessSettingsUpdate) 
             escalation_phone = %s,
             whatsapp_phone_id = %s,
             payment_mode = %s,
-            bank_details = %s
+            bank_details = %s,
+            assistant_name = %s,
+            business_summary = %s
         WHERE id = %s
-        RETURNING id, name, industry, whatsapp_phone_id, welcome_message, ai_tone, escalation_phone, payment_mode, bank_details, created_at
+        RETURNING id, name, industry, whatsapp_phone_id, welcome_message, ai_tone, escalation_phone, payment_mode, bank_details, created_at, COALESCE(assistant_name, ''), COALESCE(business_summary, '')
     """
     try:
         with get_conn() as conn, conn.cursor() as cur:
@@ -266,6 +282,8 @@ def update_business_settings(business_id: int, payload: BusinessSettingsUpdate) 
                     payload.whatsapp_phone_id or None,
                     payload.payment_mode,
                     payload.bank_details or None,
+                    payload.assistant_name or None,
+                    payload.business_summary or None,
                     business_id,
                 ),
             )
@@ -285,6 +303,8 @@ def update_business_settings(business_id: int, payload: BusinessSettingsUpdate) 
         "payment_mode": r[7],
         "bank_details": r[8],
         "created_at": r[9].isoformat() if r[9] else None,
+        "assistant_name": r[10],
+        "business_summary": r[11],
     }
 
 

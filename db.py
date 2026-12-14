@@ -47,3 +47,10 @@ def get_conn():
             pool.putconn(conn, close=True)
         else:
             pool.putconn(conn)
+
+
+def ensure_schema_updates() -> None:
+    """Idempotent schema migration for optional persona and business summary columns."""
+    with get_conn() as conn, conn.cursor() as cur:
+        cur.execute("ALTER TABLE whatsflow_businesses ADD COLUMN IF NOT EXISTS assistant_name TEXT")
+        cur.execute("ALTER TABLE whatsflow_businesses ADD COLUMN IF NOT EXISTS business_summary TEXT")

@@ -148,3 +148,90 @@ def test_flutterwave_webhook_marks_order_paid(monkeypatch):
         )
     assert res.status_code == 200
     assert res.json() == {"status": "paid", "provider": "flutterwave", "order_id": 2, "receipt_sent": True}
+
+
+def test_private_mode_blocks_owner_endpoints_and_demo(monkeypatch):
+    monkeypatch.setenv("OWNER_PASSCODE", "4829")
+    monkeypatch.setenv("APP_MODE", "private")
+
+    st = client.get("/api/v1/auth/status")
+    assert st.status_code == 200
+    assert st.json()["app_mode"] == "private"
+    assert st.json()["authenticated"] is False
+
+    for method, path in [
+        ("get", "/api/v1/businesses"),
+        ("get", "/api/v1/businesses/1/orders"),
+        ("post", "/api/v1/chat/simulate"),
+        ("delete", "/api/v1/orders/1"),
+    ]:
+        if method == "post":
+            resp = client.post(path, json={"business_id": 1, "customer_phone": "+2348011112222", "message": "hi"})
+        elif method == "delete":
+            resp = client.delete(path)
+        else:
+            resp = client.get(path)
+        assert resp.status_code == 401, f"Expected 401 on {method} {path}, got {resp.status_code}"
+
+    demo_res = client.post("/api/v1/demo/chat", json={"message": "How much are earbuds?"})
+    assert demo_res.status_code == 403
+
+
+def test_owner_passcode_login_and_unlock(monkeypatch):
+    import auth
+
+    auth._login_attempts.clear()
+    monkeypatch.setenv("OWNER_PASSCODE", "9042")
+    monkeypatch.setenv("APP_MODE", "demo")
+
+    bad = client.post("/api/v1/auth/login", json={"passcode": "0000"})
+    assert bad.status_code == 401
+
+    ok = client.post("/api/v1/auth/login", json={"passcode": "9042"})
+    assert ok.status_code == 200
+    token = ok.json()["token"]
+    assert token
+
+    st = client.get("/api/v1/auth/status", headers={"Authorization": f"Bearer {token}"})
+    assert st.status_code == 200
+    assert st.json()["authenticated"] is True
+
+
+def test_demo_sandbox_chat_works_without_touching_owner_db(monkeypatch):
+    import auth
+
+    auth._demo_requests.clear()
+    monkeypatch.setenv("OWNER_PASSCODE", "9042")
+    monkeypatch.setenv("APP_MODE", "demo")
+
+    mock_demo = {
+        "reply": "Wireless Earbuds Pro is NGN 85,000 and Lagos delivery is NGN 4,000.",
+        "order_created": None,
+        "sandbox": True,
+    }
+    with patch("api.handle_demo_whatsapp_message", return_value=mock_demo):
+        res = client.post("/api/v1/demo/chat", json={"message": "How much are earbuds?"})
+    assert res.status_code == 200
+    assert res.json()["sandbox"] is True
+    assert "85,000" in res.json()["reply"]
+
+
+def test_whatsapp_webhook_rejects_bad_signature(monkeypatch):
+    monkeypatch.setenv("WHATSAPP_APP_SECRET", "meta_secret_abc")
+    res = client.post(
+        "/webhook/whatsapp",
+        json={"entry": []},
+        headers={"X-Hub-Signature-256": "sha256=deadbeef"},
+    )
+    assert res.status_code == 401
+
+
+def test_twilio_webhook_rejects_bad_signature(monkeypatch):
+    monkeypatch.setenv("TWILIO_AUTH_TOKEN", "twilio_secret_xyz")
+    res = client.post(
+        "/webhook/twilio",
+        data={"From": "whatsapp:+2348072178062", "To": "whatsapp:+14155238886", "Body": "Hi"},
+        headers={"X-Twilio-Signature": "bad_sig"},
+    )
+    assert res.status_code == 401
+

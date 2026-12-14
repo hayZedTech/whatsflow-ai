@@ -1,4 +1,5 @@
 import asyncio
+import base64
 import hashlib
 import hmac
 import json
@@ -8,13 +9,14 @@ from typing import Literal, Optional
 from xml.sax.saxutils import escape as xml_escape
 import httpx
 from dotenv import load_dotenv
-from fastapi import FastAPI, File, Form, Header, HTTPException, Query, Request, UploadFile
+from fastapi import Depends, FastAPI, File, Form, Header, HTTPException, Query, Request, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import PlainTextResponse, Response
 from pydantic import BaseModel, Field
+import auth
 from catalog_rag import ingest_catalog_pdf, ingest_catalog_text
 from db import get_conn
-from sales_agent import handle_whatsapp_message, save_message
+from sales_agent import handle_demo_whatsapp_message, handle_whatsapp_message, save_message
 
 load_dotenv()
 WHATSAPP_VERIFY_TOKEN = os.getenv("WHATSAPP_VERIFY_TOKEN", "whatsflow_verify_123")
@@ -74,6 +76,16 @@ class OrderStatusUpdate(BaseModel):
     payment_status: Literal["pending", "paid", "fulfilled", "cancelled"]
 
 
+class AuthLoginRequest(BaseModel):
+    passcode: str = Field(..., min_length=1)
+
+
+class DemoChatRequest(BaseModel):
+    message: str = Field(..., min_length=1, max_length=500)
+    ai_tone: AiTone = "friendly_lagos"
+    history: list[dict] = Field(default_factory=list)
+
+
 def send_whatsapp_cloud_reply(phone_number_id: str, to_phone: str, text: str) -> bool:
     if not WHATSAPP_ACCESS_TOKEN:
         return False
@@ -122,7 +134,46 @@ def health() -> dict[str, str]:
     return {"status": "ok"}
 
 
-@app.get("/api/v1/businesses", tags=["Businesses"])
+@app.get("/api/v1/auth/status", tags=["Auth"])
+def get_auth_status(authorization: Optional[str] = Header(default=None)) -> dict:
+    mode = auth.get_app_mode()
+    return {
+        "app_mode": mode,
+        "auth_enabled": auth.is_auth_enabled(),
+        "authenticated": auth.is_owner_authenticated(authorization),
+        "demo_available": mode == "demo",
+    }
+
+
+@app.post("/api/v1/auth/login", tags=["Auth"])
+def owner_login(payload: AuthLoginRequest, request: Request) -> dict:
+    client_ip = request.client.host if request.client else "unknown"
+    token = auth.verify_passcode_with_rate_limit(payload.passcode, client_ip)
+    return {
+        "token": token,
+        "authenticated": True,
+        "app_mode": auth.get_app_mode(),
+    }
+
+
+@app.post("/api/v1/demo/chat", tags=["Public Demo Sandbox"])
+async def demo_sandbox_chat(payload: DemoChatRequest, request: Request) -> dict:
+    if auth.get_app_mode() != "demo":
+        raise HTTPException(status_code=403, detail="Public demo sandbox is disabled in private mode.")
+    client_ip = request.client.host if request.client else "unknown"
+    auth.check_demo_rate_limit(client_ip)
+    try:
+        return await asyncio.to_thread(
+            handle_demo_whatsapp_message,
+            payload.message.strip(),
+            payload.history,
+            payload.ai_tone,
+        )
+    except Exception as exc:
+        raise HTTPException(status_code=502, detail=f"Demo AI failed: {exc}") from exc
+
+
+@app.get("/api/v1/businesses", tags=["Businesses"], dependencies=[Depends(auth.require_owner)])
 def list_businesses() -> list[dict]:
     with get_conn() as conn, conn.cursor() as cur:
         cur.execute(
@@ -152,7 +203,7 @@ def list_businesses() -> list[dict]:
     ]
 
 
-@app.post("/api/v1/businesses", tags=["Businesses"])
+@app.post("/api/v1/businesses", tags=["Businesses"], dependencies=[Depends(auth.require_owner)])
 def create_business(payload: BusinessCreate) -> dict:
     sql = """
         INSERT INTO whatsflow_businesses (name, industry, whatsapp_phone_id, welcome_message, ai_tone, escalation_phone, payment_mode, bank_details)
@@ -191,7 +242,7 @@ def create_business(payload: BusinessCreate) -> dict:
     }
 
 
-@app.patch("/api/v1/businesses/{business_id}/settings", tags=["Businesses"])
+@app.patch("/api/v1/businesses/{business_id}/settings", tags=["Businesses"], dependencies=[Depends(auth.require_owner)])
 def update_business_settings(business_id: int, payload: BusinessSettingsUpdate) -> dict:
     sql = """
         UPDATE whatsflow_businesses
@@ -237,7 +288,7 @@ def update_business_settings(business_id: int, payload: BusinessSettingsUpdate) 
     }
 
 
-@app.get("/api/v1/businesses/{business_id}/analytics", tags=["Analytics"])
+@app.get("/api/v1/businesses/{business_id}/analytics", tags=["Analytics"], dependencies=[Depends(auth.require_owner)])
 def get_business_analytics(business_id: int) -> dict:
     with get_conn() as conn, conn.cursor() as cur:
         cur.execute(
@@ -288,7 +339,7 @@ def get_business_analytics(business_id: int) -> dict:
     }
 
 
-@app.get("/api/v1/businesses/{business_id}/catalog", tags=["Catalog"])
+@app.get("/api/v1/businesses/{business_id}/catalog", tags=["Catalog"], dependencies=[Depends(auth.require_owner)])
 def list_catalog_sources(business_id: int) -> list[dict]:
     sql = """
         SELECT filename, COUNT(*) AS chunk_count, MAX(created_at) AS updated_at, MIN(content) AS sample_preview
@@ -311,7 +362,7 @@ def list_catalog_sources(business_id: int) -> list[dict]:
     ]
 
 
-@app.delete("/api/v1/businesses/{business_id}/catalog/{filename}", tags=["Catalog"])
+@app.delete("/api/v1/businesses/{business_id}/catalog/{filename}", tags=["Catalog"], dependencies=[Depends(auth.require_owner)])
 def delete_catalog_source(business_id: int, filename: str) -> dict:
     with get_conn() as conn, conn.cursor() as cur:
         cur.execute(
@@ -324,7 +375,7 @@ def delete_catalog_source(business_id: int, filename: str) -> dict:
     return {"filename": filename, "chunks_deleted": deleted}
 
 
-@app.post("/api/v1/businesses/{business_id}/catalog/text", tags=["Catalog"])
+@app.post("/api/v1/businesses/{business_id}/catalog/text", tags=["Catalog"], dependencies=[Depends(auth.require_owner)])
 async def upload_catalog_text(business_id: int, payload: CatalogTextRequest) -> dict:
     try:
         return await asyncio.to_thread(ingest_catalog_text, business_id, payload.raw_text, payload.filename)
@@ -332,7 +383,7 @@ async def upload_catalog_text(business_id: int, payload: CatalogTextRequest) -> 
         raise HTTPException(status_code=503, detail=str(exc)) from exc
 
 
-@app.post("/api/v1/businesses/{business_id}/catalog/pdf", tags=["Catalog"])
+@app.post("/api/v1/businesses/{business_id}/catalog/pdf", tags=["Catalog"], dependencies=[Depends(auth.require_owner)])
 async def upload_catalog_pdf(business_id: int, file: UploadFile = File(...)) -> dict:
     if not file.filename or not file.filename.lower().endswith(".pdf"):
         raise HTTPException(status_code=400, detail="Only .pdf files are supported.")
@@ -343,7 +394,7 @@ async def upload_catalog_pdf(business_id: int, file: UploadFile = File(...)) -> 
         raise HTTPException(status_code=503, detail=str(exc)) from exc
 
 
-@app.get("/api/v1/businesses/{business_id}/conversations", tags=["WhatsApp Chat"])
+@app.get("/api/v1/businesses/{business_id}/conversations", tags=["WhatsApp Chat"], dependencies=[Depends(auth.require_owner)])
 def list_conversations(business_id: int) -> list[dict]:
     sql = """
         SELECT DISTINCT ON (m.customer_phone)
@@ -377,7 +428,7 @@ def list_conversations(business_id: int) -> list[dict]:
     return convs
 
 
-@app.post("/api/v1/chat/simulate", tags=["WhatsApp Chat"])
+@app.post("/api/v1/chat/simulate", tags=["WhatsApp Chat"], dependencies=[Depends(auth.require_owner)])
 async def simulate_chat(payload: SimulateChatRequest) -> dict:
     try:
         return await asyncio.to_thread(
@@ -389,7 +440,7 @@ async def simulate_chat(payload: SimulateChatRequest) -> dict:
         raise HTTPException(status_code=503, detail=str(exc)) from exc
 
 
-@app.post("/api/v1/businesses/{business_id}/messages/manual", tags=["WhatsApp Chat"])
+@app.post("/api/v1/businesses/{business_id}/messages/manual", tags=["WhatsApp Chat"], dependencies=[Depends(auth.require_owner)])
 async def send_manual_reply(business_id: int, payload: ManualReplyRequest) -> dict:
     """Human Takeover: allows the business owner to send a direct manual reply to the customer."""
     with get_conn() as conn, conn.cursor() as cur:
@@ -413,7 +464,7 @@ async def send_manual_reply(business_id: int, payload: ManualReplyRequest) -> di
     }
 
 
-@app.get("/api/v1/businesses/{business_id}/messages", tags=["WhatsApp Chat"])
+@app.get("/api/v1/businesses/{business_id}/messages", tags=["WhatsApp Chat"], dependencies=[Depends(auth.require_owner)])
 def list_messages(business_id: int, customer_phone: Optional[str] = None, limit: int = 80) -> list[dict]:
     with get_conn() as conn, conn.cursor() as cur:
         if customer_phone:
@@ -449,7 +500,7 @@ def list_messages(business_id: int, customer_phone: Optional[str] = None, limit:
     ]
 
 
-@app.delete("/api/v1/businesses/{business_id}/messages", tags=["WhatsApp Chat"])
+@app.delete("/api/v1/businesses/{business_id}/messages", tags=["WhatsApp Chat"], dependencies=[Depends(auth.require_owner)])
 def clear_customer_chat(business_id: int, customer_phone: str) -> dict:
     with get_conn() as conn, conn.cursor() as cur:
         cur.execute(
@@ -460,7 +511,7 @@ def clear_customer_chat(business_id: int, customer_phone: str) -> dict:
     return {"customer_phone": customer_phone, "messages_deleted": deleted}
 
 
-@app.get("/api/v1/businesses/{business_id}/orders", tags=["Orders"])
+@app.get("/api/v1/businesses/{business_id}/orders", tags=["Orders"], dependencies=[Depends(auth.require_owner)])
 def list_orders(business_id: int) -> list[dict]:
     sql = """
         SELECT id, customer_phone, customer_name, item_summary, amount_ngn,
@@ -488,7 +539,7 @@ def list_orders(business_id: int) -> list[dict]:
     ]
 
 
-@app.patch("/api/v1/orders/{order_id}/status", tags=["Orders"])
+@app.patch("/api/v1/orders/{order_id}/status", tags=["Orders"], dependencies=[Depends(auth.require_owner)])
 def update_order_status(order_id: int, payload: OrderStatusUpdate) -> dict:
     with get_conn() as conn, conn.cursor() as cur:
         cur.execute(
@@ -501,7 +552,7 @@ def update_order_status(order_id: int, payload: OrderStatusUpdate) -> dict:
     return {"id": row[0], "payment_status": row[1]}
 
 
-@app.delete("/api/v1/orders/{order_id}", tags=["Orders"])
+@app.delete("/api/v1/orders/{order_id}", tags=["Orders"], dependencies=[Depends(auth.require_owner)])
 def delete_order(order_id: int) -> dict:
     with get_conn() as conn, conn.cursor() as cur:
         cur.execute("DELETE FROM whatsflow_orders WHERE id = %s RETURNING id", (order_id,))
@@ -623,10 +674,47 @@ def verify_whatsapp_webhook(
     raise HTTPException(status_code=403, detail="Invalid WhatsApp verification token.")
 
 
+def _verify_meta_signature(raw_body: bytes, signature_header: str | None) -> None:
+    app_secret = (os.getenv("WHATSAPP_APP_SECRET", "") or os.getenv("META_APP_SECRET", "")).strip()
+    if not app_secret:
+        return
+    if not signature_header or not signature_header.startswith("sha256="):
+        raise HTTPException(status_code=401, detail="Missing or invalid Meta X-Hub-Signature-256.")
+    expected = "sha256=" + hmac.new(app_secret.encode("utf-8"), raw_body, hashlib.sha256).hexdigest()
+    if not hmac.compare_digest(expected, signature_header.strip()):
+        raise HTTPException(status_code=401, detail="Invalid Meta webhook signature.")
+
+
+def _verify_twilio_signature(request: Request, form_data: dict[str, str], signature_header: str | None) -> None:
+    auth_token = os.getenv("TWILIO_AUTH_TOKEN", "").strip()
+    if not auth_token:
+        return
+    if not signature_header:
+        raise HTTPException(status_code=401, detail="Missing Twilio X-Twilio-Signature.")
+
+    param_str = "".join(f"{k}{form_data[k]}" for k in sorted(form_data.keys()))
+    raw_url = str(request.url)
+    candidate_urls = [raw_url]
+    if raw_url.startswith("http://"):
+        candidate_urls.append("https://" + raw_url[len("http://"):])
+
+    for url in candidate_urls:
+        mac = hmac.new(auth_token.encode("utf-8"), (url + param_str).encode("utf-8"), hashlib.sha1).digest()
+        expected = base64.b64encode(mac).decode("ascii")
+        if hmac.compare_digest(expected, signature_header.strip()):
+            return
+    raise HTTPException(status_code=401, detail="Invalid Twilio webhook signature.")
+
+
 # Real Meta WhatsApp Business Cloud API Incoming Message Webhook
 @app.post("/webhook/whatsapp", tags=["Meta WhatsApp Webhook"])
-async def receive_whatsapp_webhook(request: Request) -> dict:
-    body = await request.json()
+async def receive_whatsapp_webhook(
+    request: Request,
+    x_hub_signature_256: Optional[str] = Header(default=None, alias="X-Hub-Signature-256"),
+) -> dict:
+    raw_body = await request.body()
+    _verify_meta_signature(raw_body, x_hub_signature_256)
+    body = json.loads(raw_body.decode("utf-8"))
     try:
         entry = body["entry"][0]["changes"][0]["value"]
         messages = entry.get("messages", [])
@@ -656,10 +744,15 @@ async def receive_whatsapp_webhook(request: Request) -> dict:
 # Twilio WhatsApp Sandbox / Business Webhook (responds directly with TwiML XML - zero extra API keys needed!)
 @app.post("/webhook/twilio", tags=["Twilio WhatsApp Webhook"])
 async def receive_twilio_whatsapp_webhook(
+    request: Request,
     From: str = Form(...),
     Body: str = Form(...),
     To: str = Form(default=""),
+    x_twilio_signature: Optional[str] = Header(default=None, alias="X-Twilio-Signature"),
 ):
+    form_obj = await request.form()
+    _verify_twilio_signature(request, {k: str(v) for k, v in form_obj.items()}, x_twilio_signature)
+
     from_phone = From.replace("whatsapp:", "").strip()
     to_number = To.replace("whatsapp:", "").strip()
     text_body = Body.strip()

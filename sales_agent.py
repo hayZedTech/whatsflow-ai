@@ -331,3 +331,98 @@ def handle_whatsapp_message(business_id: int, customer_phone: str, incoming_text
         "created_at": reply_timestamp,
         "order_created": captured_order,
     }
+
+
+DEMO_STORE_CATALOG = """Sample Demo Store (UrbanTech Lagos):
+- Wireless Earbuds Pro (USB-C, ANC): NGN 85,000 (In Stock)
+- Fast Power Bank 20,000mAh (22.5W): NGN 35,000 (In Stock)
+- Smartwatch Fit Series 4: NGN 120,000 (In Stock)
+- Delivery: Same-day Lagos delivery is NGN 4,000. Nationwide delivery takes 2 to 3 business days.
+- Warranty: 6-month replacement warranty on all items."""
+
+
+def handle_demo_whatsapp_message(
+    incoming_text: str,
+    history: list[dict] | None = None,
+    ai_tone: str = "friendly_lagos",
+) -> dict:
+    """Stateless sandbox chat for Public Demo visitors: zero DB reads/writes and zero real WhatsApp/payment calls."""
+    captured_order: dict | None = None
+
+    def create_demo_order(customer_name: str, item_summary: str, amount_ngn: float) -> dict:
+        """Simulate capturing a confirmed demo order when the visitor confirms a purchase and gives their name."""
+        nonlocal captured_order
+        captured_order = {
+            "order_id": 9001,
+            "customer_name": customer_name,
+            "item_summary": item_summary,
+            "amount_ngn": float(amount_ngn),
+            "payment_status": "pending",
+            "payment_method": "bank_transfer",
+            "payment_url": None,
+            "payment_instructions": "Demo Bank Transfer: Sample Bank | 0123456789 | Demo Store Ltd (Sandbox Only)",
+        }
+        return captured_order
+
+    tone_style = TONE_INSTRUCTIONS.get(ai_tone, TONE_INSTRUCTIONS["friendly_lagos"])
+    safe_history = (history or [])[-6:]
+    history_text = (
+        "\n".join(f"{str(m.get('role', 'user')).upper()}: {str(m.get('content', ''))[:300]}" for m in safe_history)
+        or "None yet."
+    )
+
+    system_instruction = (
+        "You are a WhatsApp sales assistant for UrbanTech Lagos (Public Demo Store). "
+        f"TONE: {tone_style} "
+        "Keep replies short and WhatsApp-friendly (2 to 4 short sentences max). "
+        "ONLY quote prices and items from the DEMO CATALOG below. "
+        "Only call create_demo_order when the customer explicitly confirms a purchase and provides their name."
+    )
+
+    prompt = (
+        f"DEMO CATALOG:\n{DEMO_STORE_CATALOG}\n\n"
+        f"RECENT DEMO CHAT:\n{history_text}\n\n"
+        f"LATEST CUSTOMER MESSAGE:\n{incoming_text[:500]}"
+    )
+
+    candidate_models: list[str] = []
+    for m in [GEN_MODEL, *FALLBACK_MODELS]:
+        if m and m not in candidate_models:
+            candidate_models.append(m)
+
+    response = None
+    last_err: Exception | None = None
+    for idx, model_name in enumerate(candidate_models):
+        for attempt in range(2):
+            try:
+                response = client.models.generate_content(
+                    model=model_name,
+                    contents=prompt,
+                    config=types.GenerateContentConfig(
+                        system_instruction=system_instruction,
+                        tools=[create_demo_order],
+                        temperature=0.1,
+                    ),
+                )
+                break
+            except Exception as exc:
+                last_err = exc
+                if not _is_transient_ai_error(exc):
+                    raise
+                if idx == 0 and attempt == 0:
+                    time.sleep(0.6)
+                    continue
+                break
+        if response is not None:
+            break
+
+    if response is None:
+        raise RuntimeError(
+            "AI engine is temporarily busy right now. Please try again in a few seconds."
+        ) from last_err
+
+    return {
+        "reply": (response.text or "").strip(),
+        "order_created": captured_order,
+        "sandbox": True,
+    }

@@ -3,6 +3,8 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import ResponsiveMobileCard, { MobileCardBadge } from "../components/ResponsiveMobileCard";
 import Pagination from "../components/Pagination";
+import LockScreen from "../components/LockScreen";
+import { AuthStatus, apiFetch, clearOwnerToken } from "../lib/auth";
 import {
   AlertVariant,
   ConfirmAlertModal,
@@ -179,6 +181,9 @@ export default function WhatsFlowDashboard() {
   const [businesses, setBusinesses] = useState<Business[]>([]);
   const [selectedBizId, setSelectedBizId] = useState<number>(1);
   const [analytics, setAnalytics] = useState<Analytics | null>(null);
+  const [authStatus, setAuthStatus] = useState<AuthStatus | null>(null);
+  const [authChecked, setAuthChecked] = useState(false);
+  const [showUnlockModal, setShowUnlockModal] = useState(false);
   const [toasts, setToasts] = useState<ToastItem[]>([]);
   const [confirmDialog, setConfirmDialog] = useState<ConfirmDialogOptions | null>(null);
   const [confirmBusy, setConfirmBusy] = useState(false);
@@ -271,18 +276,43 @@ export default function WhatsFlowDashboard() {
     }
   }
 
+  const isDemoSandbox = authChecked && authStatus ? !authStatus.authenticated && authStatus.app_mode === "demo" : false;
+
   async function loadBusinesses() {
     try {
-      const res = await fetch(`${API_BASE}/api/v1/businesses`);
+      const authRes = await apiFetch("/api/v1/auth/status");
+      if (!authRes.ok) throw new Error(`HTTP ${authRes.status}`);
+      const statusData: AuthStatus = await authRes.json();
+      setAuthStatus(statusData);
+      setAuthChecked(true);
+
+      if (!statusData.authenticated) {
+        setBusinesses([]);
+        setOrders([]);
+        setCatalogSources([]);
+        setConversations([]);
+        setAnalytics(null);
+        return;
+      }
+
+      const res = await apiFetch("/api/v1/businesses");
+      if (res.status === 401) {
+        clearOwnerToken();
+        setAuthStatus({ ...statusData, authenticated: false });
+        return;
+      }
       if (!res.ok) throw new Error(`HTTP ${res.status}`);
       const data: Business[] = await res.json();
       setBusinesses(data);
-      if (data.length > 0 && !data.some((b) => b.id === selectedBizId)) {
-        setSelectedBizId(data[0].id);
+      const targetBizId = data.length > 0 && !data.some((b) => b.id === selectedBizId) ? data[0].id : selectedBizId;
+      if (targetBizId !== selectedBizId) {
+        setSelectedBizId(targetBizId);
       }
+      await refreshBusinessData(targetBizId);
     } catch {
+      setAuthChecked(true);
       notifyError(
-        `Could not connect to backend at ${API_BASE}. Make sure FastAPI (uvicorn api:app --reload) is running.`,
+        "Could not connect to WhatsFlow API. Make sure FastAPI is running.",
         "Backend Offline"
       );
     }
@@ -290,16 +320,16 @@ export default function WhatsFlowDashboard() {
 
   async function loadAnalytics(bizId: number) {
     try {
-      const res = await fetch(`${API_BASE}/api/v1/businesses/${bizId}/analytics`);
+      const res = await apiFetch(`/api/v1/businesses/${bizId}/analytics`);
       if (res.ok) setAnalytics(await res.json());
     } catch {
-      // handled by globalError
+      // handled silently
     }
   }
 
   async function loadConversations(bizId: number) {
     try {
-      const res = await fetch(`${API_BASE}/api/v1/businesses/${bizId}/conversations`);
+      const res = await apiFetch(`/api/v1/businesses/${bizId}/conversations`);
       if (!res.ok) return;
       const data: ConversationSummary[] = await res.json();
       setConversations(data);
@@ -311,8 +341,8 @@ export default function WhatsFlowDashboard() {
   async function loadMessages(bizId: number, phone: string) {
     if (!phone.trim()) return;
     try {
-      const res = await fetch(
-        `${API_BASE}/api/v1/businesses/${bizId}/messages?customer_phone=${encodeURIComponent(phone.trim())}`
+      const res = await apiFetch(
+        `/api/v1/businesses/${bizId}/messages?customer_phone=${encodeURIComponent(phone.trim())}`
       );
       if (res.ok) setMessages(await res.json());
     } catch {
@@ -323,7 +353,7 @@ export default function WhatsFlowDashboard() {
   async function loadOrders(bizId: number) {
     setLoadingOrders(true);
     try {
-      const res = await fetch(`${API_BASE}/api/v1/businesses/${bizId}/orders`);
+      const res = await apiFetch(`/api/v1/businesses/${bizId}/orders`);
       if (!res.ok) throw new Error(`HTTP ${res.status}`);
       setOrders(await res.json());
     } catch (err) {
@@ -335,7 +365,7 @@ export default function WhatsFlowDashboard() {
 
   async function loadCatalogSources(bizId: number) {
     try {
-      const res = await fetch(`${API_BASE}/api/v1/businesses/${bizId}/catalog`);
+      const res = await apiFetch(`/api/v1/businesses/${bizId}/catalog`);
       if (res.ok) setCatalogSources(await res.json());
     } catch {
       // handled silently
@@ -374,9 +404,26 @@ export default function WhatsFlowDashboard() {
   }, []);
 
   useEffect(() => {
+    function handleSessionExpired() {
+      clearOwnerToken();
+      setAuthStatus((prev) => (prev ? { ...prev, authenticated: false } : prev));
+      setBusinesses([]);
+      setOrders([]);
+      setCatalogSources([]);
+      setConversations([]);
+      setAnalytics(null);
+      setShowUnlockModal(true);
+      pushToast("warning", "Session Expired", "Your Owner Mode session expired. Please unlock again.");
+    }
+    window.addEventListener("whatsflow:session-expired", handleSessionExpired);
+    return () => window.removeEventListener("whatsflow:session-expired", handleSessionExpired);
+  }, [pushToast]);
+
+  useEffect(() => {
+    if (!authChecked || !authStatus?.authenticated) return;
     setOrderPage(1);
     refreshBusinessData(selectedBizId);
-  }, [selectedBizId]);
+  }, [selectedBizId, authChecked, authStatus?.authenticated]);
 
   useEffect(() => {
     const biz = businesses.find((b) => b.id === selectedBizId);
@@ -393,7 +440,7 @@ export default function WhatsFlowDashboard() {
     e.preventDefault();
     setSavingSettings(true);
     try {
-      const res = await fetch(`${API_BASE}/api/v1/businesses/${selectedBizId}/settings`, {
+      const res = await apiFetch(`/api/v1/businesses/${selectedBizId}/settings`, {
         method: "PATCH",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
@@ -440,7 +487,7 @@ export default function WhatsFlowDashboard() {
         : newBizIndustry.trim() || "retail";
     setCreatingBiz(true);
     try {
-      const res = await fetch(`${API_BASE}/api/v1/businesses`, {
+      const res = await apiFetch("/api/v1/businesses", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
@@ -479,8 +526,37 @@ export default function WhatsFlowDashboard() {
     setSendingChat(true);
 
     try {
-      if (composerMode === "human_reply") {
-        const res = await fetch(`${API_BASE}/api/v1/businesses/${selectedBizId}/messages/manual`, {
+      if (isDemoSandbox) {
+        const nextHistory = [...messages, { role: "user" as const, content: text, created_at: new Date().toISOString() }];
+        setMessages(nextHistory);
+        const res = await apiFetch("/api/v1/demo/chat", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            message: text,
+            ai_tone: settingsTone,
+            history: messages.slice(-6).map((m) => ({ role: m.role, content: m.content })),
+          }),
+        });
+        if (!res.ok) {
+          const errBody = await res.json().catch(() => ({}));
+          throw new Error(errBody.detail || `HTTP ${res.status}`);
+        }
+        const data = await res.json();
+        setMessages((prev) => [
+          ...prev,
+          {
+            role: "assistant",
+            content: data.reply,
+            created_at: new Date().toISOString(),
+            order_created: data.order_created,
+          },
+        ]);
+        if (data.order_created) {
+          notify(`Simulated Demo Order #${data.order_created.order_id} captured (sandbox only)!`, "Demo Order");
+        }
+      } else if (composerMode === "human_reply") {
+        const res = await apiFetch(`/api/v1/businesses/${selectedBizId}/messages/manual`, {
           method: "POST",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({ customer_phone: phone, message: text }),
@@ -495,7 +571,7 @@ export default function WhatsFlowDashboard() {
         loadAnalytics(selectedBizId);
       } else {
         setMessages((prev) => [...prev, { role: "user", content: text, created_at: new Date().toISOString() }]);
-        const res = await fetch(`${API_BASE}/api/v1/chat/simulate`, {
+        const res = await apiFetch("/api/v1/chat/simulate", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({
@@ -536,14 +612,21 @@ export default function WhatsFlowDashboard() {
   function handleClearChat() {
     confirmAction({
       title: "Clear Chat History?",
-      message: `Are you sure you want to permanently clear all messages with ${customerPhone}?`,
+      message: isDemoSandbox
+        ? "Clear the sample demo chat messages?"
+        : `Are you sure you want to permanently clear all messages with ${customerPhone}?`,
       confirmLabel: "Yes, Clear Chat",
       cancelLabel: "Keep Messages",
       variant: "warning",
       onConfirm: async () => {
+        if (isDemoSandbox) {
+          setMessages([]);
+          notify("Demo chat cleared.", "Chat Cleared");
+          return;
+        }
         try {
-          const res = await fetch(
-            `${API_BASE}/api/v1/businesses/${selectedBizId}/messages?customer_phone=${encodeURIComponent(customerPhone)}`,
+          const res = await apiFetch(
+            `/api/v1/businesses/${selectedBizId}/messages?customer_phone=${encodeURIComponent(customerPhone)}`,
             { method: "DELETE" }
           );
           if (!res.ok) throw new Error(`HTTP ${res.status}`);
@@ -578,7 +661,7 @@ export default function WhatsFlowDashboard() {
     if (!catalogText.trim()) return;
     setSavingCatalog(true);
     try {
-      const res = await fetch(`${API_BASE}/api/v1/businesses/${selectedBizId}/catalog/text`, {
+      const res = await apiFetch(`/api/v1/businesses/${selectedBizId}/catalog/text`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ filename: catalogFilename.trim() || "price_list.txt", raw_text: catalogText }),
@@ -603,7 +686,7 @@ export default function WhatsFlowDashboard() {
     try {
       const formData = new FormData();
       formData.append("file", pdfFile);
-      const res = await fetch(`${API_BASE}/api/v1/businesses/${selectedBizId}/catalog/pdf`, {
+      const res = await apiFetch(`/api/v1/businesses/${selectedBizId}/catalog/pdf`, {
         method: "POST",
         body: formData,
       });
@@ -629,8 +712,8 @@ export default function WhatsFlowDashboard() {
       variant: "danger",
       onConfirm: async () => {
         try {
-          const res = await fetch(
-            `${API_BASE}/api/v1/businesses/${selectedBizId}/catalog/${encodeURIComponent(filename)}`,
+          const res = await apiFetch(
+            `/api/v1/businesses/${selectedBizId}/catalog/${encodeURIComponent(filename)}`,
             { method: "DELETE" }
           );
           if (!res.ok) throw new Error(`HTTP ${res.status}`);
@@ -652,7 +735,7 @@ export default function WhatsFlowDashboard() {
       setSelectedOrder({ ...selectedOrder, payment_status: status });
     }
     try {
-      const res = await fetch(`${API_BASE}/api/v1/orders/${orderId}/status`, {
+      const res = await apiFetch(`/api/v1/orders/${orderId}/status`, {
         method: "PATCH",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ payment_status: status }),
@@ -676,7 +759,7 @@ export default function WhatsFlowDashboard() {
       variant: "danger",
       onConfirm: async () => {
         try {
-          const res = await fetch(`${API_BASE}/api/v1/orders/${orderId}`, { method: "DELETE" });
+          const res = await apiFetch(`/api/v1/orders/${orderId}`, { method: "DELETE" });
           if (!res.ok) throw new Error("Failed to delete order");
           setOrders((prev) => prev.filter((o) => o.id !== orderId));
           if (selectedOrder?.id === orderId) setSelectedOrder(null);
@@ -741,6 +824,76 @@ export default function WhatsFlowDashboard() {
     return filteredOrders.slice(start, start + orderPageSize);
   }, [filteredOrders, orderPage, orderPageSize]);
 
+  if (!authChecked) {
+    return (
+      <div className="min-h-screen bg-gray-50 dark:bg-slate-950 flex flex-col items-center justify-center p-6 text-center">
+        <div className="w-12 h-12 rounded-2xl bg-emerald-600 text-white flex items-center justify-center font-black text-xl shadow-md animate-pulse">
+          W
+        </div>
+        <p className="text-sm font-bold text-gray-800 dark:text-white mt-4">Waking up WhatsFlow AI...</p>
+        <p className="text-xs text-gray-500 dark:text-slate-300 mt-1 max-w-sm">
+          If the free cloud server was asleep, the first wake-up takes 20 to 40 seconds.
+        </p>
+      </div>
+    );
+  }
+
+  if (authStatus && !authStatus.authenticated && authStatus.app_mode === "private") {
+    return <LockScreen onUnlocked={loadBusinesses} />;
+  }
+
+  const LockedOwnerPanel = ({
+    badge,
+    title,
+    description,
+    features,
+  }: {
+    badge: string;
+    title: string;
+    description: string;
+    features: { title: string; detail: string }[];
+  }) => (
+    <div className="max-w-4xl mx-auto">
+      <div className="bg-white dark:bg-slate-900 rounded-3xl border border-gray-200 dark:border-slate-700/80 shadow-xs p-6 sm:p-8 space-y-6">
+        <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-4 border-b border-gray-200 dark:border-slate-800 pb-5">
+          <div>
+            <span className="inline-block text-[10px] font-extrabold uppercase tracking-wider px-2.5 py-0.5 rounded-full bg-amber-50 dark:bg-amber-500/20 text-amber-800 dark:text-amber-200 border border-amber-200 dark:border-amber-500/40">
+              {badge}
+            </span>
+            <h2 className="text-lg sm:text-xl font-black text-gray-900 dark:text-white mt-1.5">{title}</h2>
+            <p className="text-xs sm:text-sm text-gray-600 dark:text-slate-200 mt-1 leading-relaxed max-w-2xl">
+              {description}
+            </p>
+          </div>
+          <div className="flex flex-wrap items-center gap-2 shrink-0">
+            <button
+              type="button"
+              onClick={() => setActiveTab("chat")}
+              className="px-3.5 py-2 rounded-xl text-xs font-bold bg-gray-100 dark:bg-slate-800 hover:bg-gray-200 dark:hover:bg-slate-700 text-gray-800 dark:text-white cursor-pointer"
+            >
+              Try Demo Inbox
+            </button>
+            <button
+              type="button"
+              onClick={() => setShowUnlockModal(true)}
+              className="px-3.5 py-2 rounded-xl text-xs font-extrabold bg-emerald-600 hover:bg-emerald-700 text-white shadow-xs cursor-pointer"
+            >
+              Unlock Owner Mode
+            </button>
+          </div>
+        </div>
+        <div className="grid sm:grid-cols-2 gap-3.5">
+          {features.map((feat, idx) => (
+            <div key={idx} className="rounded-2xl bg-gray-50 dark:bg-slate-800/75 border border-gray-200 dark:border-slate-700 p-4 space-y-1">
+              <div className="text-xs sm:text-sm font-extrabold text-gray-900 dark:text-white">{feat.title}</div>
+              <p className="text-xs text-gray-600 dark:text-slate-200 leading-relaxed">{feat.detail}</p>
+            </div>
+          ))}
+        </div>
+      </div>
+    </div>
+  );
+
   return (
     <div className="min-h-screen bg-gray-50 dark:bg-slate-950 text-gray-900 dark:text-white pb-10">
       {/* Sticky Top Header */}
@@ -779,28 +932,44 @@ export default function WhatsFlowDashboard() {
                   </svg>
                 )}
               </button>
-              <button
-                type="button"
-                onClick={() => setShowNewBiz(true)}
-                className="inline-flex items-center gap-1 bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-semibold px-3 py-2 rounded-xl shadow-xs cursor-pointer"
-              >
-                + Business
-              </button>
+              {isDemoSandbox ? (
+                <button
+                  type="button"
+                  onClick={() => setShowUnlockModal(true)}
+                  className="inline-flex items-center gap-1 bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-semibold px-3 py-2 rounded-xl shadow-xs cursor-pointer"
+                >
+                  Unlock
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  onClick={() => setShowNewBiz(true)}
+                  className="inline-flex items-center gap-1 bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-semibold px-3 py-2 rounded-xl shadow-xs cursor-pointer"
+                >
+                  + Business
+                </button>
+              )}
             </div>
           </div>
 
           <div className="flex items-center gap-2">
-            <select
-              value={selectedBizId}
-              onChange={(e) => setSelectedBizId(Number(e.target.value))}
-              className="flex-1 sm:flex-none bg-gray-50 dark:bg-slate-800 border border-gray-300 dark:border-slate-700 rounded-xl px-3 py-2 text-xs sm:text-sm font-semibold text-gray-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-emerald-500"
-            >
-              {businesses.map((b) => (
-                <option key={b.id} value={b.id}>
-                  #{b.id} {b.name} ({b.industry})
-                </option>
-              ))}
-            </select>
+            {isDemoSandbox ? (
+              <span className="inline-flex items-center gap-1.5 bg-amber-50 dark:bg-amber-500/20 border border-amber-200 dark:border-amber-500/40 text-amber-800 dark:text-amber-200 rounded-xl px-3 py-2 text-xs font-bold">
+                Public Demo Sandbox
+              </span>
+            ) : (
+              <select
+                value={selectedBizId}
+                onChange={(e) => setSelectedBizId(Number(e.target.value))}
+                className="flex-1 sm:flex-none bg-gray-50 dark:bg-slate-800 border border-gray-300 dark:border-slate-700 rounded-xl px-3 py-2 text-xs sm:text-sm font-semibold text-gray-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-emerald-500"
+              >
+                {businesses.map((b) => (
+                  <option key={b.id} value={b.id}>
+                    #{b.id} {b.name} ({b.industry})
+                  </option>
+                ))}
+              </select>
+            )}
             <button
               type="button"
               onClick={toggleTheme}
@@ -818,13 +987,38 @@ export default function WhatsFlowDashboard() {
                 </svg>
               )}
             </button>
-            <button
-              type="button"
-              onClick={() => setShowNewBiz(true)}
-              className="hidden sm:inline-flex items-center gap-1 bg-emerald-600 hover:bg-emerald-700 text-white text-xs sm:text-sm font-semibold px-3.5 py-2 rounded-xl shadow-xs transition cursor-pointer shrink-0"
-            >
-              + New Business
-            </button>
+            {isDemoSandbox ? (
+              <button
+                type="button"
+                onClick={() => setShowUnlockModal(true)}
+                className="hidden sm:inline-flex items-center gap-1 bg-emerald-600 hover:bg-emerald-700 text-white text-xs sm:text-sm font-semibold px-3.5 py-2 rounded-xl shadow-xs transition cursor-pointer shrink-0"
+              >
+                Unlock Owner Mode
+              </button>
+            ) : (
+              <>
+                <button
+                  type="button"
+                  onClick={() => setShowNewBiz(true)}
+                  className="hidden sm:inline-flex items-center gap-1 bg-emerald-600 hover:bg-emerald-700 text-white text-xs sm:text-sm font-semibold px-3.5 py-2 rounded-xl shadow-xs transition cursor-pointer shrink-0"
+                >
+                  + New Business
+                </button>
+                {authStatus?.auth_enabled && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      clearOwnerToken();
+                      loadBusinesses();
+                      notify("Workspace locked.", "Locked");
+                    }}
+                    className="hidden sm:inline-flex items-center gap-1 bg-gray-100 dark:bg-slate-800 hover:bg-gray-200 dark:hover:bg-slate-700 text-gray-800 dark:text-white border border-gray-200 dark:border-slate-700 text-xs font-semibold px-3 py-2 rounded-xl transition cursor-pointer shrink-0"
+                  >
+                    Lock
+                  </button>
+                )}
+              </>
+            )}
           </div>
         </div>
 
@@ -855,7 +1049,8 @@ export default function WhatsFlowDashboard() {
       </header>
 
       <main className="max-w-6xl mx-auto px-3 sm:px-6 pt-4 sm:pt-6 space-y-5">
-        {/* KPI Cards Strip */}
+        {/* KPI Cards Strip (Owner Mode only) */}
+        {!isDemoSandbox && (
         <section className="grid grid-cols-2 lg:grid-cols-4 gap-3 sm:gap-4">
           <div className="bg-white dark:bg-slate-900 rounded-2xl border border-gray-200 dark:border-slate-700/80 p-3.5 sm:p-4 shadow-2xs">
             <p className="text-[11px] font-semibold uppercase tracking-wide text-gray-500 dark:text-slate-200">Paid Revenue</p>
@@ -889,12 +1084,35 @@ export default function WhatsFlowDashboard() {
             </p>
           </div>
         </section>
+        )}
+
+        {/* PUBLIC DEMO SANDBOX BANNER */}
+        {isDemoSandbox && activeTab === "chat" && (
+          <div className="bg-amber-50 dark:bg-amber-950/50 border border-amber-200 dark:border-amber-500/40 rounded-2xl p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+            <div>
+              <p className="text-xs sm:text-sm font-bold text-amber-950 dark:text-white">
+                Public Demo Sandbox (UrbanTech Lagos Sample Store)
+              </p>
+              <p className="text-[11px] sm:text-xs text-amber-900 dark:text-amber-200 mt-0.5">
+                Try asking about Wireless Earbuds Pro (NGN 85,000), Power Bank (NGN 35,000), or Smartwatch (NGN 120,000). Real store data, orders, and webhooks are safely locked.
+              </p>
+            </div>
+            <button
+              type="button"
+              onClick={() => setShowUnlockModal(true)}
+              className="shrink-0 px-3.5 py-2 rounded-xl text-xs font-extrabold bg-emerald-600 hover:bg-emerald-700 text-white cursor-pointer"
+            >
+              Unlock Owner Mode
+            </button>
+          </div>
+        )}
 
         {/* TAB 1: WHATSAPP INBOX & SIMULATOR */}
         {activeTab === "chat" && (
           <section className="bg-white dark:bg-slate-900 rounded-2xl border border-gray-200 dark:border-slate-700/80 shadow-xs overflow-hidden">
             <div className="grid md:grid-cols-12 min-h-[560px]">
-              {/* Conversations Sidebar (Desktop always visible; Mobile toggleable) */}
+              {/* Conversations Sidebar (Owner Mode only) */}
+              {!isDemoSandbox && (
               <aside
                 className={`${
                   mobileShowList ? "block" : "hidden"
@@ -1017,26 +1235,31 @@ export default function WhatsFlowDashboard() {
                   })()}
                 </div>
               </aside>
+              )}
 
               {/* Main WhatsApp Chat Pane */}
-              <div className={`${mobileShowList ? "hidden md:flex" : "flex"} md:col-span-8 flex-col`}>
+              <div className={`${mobileShowList ? "hidden md:flex" : "flex"} ${isDemoSandbox ? "md:col-span-12" : "md:col-span-8"} flex-col`}>
                 {/* WhatsApp Top Bar */}
                 <div className="bg-[#075E54] text-white px-3.5 py-3 flex items-center justify-between gap-2">
                   <div className="flex items-center gap-2.5 min-w-0">
-                    <button
-                      type="button"
-                      onClick={() => setMobileShowList(true)}
-                      className="md:hidden bg-white/15 hover:bg-white/25 px-2.5 py-1.5 rounded-lg text-xs font-semibold cursor-pointer shrink-0"
-                    >
-                      Chats ({conversations.length})
-                    </button>
+                    {!isDemoSandbox && (
+                      <button
+                        type="button"
+                        onClick={() => setMobileShowList(true)}
+                        className="md:hidden bg-white/15 hover:bg-white/25 px-2.5 py-1.5 rounded-lg text-xs font-semibold cursor-pointer shrink-0"
+                      >
+                        Chats ({conversations.length})
+                      </button>
+                    )}
                     <div className="w-9 h-9 rounded-full bg-emerald-400/25 border border-white/30 flex items-center justify-center font-bold text-sm shrink-0">
-                      {(activeBiz?.name || "W").charAt(0).toUpperCase()}
+                      {isDemoSandbox ? "U" : (activeBiz?.name || "W").charAt(0).toUpperCase()}
                     </div>
                     <div className="min-w-0">
-                      <p className="font-bold text-sm truncate">{activeBiz?.name || "WhatsFlow Business"}</p>
+                      <p className="font-bold text-sm truncate">
+                        {isDemoSandbox ? "UrbanTech Lagos (Demo Store)" : activeBiz?.name || "WhatsFlow Business"}
+                      </p>
                       <p className="text-[11px] text-emerald-100 truncate font-mono">
-                        Chatting with {customerPhone}
+                        {isDemoSandbox ? "Interactive Public Demo (15 msgs/hr limit)" : `Chatting with ${customerPhone}`}
                       </p>
                     </div>
                   </div>
@@ -1058,9 +1281,13 @@ export default function WhatsFlowDashboard() {
                   {messages.length === 0 ? (
                     <div className="h-full flex flex-col items-center justify-center text-center px-4">
                       <div className="bg-white/90 dark:bg-slate-900/95 border border-gray-200 dark:border-slate-700 rounded-2xl px-4 py-3 shadow-2xs max-w-sm">
-                        <p className="text-xs font-semibold text-gray-800">No messages yet with {customerPhone}</p>
+                        <p className="text-xs font-semibold text-gray-800 dark:text-white">
+                          {isDemoSandbox ? "Try the UrbanTech Lagos Demo Store" : `No messages yet with ${customerPhone}`}
+                        </p>
                         <p className="text-[11px] text-gray-500 dark:text-slate-200 mt-1">
-                          Try asking a price from your catalog, for example: &quot;How much is iPhone 15 Pro and Lagos delivery?&quot;
+                          {isDemoSandbox
+                            ? 'Try asking: "How much are Wireless Earbuds Pro and Lagos delivery?"'
+                            : 'Try asking a price from your catalog, for example: "How much is iPhone 15 Pro and Lagos delivery?"'}
                         </p>
                       </div>
                     </div>
@@ -1101,28 +1328,30 @@ export default function WhatsFlowDashboard() {
 
                 {/* Composer Mode Toggle + Input */}
                 <div className="bg-gray-100 dark:bg-slate-900 border-t border-gray-200 dark:border-slate-700/80 p-2.5 sm:p-3 space-y-2">
-                  <div className="flex flex-wrap items-center justify-between gap-2 text-[11px]">
-                    <div className="inline-flex bg-white dark:bg-slate-800 border border-gray-200 dark:border-slate-700 rounded-lg p-0.5">
-                      <button
-                        type="button"
-                        onClick={() => setComposerMode("customer_ai")}
-                        className={`px-2.5 py-1 rounded-md font-semibold cursor-pointer ${
-                          composerMode === "customer_ai" ? "bg-emerald-600 text-white" : "text-gray-600 dark:text-slate-100"
-                        }`}
-                      >
-                        Simulate Customer (AI Replies)
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => setComposerMode("human_reply")}
-                        className={`px-2.5 py-1 rounded-md font-semibold cursor-pointer ${
-                          composerMode === "human_reply" ? "bg-gray-900 dark:bg-slate-700 text-white" : "text-gray-600 dark:text-slate-100"
-                        }`}
-                      >
-                        Human Takeover (Reply as Store)
-                      </button>
+                  {!isDemoSandbox && (
+                    <div className="flex flex-wrap items-center justify-between gap-2 text-[11px]">
+                      <div className="inline-flex bg-white dark:bg-slate-800 border border-gray-200 dark:border-slate-700 rounded-lg p-0.5">
+                        <button
+                          type="button"
+                          onClick={() => setComposerMode("customer_ai")}
+                          className={`px-2.5 py-1 rounded-md font-semibold cursor-pointer ${
+                            composerMode === "customer_ai" ? "bg-emerald-600 text-white" : "text-gray-600 dark:text-slate-100"
+                          }`}
+                        >
+                          Simulate Customer (AI Replies)
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setComposerMode("human_reply")}
+                          className={`px-2.5 py-1 rounded-md font-semibold cursor-pointer ${
+                            composerMode === "human_reply" ? "bg-gray-900 dark:bg-slate-700 text-white" : "text-gray-600 dark:text-slate-100"
+                          }`}
+                        >
+                          Human Takeover (Reply as Store)
+                        </button>
+                      </div>
                     </div>
-                  </div>
+                  )}
 
                   <form onSubmit={handleSendMessage} className="flex gap-2">
                     <input
@@ -1155,7 +1384,18 @@ export default function WhatsFlowDashboard() {
         )}
 
         {/* TAB 2: ORDERS (Inventory_Jimm ResponsiveMobileCard + Desktop Table + Pagination) */}
-        {activeTab === "orders" && (
+        {activeTab === "orders" &&
+          (isDemoSandbox ? (
+            <LockedOwnerPanel
+              badge="Owner Protected"
+              title="Live Customer Orders & Payment Tracking"
+              description="Customer names, phone numbers, and real order records are protected in Public Demo Mode. Unlock with your Owner Passcode to manage orders."
+              features={[
+                { title: "Paystack & Flutterwave Auto-Paid", detail: "Signed webhooks automatically verify payments, mark orders paid, and send WhatsApp receipts." },
+                { title: "10-Minute Duplicate Order Guard", detail: "Prevents accidental duplicate pending orders when customers send multiple messages." },
+              ]}
+            />
+          ) : (
           <section className="space-y-4">
             {/* Search, Filter Pills & Export Toolbar */}
             <div className="bg-white dark:bg-slate-900 rounded-2xl border border-gray-200 dark:border-slate-700/80 p-3.5 sm:p-4 shadow-2xs space-y-3">
@@ -1407,10 +1647,21 @@ export default function WhatsFlowDashboard() {
               </>
             )}
           </section>
-        )}
+          ))}
 
         {/* TAB 3: CATALOG & KNOWLEDGE BASE */}
-        {activeTab === "catalog" && (
+        {activeTab === "catalog" &&
+          (isDemoSandbox ? (
+            <LockedOwnerPanel
+              badge="Owner Protected"
+              title="PDF & Price List Hybrid RAG Knowledge Base"
+              description="Business product catalogs and PDF knowledge bases are protected in Public Demo Mode. Unlock Owner Mode to upload or manage store catalogs."
+              features={[
+                { title: "Batch PDF & Text Embeddings", detail: "Upload product PDFs or price lists once and query them in milliseconds with pgvector + tsvector." },
+                { title: "Per-Business Tenant Isolation", detail: "Each store's catalog and chat memory stays strictly isolated in PostgreSQL." },
+              ]}
+            />
+          ) : (
           <section className="space-y-5">
             <div className="grid md:grid-cols-2 gap-4 sm:gap-5">
               <form
@@ -1550,10 +1801,21 @@ export default function WhatsFlowDashboard() {
               </div>
             </div>
           </section>
-        )}
+          ))}
 
         {/* TAB 4: AI PERSONALITY SETTINGS + META WHATSAPP & PAYSTACK WEBHOOKS */}
-        {activeTab === "connect" && (
+        {activeTab === "connect" &&
+          (isDemoSandbox ? (
+            <LockedOwnerPanel
+              badge="Owner Protected"
+              title="WhatsApp Cloud API, Tone & Payment Settings"
+              description="Phone Number IDs, bank details, and webhook settings are hidden in Public Demo Mode. Unlock Owner Mode to configure live stores."
+              features={[
+                { title: "Meta Cloud API & Twilio Ready", detail: "HMAC-verified webhooks for real WhatsApp messaging on your dedicated business number." },
+                { title: "Flexible Checkout Modes", detail: "Switch between Bank Transfer, Paystack, Flutterwave, Paystack + Transfer, or Pay on Delivery." },
+              ]}
+            />
+          ) : (
           <section className="space-y-5">
             {/* Per-Business AI Personality & Escalation Settings */}
             <form
@@ -1730,7 +1992,7 @@ export default function WhatsFlowDashboard() {
               </div>
             </div>
           </section>
-        )}
+          ))}
       </main>
 
       {/* NEW BUSINESS MODAL */}
@@ -1976,6 +2238,13 @@ export default function WhatsFlowDashboard() {
       )}
 
       <ToastStack toasts={toasts} onDismiss={dismissToast} />
+      {showUnlockModal && (
+        <LockScreen
+          isModal
+          onUnlocked={loadBusinesses}
+          onCloseModal={() => setShowUnlockModal(false)}
+        />
+      )}
       <ConfirmAlertModal
         dialog={confirmDialog}
         busy={confirmBusy}

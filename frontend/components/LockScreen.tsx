@@ -29,8 +29,8 @@ export default function LockScreen({ isModal = false, onUnlocked, onCloseModal }
       if (!res.ok) throw new Error(data.detail || "Invalid passcode");
       setOwnerToken(data.token);
       setPasscode("");
-      await onUnlocked();
       if (onCloseModal) onCloseModal();
+      void onUnlocked();
     } catch (err) {
       setError(err instanceof Error ? err.message : "Unlock failed");
     } finally {

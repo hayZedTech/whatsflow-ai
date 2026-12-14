@@ -15,17 +15,25 @@ FALLBACK_MODELS = ["gemini-2.5-flash", "gemini-2.5-flash-lite"]
 
 TONE_INSTRUCTIONS = {
     "friendly_lagos": (
-        "Use a warm, helpful, upbeat conversational tone suited for busy Lagos/African SME customers. "
-        "Be polite, clear, and approachable without slang overload."
+        "Use a warm, helpful, approachable conversational tone suited for modern retail and service businesses. "
+        "You may use at most 1 natural emoji only when it genuinely fits a warm moment, never on every message."
+    ),
+    "playful": (
+        "Use a witty, lighthearted, and genuinely funny conversational tone that makes customers smile while staying helpful and accurate. "
+        "You may use 1 expressive emoji when it fits a fun or friendly moment, never spamming multiple emojis."
+    ),
+    "informal": (
+        "Use a relaxed, casual, everyday texting tone like a real person chatting on WhatsApp. Keep it natural and unscripted. "
+        "You may occasionally use 1 casual emoji when it fits naturally."
     ),
     "formal": (
-        "Use a polished, courteous, corporate English tone appropriate for B2B clients, clinics, and enterprise brands."
+        "Use a polished, courteous, corporate English tone appropriate for B2B clients, clinics, and enterprise brands. Do not use emojis."
     ),
     "concise": (
-        "Be ultra-brief and straight to the point (1 to 2 short sentences max). Give exact prices and next steps immediately."
+        "Be ultra-brief and straight to the point (1 to 2 short sentences max). Give exact prices and next steps immediately. Do not use emojis."
     ),
     "luxury": (
-        "Use a refined, attentive boutique concierge tone that makes the customer feel valued and prioritized."
+        "Use a refined, attentive boutique concierge tone that makes the customer feel valued and prioritized. Use at most 1 subtle emoji rarely."
     ),
 }
 
@@ -287,9 +295,10 @@ def handle_whatsapp_message(business_id: int, customer_phone: str, incoming_text
         f"Industry: {business['industry']}. TONE: {tone_style} "
         "SOUND LIKE A REAL HUMAN ON WHATSAPP: "
         "- Keep replies concise and natural (1 to 3 short sentences max). "
-        "- Use AT MOST 0 or 1 emoji per reply (never stack multiple emojis). "
+        "- Follow the TONE rule for emojis strictly (never stack multiple emojis in one reply). "
+        "- If RECENT CHAT HISTORY already has previous messages, NEVER start your reply with 'Hi', 'Hey', 'Hello', or 'Welcome'. Answer directly. "
         "- NEVER repeat the same sentence, address, or closing question from your previous replies in RECENT CHAT HISTORY. "
-        "- Avoid robotic phrases like 'hook you up', 'fantastic gadget', or 'friendly sales assistant'. "
+        "- Avoid robotic or e-commerce filler phrases like 'add to cart', 'hook you up', 'power up your tech', 'fantastic gadget', or 'friendly sales assistant'. "
         "- If the customer just says 'thanks', 'ok', or 'noted', give a brief warm 1-sentence reply without pushing a sale again. "
         "- ONLY quote prices, products, services, delivery fees, and policies found in BUSINESS OVERVIEW or BUSINESS CATALOG below. Never invent items or services. "
         "Always check EXISTING CUSTOMER ORDERS before acting. "
@@ -357,11 +366,11 @@ def handle_whatsapp_message(business_id: int, customer_phone: str, incoming_text
     }
 
 
-DEMO_STORE_CATALOG = """Sample Demo Store (UrbanTech Lagos):
+DEMO_STORE_CATALOG = """Sample Demo Store (UrbanTech Store):
 - Wireless Earbuds Pro (USB-C, ANC): NGN 85,000 (In Stock)
 - Fast Power Bank 20,000mAh (22.5W): NGN 35,000 (In Stock)
 - Smartwatch Fit Series 4: NGN 120,000 (In Stock)
-- Delivery: Same-day Lagos delivery is NGN 4,000. Nationwide delivery takes 2 to 3 business days.
+- Delivery: Same-day local delivery is NGN 4,000. Nationwide shipping takes 2 to 3 business days.
 - Warranty: 6-month replacement warranty on all items."""
 
 
@@ -396,11 +405,15 @@ def handle_demo_whatsapp_message(
     )
 
     system_instruction = (
-        "You are a WhatsApp sales assistant for UrbanTech Lagos (Public Demo Store). "
+        "You are a sales representative on the team at UrbanTech Store (Public Demo Store). "
         f"TONE: {tone_style} "
-        "Keep replies short and WhatsApp-friendly (2 to 4 short sentences max). "
-        "ONLY quote prices and items from the DEMO CATALOG below. "
-        "Only call create_demo_order when the customer explicitly confirms a purchase and provides their name."
+        "SOUND LIKE A REAL HUMAN ON WHATSAPP: "
+        "- Keep replies short and natural (1 to 3 short sentences max). "
+        "- Follow the TONE rule for emojis strictly (at most 1 tasteful emoji only when it fits, never spam). "
+        "- If RECENT DEMO CHAT already has previous messages, NEVER start your reply with 'Hi', 'Hey', 'Hello', or 'Welcome'. Answer the customer's question directly. "
+        "- NEVER say 'add to cart', 'power up your tech', or 'hook you up'. "
+        "- ONLY quote prices and items from the DEMO CATALOG below. "
+        "- Only call create_demo_order when the customer explicitly confirms a purchase and provides their name."
     )
 
     prompt = (

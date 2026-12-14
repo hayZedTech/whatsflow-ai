@@ -23,7 +23,7 @@ WHATSAPP_VERIFY_TOKEN = os.getenv("WHATSAPP_VERIFY_TOKEN", "whatsflow_verify_123
 WHATSAPP_ACCESS_TOKEN = os.getenv("WHATSAPP_ACCESS_TOKEN", "").strip()
 PAYSTACK_SECRET_KEY = os.getenv("PAYSTACK_SECRET_KEY", "").strip()
 
-AiTone = Literal["friendly_lagos", "formal", "concise", "luxury"]
+AiTone = Literal["friendly_lagos", "playful", "informal", "formal", "concise", "luxury"]
 PaymentMode = Literal["bank_transfer", "paystack", "flutterwave", "paystack_and_transfer", "cash_on_delivery"]
 
 app = FastAPI(title="WhatsFlow AI: Multi-Tenant WhatsApp Sales API")

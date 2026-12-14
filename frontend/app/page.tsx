@@ -17,7 +17,7 @@ const API_BASE = process.env.NEXT_PUBLIC_API_URL || "http://127.0.0.1:8000";
 
 type TabId = "chat" | "orders" | "catalog" | "connect";
 
-type AiTone = "friendly_lagos" | "formal" | "concise" | "luxury";
+type AiTone = "friendly_lagos" | "playful" | "informal" | "formal" | "concise" | "luxury";
 
 type PaymentMode =
   | "bank_transfer"
@@ -53,18 +53,18 @@ const KNOWLEDGE_TEMPLATES: { label: string; filename: string; content: string }[
     label: "Delivery, Pickup & Hours",
     filename: "delivery_and_hours.txt",
     content: `Delivery & Pickup Information:
-- Same-day delivery within Lagos: NGN 5,000 (orders before 3 PM).
-- Outside Lagos (Nationwide via DHL/GIGL): 2 to 3 business days, fee depends on state.
-- Store Pickup Address: Shop 12, Sample Plaza, Ikeja, Lagos.
+- Same-day local delivery: 5,000 (for orders placed before 3:00 PM).
+- Nationwide / Regional shipping: 2 to 3 business days, fee depends on location.
+- Store Pickup Address: Shop 12, Main Street Plaza.
 - Opening Hours: Monday to Saturday, 9:00 AM to 6:00 PM.`,
   },
   {
     label: "Services & FAQs",
     filename: "services_and_faq.txt",
     content: `What We Do & Other Services:
-- Primary Sales: List what you sell (e.g. UK-used & brand-new iPhones, AirPods, accessories).
-- Extra Services: e.g. Phone swaps/trade-ins, screen/battery repairs, corporate bulk supply, gift wrapping.
-- Common Questions: Yes, all items can be tested on delivery or at pickup before final payment.`,
+- Primary Sales: List what you sell (e.g. flagship phones, audio gear, accessories).
+- Extra Services: e.g. device trade-ins, repairs, corporate bulk supply, gift wrapping.
+- Common Questions: Yes, all items can be inspected on delivery or at pickup before final payment.`,
   },
   {
     label: "Policies & Bulk Orders",
@@ -72,7 +72,7 @@ const KNOWLEDGE_TEMPLATES: { label: string; filename: string; content: string }[
     content: `Store Policies & Wholesale:
 - Return / Exchange Policy: 7-day return window if sealed or factory defect is found.
 - Bulk / Reseller Discounts: Available from 5+ units upward.
-- Payment Rules: Bank transfer, Paystack/Flutterwave card checkout, or Pay on Delivery within Lagos.`,
+- Payment Rules: Bank transfer, online card checkout, or Pay on Delivery where supported.`,
   },
 ];
 
@@ -243,6 +243,10 @@ export default function WhatsFlowDashboard() {
   const [mobileShowList, setMobileShowList] = useState(false);
   const [composerMode, setComposerMode] = useState<"customer_ai" | "human_reply">("customer_ai");
   const [messages, setMessages] = useState<ChatMessage[]>([]);
+  const [loadingConversations, setLoadingConversations] = useState(false);
+  const [loadingMessages, setLoadingMessages] = useState(false);
+  const [clearingChat, setClearingChat] = useState(false);
+  const [loadingCatalog, setLoadingCatalog] = useState(false);
   const [chatInput, setChatInput] = useState("");
   const [sendingChat, setSendingChat] = useState(false);
   const chatContainerRef = useRef<HTMLDivElement | null>(null);
@@ -348,7 +352,7 @@ export default function WhatsFlowDashboard() {
       if (targetBizId !== selectedBizId) {
         setSelectedBizId(targetBizId);
       }
-      await refreshBusinessData(targetBizId);
+      void refreshBusinessData(targetBizId);
     } catch {
       setAuthChecked(true);
       notifyError(
@@ -368,6 +372,7 @@ export default function WhatsFlowDashboard() {
   }
 
   async function loadConversations(bizId: number) {
+    setLoadingConversations(true);
     try {
       const res = await apiFetch(`/api/v1/businesses/${bizId}/conversations`);
       if (!res.ok) return;
@@ -375,11 +380,15 @@ export default function WhatsFlowDashboard() {
       setConversations(data);
     } catch {
       // handled silently
+    } finally {
+      setLoadingConversations(false);
     }
   }
 
   async function loadMessages(bizId: number, phone: string) {
     if (!phone.trim()) return;
+    setMessages([]);
+    setLoadingMessages(true);
     try {
       const res = await apiFetch(
         `/api/v1/businesses/${bizId}/messages?customer_phone=${encodeURIComponent(phone.trim())}`
@@ -387,6 +396,8 @@ export default function WhatsFlowDashboard() {
       if (res.ok) setMessages(await res.json());
     } catch {
       // handled silently
+    } finally {
+      setLoadingMessages(false);
     }
   }
 
@@ -404,11 +415,14 @@ export default function WhatsFlowDashboard() {
   }
 
   async function loadCatalogSources(bizId: number) {
+    setLoadingCatalog(true);
     try {
       const res = await apiFetch(`/api/v1/businesses/${bizId}/catalog`);
       if (res.ok) setCatalogSources(await res.json());
     } catch {
       // handled silently
+    } finally {
+      setLoadingCatalog(false);
     }
   }
 
@@ -662,26 +676,34 @@ export default function WhatsFlowDashboard() {
       confirmLabel: "Yes, Clear Chat",
       cancelLabel: "Keep Messages",
       variant: "warning",
-      onConfirm: async () => {
+      onConfirm: () => {
         if (isDemoSandbox) {
           setMessages([]);
           notify("Demo chat cleared.", "Chat Cleared");
           return;
         }
-        try {
-          const res = await apiFetch(
-            `/api/v1/businesses/${selectedBizId}/messages?customer_phone=${encodeURIComponent(customerPhone)}`,
-            { method: "DELETE" }
-          );
-          if (!res.ok) throw new Error(`HTTP ${res.status}`);
-          setMessages([]);
-          setConversations((prev) => prev.filter((c) => c.customer_phone !== customerPhone));
-          loadConversations(selectedBizId);
-          loadAnalytics(selectedBizId);
-          notify(`Chat history cleared for ${customerPhone}.`, "Chat Cleared");
-        } catch {
-          notifyError("Failed to clear chat history.");
-        }
+        const prevMessages = messages;
+        const targetPhone = customerPhone;
+        setMessages([]);
+        setClearingChat(true);
+        void (async () => {
+          try {
+            const res = await apiFetch(
+              `/api/v1/businesses/${selectedBizId}/messages?customer_phone=${encodeURIComponent(targetPhone)}`,
+              { method: "DELETE" }
+            );
+            if (!res.ok) throw new Error(`HTTP ${res.status}`);
+            setConversations((prev) => prev.filter((c) => c.customer_phone !== targetPhone));
+            void loadConversations(selectedBizId);
+            void loadAnalytics(selectedBizId);
+            notify(`Chat history cleared for ${targetPhone}.`, "Chat Cleared");
+          } catch {
+            setMessages(prevMessages);
+            notifyError("Failed to clear chat history.");
+          } finally {
+            setClearingChat(false);
+          }
+        })();
       },
     });
   }
@@ -939,23 +961,23 @@ export default function WhatsFlowDashboard() {
   );
 
   return (
-    <div className="min-h-screen bg-gray-50 dark:bg-slate-950 text-gray-900 dark:text-white pb-10">
+    <div className="min-h-screen bg-gray-50 dark:bg-slate-950 text-gray-900 dark:text-white pb-10 overflow-x-hidden">
       {/* Sticky Top Header */}
       <header className="sticky top-0 z-30 bg-white/95 dark:bg-slate-900/95 backdrop-blur border-b border-gray-200 dark:border-slate-700/80">
-        <div className="max-w-6xl mx-auto px-3 sm:px-6 py-3 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
-          <div className="flex items-center justify-between gap-3">
-            <div className="flex items-center gap-2.5 min-w-0">
+        <div className="max-w-6xl mx-auto px-3 sm:px-6 py-3 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2.5">
+          <div className="flex items-center justify-between gap-2 min-w-0">
+            <div className="flex items-center gap-2.5 min-w-0 flex-1">
               <div className="w-9 h-9 rounded-xl bg-emerald-600 text-white flex items-center justify-center font-black text-base shadow-xs shrink-0">
                 W
               </div>
-              <div className="min-w-0">
+              <div className="min-w-0 flex-1">
                 <div className="flex items-center gap-2">
-                  <h1 className="text-base sm:text-lg font-extrabold text-gray-900 truncate">WhatsFlow AI</h1>
-                  <span className="hidden sm:inline-flex text-[10px] font-bold uppercase tracking-wide bg-emerald-50 dark:bg-emerald-500/20 text-emerald-700 dark:text-emerald-300 dark:text-emerald-200 border border-emerald-200 dark:border-emerald-500/40 px-2 py-0.5 rounded-full">
+                  <h1 className="text-base sm:text-lg font-extrabold text-gray-900 dark:text-white truncate">WhatsFlow AI</h1>
+                  <span className="hidden sm:inline-flex text-[10px] font-bold uppercase tracking-wide bg-emerald-50 dark:bg-emerald-500/20 text-emerald-700 dark:text-emerald-200 border border-emerald-200 dark:border-emerald-500/40 px-2 py-0.5 rounded-full">
                     Multi-Tenant
                   </span>
                 </div>
-                <p className="text-[11px] text-gray-500 dark:text-slate-200 truncate">WhatsApp AI Sales, Catalog RAG &amp; Order Hub</p>
+                <p className="text-[11px] text-gray-500 dark:text-slate-200 truncate">WhatsApp AI Sales &amp; Order Hub</p>
               </div>
             </div>
 
@@ -1132,29 +1154,43 @@ export default function WhatsFlowDashboard() {
 
         {/* PUBLIC DEMO SANDBOX BANNER */}
         {isDemoSandbox && activeTab === "chat" && (
-          <div className="bg-amber-50 dark:bg-amber-950/50 border border-amber-200 dark:border-amber-500/40 rounded-2xl p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-            <div>
+          <div className="bg-amber-50 dark:bg-amber-950/50 border border-amber-200 dark:border-amber-500/40 rounded-2xl p-3.5 sm:p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+            <div className="min-w-0">
               <p className="text-xs sm:text-sm font-bold text-amber-950 dark:text-white">
-                Public Demo Sandbox (UrbanTech Lagos Sample Store)
+                Public Demo Sandbox (UrbanTech Store)
               </p>
-              <p className="text-[11px] sm:text-xs text-amber-900 dark:text-amber-200 mt-0.5">
-                Try asking about Wireless Earbuds Pro (NGN 85,000), Power Bank (NGN 35,000), or Smartwatch (NGN 120,000). Real store data, orders, and webhooks are safely locked.
+              <p className="text-[11px] sm:text-xs text-amber-900 dark:text-amber-200 mt-0.5 leading-relaxed">
+                Ask about Wireless Earbuds Pro (NGN 85,000), Power Bank (NGN 35,000), or Smartwatch (NGN 120,000). Real stores, orders, and webhooks are safely locked.
               </p>
             </div>
-            <button
-              type="button"
-              onClick={() => setShowUnlockModal(true)}
-              className="shrink-0 px-3.5 py-2 rounded-xl text-xs font-extrabold bg-emerald-600 hover:bg-emerald-700 text-white cursor-pointer"
-            >
-              Unlock Owner Mode
-            </button>
+            <div className="flex flex-wrap items-center gap-2 shrink-0">
+              <select
+                value={settingsTone}
+                onChange={(e) => setSettingsTone(e.target.value as AiTone)}
+                aria-label="Demo AI Tone"
+                className="bg-white dark:bg-slate-800 border border-amber-300 dark:border-amber-500/40 text-gray-900 dark:text-white rounded-xl px-2.5 py-2 text-xs font-semibold"
+              >
+                <option value="friendly_lagos">Warm &amp; Friendly</option>
+                <option value="playful">Funny &amp; Playful</option>
+                <option value="informal">Casual &amp; Informal</option>
+                <option value="formal">Formal</option>
+                <option value="concise">Short &amp; Concise</option>
+              </select>
+              <button
+                type="button"
+                onClick={() => setShowUnlockModal(true)}
+                className="px-3.5 py-2 rounded-xl text-xs font-extrabold bg-emerald-600 hover:bg-emerald-700 text-white cursor-pointer"
+              >
+                Unlock Owner Mode
+              </button>
+            </div>
           </div>
         )}
 
         {/* TAB 1: WHATSAPP INBOX & SIMULATOR */}
         {activeTab === "chat" && (
-          <section className="bg-white dark:bg-slate-900 rounded-2xl border border-gray-200 dark:border-slate-700/80 shadow-xs overflow-hidden">
-            <div className="grid md:grid-cols-12 min-h-[560px]">
+          <section className="w-full min-w-0 bg-white dark:bg-slate-900 rounded-2xl border border-gray-200 dark:border-slate-700/80 shadow-xs overflow-hidden">
+            <div className="grid md:grid-cols-12 min-h-[520px] min-w-0">
               {/* Conversations Sidebar (Owner Mode only) */}
               {!isDemoSandbox && (
               <aside
@@ -1231,6 +1267,13 @@ export default function WhatsFlowDashboard() {
                             c.last_message.toLowerCase().includes(q)
                         )
                       : conversations;
+                    if (loadingConversations && conversations.length === 0) {
+                      return (
+                        <div className="p-6 text-center text-xs text-emerald-700 dark:text-emerald-300 font-medium animate-pulse">
+                          Loading customer threads...
+                        </div>
+                      );
+                    }
                     if (filteredConvs.length === 0) {
                       return (
                         <p className="p-5 text-center text-xs text-gray-400">
@@ -1282,10 +1325,10 @@ export default function WhatsFlowDashboard() {
               )}
 
               {/* Main WhatsApp Chat Pane */}
-              <div className={`${mobileShowList ? "hidden md:flex" : "flex"} ${isDemoSandbox ? "md:col-span-12" : "md:col-span-8"} flex-col`}>
+              <div className={`${mobileShowList ? "hidden md:flex" : "flex"} ${isDemoSandbox ? "md:col-span-12" : "md:col-span-8"} min-w-0 w-full flex-col`}>
                 {/* WhatsApp Top Bar */}
-                <div className="bg-[#075E54] text-white px-3.5 py-3 flex items-center justify-between gap-2">
-                  <div className="flex items-center gap-2.5 min-w-0">
+                <div className="bg-[#075E54] text-white px-3 sm:px-4 py-3 flex items-center justify-between gap-2 min-w-0">
+                  <div className="flex items-center gap-2.5 min-w-0 flex-1">
                     {!isDemoSandbox && (
                       <button
                         type="button"
@@ -1298,22 +1341,23 @@ export default function WhatsFlowDashboard() {
                     <div className="w-9 h-9 rounded-full bg-emerald-400/25 border border-white/30 flex items-center justify-center font-bold text-sm shrink-0">
                       {isDemoSandbox ? "U" : (activeBiz?.name || "W").charAt(0).toUpperCase()}
                     </div>
-                    <div className="min-w-0">
+                    <div className="min-w-0 flex-1">
                       <p className="font-bold text-sm truncate">
-                        {isDemoSandbox ? "UrbanTech Lagos (Demo Store)" : activeBiz?.name || "WhatsFlow Business"}
+                        {isDemoSandbox ? "UrbanTech Store (Demo)" : activeBiz?.name || "WhatsFlow Business"}
                       </p>
                       <p className="text-[11px] text-emerald-100 truncate font-mono">
-                        {isDemoSandbox ? "Interactive Public Demo (15 msgs/hr limit)" : `Chatting with ${customerPhone}`}
+                        {isDemoSandbox ? "Interactive Demo (15 msgs/hr limit)" : `Chatting with ${customerPhone}`}
                       </p>
                     </div>
                   </div>
                   <button
                     type="button"
+                    disabled={clearingChat}
                     onClick={handleClearChat}
-                    className="text-[11px] bg-white/15 hover:bg-white/25 px-2.5 py-1.5 rounded-lg font-semibold cursor-pointer shrink-0"
+                    className="text-[11px] bg-white/15 hover:bg-white/25 px-2.5 py-1.5 rounded-lg font-semibold cursor-pointer disabled:opacity-50 shrink-0"
                     title="Clear this customer's messages"
                   >
-                    Reset Chat
+                    {clearingChat ? "Clearing..." : "Reset Chat"}
                   </button>
                 </div>
 
@@ -1322,16 +1366,25 @@ export default function WhatsFlowDashboard() {
                   ref={chatContainerRef}
                   className="flex-1 p-3.5 sm:p-5 h-[380px] sm:h-[420px] max-h-[460px] overflow-y-auto space-y-2.5 bg-[#EFEAE2] dark:bg-[#0B141A]"
                 >
-                  {messages.length === 0 ? (
+                  {loadingMessages ? (
+                    <div className="h-full flex flex-col items-center justify-center text-center px-4">
+                      <div className="bg-white/95 dark:bg-slate-900/95 border border-gray-200 dark:border-slate-700 rounded-2xl px-5 py-3.5 shadow-2xs flex items-center gap-2.5">
+                        <span className="w-4 h-4 rounded-full border-2 border-emerald-600 border-t-transparent animate-spin" />
+                        <span className="text-xs font-semibold text-gray-800 dark:text-white">
+                          Loading messages for {customerPhone}...
+                        </span>
+                      </div>
+                    </div>
+                  ) : messages.length === 0 ? (
                     <div className="h-full flex flex-col items-center justify-center text-center px-4">
                       <div className="bg-white/90 dark:bg-slate-900/95 border border-gray-200 dark:border-slate-700 rounded-2xl px-4 py-3 shadow-2xs max-w-sm">
                         <p className="text-xs font-semibold text-gray-800 dark:text-white">
-                          {isDemoSandbox ? "Try the UrbanTech Lagos Demo Store" : `No messages yet with ${customerPhone}`}
+                          {isDemoSandbox ? "Try the UrbanTech Demo Store" : `No messages yet with ${customerPhone}`}
                         </p>
                         <p className="text-[11px] text-gray-500 dark:text-slate-200 mt-1">
                           {isDemoSandbox
-                            ? 'Try asking: "How much are Wireless Earbuds Pro and Lagos delivery?"'
-                            : 'Try asking a price from your catalog, for example: "How much is iPhone 15 Pro and Lagos delivery?"'}
+                            ? 'Try asking: "How much are Wireless Earbuds Pro and local delivery?"'
+                            : 'Try asking a price from your catalog, for example: "How much is iPhone 15 Pro?"'}
                         </p>
                       </div>
                     </div>
@@ -1397,7 +1450,7 @@ export default function WhatsFlowDashboard() {
                     </div>
                   )}
 
-                  <form onSubmit={handleSendMessage} className="flex gap-2">
+                  <form onSubmit={handleSendMessage} className="flex gap-2 min-w-0">
                     <input
                       ref={chatInputRef}
                       value={chatInput}
@@ -1407,7 +1460,7 @@ export default function WhatsFlowDashboard() {
                           ? "Type a manual reply directly from the store..."
                           : "Type as the WhatsApp customer..."
                       }
-                      className="flex-1 bg-white dark:bg-slate-800 border border-gray-300 dark:border-slate-700 text-gray-900 dark:text-white placeholder-gray-400 dark:placeholder-slate-300 rounded-xl px-3.5 py-2.5 text-xs sm:text-sm text-gray-900 focus:outline-none focus:ring-2 focus:ring-emerald-500"
+                      className="flex-1 min-w-0 bg-white dark:bg-slate-800 border border-gray-300 dark:border-slate-700 text-gray-900 dark:text-white placeholder-gray-400 dark:placeholder-slate-300 rounded-xl px-3.5 py-2.5 text-xs sm:text-sm focus:outline-none focus:ring-2 focus:ring-emerald-500"
                     />
                     <button
                       type="submit"
@@ -1820,7 +1873,11 @@ export default function WhatsFlowDashboard() {
 
               {/* Mobile Cards */}
               <div className="block md:hidden space-y-3">
-                {catalogSources.length === 0 ? (
+                {loadingCatalog && catalogSources.length === 0 ? (
+                  <div className="bg-white dark:bg-slate-900 rounded-2xl border border-gray-200 dark:border-slate-700/80 py-8 text-center text-xs text-emerald-700 dark:text-emerald-300 font-medium animate-pulse">
+                    Loading knowledge sources...
+                  </div>
+                ) : catalogSources.length === 0 ? (
                   <div className="bg-white dark:bg-slate-900 rounded-2xl border border-gray-200 dark:border-slate-700/80 py-8 text-center text-xs text-gray-400">
                     No catalog files indexed yet for this business.
                   </div>
@@ -1934,7 +1991,7 @@ export default function WhatsFlowDashboard() {
                   <input
                     value={settingsAssistantName}
                     onChange={(e) => setSettingsAssistantName(e.target.value)}
-                    placeholder="e.g. Tunde, Amaka, Sarah"
+                    placeholder="e.g. Alex, Maya, Sam"
                     className="w-full bg-gray-50 dark:bg-slate-800 border border-gray-300 dark:border-slate-700 text-gray-900 dark:text-white placeholder-gray-400 dark:placeholder-slate-300 rounded-xl px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-emerald-500"
                   />
                 </div>
@@ -1944,9 +2001,11 @@ export default function WhatsFlowDashboard() {
                   <select
                     value={settingsTone}
                     onChange={(e) => setSettingsTone(e.target.value as AiTone)}
-                    className="w-full bg-gray-50 dark:bg-slate-800 border border-gray-300 dark:border-slate-700 text-gray-900 dark:text-white placeholder-gray-400 dark:placeholder-slate-300 rounded-xl px-3 py-2 text-sm text-gray-900 focus:outline-none focus:ring-2 focus:ring-emerald-500"
+                    className="w-full bg-gray-50 dark:bg-slate-800 border border-gray-300 dark:border-slate-700 text-gray-900 dark:text-white placeholder-gray-400 dark:placeholder-slate-300 rounded-xl px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-emerald-500"
                   >
-                    <option value="friendly_lagos">Friendly Lagos SME (Warm &amp; Approachable)</option>
+                    <option value="friendly_lagos">Warm &amp; Friendly (Approachable)</option>
+                    <option value="playful">Funny &amp; Playful (Witty &amp; Light)</option>
+                    <option value="informal">Casual &amp; Informal (Relaxed Chat)</option>
                     <option value="formal">Formal / Corporate (Clinics, B2B &amp; Enterprise)</option>
                     <option value="concise">Short &amp; Concise (1 to 2 Quick Sentences)</option>
                     <option value="luxury">Luxury Concierge (High-End Boutique / Real Estate)</option>

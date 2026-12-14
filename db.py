@@ -49,8 +49,15 @@ def get_conn():
             pool.putconn(conn)
 
 
+_schema_updated = False
+
+
 def ensure_schema_updates() -> None:
-    """Idempotent schema migration for optional persona and business summary columns."""
+    """Run idempotent schema migration once per server process."""
+    global _schema_updated
+    if _schema_updated:
+        return
     with get_conn() as conn, conn.cursor() as cur:
         cur.execute("ALTER TABLE whatsflow_businesses ADD COLUMN IF NOT EXISTS assistant_name TEXT")
         cur.execute("ALTER TABLE whatsflow_businesses ADD COLUMN IF NOT EXISTS business_summary TEXT")
+    _schema_updated = True

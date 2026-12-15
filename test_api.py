@@ -927,9 +927,13 @@ def test_live_business_api_isolation_and_test_endpoint():
         "business_summary": "POS & inventory software.",
         "whatsapp_phone_id": "1555260094339049",
         "escalation_stages": "serious_buyer,urgent_or_complaint,human_requested",
-        "live_products_url": "https://qidvent.com/api/ai/products",
-        "live_sales_url": "https://qidvent.com/api/ai/sales",
+        "live_products_url": "",
+        "live_sales_url": "",
         "live_api_key": "qid-secret-key",
+        "live_api_sources": [
+            {"name": "products", "url": "https://qidvent.com/api/ai/products", "description": "Products and prices"},
+            {"name": "services", "url": "https://qidvent.com/api/ai/services", "description": "Custom services"},
+        ],
     }
 
     fake_http_resp = type(
@@ -942,12 +946,14 @@ def test_live_business_api_isolation_and_test_endpoint():
     )()
 
     def fake_generate_content(*, model, contents, config):
-        prod_tool = config.tools[2]
-        sales_tool = config.tools[3]
-        p_res = prod_tool(query="Starter")
-        s_res = sales_tool(query="INV-101")
+        table_tool = config.tools[2]
+        p_res = table_tool(table_name="products", query="Starter")
+        s_res = table_tool(table_name="services", query="onboarding")
+        bad_res = table_tool(table_name="unknown_table", query="x")
         assert p_res["ok"] is True
         assert s_res["ok"] is True
+        assert bad_res["ok"] is False
+        assert "products" in bad_res["available_tables"]
         return type("Resp", (), {"text": "Starter Plan is NGN 15,000 and in stock."})()
 
     fake_client = type("FakeClient", (), {"models": type("FakeModels", (), {"generate_content": staticmethod(fake_generate_content)})()})()
@@ -961,17 +967,28 @@ def test_live_business_api_isolation_and_test_endpoint():
     assert "15,000" in result["reply"]
     assert mock_get.call_args_list[0][0][0] == "https://qidvent.com/api/ai/products"
     assert mock_get.call_args_list[0][1]["headers"]["X-API-Key"] == "qid-secret-key"
-    assert mock_get.call_args_list[1][0][0] == "https://qidvent.com/api/ai/sales"
+    assert mock_get.call_args_list[0][1]["params"]["table"] == "products"
+    assert mock_get.call_args_list[1][0][0] == "https://qidvent.com/api/ai/services"
+    assert mock_get.call_args_list[1][1]["params"]["table"] == "services"
 
     with patch("api.ensure_schema_updates"), \
          patch("api.get_conn") as mock_conn, \
          patch("sales_agent.httpx.get", return_value=fake_http_resp):
         mock_cur = mock_conn.return_value.__enter__.return_value.cursor.return_value.__enter__.return_value
-        mock_cur.fetchone.return_value = ("https://qidvent.com/api/ai/products", "https://qidvent.com/api/ai/sales", "qid-secret-key")
+        mock_cur.fetchone.return_value = (
+            "",
+            "",
+            "qid-secret-key",
+            json.dumps([
+                {"name": "products", "url": "https://qidvent.com/api/ai/products"},
+                {"name": "appointments", "url": "https://qidvent.com/api/ai/appointments"},
+            ]),
+        )
         test_res = client.post("/api/v1/businesses/3/live-api/test")
     assert test_res.status_code == 200
-    assert test_res.json()["products"]["ok"] is True
-    assert test_res.json()["sales"]["ok"] is True
+    results = test_res.json()["results"]
+    assert [r["name"] for r in results] == ["products", "appointments"]
+    assert all(r["ok"] is True for r in results)
 
 
 

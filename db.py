@@ -95,6 +95,7 @@ def ensure_schema_updates() -> None:
         cur.execute("ALTER TABLE whatsflow_businesses ADD COLUMN IF NOT EXISTS live_products_url TEXT DEFAULT NULL")
         cur.execute("ALTER TABLE whatsflow_businesses ADD COLUMN IF NOT EXISTS live_sales_url TEXT DEFAULT NULL")
         cur.execute("ALTER TABLE whatsflow_businesses ADD COLUMN IF NOT EXISTS live_api_key TEXT DEFAULT NULL")
+        cur.execute("ALTER TABLE whatsflow_businesses ADD COLUMN IF NOT EXISTS live_api_sources TEXT DEFAULT NULL")
         cur.execute(
             """
             CREATE TABLE IF NOT EXISTS whatsflow_users (

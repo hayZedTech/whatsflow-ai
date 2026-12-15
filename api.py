@@ -23,6 +23,7 @@ from sales_agent import (
     fetch_live_business_data,
     handle_demo_whatsapp_message,
     handle_whatsapp_message,
+    resolve_live_sources,
     save_message,
     transcribe_whatsapp_audio,
 )
@@ -45,6 +46,12 @@ app.add_middleware(
 )
 
 
+class LiveApiSourceItem(BaseModel):
+    name: str = Field(..., min_length=1)
+    url: str = Field(..., min_length=4)
+    description: Optional[str] = None
+
+
 class BusinessCreate(BaseModel):
     name: str = Field(..., min_length=2)
     industry: str = "retail"
@@ -60,6 +67,7 @@ class BusinessCreate(BaseModel):
     live_products_url: Optional[str] = None
     live_sales_url: Optional[str] = None
     live_api_key: Optional[str] = None
+    live_api_sources: Optional[list[LiveApiSourceItem]] = None
 
 
 class BusinessSettingsUpdate(BaseModel):
@@ -78,6 +86,7 @@ class BusinessSettingsUpdate(BaseModel):
     live_products_url: Optional[str] = None
     live_sales_url: Optional[str] = None
     live_api_key: Optional[str] = None
+    live_api_sources: Optional[list[LiveApiSourceItem]] = None
 
 
 class AiToggleRequest(BaseModel):
@@ -388,7 +397,8 @@ def list_businesses(actor: dict = Depends(auth.get_auth_actor)) -> list[dict]:
                        COALESCE(auto_remind_hours, 0),
                        COALESCE(live_products_url, ''),
                        COALESCE(live_sales_url, ''),
-                       live_api_key
+                       live_api_key,
+                       COALESCE(live_api_sources, '')
                 FROM whatsflow_businesses
                 WHERE owner_user_id = %s
                    OR id IN (SELECT business_id FROM whatsflow_business_members WHERE user_id = %s)
@@ -407,7 +417,8 @@ def list_businesses(actor: dict = Depends(auth.get_auth_actor)) -> list[dict]:
                        COALESCE(auto_remind_hours, 0),
                        COALESCE(live_products_url, ''),
                        COALESCE(live_sales_url, ''),
-                       live_api_key
+                       live_api_key,
+                       COALESCE(live_api_sources, '')
                 FROM whatsflow_businesses
                 ORDER BY id ASC
                 """
@@ -433,6 +444,7 @@ def list_businesses(actor: dict = Depends(auth.get_auth_actor)) -> list[dict]:
             "live_products_url": r[14] or None,
             "live_sales_url": r[15] or None,
             "has_live_api_key": bool(r[16]),
+            "live_api_sources": resolve_live_sources(r[17], r[14], r[15]),
         }
         for r in rows
     ]
@@ -442,10 +454,15 @@ def list_businesses(actor: dict = Depends(auth.get_auth_actor)) -> list[dict]:
 def create_business(payload: BusinessCreate, actor: dict = Depends(auth.get_auth_actor)) -> dict:
     ensure_schema_updates()
     uid = actor.get("user_id")
+    sources_json = (
+        json.dumps([s.model_dump() for s in payload.live_api_sources])
+        if payload.live_api_sources is not None
+        else None
+    )
     sql = """
-        INSERT INTO whatsflow_businesses (name, industry, whatsapp_phone_id, welcome_message, ai_tone, escalation_phone, payment_mode, bank_details, assistant_name, business_summary, escalation_stages, owner_user_id, live_products_url, live_sales_url, live_api_key)
-        VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
-        RETURNING id, name, industry, whatsapp_phone_id, welcome_message, ai_tone, escalation_phone, payment_mode, bank_details, created_at, COALESCE(assistant_name, ''), COALESCE(business_summary, ''), COALESCE(escalation_stages, 'serious_buyer,urgent_or_complaint,human_requested'), COALESCE(auto_remind_hours, 0), COALESCE(live_products_url, ''), COALESCE(live_sales_url, ''), live_api_key
+        INSERT INTO whatsflow_businesses (name, industry, whatsapp_phone_id, welcome_message, ai_tone, escalation_phone, payment_mode, bank_details, assistant_name, business_summary, escalation_stages, owner_user_id, live_products_url, live_sales_url, live_api_key, live_api_sources)
+        VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
+        RETURNING id, name, industry, whatsapp_phone_id, welcome_message, ai_tone, escalation_phone, payment_mode, bank_details, created_at, COALESCE(assistant_name, ''), COALESCE(business_summary, ''), COALESCE(escalation_stages, 'serious_buyer,urgent_or_complaint,human_requested'), COALESCE(auto_remind_hours, 0), COALESCE(live_products_url, ''), COALESCE(live_sales_url, ''), live_api_key, COALESCE(live_api_sources, '')
     """
     try:
         with get_conn() as conn, conn.cursor() as cur:
@@ -467,6 +484,7 @@ def create_business(payload: BusinessCreate, actor: dict = Depends(auth.get_auth
                     (payload.live_products_url or "").strip() or None,
                     (payload.live_sales_url or "").strip() or None,
                     (payload.live_api_key or "").strip() or None,
+                    sources_json,
                 ),
             )
             r = cur.fetchone()
@@ -500,6 +518,7 @@ def create_business(payload: BusinessCreate, actor: dict = Depends(auth.get_auth
         "live_products_url": r[14] or None,
         "live_sales_url": r[15] or None,
         "has_live_api_key": bool(r[16]),
+        "live_api_sources": resolve_live_sources(r[17], r[14], r[15]),
     }
 
 
@@ -608,6 +627,11 @@ def delete_business(business_id: int) -> dict:
 @app.patch("/api/v1/businesses/{business_id}/settings", tags=["Businesses"], dependencies=[Depends(auth.require_owner)])
 def update_business_settings(business_id: int, payload: BusinessSettingsUpdate) -> dict:
     ensure_schema_updates()
+    sources_json = (
+        json.dumps([s.model_dump() for s in payload.live_api_sources])
+        if payload.live_api_sources is not None
+        else None
+    )
     sql = """
         UPDATE whatsflow_businesses
         SET name = COALESCE(NULLIF(%s, ''), name),
@@ -624,9 +648,10 @@ def update_business_settings(business_id: int, payload: BusinessSettingsUpdate) 
             auto_remind_hours = COALESCE(%s, auto_remind_hours),
             live_products_url = %s,
             live_sales_url = %s,
-            live_api_key = COALESCE(NULLIF(%s, ''), live_api_key)
+            live_api_key = COALESCE(NULLIF(%s, ''), live_api_key),
+            live_api_sources = COALESCE(%s, live_api_sources)
         WHERE id = %s
-        RETURNING id, name, industry, whatsapp_phone_id, welcome_message, ai_tone, escalation_phone, payment_mode, bank_details, created_at, COALESCE(assistant_name, ''), COALESCE(business_summary, ''), COALESCE(escalation_stages, 'serious_buyer,urgent_or_complaint,human_requested'), COALESCE(auto_remind_hours, 0), COALESCE(live_products_url, ''), COALESCE(live_sales_url, ''), live_api_key
+        RETURNING id, name, industry, whatsapp_phone_id, welcome_message, ai_tone, escalation_phone, payment_mode, bank_details, created_at, COALESCE(assistant_name, ''), COALESCE(business_summary, ''), COALESCE(escalation_stages, 'serious_buyer,urgent_or_complaint,human_requested'), COALESCE(auto_remind_hours, 0), COALESCE(live_products_url, ''), COALESCE(live_sales_url, ''), live_api_key, COALESCE(live_api_sources, '')
     """
     try:
         with get_conn() as conn, conn.cursor() as cur:
@@ -648,6 +673,7 @@ def update_business_settings(business_id: int, payload: BusinessSettingsUpdate) 
                     (payload.live_products_url or "").strip() or None,
                     (payload.live_sales_url or "").strip() or None,
                     (payload.live_api_key or "").strip(),
+                    sources_json,
                     business_id,
                 ),
             )
@@ -675,32 +701,35 @@ def update_business_settings(business_id: int, payload: BusinessSettingsUpdate) 
         "live_products_url": r[14] or None,
         "live_sales_url": r[15] or None,
         "has_live_api_key": bool(r[16]),
+        "live_api_sources": resolve_live_sources(r[17], r[14], r[15]),
     }
 
 
 @app.post("/api/v1/businesses/{business_id}/live-api/test", tags=["Businesses"], dependencies=[Depends(auth.require_owner)])
 async def test_business_live_api(business_id: int) -> dict:
-    """Test this business's live Products & Sales API endpoints."""
+    """Test all configured live database table endpoints for this business."""
     ensure_schema_updates()
     with get_conn() as conn, conn.cursor() as cur:
         cur.execute(
-            "SELECT COALESCE(live_products_url, ''), COALESCE(live_sales_url, ''), COALESCE(live_api_key, '') FROM whatsflow_businesses WHERE id = %s",
+            "SELECT COALESCE(live_products_url, ''), COALESCE(live_sales_url, ''), COALESCE(live_api_key, ''), COALESCE(live_api_sources, '') FROM whatsflow_businesses WHERE id = %s",
             (business_id,),
         )
         row = cur.fetchone()
     if not row:
         raise HTTPException(status_code=404, detail="Business not found.")
-    products_res = (
-        await asyncio.to_thread(fetch_live_business_data, row[0], row[2], {"limit": 5})
-        if row[0]
-        else {"configured": False}
-    )
-    sales_res = (
-        await asyncio.to_thread(fetch_live_business_data, row[1], row[2], {"limit": 5})
-        if row[1]
-        else {"configured": False}
-    )
-    return {"business_id": business_id, "products": products_res, "sales": sales_res}
+    sources = resolve_live_sources(row[3], row[0], row[1])
+    results = []
+    for src in sources:
+        res = await asyncio.to_thread(fetch_live_business_data, src["url"], row[2], {"table": src["name"], "limit": 5})
+        count = len(res["items"]) if isinstance(res.get("items"), list) else (1 if res.get("ok") and res.get("items") else 0)
+        results.append({
+            "name": src["name"],
+            "url": src["url"],
+            "ok": bool(res.get("ok")),
+            "count": count,
+            "error": res.get("error"),
+        })
+    return {"business_id": business_id, "results": results}
 
 
 @app.get("/api/v1/businesses/{business_id}/analytics", tags=["Analytics"], dependencies=[Depends(auth.require_owner)])

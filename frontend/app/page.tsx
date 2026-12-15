@@ -42,6 +42,13 @@ interface Business {
   live_products_url?: string | null;
   live_sales_url?: string | null;
   has_live_api_key?: boolean;
+  live_api_sources?: LiveApiSource[];
+}
+
+interface LiveApiSource {
+  name: string;
+  url: string;
+  description?: string;
 }
 
 const ESCALATION_STAGE_OPTIONS: { key: string; label: string; hint: string }[] = [
@@ -684,6 +691,7 @@ export default function WhatsFlowDashboard() {
   const [settingsAutoRemindHours, setSettingsAutoRemindHours] = useState<number>(0);
   const [settingsLiveProductsUrl, setSettingsLiveProductsUrl] = useState("");
   const [settingsLiveSalesUrl, setSettingsLiveSalesUrl] = useState("");
+  const [settingsLiveSources, setSettingsLiveSources] = useState<LiveApiSource[]>([]);
   const [settingsLiveApiKey, setSettingsLiveApiKey] = useState("");
   const [testingLiveApi, setTestingLiveApi] = useState(false);
   const [teamMembers, setTeamMembers] = useState<TeamMember[]>([]);
@@ -1022,11 +1030,17 @@ export default function WhatsFlowDashboard() {
       });
       const data = await res.json();
       if (!res.ok) throw new Error(data.detail || `HTTP ${res.status}`);
-      const pCount = Array.isArray(data?.products?.items) ? data.products.items.length : 0;
-      const sCount = Array.isArray(data?.sales?.items) ? data.sales.items.length : 0;
-      const pOk = data?.products?.configured ? (data.products.ok ? `Products OK (${pCount})` : `Products Err: ${data.products.error}`) : "Products not set";
-      const sOk = data?.sales?.configured ? (data.sales.ok ? `Sales OK (${sCount})` : `Sales Err: ${data.sales.error}`) : "Sales not set";
-      notify(`${pOk} | ${sOk}`, "Live API Test");
+      const results = Array.isArray(data?.results) ? data.results : [];
+      if (results.length === 0) {
+        notify("No live table endpoints saved yet.", "Live API Test");
+      } else {
+        const summary = results
+          .map((r: { name: string; ok: boolean; count: number; error?: string }) =>
+            r.ok ? `${r.name}: OK (${r.count})` : `${r.name}: Err (${r.error || "failed"})`
+          )
+          .join(" | ");
+        notify(summary, "Live API Test");
+      }
     } catch (err) {
       notifyError(err instanceof Error ? err.message : "Live API test failed");
     } finally {
@@ -1267,6 +1281,15 @@ export default function WhatsFlowDashboard() {
     setSettingsAutoRemindHours(biz.auto_remind_hours ?? 0);
     setSettingsLiveProductsUrl(biz.live_products_url || "");
     setSettingsLiveSalesUrl(biz.live_sales_url || "");
+    setSettingsLiveSources(
+      Array.isArray(biz.live_api_sources)
+        ? biz.live_api_sources.map((s) => ({
+            name: s.name || "",
+            url: s.url || "",
+            description: s.description || "",
+          }))
+        : []
+    );
     setSettingsLiveApiKey("");
   }, [businesses, selectedBizId]);
 
@@ -1292,6 +1315,13 @@ export default function WhatsFlowDashboard() {
           auto_remind_hours: settingsAutoRemindHours,
           live_products_url: settingsLiveProductsUrl.trim() || null,
           live_sales_url: settingsLiveSalesUrl.trim() || null,
+          live_api_sources: settingsLiveSources
+            .map((s) => ({
+              name: s.name.trim(),
+              url: s.url.trim(),
+              description: (s.description || "").trim() || undefined,
+            }))
+            .filter((s) => s.name && s.url),
           live_api_key: settingsLiveApiKey.trim() || null,
         }),
       });
@@ -4176,11 +4206,11 @@ export default function WhatsFlowDashboard() {
                 </select>
               </div>
 
-              {/* Live Business Database API (Products & Sales) */}
+              {/* Live Business Database API (Any Tables) */}
               <details className="rounded-xl border border-gray-200 dark:border-slate-700/80 bg-gray-50/70 dark:bg-slate-800/50 p-3.5">
                 <summary className="cursor-pointer text-xs font-bold text-gray-700 dark:text-slate-200 flex items-center justify-between">
-                  <span>Live Database API (Products &amp; Sales Tables)</span>
-                  {(activeBiz?.live_products_url || activeBiz?.live_sales_url) && (
+                  <span>Live Database API (Any Tables: {settingsLiveSources.length})</span>
+                  {settingsLiveSources.length > 0 && (
                     <span className="text-[10px] font-bold uppercase px-2 py-0.5 rounded-full bg-emerald-100 dark:bg-emerald-500/20 text-emerald-700 dark:text-emerald-200 border border-emerald-200 dark:border-emerald-500/40">
                       Linked
                     </span>
@@ -4188,31 +4218,79 @@ export default function WhatsFlowDashboard() {
                 </summary>
                 <div className="mt-3 space-y-2.5">
                   <p className="text-[11px] text-gray-500 dark:text-slate-300">
-                    Connect this business&apos;s own read-only HTTPS endpoints so the AI fetches live prices, stock, and sales directly without exporting files.
+                    Connect any database table endpoints for this business (e.g. products, sales, services, bookings, rooms) so the AI fetches live records directly.
                   </p>
-                  <div>
-                    <label className="block text-xs font-semibold text-gray-700 dark:text-slate-100 mb-1">
-                      Live Products Endpoint URL
-                    </label>
-                    <input
-                      type="url"
-                      value={settingsLiveProductsUrl}
-                      onChange={(e) => setSettingsLiveProductsUrl(e.target.value)}
-                      placeholder="https://qidvent.com/api/ai/products"
-                      className="w-full bg-white dark:bg-slate-900 border border-gray-300 dark:border-slate-700 text-gray-900 dark:text-white rounded-xl px-3 py-2 text-xs sm:text-sm font-mono focus:outline-none focus:ring-2 focus:ring-emerald-500"
-                    />
-                  </div>
-                  <div>
-                    <label className="block text-xs font-semibold text-gray-700 dark:text-slate-100 mb-1">
-                      Live Sales Endpoint URL
-                    </label>
-                    <input
-                      type="url"
-                      value={settingsLiveSalesUrl}
-                      onChange={(e) => setSettingsLiveSalesUrl(e.target.value)}
-                      placeholder="https://qidvent.com/api/ai/sales"
-                      className="w-full bg-white dark:bg-slate-900 border border-gray-300 dark:border-slate-700 text-gray-900 dark:text-white rounded-xl px-3 py-2 text-xs sm:text-sm font-mono focus:outline-none focus:ring-2 focus:ring-emerald-500"
-                    />
+                  {settingsLiveSources.map((src, idx) => (
+                    <div
+                      key={idx}
+                      className="rounded-xl bg-white dark:bg-slate-900 border border-gray-200 dark:border-slate-700 p-2.5 space-y-2"
+                    >
+                      <div className="grid sm:grid-cols-12 gap-2">
+                        <input
+                          type="text"
+                          value={src.name}
+                          onChange={(e) =>
+                            setSettingsLiveSources((prev) =>
+                              prev.map((item, i) => (i === idx ? { ...item, name: e.target.value } : item))
+                            )
+                          }
+                          placeholder="Table name (e.g. products, sales, services)"
+                          className="sm:col-span-4 bg-gray-50 dark:bg-slate-800 border border-gray-300 dark:border-slate-700 text-gray-900 dark:text-white rounded-xl px-2.5 py-1.5 text-xs font-mono focus:outline-none focus:ring-2 focus:ring-emerald-500"
+                        />
+                        <input
+                          type="url"
+                          value={src.url}
+                          onChange={(e) =>
+                            setSettingsLiveSources((prev) =>
+                              prev.map((item, i) => (i === idx ? { ...item, url: e.target.value } : item))
+                            )
+                          }
+                          placeholder="https://your-domain.com/api/ai/products"
+                          className="sm:col-span-8 bg-gray-50 dark:bg-slate-800 border border-gray-300 dark:border-slate-700 text-gray-900 dark:text-white rounded-xl px-2.5 py-1.5 text-xs font-mono focus:outline-none focus:ring-2 focus:ring-emerald-500"
+                        />
+                      </div>
+                      <div className="flex items-center gap-2">
+                        <input
+                          type="text"
+                          value={src.description || ""}
+                          onChange={(e) =>
+                            setSettingsLiveSources((prev) =>
+                              prev.map((item, i) => (i === idx ? { ...item, description: e.target.value } : item))
+                            )
+                          }
+                          placeholder="What is in this table? (e.g. Live prices and stock)"
+                          className="flex-1 bg-gray-50 dark:bg-slate-800 border border-gray-300 dark:border-slate-700 text-gray-900 dark:text-white rounded-xl px-2.5 py-1.5 text-xs focus:outline-none focus:ring-2 focus:ring-emerald-500"
+                        />
+                        <button
+                          type="button"
+                          onClick={() => setSettingsLiveSources((prev) => prev.filter((_, i) => i !== idx))}
+                          className="text-xs font-bold text-rose-600 dark:text-rose-400 hover:underline px-2 cursor-pointer"
+                        >
+                          Remove
+                        </button>
+                      </div>
+                    </div>
+                  ))}
+                  <div className="flex flex-wrap items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setSettingsLiveSources((prev) => [...prev, { name: "", url: "", description: "" }])
+                      }
+                      className="px-3 py-1.5 rounded-xl text-xs font-bold bg-emerald-600 hover:bg-emerald-700 text-white cursor-pointer"
+                    >
+                      + Add Table / Endpoint
+                    </button>
+                    {settingsLiveSources.length > 0 && (
+                      <button
+                        type="button"
+                        disabled={testingLiveApi}
+                        onClick={() => void handleTestLiveApi()}
+                        className="px-3 py-1.5 rounded-xl text-xs font-bold bg-sky-600 hover:bg-sky-700 text-white disabled:opacity-50 cursor-pointer"
+                      >
+                        {testingLiveApi ? "Testing..." : "Test Saved Endpoints"}
+                      </button>
+                    )}
                   </div>
                   <div>
                     <label className="block text-xs font-semibold text-gray-700 dark:text-slate-100 mb-1">
@@ -4230,16 +4308,6 @@ export default function WhatsFlowDashboard() {
                       }
                       className="w-full bg-white dark:bg-slate-900 border border-gray-300 dark:border-slate-700 text-gray-900 dark:text-white rounded-xl px-3 py-2 text-xs sm:text-sm font-mono focus:outline-none focus:ring-2 focus:ring-emerald-500"
                     />
-                  </div>
-                  <div className="flex items-center gap-2 pt-1">
-                    <button
-                      type="button"
-                      disabled={testingLiveApi}
-                      onClick={() => void handleTestLiveApi()}
-                      className="px-3 py-1.5 rounded-xl text-xs font-bold bg-sky-600 hover:bg-sky-700 text-white disabled:opacity-50 cursor-pointer"
-                    >
-                      {testingLiveApi ? "Testing..." : "Test Saved Endpoints"}
-                    </button>
                   </div>
                 </div>
               </details>

@@ -1,4 +1,5 @@
 import io
+import json
 import os
 import re
 import time
@@ -73,6 +74,41 @@ def get_business(business_id: int) -> dict | None:
     }
 
 
+def resolve_live_sources(
+    raw_sources: object,
+    legacy_products_url: str | None = None,
+    legacy_sales_url: str | None = None,
+) -> list[dict]:
+    """Normalize per-business live table endpoints from JSON or legacy columns."""
+    parsed: list[dict] = []
+    if isinstance(raw_sources, list):
+        parsed = raw_sources
+    elif isinstance(raw_sources, str) and raw_sources.strip():
+        try:
+            loaded = json.loads(raw_sources)
+            if isinstance(loaded, list):
+                parsed = loaded
+        except Exception:
+            parsed = []
+    clean: list[dict] = []
+    seen_names: set[str] = set()
+    for item in parsed:
+        if not isinstance(item, dict):
+            continue
+        name = str(item.get("name") or "").strip()
+        url = str(item.get("url") or "").strip()
+        desc = str(item.get("description") or "").strip()
+        if name and url and name.lower() not in seen_names:
+            seen_names.add(name.lower())
+            clean.append({"name": name, "url": url, "description": desc})
+    if not clean:
+        if legacy_products_url and legacy_products_url.strip():
+            clean.append({"name": "products", "url": legacy_products_url.strip(), "description": "Products, prices, and stock"})
+        if legacy_sales_url and legacy_sales_url.strip():
+            clean.append({"name": "sales", "url": legacy_sales_url.strip(), "description": "Sales, invoices, and receipts"})
+    return clean
+
+
 def fetch_live_business_data(url: str | None, api_key: str | None, params: dict | None = None) -> dict:
     """Fetch live JSON data from a business's external Products or Sales API endpoint."""
     clean_url = (url or "").strip()
@@ -112,7 +148,8 @@ def get_chat_context(business_id: int, customer_phone: str, msg_limit: int = 8, 
                    COALESCE(escalation_stages, 'serious_buyer,urgent_or_complaint,human_requested'),
                    COALESCE(live_products_url, ''),
                    COALESCE(live_sales_url, ''),
-                   COALESCE(live_api_key, '')
+                   COALESCE(live_api_key, ''),
+                   COALESCE(live_api_sources, '')
             FROM whatsflow_businesses
             WHERE id = %s
             """,
@@ -122,6 +159,7 @@ def get_chat_context(business_id: int, customer_phone: str, msg_limit: int = 8, 
         if not b_row:
             return None, [], []
 
+        live_sources = resolve_live_sources(b_row[15], b_row[12], b_row[13])
         business = {
             "id": b_row[0],
             "name": b_row[1],
@@ -138,6 +176,7 @@ def get_chat_context(business_id: int, customer_phone: str, msg_limit: int = 8, 
             "live_products_url": b_row[12],
             "live_sales_url": b_row[13],
             "live_api_key": b_row[14],
+            "live_api_sources": live_sources,
         }
 
         cur.execute(
@@ -612,36 +651,47 @@ def handle_whatsapp_message(
         else ""
     )
 
-    live_products_url = (business.get("live_products_url") or "").strip()
-    live_sales_url = (business.get("live_sales_url") or "").strip()
+    live_sources = resolve_live_sources(
+        business.get("live_api_sources"),
+        business.get("live_products_url"),
+        business.get("live_sales_url"),
+    )
     live_api_key = (business.get("live_api_key") or "").strip()
 
-    def lookup_live_products(query: str) -> dict:
-        """Query this business's live Products database API for up-to-date prices, stock, and product details."""
-        return fetch_live_business_data(live_products_url, live_api_key, {"q": query, "limit": 10})
-
-    def lookup_live_sales(query: str = "", customer_phone_filter: str = "") -> dict:
-        """Query this business's live Sales database API for recent sales, invoices, or order status."""
+    def lookup_live_table(table_name: str, query: str = "", customer_phone_filter: str = "") -> dict:
+        """Query any configured live database table API for this business (e.g. products, sales, services, bookings)."""
+        clean_table = (table_name or "").strip().lower()
+        matched = next((s for s in live_sources if s["name"].lower() == clean_table), None)
+        if not matched:
+            return {
+                "ok": False,
+                "error": f"Table '{table_name}' is not configured for this business.",
+                "available_tables": [s["name"] for s in live_sources],
+            }
         return fetch_live_business_data(
-            live_sales_url,
+            matched["url"],
             live_api_key,
-            {"q": query, "customer_phone": customer_phone_filter or customer_phone, "limit": 10},
+            {
+                "table": matched["name"],
+                "q": query,
+                "customer_phone": customer_phone_filter or customer_phone,
+                "limit": 10,
+            },
         )
 
-    live_tools = []
-    if live_products_url:
-        live_tools.append(lookup_live_products)
-    if live_sales_url:
-        live_tools.append(lookup_live_sales)
+    live_tools = [lookup_live_table] if live_sources else []
 
     live_api_rule = ""
-    if live_products_url or live_sales_url:
-        parts = []
-        if live_products_url:
-            parts.append("call lookup_live_products(query) to check live prices, availability, and product details from this store's database")
-        if live_sales_url:
-            parts.append("call lookup_live_sales(query, customer_phone_filter) to check live sales/receipt status from this store's database")
-        live_api_rule = "LIVE DATABASE TOOLS ACTIVE: Always " + " and ".join(parts) + " whenever relevant. "
+    if live_sources:
+        table_desc = ", ".join(
+            f"{s['name']} ({s['description']})" if s.get("description") else s["name"]
+            for s in live_sources
+        )
+        live_api_rule = (
+            f"LIVE DATABASE TABLES AVAILABLE FOR THIS BUSINESS: [{table_desc}]. "
+            "Whenever a customer asks about information stored in these tables, call lookup_live_table(table_name, query, customer_phone_filter) "
+            "using the exact table_name from the list above to fetch live data from this store's database. "
+        )
 
     welcome_rule = (
         f"OWNER WELCOME GREETING: \"{welcome_msg}\". When a customer sends a simple greeting ('Hello', 'Hi', 'Good morning') with no specific question yet, respond with this welcome greeting and do NOT invent product categories like 'new device' or 'gadget'. "

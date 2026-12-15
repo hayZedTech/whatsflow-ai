@@ -422,6 +422,7 @@ export default function WhatsFlowDashboard() {
   const [analytics, setAnalytics] = useState<Analytics | null>(null);
   const [authStatus, setAuthStatus] = useState<AuthStatus | null>(null);
   const [authChecked, setAuthChecked] = useState(false);
+  const [loadingBusinesses, setLoadingBusinesses] = useState(true);
   const [showUnlockModal, setShowUnlockModal] = useState(false);
   const [toasts, setToasts] = useState<ToastItem[]>([]);
   const [confirmDialog, setConfirmDialog] = useState<ConfirmDialogOptions | null>(null);
@@ -535,11 +536,13 @@ export default function WhatsFlowDashboard() {
   const isDemoSandbox = authChecked && authStatus ? !authStatus.authenticated && authStatus.app_mode === "demo" : false;
 
   async function loadBusinesses() {
+    setLoadingBusinesses(true);
     try {
       const authRes = await apiFetch("/api/v1/auth/status");
       if (!authRes.ok) throw new Error(`HTTP ${authRes.status}`);
       const statusData: AuthStatus = await authRes.json();
       setAuthStatus(statusData);
+      setAuthChecked(true);
 
       if (!statusData.authenticated) {
         setBusinesses([]);
@@ -578,6 +581,7 @@ export default function WhatsFlowDashboard() {
         "Backend Offline"
       );
     } finally {
+      setLoadingBusinesses(false);
       setAuthChecked(true);
     }
   }
@@ -1507,25 +1511,71 @@ export default function WhatsFlowDashboard() {
         <div className="max-w-6xl mx-auto px-3 sm:px-6 border-t border-gray-100 dark:border-slate-800">
           <nav className="grid grid-cols-2 sm:flex sm:items-center gap-1.5 sm:gap-2 py-2">
             {[
-              { id: "chat", mobileLabel: `Inbox (${conversations.length})`, label: `WhatsApp Inbox (${conversations.length})` },
-              { id: "orders", mobileLabel: `Orders (${orders.length})`, label: `Orders (${orders.length})` },
-              { id: "catalog", mobileLabel: `Catalog (${catalogSources.length})`, label: `Catalog (${catalogSources.length})` },
-              { id: "connect", mobileLabel: "Business Settings", label: "Business & AI Settings" },
-            ].map((tab) => (
-              <button
-                key={tab.id}
-                type="button"
-                onClick={() => setActiveTab(tab.id as TabId)}
-                className={`px-3 py-1.5 rounded-xl text-xs sm:text-sm font-semibold transition cursor-pointer text-center truncate ${
-                  activeTab === tab.id
-                    ? "bg-emerald-600 text-white shadow-xs"
-                    : "text-gray-600 dark:text-slate-100 bg-gray-50 sm:bg-transparent dark:bg-slate-800/60 sm:dark:bg-transparent hover:bg-gray-100 dark:hover:bg-slate-800 hover:text-gray-900 dark:hover:text-white"
-                }`}
-              >
-                <span className="sm:hidden">{tab.mobileLabel}</span>
-                <span className="hidden sm:inline">{tab.label}</span>
-              </button>
-            ))}
+              {
+                id: "chat" as TabId,
+                mobileLabel: "Inbox",
+                label: "WhatsApp Inbox",
+                count: conversations.length,
+                loading: !isDemoSandbox && (loadingBusinesses || loadingConversations),
+                hasCount: true,
+              },
+              {
+                id: "orders" as TabId,
+                mobileLabel: "Orders",
+                label: "Orders",
+                count: orders.length,
+                loading: !isDemoSandbox && (loadingBusinesses || loadingOrders),
+                hasCount: true,
+              },
+              {
+                id: "catalog" as TabId,
+                mobileLabel: "Catalog",
+                label: "Catalog",
+                count: catalogSources.length,
+                loading: !isDemoSandbox && (loadingBusinesses || loadingCatalog),
+                hasCount: true,
+              },
+              {
+                id: "connect" as TabId,
+                mobileLabel: "Business Settings",
+                label: "Business & AI Settings",
+                count: 0,
+                loading: !isDemoSandbox && (loadingBusinesses || syncingBusiness),
+                hasCount: false,
+              },
+            ].map((tab) => {
+              const isActive = activeTab === tab.id;
+              const spinner = (
+                <span
+                  aria-label="Loading"
+                  className={`inline-block w-3 h-3 rounded-full border-2 border-t-transparent animate-spin align-middle ${
+                    isActive ? "border-white" : "border-emerald-600 dark:border-emerald-400"
+                  }`}
+                />
+              );
+              return (
+                <button
+                  key={tab.id}
+                  type="button"
+                  onClick={() => setActiveTab(tab.id)}
+                  className={`px-3 py-1.5 rounded-xl text-xs sm:text-sm font-semibold transition cursor-pointer text-center truncate inline-flex items-center justify-center gap-1.5 ${
+                    isActive
+                      ? "bg-emerald-600 text-white shadow-xs"
+                      : "text-gray-600 dark:text-slate-100 bg-gray-50 sm:bg-transparent dark:bg-slate-800/60 sm:dark:bg-transparent hover:bg-gray-100 dark:hover:bg-slate-800 hover:text-gray-900 dark:hover:text-white"
+                  }`}
+                >
+                  <span className="sm:hidden">{tab.mobileLabel}</span>
+                  <span className="hidden sm:inline">{tab.label}</span>
+                  {tab.hasCount ? (
+                    <span className="inline-flex items-center">
+                      ({tab.loading ? spinner : tab.count})
+                    </span>
+                  ) : (
+                    tab.loading && spinner
+                  )}
+                </button>
+              );
+            })}
           </nav>
         </div>
       </header>
@@ -1604,7 +1654,7 @@ export default function WhatsFlowDashboard() {
         )}
 
         {/* EMPTY OWNER WORKSPACE ONBOARDING */}
-        {!isDemoSandbox && authChecked && authStatus?.authenticated && businesses.length === 0 ? (
+        {!isDemoSandbox && authChecked && !loadingBusinesses && authStatus?.authenticated && businesses.length === 0 ? (
           <section className="bg-white dark:bg-slate-900 rounded-2xl border border-gray-200 dark:border-slate-700/80 p-6 sm:p-10 text-center space-y-4 shadow-2xs max-w-xl mx-auto">
             <div className="w-12 h-12 rounded-2xl bg-emerald-600 text-white flex items-center justify-center font-black text-xl mx-auto shadow-xs">
               W
@@ -1628,6 +1678,12 @@ export default function WhatsFlowDashboard() {
         {/* TAB 1: WHATSAPP INBOX & SIMULATOR */}
         {activeTab === "chat" && (
           <section className="w-full min-w-0 bg-white dark:bg-slate-900 rounded-2xl border border-gray-200 dark:border-slate-700/80 shadow-xs overflow-hidden">
+            {!isDemoSandbox && (loadingBusinesses || loadingConversations) && (
+              <div className="px-4 py-2 bg-emerald-50/90 dark:bg-emerald-950/50 border-b border-emerald-200 dark:border-emerald-500/30 flex items-center gap-2 text-xs font-semibold text-emerald-800 dark:text-emerald-200">
+                <span className="w-3.5 h-3.5 rounded-full border-2 border-emerald-600 border-t-transparent animate-spin shrink-0" />
+                <span>Fetching WhatsApp threads for {activeBiz?.name || "your store"}...</span>
+              </div>
+            )}
             <div className="grid md:grid-cols-12 min-h-[520px] min-w-0">
               {/* Conversations Sidebar (Owner Mode only) */}
               {!isDemoSandbox && (
@@ -2103,9 +2159,12 @@ export default function WhatsFlowDashboard() {
               </div>
             </div>
 
-            {loadingOrders ? (
-              <div className="bg-white dark:bg-slate-900 rounded-2xl border border-gray-200 dark:border-slate-700/80 p-10 text-center text-sm text-gray-500 dark:text-slate-200">
-                Loading orders...
+            {loadingBusinesses || loadingOrders ? (
+              <div className="bg-white dark:bg-slate-900 rounded-2xl border border-gray-200 dark:border-slate-700/80 p-10 flex flex-col items-center justify-center gap-2.5 text-center">
+                <span className="w-6 h-6 rounded-full border-2 border-emerald-600 border-t-transparent animate-spin" />
+                <span className="text-sm font-semibold text-gray-700 dark:text-slate-200">
+                  Fetching orders for {activeBiz?.name || "your store"}...
+                </span>
               </div>
             ) : (
               <>
@@ -2454,9 +2513,10 @@ export default function WhatsFlowDashboard() {
 
               {/* Mobile Cards */}
               <div className="block md:hidden space-y-3">
-                {loadingCatalog ? (
-                  <div className="bg-white dark:bg-slate-900 rounded-2xl border border-gray-200 dark:border-slate-700/80 py-8 text-center text-xs text-emerald-700 dark:text-emerald-300 font-medium animate-pulse">
-                    Loading knowledge sources...
+                {loadingBusinesses || loadingCatalog ? (
+                  <div className="bg-white dark:bg-slate-900 rounded-2xl border border-gray-200 dark:border-slate-700/80 py-8 flex items-center justify-center gap-2 text-xs text-emerald-700 dark:text-emerald-300 font-semibold">
+                    <span className="w-4 h-4 rounded-full border-2 border-emerald-600 border-t-transparent animate-spin" />
+                    <span>Fetching catalog &amp; knowledge sources...</span>
                   </div>
                 ) : catalogSources.length === 0 ? (
                   <div className="bg-white dark:bg-slate-900 rounded-2xl border border-gray-200 dark:border-slate-700/80 py-8 text-center text-xs text-gray-400">
@@ -2491,10 +2551,13 @@ export default function WhatsFlowDashboard() {
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-gray-200 dark:divide-slate-800">
-                    {loadingCatalog ? (
+                    {loadingBusinesses || loadingCatalog ? (
                       <tr>
-                        <td colSpan={5} className="py-10 text-center text-emerald-700 dark:text-emerald-300 font-medium animate-pulse">
-                          Loading knowledge sources...
+                        <td colSpan={5} className="py-10 text-center text-emerald-700 dark:text-emerald-300 font-semibold">
+                          <span className="inline-flex items-center gap-2">
+                            <span className="w-4 h-4 rounded-full border-2 border-emerald-600 border-t-transparent animate-spin" />
+                            <span>Fetching catalog &amp; knowledge sources...</span>
+                          </span>
                         </td>
                       </tr>
                     ) : catalogSources.length === 0 ? (
@@ -2561,10 +2624,10 @@ export default function WhatsFlowDashboard() {
                   </span>
                   <h2 className="font-bold text-base text-gray-900 dark:text-white flex items-center gap-2">
                     <span>Customize AI &amp; Checkout for {activeBiz?.name || "Business"}</span>
-                    {syncingBusiness && (
+                    {(loadingBusinesses || syncingBusiness) && (
                       <span className="inline-flex items-center gap-1 text-[11px] font-semibold text-emerald-700 dark:text-emerald-300">
                         <span className="w-3 h-3 rounded-full border-2 border-emerald-600 border-t-transparent animate-spin" />
-                        Syncing...
+                        Fetching settings...
                       </span>
                     )}
                   </h2>

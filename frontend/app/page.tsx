@@ -221,6 +221,12 @@ const INDUSTRY_OPTIONS = [
   { value: "automotive", label: "Auto & Spare Parts" },
 ];
 
+function formatIndustryLabel(val: string): string {
+  const clean = (val || "").trim();
+  const match = INDUSTRY_OPTIONS.find((opt) => opt.value.toLowerCase() === clean.toLowerCase());
+  return match ? match.label : clean || "General";
+}
+
 const COUNTRY_DIAL_CODES = [
   { code: "+234", label: "NG +234" },
   { code: "+233", label: "GH +233" },
@@ -1455,7 +1461,7 @@ export default function WhatsFlowDashboard() {
                 ) : (
                   businesses.map((b, idx) => (
                     <option key={b.id} value={b.id}>
-                      #{idx + 1} {b.name} ({b.industry})
+                      #{idx + 1} {b.name} ({formatIndustryLabel(b.industry)})
                     </option>
                   ))
                 )}
@@ -1685,11 +1691,12 @@ export default function WhatsFlowDashboard() {
                 aria-label="Demo AI Tone"
                 className="bg-white dark:bg-slate-800 border border-amber-300 dark:border-amber-500/40 text-gray-900 dark:text-white rounded-xl px-2.5 py-2 text-xs font-semibold"
               >
-                <option value="friendly_lagos">Warm &amp; Friendly</option>
                 <option value="playful">Funny &amp; Playful</option>
                 <option value="informal">Casual &amp; Informal</option>
-                <option value="formal">Formal</option>
+                <option value="friendly_lagos">Warm &amp; Friendly (Default)</option>
                 <option value="concise">Short &amp; Concise</option>
+                <option value="luxury">Luxury Concierge</option>
+                <option value="formal">Formal / Corporate</option>
               </select>
               <button
                 type="button"
@@ -2735,12 +2742,12 @@ export default function WhatsFlowDashboard() {
                     onChange={(e) => setSettingsTone(e.target.value as AiTone)}
                     className="w-full bg-gray-50 dark:bg-slate-800 border border-gray-300 dark:border-slate-700 text-gray-900 dark:text-white placeholder-gray-400 dark:placeholder-slate-300 rounded-xl px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-emerald-500"
                   >
-                    <option value="friendly_lagos">Warm &amp; Friendly (Approachable)</option>
                     <option value="playful">Funny &amp; Playful (Witty &amp; Light)</option>
                     <option value="informal">Casual &amp; Informal (Relaxed Chat)</option>
-                    <option value="formal">Formal / Corporate (Clinics, B2B &amp; Enterprise)</option>
+                    <option value="friendly_lagos">Warm &amp; Friendly (Default / Approachable)</option>
                     <option value="concise">Short &amp; Concise (1 to 2 Quick Sentences)</option>
                     <option value="luxury">Luxury Concierge (High-End Boutique / Real Estate)</option>
+                    <option value="formal">Formal / Corporate (Clinics, B2B &amp; Enterprise)</option>
                   </select>
                 </div>
 
@@ -2751,7 +2758,7 @@ export default function WhatsFlowDashboard() {
                   <input
                     value={settingsEscalationPhone}
                     onChange={(e) => setSettingsEscalationPhone(e.target.value)}
-                    placeholder="e.g. +234 807 217 8062"
+                    placeholder="e.g. +234 800 000 0000"
                     className="w-full bg-gray-50 dark:bg-slate-800 border border-gray-300 dark:border-slate-700 text-gray-900 dark:text-white placeholder-gray-400 dark:placeholder-slate-300 rounded-xl px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-emerald-500"
                   />
                   <p className="text-[11px] text-gray-500 dark:text-slate-300 mt-1">

@@ -1768,7 +1768,7 @@ export default function WhatsFlowDashboard() {
                 </div>
               </div>
 
-              <div className="flex items-center gap-1.5 overflow-x-auto pb-0.5">
+              <div className="flex flex-wrap items-center gap-1.5">
                 {["all", "pending", "paid", "fulfilled", "cancelled"].map((st) => (
                   <button
                     key={st}

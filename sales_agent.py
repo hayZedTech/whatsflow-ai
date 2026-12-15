@@ -1,5 +1,4 @@
 import io
-import io
 import os
 import re
 import time
@@ -7,6 +6,7 @@ from concurrent.futures import ThreadPoolExecutor
 from dotenv import load_dotenv
 from google import genai
 from google.genai import types
+import httpx
 import psycopg2
 from pypdf import PdfReader
 from catalog_rag import search_business_catalog
@@ -73,6 +73,32 @@ def get_business(business_id: int) -> dict | None:
     }
 
 
+def fetch_live_business_data(url: str | None, api_key: str | None, params: dict | None = None) -> dict:
+    """Fetch live JSON data from a business's external Products or Sales API endpoint."""
+    clean_url = (url or "").strip()
+    if not clean_url or not clean_url.startswith(("http://", "https://")):
+        return {"ok": False, "configured": False, "items": [], "error": "Live API URL not configured."}
+    headers = {"Accept": "application/json"}
+    if api_key and api_key.strip():
+        headers["X-API-Key"] = api_key.strip()
+    clean_params = {k: v for k, v in (params or {}).items() if v is not None and str(v).strip() != ""}
+    try:
+        res = httpx.get(clean_url, params=clean_params, headers=headers, timeout=8)
+        if res.status_code != 200:
+            return {"ok": False, "configured": True, "status_code": res.status_code, "items": [], "error": f"HTTP {res.status_code}"}
+        data = res.json()
+        if isinstance(data, list):
+            items = data[:15]
+        elif isinstance(data, dict):
+            raw_items = data.get("items") or data.get("products") or data.get("sales") or data.get("data")
+            items = raw_items[:15] if isinstance(raw_items, list) else data
+        else:
+            items = data
+        return {"ok": True, "configured": True, "items": items}
+    except Exception as exc:
+        return {"ok": False, "configured": True, "items": [], "error": str(exc)}
+
+
 def get_chat_context(business_id: int, customer_phone: str, msg_limit: int = 8, order_limit: int = 5) -> tuple[dict | None, list[dict], list[dict]]:
     """Fetch business profile, recent messages, and recent orders on a single pooled connection."""
     with get_conn() as conn, conn.cursor() as cur:
@@ -83,7 +109,10 @@ def get_chat_context(business_id: int, customer_phone: str, msg_limit: int = 8, 
                    COALESCE(payment_mode, 'bank_transfer'), bank_details,
                    COALESCE(assistant_name, ''), COALESCE(business_summary, ''),
                    COALESCE(whatsapp_phone_id, ''),
-                   COALESCE(escalation_stages, 'serious_buyer,urgent_or_complaint,human_requested')
+                   COALESCE(escalation_stages, 'serious_buyer,urgent_or_complaint,human_requested'),
+                   COALESCE(live_products_url, ''),
+                   COALESCE(live_sales_url, ''),
+                   COALESCE(live_api_key, '')
             FROM whatsflow_businesses
             WHERE id = %s
             """,
@@ -106,6 +135,9 @@ def get_chat_context(business_id: int, customer_phone: str, msg_limit: int = 8, 
             "business_summary": b_row[9],
             "whatsapp_phone_id": b_row[10],
             "escalation_stages": b_row[11],
+            "live_products_url": b_row[12],
+            "live_sales_url": b_row[13],
+            "live_api_key": b_row[14],
         }
 
         cur.execute(
@@ -580,6 +612,37 @@ def handle_whatsapp_message(
         else ""
     )
 
+    live_products_url = (business.get("live_products_url") or "").strip()
+    live_sales_url = (business.get("live_sales_url") or "").strip()
+    live_api_key = (business.get("live_api_key") or "").strip()
+
+    def lookup_live_products(query: str) -> dict:
+        """Query this business's live Products database API for up-to-date prices, stock, and product details."""
+        return fetch_live_business_data(live_products_url, live_api_key, {"q": query, "limit": 10})
+
+    def lookup_live_sales(query: str = "", customer_phone_filter: str = "") -> dict:
+        """Query this business's live Sales database API for recent sales, invoices, or order status."""
+        return fetch_live_business_data(
+            live_sales_url,
+            live_api_key,
+            {"q": query, "customer_phone": customer_phone_filter or customer_phone, "limit": 10},
+        )
+
+    live_tools = []
+    if live_products_url:
+        live_tools.append(lookup_live_products)
+    if live_sales_url:
+        live_tools.append(lookup_live_sales)
+
+    live_api_rule = ""
+    if live_products_url or live_sales_url:
+        parts = []
+        if live_products_url:
+            parts.append("call lookup_live_products(query) to check live prices, availability, and product details from this store's database")
+        if live_sales_url:
+            parts.append("call lookup_live_sales(query, customer_phone_filter) to check live sales/receipt status from this store's database")
+        live_api_rule = "LIVE DATABASE TOOLS ACTIVE: Always " + " and ".join(parts) + " whenever relevant. "
+
     welcome_rule = (
         f"OWNER WELCOME GREETING: \"{welcome_msg}\". When a customer sends a simple greeting ('Hello', 'Hi', 'Good morning') with no specific question yet, respond with this welcome greeting and do NOT invent product categories like 'new device' or 'gadget'. "
         if welcome_msg
@@ -604,6 +667,7 @@ def handle_whatsapp_message(
         "- NEVER share bare relative URL paths like '/landing' or '/dashboard' on WhatsApp; only share a full https:// link if present in BUSINESS OVERVIEW or CATALOG, otherwise say you don't have the direct link handy. "
         f"- {missing_info_rule} "
         "Always check EXISTING CUSTOMER ORDERS before acting. "
+        f"{live_api_rule}"
         f"{escalation_rule} "
         "STRICT ORDER & PAYMENT RULES: "
         "1) NEVER call create_order when the customer is just saying 'thanks', 'alright', 'ok', 'noted', 'goodbye', or asking about an order that already exists. "
@@ -657,7 +721,7 @@ def handle_whatsapp_message(
                     contents=prompt,
                     config=types.GenerateContentConfig(
                         system_instruction=system_instruction,
-                        tools=[create_order, escalate_to_owner],
+                        tools=[create_order, escalate_to_owner, *live_tools],
                         temperature=0.1,
                     ),
                 )

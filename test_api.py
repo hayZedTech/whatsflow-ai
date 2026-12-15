@@ -911,6 +911,70 @@ def test_user_register_login_and_team_member():
         assert mem_res.json()["email"] == "agent@store.com"
 
 
+def test_live_business_api_isolation_and_test_endpoint():
+    import sales_agent
+
+    biz_a = {
+        "id": 3,
+        "name": "Qidvent",
+        "industry": "software_saas",
+        "welcome_message": "Hello!",
+        "ai_tone": "warm_and_friendly",
+        "escalation_phone": "+2348011112222",
+        "payment_mode": "bank_transfer",
+        "bank_details": "",
+        "assistant_name": "Lina",
+        "business_summary": "POS & inventory software.",
+        "whatsapp_phone_id": "1555260094339049",
+        "escalation_stages": "serious_buyer,urgent_or_complaint,human_requested",
+        "live_products_url": "https://qidvent.com/api/ai/products",
+        "live_sales_url": "https://qidvent.com/api/ai/sales",
+        "live_api_key": "qid-secret-key",
+    }
+
+    fake_http_resp = type(
+        "Resp",
+        (),
+        {
+            "status_code": 200,
+            "json": lambda self: {"items": [{"name": "Starter Plan", "price_ngn": 15000, "stock": 99}]},
+        },
+    )()
+
+    def fake_generate_content(*, model, contents, config):
+        prod_tool = config.tools[2]
+        sales_tool = config.tools[3]
+        p_res = prod_tool(query="Starter")
+        s_res = sales_tool(query="INV-101")
+        assert p_res["ok"] is True
+        assert s_res["ok"] is True
+        return type("Resp", (), {"text": "Starter Plan is NGN 15,000 and in stock."})()
+
+    fake_client = type("FakeClient", (), {"models": type("FakeModels", (), {"generate_content": staticmethod(fake_generate_content)})()})()
+    with patch("sales_agent.get_chat_context", return_value=(biz_a, [], [])), \
+         patch("sales_agent.search_business_catalog", return_value=[]), \
+         patch("sales_agent.client", fake_client), \
+         patch("sales_agent.save_conversation_turn", return_value="2026-12-15T19:00:00+00:00"), \
+         patch("sales_agent.httpx.get", return_value=fake_http_resp) as mock_get:
+        result = sales_agent.handle_whatsapp_message(3, "+2348072178062", "Price of Starter Plan?")
+
+    assert "15,000" in result["reply"]
+    assert mock_get.call_args_list[0][0][0] == "https://qidvent.com/api/ai/products"
+    assert mock_get.call_args_list[0][1]["headers"]["X-API-Key"] == "qid-secret-key"
+    assert mock_get.call_args_list[1][0][0] == "https://qidvent.com/api/ai/sales"
+
+    with patch("api.ensure_schema_updates"), \
+         patch("api.get_conn") as mock_conn, \
+         patch("sales_agent.httpx.get", return_value=fake_http_resp):
+        mock_cur = mock_conn.return_value.__enter__.return_value.cursor.return_value.__enter__.return_value
+        mock_cur.fetchone.return_value = ("https://qidvent.com/api/ai/products", "https://qidvent.com/api/ai/sales", "qid-secret-key")
+        test_res = client.post("/api/v1/businesses/3/live-api/test")
+    assert test_res.status_code == 200
+    assert test_res.json()["products"]["ok"] is True
+    assert test_res.json()["sales"]["ok"] is True
+
+
+
 
 
 

@@ -92,6 +92,9 @@ def ensure_schema_updates() -> None:
         cur.execute("ALTER TABLE whatsflow_orders ADD COLUMN IF NOT EXISTS reminded_at TIMESTAMPTZ DEFAULT NULL")
         cur.execute("ALTER TABLE whatsflow_businesses ADD COLUMN IF NOT EXISTS auto_remind_hours INTEGER NOT NULL DEFAULT 0")
         cur.execute("ALTER TABLE whatsflow_businesses ADD COLUMN IF NOT EXISTS owner_user_id INTEGER DEFAULT NULL")
+        cur.execute("ALTER TABLE whatsflow_businesses ADD COLUMN IF NOT EXISTS live_products_url TEXT DEFAULT NULL")
+        cur.execute("ALTER TABLE whatsflow_businesses ADD COLUMN IF NOT EXISTS live_sales_url TEXT DEFAULT NULL")
+        cur.execute("ALTER TABLE whatsflow_businesses ADD COLUMN IF NOT EXISTS live_api_key TEXT DEFAULT NULL")
         cur.execute(
             """
             CREATE TABLE IF NOT EXISTS whatsflow_users (

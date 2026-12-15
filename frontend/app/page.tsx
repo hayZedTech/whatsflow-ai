@@ -39,6 +39,9 @@ interface Business {
   business_summary?: string | null;
   escalation_stages?: string | null;
   auto_remind_hours?: number;
+  live_products_url?: string | null;
+  live_sales_url?: string | null;
+  has_live_api_key?: boolean;
 }
 
 const ESCALATION_STAGE_OPTIONS: { key: string; label: string; hint: string }[] = [
@@ -679,6 +682,10 @@ export default function WhatsFlowDashboard() {
     "human_requested",
   ]);
   const [settingsAutoRemindHours, setSettingsAutoRemindHours] = useState<number>(0);
+  const [settingsLiveProductsUrl, setSettingsLiveProductsUrl] = useState("");
+  const [settingsLiveSalesUrl, setSettingsLiveSalesUrl] = useState("");
+  const [settingsLiveApiKey, setSettingsLiveApiKey] = useState("");
+  const [testingLiveApi, setTestingLiveApi] = useState(false);
   const [teamMembers, setTeamMembers] = useState<TeamMember[]>([]);
   const [newMemberEmail, setNewMemberEmail] = useState("");
   const [newMemberRole, setNewMemberRole] = useState<"agent" | "owner">("agent");
@@ -1006,6 +1013,27 @@ export default function WhatsFlowDashboard() {
     }
   }
 
+  async function handleTestLiveApi() {
+    if (!selectedBizId) return;
+    setTestingLiveApi(true);
+    try {
+      const res = await apiFetch(`/api/v1/businesses/${selectedBizId}/live-api/test`, {
+        method: "POST",
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.detail || `HTTP ${res.status}`);
+      const pCount = Array.isArray(data?.products?.items) ? data.products.items.length : 0;
+      const sCount = Array.isArray(data?.sales?.items) ? data.sales.items.length : 0;
+      const pOk = data?.products?.configured ? (data.products.ok ? `Products OK (${pCount})` : `Products Err: ${data.products.error}`) : "Products not set";
+      const sOk = data?.sales?.configured ? (data.sales.ok ? `Sales OK (${sCount})` : `Sales Err: ${data.sales.error}`) : "Sales not set";
+      notify(`${pOk} | ${sOk}`, "Live API Test");
+    } catch (err) {
+      notifyError(err instanceof Error ? err.message : "Live API test failed");
+    } finally {
+      setTestingLiveApi(false);
+    }
+  }
+
   async function handleRemoveTeamMember(userId: number) {
     try {
       const res = await apiFetch(`/api/v1/businesses/${selectedBizId}/members/${userId}`, {
@@ -1237,6 +1265,9 @@ export default function WhatsFlowDashboard() {
       .filter(Boolean);
     setSettingsEscalationStages(parsedStages);
     setSettingsAutoRemindHours(biz.auto_remind_hours ?? 0);
+    setSettingsLiveProductsUrl(biz.live_products_url || "");
+    setSettingsLiveSalesUrl(biz.live_sales_url || "");
+    setSettingsLiveApiKey("");
   }, [businesses, selectedBizId]);
 
   async function handleSaveBusinessSettings(e: React.FormEvent) {
@@ -1259,6 +1290,9 @@ export default function WhatsFlowDashboard() {
           business_summary: settingsBusinessSummary.trim() || null,
           escalation_stages: settingsEscalationStages.join(","),
           auto_remind_hours: settingsAutoRemindHours,
+          live_products_url: settingsLiveProductsUrl.trim() || null,
+          live_sales_url: settingsLiveSalesUrl.trim() || null,
+          live_api_key: settingsLiveApiKey.trim() || null,
         }),
       });
       if (!res.ok) {
@@ -1268,6 +1302,7 @@ export default function WhatsFlowDashboard() {
       const updated: Business = await res.json();
       setBusinesses((prev) => prev.map((b) => (b.id === updated.id ? updated : b)));
       setSettingsPhoneId("");
+      setSettingsLiveApiKey("");
       notify("Business & AI settings saved.", "Settings Saved");
     } catch (err) {
       notifyError(err instanceof Error ? err.message : "Failed to save settings");
@@ -4140,6 +4175,74 @@ export default function WhatsFlowDashboard() {
                   <option value={12}>After 12 hours</option>
                 </select>
               </div>
+
+              {/* Live Business Database API (Products & Sales) */}
+              <details className="rounded-xl border border-gray-200 dark:border-slate-700/80 bg-gray-50/70 dark:bg-slate-800/50 p-3.5">
+                <summary className="cursor-pointer text-xs font-bold text-gray-700 dark:text-slate-200 flex items-center justify-between">
+                  <span>Live Database API (Products &amp; Sales Tables)</span>
+                  {(activeBiz?.live_products_url || activeBiz?.live_sales_url) && (
+                    <span className="text-[10px] font-bold uppercase px-2 py-0.5 rounded-full bg-emerald-100 dark:bg-emerald-500/20 text-emerald-700 dark:text-emerald-200 border border-emerald-200 dark:border-emerald-500/40">
+                      Linked
+                    </span>
+                  )}
+                </summary>
+                <div className="mt-3 space-y-2.5">
+                  <p className="text-[11px] text-gray-500 dark:text-slate-300">
+                    Connect this business&apos;s own read-only HTTPS endpoints so the AI fetches live prices, stock, and sales directly without exporting files.
+                  </p>
+                  <div>
+                    <label className="block text-xs font-semibold text-gray-700 dark:text-slate-100 mb-1">
+                      Live Products Endpoint URL
+                    </label>
+                    <input
+                      type="url"
+                      value={settingsLiveProductsUrl}
+                      onChange={(e) => setSettingsLiveProductsUrl(e.target.value)}
+                      placeholder="https://qidvent.com/api/ai/products"
+                      className="w-full bg-white dark:bg-slate-900 border border-gray-300 dark:border-slate-700 text-gray-900 dark:text-white rounded-xl px-3 py-2 text-xs sm:text-sm font-mono focus:outline-none focus:ring-2 focus:ring-emerald-500"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-xs font-semibold text-gray-700 dark:text-slate-100 mb-1">
+                      Live Sales Endpoint URL
+                    </label>
+                    <input
+                      type="url"
+                      value={settingsLiveSalesUrl}
+                      onChange={(e) => setSettingsLiveSalesUrl(e.target.value)}
+                      placeholder="https://qidvent.com/api/ai/sales"
+                      className="w-full bg-white dark:bg-slate-900 border border-gray-300 dark:border-slate-700 text-gray-900 dark:text-white rounded-xl px-3 py-2 text-xs sm:text-sm font-mono focus:outline-none focus:ring-2 focus:ring-emerald-500"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-xs font-semibold text-gray-700 dark:text-slate-100 mb-1">
+                      API Key Header (X-API-Key)
+                    </label>
+                    <input
+                      type="password"
+                      value={settingsLiveApiKey}
+                      onChange={(e) => setSettingsLiveApiKey(e.target.value)}
+                      autoComplete="off"
+                      placeholder={
+                        activeBiz?.has_live_api_key
+                          ? "Saved securely (leave blank to keep current key)"
+                          : "Optional secret key sent as X-API-Key..."
+                      }
+                      className="w-full bg-white dark:bg-slate-900 border border-gray-300 dark:border-slate-700 text-gray-900 dark:text-white rounded-xl px-3 py-2 text-xs sm:text-sm font-mono focus:outline-none focus:ring-2 focus:ring-emerald-500"
+                    />
+                  </div>
+                  <div className="flex items-center gap-2 pt-1">
+                    <button
+                      type="button"
+                      disabled={testingLiveApi}
+                      onClick={() => void handleTestLiveApi()}
+                      className="px-3 py-1.5 rounded-xl text-xs font-bold bg-sky-600 hover:bg-sky-700 text-white disabled:opacity-50 cursor-pointer"
+                    >
+                      {testingLiveApi ? "Testing..." : "Test Saved Endpoints"}
+                    </button>
+                  </div>
+                </div>
+              </details>
 
               {/* Developer Options (Last & Minimized by Default) */}
               <details className="rounded-xl border border-gray-200 dark:border-slate-700/80 bg-gray-50/70 dark:bg-slate-800/50 p-3.5">

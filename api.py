@@ -878,6 +878,34 @@ def restore_customer_chat(business_id: int, customer_phone: str) -> dict:
     return {"customer_phone": norm_phone, "messages_restored": restored}
 
 
+@app.delete("/api/v1/businesses/{business_id}/messages/{message_id}", tags=["WhatsApp Chat"], dependencies=[Depends(auth.require_owner)])
+def delete_single_message(business_id: int, message_id: int) -> dict:
+    """Soft-delete a single message from the store inbox while keeping a backend backup."""
+    with get_conn() as conn, conn.cursor() as cur:
+        cur.execute(
+            "UPDATE whatsflow_messages SET deleted_at = NOW() WHERE id = %s AND business_id = %s AND deleted_at IS NULL RETURNING id",
+            (message_id, business_id),
+        )
+        row = cur.fetchone()
+    if not row:
+        raise HTTPException(status_code=404, detail="Message not found.")
+    return {"deleted_id": row[0], "soft_deleted": True}
+
+
+@app.post("/api/v1/businesses/{business_id}/messages/{message_id}/restore", tags=["WhatsApp Chat"], dependencies=[Depends(auth.require_owner)])
+def restore_single_message(business_id: int, message_id: int) -> dict:
+    """Restore a single soft-deleted message from backend backup."""
+    with get_conn() as conn, conn.cursor() as cur:
+        cur.execute(
+            "UPDATE whatsflow_messages SET deleted_at = NULL WHERE id = %s AND business_id = %s AND deleted_at IS NOT NULL RETURNING id",
+            (message_id, business_id),
+        )
+        row = cur.fetchone()
+    if not row:
+        raise HTTPException(status_code=404, detail="Deleted message not found.")
+    return {"restored_id": row[0]}
+
+
 @app.get("/api/v1/businesses/{business_id}/orders", tags=["Orders"], dependencies=[Depends(auth.require_owner)])
 def list_orders(business_id: int) -> list[dict]:
     sql = """

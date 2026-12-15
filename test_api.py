@@ -739,6 +739,23 @@ def test_two_step_superior_handoff_captures_original_question():
     assert "Customer Question: Do you support custom SAP integration?" in alert["message"]
 
 
+def test_soft_delete_and_restore_single_message():
+    with patch("api.get_conn") as mock_conn:
+        mock_cur = mock_conn.return_value.__enter__.return_value.cursor.return_value.__enter__.return_value
+        mock_cur.fetchone.return_value = (45,)
+        del_res = client.delete("/api/v1/businesses/3/messages/45")
+        assert del_res.status_code == 200
+        assert del_res.json() == {"deleted_id": 45, "soft_deleted": True}
+        assert "UPDATE whatsflow_messages SET deleted_at = NOW()" in mock_cur.execute.call_args_list[0][0][0]
+
+        mock_cur.fetchone.return_value = (45,)
+        restore_res = client.post("/api/v1/businesses/3/messages/45/restore")
+        assert restore_res.status_code == 200
+        assert restore_res.json() == {"restored_id": 45}
+        assert "SET deleted_at = NULL" in mock_cur.execute.call_args_list[-1][0][0]
+
+
+
 
 
 

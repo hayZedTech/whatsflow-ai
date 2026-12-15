@@ -1108,8 +1108,13 @@ export default function WhatsFlowDashboard() {
     const container = chatContainerRef.current;
     if (!container) return;
     const distanceFromBottom = container.scrollHeight - container.scrollTop - container.clientHeight;
-    if (forceScrollRef.current || distanceFromBottom < 140) {
+    if (forceScrollRef.current) {
       forceScrollRef.current = false;
+      requestAnimationFrame(() => {
+        container.scrollTop = container.scrollHeight;
+        setShowScrollBottom(false);
+      });
+    } else if (distanceFromBottom < 140) {
       requestAnimationFrame(() => {
         container.scrollTo({ top: container.scrollHeight, behavior: "smooth" });
         setShowScrollBottom(false);

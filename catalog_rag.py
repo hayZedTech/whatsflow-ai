@@ -76,7 +76,7 @@ def ingest_catalog_text(
         source_url = upload_to_cloudinary(
             raw_text.encode("utf-8"),
             filename=filename,
-            folder=f"whatsflow/catalogs/biz_{business_id}",
+            folder=f"whatsflow-ai/catalogs/biz_{business_id}",
             resource_type="raw",
         )
     chunks = chunk_text(raw_text)
@@ -99,7 +99,7 @@ def ingest_catalog_pdf(business_id: int, pdf_bytes: bytes, filename: str) -> dic
     source_url = upload_to_cloudinary(
         pdf_bytes,
         filename=filename,
-        folder=f"whatsflow/catalogs/biz_{business_id}",
+        folder=f"whatsflow-ai/catalogs/biz_{business_id}",
         resource_type="raw",
     )
     reader = PdfReader(io.BytesIO(pdf_bytes))

@@ -648,7 +648,7 @@ async def send_voice_chat(
             upload_to_cloudinary,
             audio_bytes,
             audio.filename or "voicenote.webm",
-            f"whatsflow/voice/biz_{business_id}",
+            f"whatsflow-ai/voice/biz_{business_id}",
             "video",
         )
         text_body = f"[Voice Note]: {transcript}"
@@ -724,7 +724,7 @@ async def send_attachment_chat(
             upload_to_cloudinary,
             file_bytes,
             filename,
-            f"whatsflow/attachments/biz_{business_id}",
+            f"whatsflow-ai/attachments/biz_{business_id}",
             "auto",
         )
         norm_phone = normalize_phone(customer_phone)
@@ -1148,7 +1148,7 @@ def _process_meta_webhook_message(business_id: int, phone_number_id: str, msg: d
             media_data, media_mime = media[0], media[1]
             media_name = f"whatsapp_voice.{media_mime.split('/')[-1]}"
             media_url = upload_to_cloudinary(
-                media_data, media_name, f"whatsflow/voice/biz_{business_id}", "video"
+                media_data, media_name, f"whatsflow-ai/voice/biz_{business_id}", "video"
             )
             transcript = transcribe_whatsapp_audio(media_data, media_mime)
             if not transcript:
@@ -1165,7 +1165,7 @@ def _process_meta_webhook_message(business_id: int, phone_number_id: str, msg: d
             media_mime = media[1]
             media_name = filename
             media_url = upload_to_cloudinary(
-                media[0], filename, f"whatsflow/whatsapp/biz_{business_id}", "auto"
+                media[0], filename, f"whatsflow-ai/whatsapp/biz_{business_id}", "auto"
             )
             text_body = analyze_whatsapp_attachment(media[0], media[1], filename, caption)
         else:

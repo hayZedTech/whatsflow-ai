@@ -31,16 +31,25 @@ def is_cloudinary_configured() -> bool:
 def upload_to_cloudinary(
     file_bytes: bytes,
     filename: str = "file",
-    folder: str = "whatsflow",
+    folder: str = "uploads",
     resource_type: str = "auto",
 ) -> str | None:
-    """Upload bytes to Cloudinary via signed REST API and return secure_url, or None if unconfigured."""
+    """Upload bytes to Cloudinary inside the isolated app folder and return secure_url."""
     creds = _get_cloudinary_credentials()
     if not creds or not file_bytes:
         return None
     cloud_name, api_key, api_secret = creds
+    app_folder = (os.getenv("CLOUDINARY_APP_FOLDER", "whatsflow-ai") or "whatsflow-ai").strip().strip("/")
+    sub = (folder or "").strip().strip("/")
+    if sub.startswith(f"{app_folder}/") or sub == app_folder:
+        target_folder = sub
+    elif sub:
+        target_folder = f"{app_folder}/{sub}"
+    else:
+        target_folder = app_folder
+
     timestamp = str(int(time.time()))
-    to_sign = f"folder={folder}&timestamp={timestamp}{api_secret}"
+    to_sign = f"folder={target_folder}&timestamp={timestamp}{api_secret}"
     signature = hashlib.sha1(to_sign.encode("utf-8")).hexdigest()
 
     url = f"https://api.cloudinary.com/v1_1/{cloud_name}/{resource_type}/upload"
@@ -50,7 +59,7 @@ def upload_to_cloudinary(
             data={
                 "api_key": api_key,
                 "timestamp": timestamp,
-                "folder": folder,
+                "folder": target_folder,
                 "signature": signature,
             },
             files={"file": (filename or "upload", file_bytes)},

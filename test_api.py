@@ -610,10 +610,11 @@ def test_cloudinary_signed_upload_and_attachment_url(monkeypatch):
     monkeypatch.setenv("CLOUDINARY_URL", "cloudinary://key123:secret456@mycloud")
     fake_res = type("Resp", (), {"status_code": 200, "json": lambda self: {"secure_url": "https://res.cloudinary.com/mycloud/image/upload/v1/receipt.png"}})()
     with patch("cloudinary_storage.httpx.post", return_value=fake_res) as mock_post:
-        url = cloudinary_storage.upload_to_cloudinary(b"\x89PNG", "receipt.png", "whatsflow/attachments/biz_3", "auto")
+        url = cloudinary_storage.upload_to_cloudinary(b"\x89PNG", "receipt.png", "attachments/biz_3", "auto")
 
     assert url == "https://res.cloudinary.com/mycloud/image/upload/v1/receipt.png"
     assert "mycloud" in mock_post.call_args[0][0]
+    assert mock_post.call_args[1]["data"]["folder"] == "whatsflow-ai/attachments/biz_3"
 
 
 

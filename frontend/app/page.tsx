@@ -221,6 +221,141 @@ const INDUSTRY_OPTIONS = [
   { value: "automotive", label: "Auto & Spare Parts" },
 ];
 
+const COUNTRY_DIAL_CODES = [
+  { code: "+234", label: "NG +234" },
+  { code: "+233", label: "GH +233" },
+  { code: "+254", label: "KE +254" },
+  { code: "+27", label: "ZA +27" },
+  { code: "+44", label: "UK +44" },
+  { code: "+1", label: "US +1" },
+  { code: "+971", label: "AE +971" },
+  { code: "+91", label: "IN +91" },
+  { code: "", label: "Other (+)" },
+];
+
+function IndustryCombobox({
+  value,
+  query,
+  onChangeValue,
+  onChangeQuery,
+}: {
+  value: string;
+  query: string;
+  onChangeValue: (val: string) => void;
+  onChangeQuery: (q: string) => void;
+}) {
+  const [open, setOpen] = useState(false);
+  const q = query.trim().toLowerCase();
+  const filtered = q
+    ? INDUSTRY_OPTIONS.filter(
+        (opt) => opt.label.toLowerCase().includes(q) || opt.value.toLowerCase().includes(q)
+      )
+    : INDUSTRY_OPTIONS;
+  const exactMatch = INDUSTRY_OPTIONS.some((opt) => opt.label.toLowerCase() === q);
+  const isCustomSaved = Boolean(value && !INDUSTRY_OPTIONS.some((opt) => opt.value === value));
+
+  return (
+    <div className="relative">
+      <div className="relative">
+        <svg
+          className="w-4 h-4 text-gray-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none"
+          fill="none"
+          stroke="currentColor"
+          strokeWidth={2}
+          viewBox="0 0 24 24"
+        >
+          <path
+            strokeLinecap="round"
+            strokeLinejoin="round"
+            d="M21 21l-4.35-4.35m0 0A7.5 7.5 0 103.5 10.5a7.5 7.5 0 0013.15 6.15z"
+          />
+        </svg>
+        <input
+          value={query}
+          onFocus={() => setOpen(true)}
+          onBlur={() => setTimeout(() => setOpen(false), 160)}
+          onChange={(e) => {
+            onChangeQuery(e.target.value);
+            onChangeValue(e.target.value);
+            setOpen(true);
+          }}
+          placeholder="Search or type custom industry..."
+          className="w-full bg-gray-50 dark:bg-slate-800 border border-gray-300 dark:border-slate-700 text-gray-900 dark:text-white placeholder-gray-400 dark:placeholder-slate-300 rounded-xl pl-9 pr-8 py-2 text-sm focus:bg-white dark:focus:bg-slate-800 focus:outline-none focus:ring-2 focus:ring-emerald-500 transition"
+          required
+        />
+        {query && (
+          <button
+            type="button"
+            onMouseDown={(e) => e.preventDefault()}
+            onClick={() => {
+              onChangeQuery("");
+              onChangeValue("");
+              setOpen(true);
+            }}
+            className="absolute right-2.5 top-1/2 -translate-y-1/2 text-gray-400 hover:text-gray-700 dark:hover:text-white text-sm font-bold cursor-pointer"
+            title="Clear"
+          >
+            &times;
+          </button>
+        )}
+      </div>
+
+      {open && (
+        <div className="absolute z-20 mt-1.5 w-full bg-white dark:bg-slate-900 border border-gray-200 dark:border-slate-700 rounded-xl shadow-lg max-h-48 overflow-y-auto py-1">
+          {isCustomSaved && (!q || value.toLowerCase().includes(q)) && (
+            <button
+              type="button"
+              onMouseDown={(e) => e.preventDefault()}
+              onClick={() => {
+                onChangeValue(value);
+                onChangeQuery(value);
+                setOpen(false);
+              }}
+              className="w-full text-left px-3 py-2 text-xs sm:text-sm flex items-center justify-between bg-emerald-50 dark:bg-emerald-500/20 text-emerald-700 dark:text-emerald-200 font-semibold border-b border-gray-100 dark:border-slate-800 cursor-pointer"
+            >
+              <span>{value} (Custom)</span>
+              <span className="text-emerald-600 font-bold">&#10003;</span>
+            </button>
+          )}
+          {filtered.map((opt) => (
+            <button
+              key={opt.value}
+              type="button"
+              onMouseDown={(e) => e.preventDefault()}
+              onClick={() => {
+                onChangeValue(opt.value);
+                onChangeQuery(opt.label);
+                setOpen(false);
+              }}
+              className={`w-full text-left px-3 py-2 text-xs sm:text-sm flex items-center justify-between transition cursor-pointer ${
+                value === opt.value
+                  ? "bg-emerald-50 dark:bg-emerald-500/20 text-emerald-700 dark:text-emerald-200 font-semibold"
+                  : "text-gray-700 dark:text-slate-100 hover:bg-gray-50 dark:hover:bg-slate-800/70"
+              }`}
+            >
+              <span>{opt.label}</span>
+              {value === opt.value && <span className="text-emerald-600 font-bold">&#10003;</span>}
+            </button>
+          ))}
+          {q && !exactMatch && query.trim() !== value && (
+            <button
+              type="button"
+              onMouseDown={(e) => e.preventDefault()}
+              onClick={() => {
+                onChangeValue(query.trim());
+                setOpen(false);
+              }}
+              className="w-full text-left px-3 py-2 text-xs sm:text-sm bg-emerald-50/70 dark:bg-emerald-500/20 hover:bg-emerald-100 dark:hover:bg-emerald-500/30 text-emerald-800 dark:text-emerald-200 font-semibold border-t border-gray-100 dark:border-slate-800 cursor-pointer"
+            >
+              + Add &quot;{query.trim()}&quot; as custom industry
+            </button>
+          )}
+        </div>
+      )}
+    </div>
+  );
+}
+
 function LockedOwnerPanel({
   badge,
   title,
@@ -297,7 +432,6 @@ export default function WhatsFlowDashboard() {
   const [newBizName, setNewBizName] = useState("");
   const [newBizIndustry, setNewBizIndustry] = useState("retail");
   const [industryQuery, setIndustryQuery] = useState("Retail & Supermarkets");
-  const [industryDropdownOpen, setIndustryDropdownOpen] = useState(false);
   const [newBizPhoneId, setNewBizPhoneId] = useState("");
   const [creatingBiz, setCreatingBiz] = useState(false);
 
@@ -305,6 +439,7 @@ export default function WhatsFlowDashboard() {
   const [conversations, setConversations] = useState<ConversationSummary[]>([]);
   const [chatSearch, setChatSearch] = useState("");
   const [customerPhone, setCustomerPhone] = useState("");
+  const [newPhoneCountryCode, setNewPhoneCountryCode] = useState("+234");
   const [newPhoneInput, setNewPhoneInput] = useState("");
   const [mobileShowList, setMobileShowList] = useState(false);
   const [composerMode, setComposerMode] = useState<"customer_ai" | "human_reply">("customer_ai");
@@ -343,13 +478,15 @@ export default function WhatsFlowDashboard() {
   const [settingsBusinessSummary, setSettingsBusinessSummary] = useState("");
   const [settingsBizName, setSettingsBizName] = useState("");
   const [settingsBizIndustry, setSettingsBizIndustry] = useState("retail");
+  const [settingsIndustryQuery, setSettingsIndustryQuery] = useState("Retail & Supermarkets");
+  const [syncingBusiness, setSyncingBusiness] = useState(false);
   const [settingsEscalationStages, setSettingsEscalationStages] = useState<string[]>([
     "serious_buyer",
     "urgent_or_complaint",
     "human_requested",
   ]);
   const [savingSettings, setSavingSettings] = useState(false);
-  const [catalogFilename, setCatalogFilename] = useState("price_list.txt");
+  const [catalogFilename, setCatalogFilename] = useState("");
   const [catalogText, setCatalogText] = useState("");
   const [pdfFile, setPdfFile] = useState<File | null>(null);
   const [savingCatalog, setSavingCatalog] = useState(false);
@@ -510,13 +647,21 @@ export default function WhatsFlowDashboard() {
   }
 
   async function refreshBusinessData(bizId: number) {
-    await Promise.all([
-      loadAnalytics(bizId),
-      loadConversations(bizId),
-      loadMessages(bizId, customerPhone),
-      loadOrders(bizId),
-      loadCatalogSources(bizId),
-    ]);
+    setSyncingBusiness(true);
+    setLoadingConversations(true);
+    setLoadingOrders(true);
+    setLoadingCatalog(true);
+    try {
+      await Promise.all([
+        loadAnalytics(bizId),
+        loadConversations(bizId),
+        loadMessages(bizId, customerPhone),
+        loadOrders(bizId),
+        loadCatalogSources(bizId),
+      ]);
+    } finally {
+      setSyncingBusiness(false);
+    }
   }
 
   useEffect(() => {
@@ -574,7 +719,12 @@ export default function WhatsFlowDashboard() {
     setSettingsAssistantName(biz.assistant_name || "");
     setSettingsBusinessSummary(biz.business_summary || "");
     setSettingsBizName(biz.name || "");
-    setSettingsBizIndustry(biz.industry || "retail");
+    const rawInd = (biz.industry || "retail").trim();
+    const matchedOpt = INDUSTRY_OPTIONS.find(
+      (opt) => opt.value.toLowerCase() === rawInd.toLowerCase() || opt.label.toLowerCase() === rawInd.toLowerCase()
+    );
+    setSettingsBizIndustry(matchedOpt ? matchedOpt.value : rawInd);
+    setSettingsIndustryQuery(matchedOpt ? matchedOpt.label : rawInd);
     const parsedStages = (biz.escalation_stages ?? "serious_buyer,urgent_or_complaint,human_requested")
       .split(",")
       .map((s) => s.trim())
@@ -591,7 +741,7 @@ export default function WhatsFlowDashboard() {
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           name: settingsBizName.trim() || undefined,
-          industry: settingsBizIndustry.trim() || undefined,
+          industry: (settingsBizIndustry || settingsIndustryQuery).trim() || undefined,
           ai_tone: settingsTone,
           welcome_message: settingsWelcome.trim() || "Hello! How can I help you today?",
           escalation_phone: settingsEscalationPhone.trim() || null,
@@ -818,7 +968,6 @@ export default function WhatsFlowDashboard() {
       setNewBizName("");
       setNewBizIndustry("retail");
       setIndustryQuery("Retail & Supermarkets");
-      setIndustryDropdownOpen(false);
       setNewBizPhoneId("");
       setShowNewBiz(false);
       notify(`Business "${created.name}" onboarded successfully.`);
@@ -984,8 +1133,17 @@ export default function WhatsFlowDashboard() {
 
   function handleStartNewPhone(e: React.FormEvent) {
     e.preventDefault();
-    if (!newPhoneInput.trim()) return;
-    const phone = newPhoneInput.trim();
+    const raw = newPhoneInput.trim().replace(/[\s-]/g, "");
+    if (!raw) return;
+    let phone = raw;
+    if (!phone.startsWith("+")) {
+      if (newPhoneCountryCode) {
+        const local = phone.replace(/^0+/, "");
+        phone = `${newPhoneCountryCode}${local}`;
+      } else {
+        phone = `+${phone}`;
+      }
+    }
     setNewPhoneInput("");
     handleSelectConversation(phone);
   }
@@ -1540,10 +1698,22 @@ export default function WhatsFlowDashboard() {
                     )}
                   </div>
                   <form onSubmit={handleStartNewPhone} className="flex items-center gap-1.5 min-w-0 w-full">
+                    <select
+                      value={newPhoneCountryCode}
+                      onChange={(e) => setNewPhoneCountryCode(e.target.value)}
+                      aria-label="Country dial code"
+                      className="bg-white dark:bg-slate-800 border border-gray-200 dark:border-slate-700 text-gray-800 dark:text-white rounded-xl px-2 py-1.5 text-[11px] font-semibold focus:outline-none focus:ring-2 focus:ring-emerald-500/40 shrink-0"
+                    >
+                      {COUNTRY_DIAL_CODES.map((c) => (
+                        <option key={c.label} value={c.code}>
+                          {c.label}
+                        </option>
+                      ))}
+                    </select>
                     <input
                       value={newPhoneInput}
                       onChange={(e) => setNewPhoneInput(e.target.value)}
-                      placeholder="Start new chat (+234...)"
+                      placeholder={newPhoneCountryCode ? "8072178062 or +234..." : "+2348072178062"}
                       className="flex-1 min-w-0 w-full bg-white dark:bg-slate-800 border border-gray-200 dark:border-slate-700 rounded-xl px-2.5 py-1.5 text-xs focus:outline-none focus:ring-2 focus:ring-emerald-500/40 focus:border-emerald-500 transition"
                     />
                     <button
@@ -1566,7 +1736,7 @@ export default function WhatsFlowDashboard() {
                             c.last_message.toLowerCase().includes(q)
                         )
                       : conversations;
-                    if (loadingConversations && conversations.length === 0) {
+                    if (loadingConversations) {
                       return (
                         <div className="p-6 text-center text-xs text-emerald-700 dark:text-emerald-300 font-medium animate-pulse">
                           Loading customer threads...
@@ -2284,7 +2454,7 @@ export default function WhatsFlowDashboard() {
 
               {/* Mobile Cards */}
               <div className="block md:hidden space-y-3">
-                {loadingCatalog && catalogSources.length === 0 ? (
+                {loadingCatalog ? (
                   <div className="bg-white dark:bg-slate-900 rounded-2xl border border-gray-200 dark:border-slate-700/80 py-8 text-center text-xs text-emerald-700 dark:text-emerald-300 font-medium animate-pulse">
                     Loading knowledge sources...
                   </div>
@@ -2321,7 +2491,13 @@ export default function WhatsFlowDashboard() {
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-gray-200 dark:divide-slate-800">
-                    {catalogSources.length === 0 ? (
+                    {loadingCatalog ? (
+                      <tr>
+                        <td colSpan={5} className="py-10 text-center text-emerald-700 dark:text-emerald-300 font-medium animate-pulse">
+                          Loading knowledge sources...
+                        </td>
+                      </tr>
+                    ) : catalogSources.length === 0 ? (
                       <tr>
                         <td colSpan={5} className="py-10 text-center text-gray-400">
                           No catalog files indexed yet for this business.
@@ -2383,8 +2559,14 @@ export default function WhatsFlowDashboard() {
                   <span className="inline-block text-[11px] font-bold uppercase bg-purple-50 dark:bg-purple-500/20 text-purple-700 dark:text-purple-200 border border-purple-200 dark:border-purple-500/40 px-2.5 py-0.5 rounded-full mb-1">
                     AI Personality, Payments &amp; Escalation
                   </span>
-                  <h2 className="font-bold text-base text-gray-900 dark:text-white">
-                    Customize AI &amp; Checkout for {activeBiz?.name || "Business"}
+                  <h2 className="font-bold text-base text-gray-900 dark:text-white flex items-center gap-2">
+                    <span>Customize AI &amp; Checkout for {activeBiz?.name || "Business"}</span>
+                    {syncingBusiness && (
+                      <span className="inline-flex items-center gap-1 text-[11px] font-semibold text-emerald-700 dark:text-emerald-300">
+                        <span className="w-3 h-3 rounded-full border-2 border-emerald-600 border-t-transparent animate-spin" />
+                        Syncing...
+                      </span>
+                    )}
                   </h2>
                 </div>
                 <button
@@ -2410,19 +2592,14 @@ export default function WhatsFlowDashboard() {
 
                 <div>
                   <label className="block text-xs font-semibold text-gray-700 dark:text-slate-100 mb-1">
-                    Industry
+                    Industry (Search or Custom)
                   </label>
-                  <select
+                  <IndustryCombobox
                     value={settingsBizIndustry}
-                    onChange={(e) => setSettingsBizIndustry(e.target.value)}
-                    className="w-full bg-gray-50 dark:bg-slate-800 border border-gray-300 dark:border-slate-700 text-gray-900 dark:text-white rounded-xl px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-emerald-500"
-                  >
-                    {INDUSTRY_OPTIONS.map((opt) => (
-                      <option key={opt.value} value={opt.value}>
-                        {opt.label}
-                      </option>
-                    ))}
-                  </select>
+                    query={settingsIndustryQuery}
+                    onChangeValue={setSettingsBizIndustry}
+                    onChangeQuery={setSettingsIndustryQuery}
+                  />
                 </div>
 
                 <div>
@@ -2646,102 +2823,14 @@ export default function WhatsFlowDashboard() {
                   required
                 />
               </div>
-              <div className="relative">
-                <label className="block text-xs font-semibold text-gray-700 mb-1">Industry</label>
-                <div className="relative">
-                  <svg
-                    className="w-4 h-4 text-gray-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none"
-                    fill="none"
-                    stroke="currentColor"
-                    strokeWidth={2}
-                    viewBox="0 0 24 24"
-                  >
-                    <path
-                      strokeLinecap="round"
-                      strokeLinejoin="round"
-                      d="M21 21l-4.35-4.35m0 0A7.5 7.5 0 103.5 10.5a7.5 7.5 0 0013.15 6.15z"
-                    />
-                  </svg>
-                  <input
-                    value={industryQuery}
-                    onFocus={() => setIndustryDropdownOpen(true)}
-                    onBlur={() => setTimeout(() => setIndustryDropdownOpen(false), 160)}
-                    onChange={(e) => {
-                      setIndustryQuery(e.target.value);
-                      setIndustryDropdownOpen(true);
-                    }}
-                    placeholder="Search or type a custom industry..."
-                    className="w-full bg-gray-50 dark:bg-slate-800 border border-gray-300 dark:border-slate-700 text-gray-900 dark:text-white placeholder-gray-400 dark:placeholder-slate-300 rounded-xl pl-9 pr-8 py-2 text-sm text-gray-900 focus:bg-white dark:focus:bg-slate-800 focus:outline-none focus:ring-2 focus:ring-emerald-500 transition"
-                    required
-                  />
-                  {industryQuery && (
-                    <button
-                      type="button"
-                      onMouseDown={(e) => e.preventDefault()}
-                      onClick={() => {
-                        setIndustryQuery("");
-                        setNewBizIndustry("");
-                        setIndustryDropdownOpen(true);
-                      }}
-                      className="absolute right-2.5 top-1/2 -translate-y-1/2 text-gray-400 hover:text-gray-700 text-sm font-bold cursor-pointer"
-                      title="Clear"
-                    >
-                      &times;
-                    </button>
-                  )}
-                </div>
-
-                {industryDropdownOpen && (
-                  <div className="absolute z-20 mt-1.5 w-full bg-white dark:bg-slate-900 border border-gray-200 dark:border-slate-700 rounded-xl shadow-lg max-h-48 overflow-y-auto py-1">
-                    {(() => {
-                      const q = industryQuery.trim().toLowerCase();
-                      const filtered = q
-                        ? INDUSTRY_OPTIONS.filter(
-                            (opt) => opt.label.toLowerCase().includes(q) || opt.value.toLowerCase().includes(q)
-                          )
-                        : INDUSTRY_OPTIONS;
-                      const exactMatch = INDUSTRY_OPTIONS.some((opt) => opt.label.toLowerCase() === q);
-
-                      return (
-                        <>
-                          {filtered.map((opt) => (
-                            <button
-                              key={opt.value}
-                              type="button"
-                              onMouseDown={(e) => e.preventDefault()}
-                              onClick={() => {
-                                setNewBizIndustry(opt.value);
-                                setIndustryQuery(opt.label);
-                                setIndustryDropdownOpen(false);
-                              }}
-                              className={`w-full text-left px-3 py-2 text-xs sm:text-sm flex items-center justify-between transition cursor-pointer ${
-                                newBizIndustry === opt.value
-                                  ? "bg-emerald-50 dark:bg-emerald-500/20 text-emerald-700 dark:text-emerald-300 dark:text-emerald-200 font-semibold"
-                                  : "text-gray-700 hover:bg-gray-50 dark:hover:bg-slate-800/70"
-                              }`}
-                            >
-                              <span>{opt.label}</span>
-                              {newBizIndustry === opt.value && <span className="text-emerald-600 font-bold">&#10003;</span>}
-                            </button>
-                          ))}
-                          {q && !exactMatch && (
-                            <button
-                              type="button"
-                              onMouseDown={(e) => e.preventDefault()}
-                              onClick={() => {
-                                setNewBizIndustry(industryQuery.trim());
-                                setIndustryDropdownOpen(false);
-                              }}
-                              className="w-full text-left px-3 py-2 text-xs sm:text-sm bg-emerald-50/70 dark:bg-emerald-500/20 hover:bg-emerald-100 dark:hover:bg-emerald-500/30 text-emerald-800 dark:text-emerald-200 font-semibold border-t border-gray-100 dark:border-slate-800 cursor-pointer"
-                            >
-                              + Add &quot;{industryQuery.trim()}&quot; as custom industry
-                            </button>
-                          )}
-                        </>
-                      );
-                    })()}
-                  </div>
-                )}
+              <div>
+                <label className="block text-xs font-semibold text-gray-700 dark:text-slate-100 mb-1">Industry</label>
+                <IndustryCombobox
+                  value={newBizIndustry}
+                  query={industryQuery}
+                  onChangeValue={setNewBizIndustry}
+                  onChangeQuery={setIndustryQuery}
+                />
               </div>
               <div>
                 <label className="block text-xs font-semibold text-gray-700 mb-1">

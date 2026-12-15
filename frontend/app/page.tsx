@@ -2087,7 +2087,7 @@ export default function WhatsFlowDashboard() {
                       type="button"
                       disabled={clearingChat || (!isDemoSandbox && messages.length === 0)}
                       onClick={handleClearChat}
-                      className="text-[11px] bg-white/15 hover:bg-white/25 px-2.5 py-1.5 rounded-lg font-semibold cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed shrink-0"
+                      className="text-[11px] bg-rose-600/90 hover:bg-rose-600 text-white border border-rose-300/40 px-2.5 py-1.5 rounded-lg font-semibold cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed shrink-0 transition"
                       title="Clear this customer's messages"
                     >
                       {clearingChat ? "Clearing..." : "Reset Chat"}

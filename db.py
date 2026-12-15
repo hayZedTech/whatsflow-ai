@@ -67,6 +67,9 @@ def ensure_schema_updates() -> None:
         cur.execute("ALTER TABLE whatsflow_businesses ADD COLUMN IF NOT EXISTS assistant_name TEXT")
         cur.execute("ALTER TABLE whatsflow_businesses ADD COLUMN IF NOT EXISTS business_summary TEXT")
         cur.execute(
+            "ALTER TABLE whatsflow_businesses ADD COLUMN IF NOT EXISTS escalation_stages TEXT DEFAULT 'serious_buyer,urgent_or_complaint,human_requested'"
+        )
+        cur.execute(
             """
             CREATE TABLE IF NOT EXISTS whatsflow_chat_states (
                 business_id INTEGER NOT NULL,

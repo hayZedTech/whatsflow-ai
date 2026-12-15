@@ -47,6 +47,7 @@ class BusinessCreate(BaseModel):
     bank_details: Optional[str] = None
     assistant_name: Optional[str] = None
     business_summary: Optional[str] = None
+    escalation_stages: str = "serious_buyer,urgent_or_complaint,human_requested"
 
 
 class BusinessSettingsUpdate(BaseModel):
@@ -60,6 +61,7 @@ class BusinessSettingsUpdate(BaseModel):
     bank_details: Optional[str] = None
     assistant_name: Optional[str] = None
     business_summary: Optional[str] = None
+    escalation_stages: Optional[str] = None
 
 
 class AiToggleRequest(BaseModel):
@@ -119,6 +121,21 @@ def send_whatsapp_cloud_reply(phone_number_id: str, to_phone: str, text: str) ->
         return res.status_code in (200, 201)
     except Exception:
         return False
+
+
+def _dispatch_escalation_whatsapp(result: dict, fallback_phone_id: str | None = None) -> bool:
+    """Send a proactive WhatsApp alert to the business owner's escalation phone when triggered."""
+    alert = result.get("escalation_alert")
+    if not alert:
+        return False
+    target_phone = (alert.get("target_phone") or "").strip()
+    phone_id = (alert.get("whatsapp_phone_id") or fallback_phone_id or "").strip()
+    if not target_phone or not phone_id:
+        result["escalation_sent"] = False
+        return False
+    sent = send_whatsapp_cloud_reply(phone_id, target_phone, alert["message"])
+    result["escalation_sent"] = sent
+    return sent
 
 
 def download_whatsapp_media(media_id: str) -> tuple[bytes, str] | None:
@@ -231,7 +248,8 @@ def list_businesses() -> list[dict]:
             SELECT id, name, industry, whatsapp_phone_id, welcome_message,
                    COALESCE(ai_tone, 'friendly_lagos'), escalation_phone,
                    COALESCE(payment_mode, 'bank_transfer'), bank_details, created_at,
-                   COALESCE(assistant_name, ''), COALESCE(business_summary, '')
+                   COALESCE(assistant_name, ''), COALESCE(business_summary, ''),
+                   COALESCE(escalation_stages, 'serious_buyer,urgent_or_complaint,human_requested')
             FROM whatsflow_businesses
             ORDER BY id ASC
             """
@@ -252,6 +270,7 @@ def list_businesses() -> list[dict]:
             "created_at": r[9].isoformat() if r[9] else None,
             "assistant_name": r[10],
             "business_summary": r[11],
+            "escalation_stages": r[12],
         }
         for r in rows
     ]
@@ -261,9 +280,9 @@ def list_businesses() -> list[dict]:
 def create_business(payload: BusinessCreate) -> dict:
     ensure_schema_updates()
     sql = """
-        INSERT INTO whatsflow_businesses (name, industry, whatsapp_phone_id, welcome_message, ai_tone, escalation_phone, payment_mode, bank_details, assistant_name, business_summary)
-        VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
-        RETURNING id, name, industry, whatsapp_phone_id, welcome_message, ai_tone, escalation_phone, payment_mode, bank_details, created_at, COALESCE(assistant_name, ''), COALESCE(business_summary, '')
+        INSERT INTO whatsflow_businesses (name, industry, whatsapp_phone_id, welcome_message, ai_tone, escalation_phone, payment_mode, bank_details, assistant_name, business_summary, escalation_stages)
+        VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
+        RETURNING id, name, industry, whatsapp_phone_id, welcome_message, ai_tone, escalation_phone, payment_mode, bank_details, created_at, COALESCE(assistant_name, ''), COALESCE(business_summary, ''), COALESCE(escalation_stages, 'serious_buyer,urgent_or_complaint,human_requested')
     """
     try:
         with get_conn() as conn, conn.cursor() as cur:
@@ -280,6 +299,7 @@ def create_business(payload: BusinessCreate) -> dict:
                     payload.bank_details,
                     payload.assistant_name or None,
                     payload.business_summary or None,
+                    payload.escalation_stages or "serious_buyer,urgent_or_complaint,human_requested",
                 ),
             )
             r = cur.fetchone()
@@ -299,6 +319,7 @@ def create_business(payload: BusinessCreate) -> dict:
         "created_at": r[9].isoformat() if r[9] else None,
         "assistant_name": r[10],
         "business_summary": r[11],
+        "escalation_stages": r[12],
     }
 
 
@@ -330,9 +351,10 @@ def update_business_settings(business_id: int, payload: BusinessSettingsUpdate) 
             payment_mode = %s,
             bank_details = %s,
             assistant_name = %s,
-            business_summary = %s
+            business_summary = %s,
+            escalation_stages = COALESCE(%s, escalation_stages)
         WHERE id = %s
-        RETURNING id, name, industry, whatsapp_phone_id, welcome_message, ai_tone, escalation_phone, payment_mode, bank_details, created_at, COALESCE(assistant_name, ''), COALESCE(business_summary, '')
+        RETURNING id, name, industry, whatsapp_phone_id, welcome_message, ai_tone, escalation_phone, payment_mode, bank_details, created_at, COALESCE(assistant_name, ''), COALESCE(business_summary, ''), COALESCE(escalation_stages, 'serious_buyer,urgent_or_complaint,human_requested')
     """
     try:
         with get_conn() as conn, conn.cursor() as cur:
@@ -349,6 +371,7 @@ def update_business_settings(business_id: int, payload: BusinessSettingsUpdate) 
                     payload.bank_details or None,
                     payload.assistant_name or None,
                     payload.business_summary or None,
+                    payload.escalation_stages,
                     business_id,
                 ),
             )
@@ -371,6 +394,7 @@ def update_business_settings(business_id: int, payload: BusinessSettingsUpdate) 
         "created_at": r[9].isoformat() if r[9] else None,
         "assistant_name": r[10],
         "business_summary": r[11],
+        "escalation_stages": r[12],
     }
 
 
@@ -577,9 +601,11 @@ def rename_conversation_contact(business_id: int, payload: RenameChatRequest) ->
 @app.post("/api/v1/chat/simulate", tags=["WhatsApp Chat"], dependencies=[Depends(auth.require_owner)])
 async def simulate_chat(payload: SimulateChatRequest) -> dict:
     try:
-        return await asyncio.to_thread(
+        result = await asyncio.to_thread(
             handle_whatsapp_message, payload.business_id, payload.customer_phone, payload.message
         )
+        await asyncio.to_thread(_dispatch_escalation_whatsapp, result)
+        return result
     except ValueError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
     except Exception as exc:
@@ -941,10 +967,7 @@ async def receive_whatsapp_webhook(
             cur.execute("SELECT id FROM whatsflow_businesses WHERE whatsapp_phone_id = %s", (phone_number_id,))
             row = cur.fetchone()
             if not row:
-                cur.execute("SELECT id FROM whatsflow_businesses ORDER BY id ASC LIMIT 1")
-                row = cur.fetchone()
-            if not row:
-                return {"status": "no_business_configured"}
+                return {"status": "unlinked_phone_number"}
             business_id = row[0]
 
         if await asyncio.to_thread(is_chat_ai_paused, business_id, from_phone):
@@ -953,7 +976,8 @@ async def receive_whatsapp_webhook(
 
         result = await asyncio.to_thread(handle_whatsapp_message, business_id, from_phone, text_body)
         await asyncio.to_thread(send_whatsapp_cloud_reply, phone_number_id, from_phone, result["reply"])
-        return {"status": "processed", "order_created": result["order_created"]}
+        await asyncio.to_thread(_dispatch_escalation_whatsapp, result, phone_number_id)
+        return {"status": "processed", "order_created": result["order_created"], "escalation_sent": result.get("escalation_sent", False)}
     except Exception as exc:
         return {"status": "error", "detail": str(exc)}
 

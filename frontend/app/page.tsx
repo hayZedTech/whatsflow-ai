@@ -39,7 +39,15 @@ interface Business {
   bank_details?: string | null;
   assistant_name?: string | null;
   business_summary?: string | null;
+  escalation_stages?: string | null;
 }
+
+const ESCALATION_STAGE_OPTIONS: { key: string; label: string; hint: string }[] = [
+  { key: "serious_buyer", label: "Serious Buyer / Order Confirmed", hint: "Alert when a customer confirms an order or is ready to pay" },
+  { key: "urgent_or_complaint", label: "Urgent Issue / Complaint", hint: "Alert on damaged goods, refund requests, or urgent issues" },
+  { key: "human_requested", label: "Customer Asks for a Human", hint: "Alert when the customer asks to speak to a person or manager" },
+  { key: "unknown_info", label: "Missing Info / Out of Catalog", hint: "Alert when a customer asks for something not in your catalog" },
+];
 
 const KNOWLEDGE_TEMPLATES: { label: string; filename: string; content: string }[] = [
   {
@@ -279,6 +287,11 @@ export default function WhatsFlowDashboard() {
   const [settingsBusinessSummary, setSettingsBusinessSummary] = useState("");
   const [settingsBizName, setSettingsBizName] = useState("");
   const [settingsBizIndustry, setSettingsBizIndustry] = useState("retail");
+  const [settingsEscalationStages, setSettingsEscalationStages] = useState<string[]>([
+    "serious_buyer",
+    "urgent_or_complaint",
+    "human_requested",
+  ]);
   const [savingSettings, setSavingSettings] = useState(false);
   const [catalogFilename, setCatalogFilename] = useState("price_list.txt");
   const [catalogText, setCatalogText] = useState("");
@@ -506,6 +519,11 @@ export default function WhatsFlowDashboard() {
     setSettingsBusinessSummary(biz.business_summary || "");
     setSettingsBizName(biz.name || "");
     setSettingsBizIndustry(biz.industry || "retail");
+    const parsedStages = (biz.escalation_stages ?? "serious_buyer,urgent_or_complaint,human_requested")
+      .split(",")
+      .map((s) => s.trim())
+      .filter(Boolean);
+    setSettingsEscalationStages(parsedStages);
   }, [businesses, selectedBizId]);
 
   async function handleSaveBusinessSettings(e: React.FormEvent) {
@@ -526,6 +544,7 @@ export default function WhatsFlowDashboard() {
           bank_details: settingsBankDetails.trim() || null,
           assistant_name: settingsAssistantName.trim() || null,
           business_summary: settingsBusinessSummary.trim() || null,
+          escalation_stages: settingsEscalationStages.join(","),
         }),
       });
       if (!res.ok) {
@@ -2369,15 +2388,18 @@ export default function WhatsFlowDashboard() {
                 </div>
 
                 <div>
-                  <label className="block text-xs font-semibold text-gray-700 mb-1">
+                  <label className="block text-xs font-semibold text-gray-700 dark:text-slate-100 mb-1">
                     Human Escalation Phone / WhatsApp
                   </label>
                   <input
                     value={settingsEscalationPhone}
                     onChange={(e) => setSettingsEscalationPhone(e.target.value)}
                     placeholder="e.g. +234 807 217 8062"
-                    className="w-full bg-gray-50 dark:bg-slate-800 border border-gray-300 dark:border-slate-700 text-gray-900 dark:text-white placeholder-gray-400 dark:placeholder-slate-300 rounded-xl px-3 py-2 text-sm text-gray-900 focus:outline-none focus:ring-2 focus:ring-emerald-500"
+                    className="w-full bg-gray-50 dark:bg-slate-800 border border-gray-300 dark:border-slate-700 text-gray-900 dark:text-white placeholder-gray-400 dark:placeholder-slate-300 rounded-xl px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-emerald-500"
                   />
+                  <p className="text-[11px] text-gray-500 dark:text-slate-300 mt-1">
+                    Agent messages this WhatsApp number automatically when an enabled stage below triggers.
+                  </p>
                 </div>
 
                 <div>
@@ -2437,6 +2459,49 @@ export default function WhatsFlowDashboard() {
                   <p className="text-[11px] text-gray-500 dark:text-slate-200 mt-1">
                     Used to greet first-time WhatsApp customers and set the opening tone for this business.
                   </p>
+                </div>
+              </div>
+
+              <div className="rounded-xl border border-gray-200 dark:border-slate-700/80 bg-gray-50/70 dark:bg-slate-800/50 p-3.5 space-y-2.5">
+                <div>
+                  <p className="text-xs font-bold text-gray-900 dark:text-white">
+                    Escalation Trigger Stages (Auto-Notify Escalation WhatsApp)
+                  </p>
+                  <p className="text-[11px] text-gray-500 dark:text-slate-300">
+                    Choose when WhatsFlow AI should message your escalation phone number with a customer alert.
+                  </p>
+                </div>
+                <div className="grid sm:grid-cols-2 gap-2">
+                  {ESCALATION_STAGE_OPTIONS.map((opt) => {
+                    const checked = settingsEscalationStages.includes(opt.key);
+                    return (
+                      <label
+                        key={opt.key}
+                        className={`flex items-start gap-2.5 p-2.5 rounded-xl border text-xs cursor-pointer transition ${
+                          checked
+                            ? "bg-emerald-50/80 dark:bg-emerald-500/15 border-emerald-300 dark:border-emerald-500/40"
+                            : "bg-white dark:bg-slate-900 border-gray-200 dark:border-slate-700"
+                        }`}
+                      >
+                        <input
+                          type="checkbox"
+                          checked={checked}
+                          onChange={(e) => {
+                            if (e.target.checked) {
+                              setSettingsEscalationStages((prev) => [...prev, opt.key]);
+                            } else {
+                              setSettingsEscalationStages((prev) => prev.filter((k) => k !== opt.key));
+                            }
+                          }}
+                          className="mt-0.5 accent-emerald-600 rounded cursor-pointer"
+                        />
+                        <span className="min-w-0">
+                          <span className="block font-semibold text-gray-900 dark:text-white">{opt.label}</span>
+                          <span className="block text-[11px] text-gray-500 dark:text-slate-300">{opt.hint}</span>
+                        </span>
+                      </label>
+                    );
+                  })}
                 </div>
               </div>
 

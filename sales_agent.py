@@ -76,7 +76,9 @@ def get_chat_context(business_id: int, customer_phone: str, msg_limit: int = 8, 
             SELECT id, name, industry, welcome_message,
                    COALESCE(ai_tone, 'friendly_lagos'), escalation_phone,
                    COALESCE(payment_mode, 'bank_transfer'), bank_details,
-                   COALESCE(assistant_name, ''), COALESCE(business_summary, '')
+                   COALESCE(assistant_name, ''), COALESCE(business_summary, ''),
+                   COALESCE(whatsapp_phone_id, ''),
+                   COALESCE(escalation_stages, 'serious_buyer,urgent_or_complaint,human_requested')
             FROM whatsflow_businesses
             WHERE id = %s
             """,
@@ -97,6 +99,8 @@ def get_chat_context(business_id: int, customer_phone: str, msg_limit: int = 8, 
             "bank_details": b_row[7],
             "assistant_name": b_row[8],
             "business_summary": b_row[9],
+            "whatsapp_phone_id": b_row[10],
+            "escalation_stages": b_row[11],
         }
 
         cur.execute(
@@ -235,6 +239,44 @@ def handle_whatsapp_message(business_id: int, customer_phone: str, incoming_text
     )
 
     captured_order: dict | None = None
+    escalation_alert: dict | None = None
+    enabled_stages = {
+        s.strip() for s in (business.get("escalation_stages") or "").split(",") if s.strip()
+    }
+    stage_labels = {
+        "serious_buyer": "Serious Buyer / Order Confirmed",
+        "urgent_or_complaint": "Urgent Issue / Complaint",
+        "human_requested": "Customer Requested Human",
+        "unknown_info": "Missing Catalog Info",
+    }
+
+    def escalate_to_owner(stage: str, summary: str) -> dict:
+        """Notify the business owner's escalation WhatsApp number when an enabled escalation stage occurs."""
+        nonlocal escalation_alert
+        clean_stage = stage.strip() if stage else "human_requested"
+        if clean_stage not in enabled_stages:
+            return {"triggered": False, "reason": f"Stage '{clean_stage}' is disabled by owner."}
+        target_phone = normalize_phone(business.get("escalation_phone"))
+        if not target_phone:
+            return {"triggered": False, "reason": "No escalation phone configured."}
+        label = stage_labels.get(clean_stage, clean_stage)
+        alert_text = (
+            f"[WhatsFlow Escalation Alert]\n"
+            f"Business: {business['name']}\n"
+            f"Stage: {label}\n"
+            f"Customer: {customer_phone}\n"
+            f"Summary: {summary}\n"
+            f"Message: {incoming_text}"
+        )
+        escalation_alert = {
+            "stage": clean_stage,
+            "stage_label": label,
+            "summary": summary,
+            "target_phone": target_phone,
+            "whatsapp_phone_id": (business.get("whatsapp_phone_id") or "").strip(),
+            "message": alert_text,
+        }
+        return {"triggered": True, "stage": clean_stage, "target_phone": target_phone}
 
     def create_order(customer_name: str, item_summary: str, amount_ngn: float) -> dict:
         """Create and save a NEW confirmed customer order in the database. NEVER call this for polite closings like 'thanks', 'alright', or 'ok', and NEVER call it if an identical pending order already exists for this customer unless they explicitly ask for a second additional order."""
@@ -309,14 +351,26 @@ def handle_whatsapp_message(business_id: int, customer_phone: str, incoming_text
             "payment_instructions": payment_info["instructions"],
         }
         print(f"[ORDER CAPTURED] #{order_id} | {customer_name} | {item_summary} | NGN {amount_ngn} | {payment_info['payment_method']}")
+        if "serious_buyer" in enabled_stages and not escalation_alert:
+            escalate_to_owner(
+                "serious_buyer",
+                f"Order #{order_id} confirmed by {customer_name}: {item_summary} (NGN {amount_ngn:,.0f})",
+            )
         return captured_order
 
     tone_style = TONE_INSTRUCTIONS.get(business["ai_tone"], TONE_INSTRUCTIONS["friendly_lagos"])
+    esc_phone = normalize_phone(business.get("escalation_phone"))
+    missing_info_rule = (
+        f"If the answer, product, price, or service is NOT in BUSINESS OVERVIEW or BUSINESS CATALOG (or if no catalog is uploaded yet), NEVER guess or invent details. Say plainly that you do not have that information at the moment and tell the customer to contact {esc_phone}."
+        if esc_phone
+        else "If the answer, product, price, or service is NOT in BUSINESS OVERVIEW or BUSINESS CATALOG (or if no catalog is uploaded yet), NEVER guess or invent details. Say plainly that you do not have that information at the moment and that a team member will follow up."
+    )
+    enabled_stage_text = ", ".join(stage_labels[s] for s in enabled_stages if s in stage_labels) or "None"
     escalation_rule = (
-        f"If the customer asks to speak to a human, reports a complaint, or asks something outside the catalog, "
-        f"apologize politely and share the direct support line: {business['escalation_phone']}."
-        if business.get("escalation_phone")
-        else "If the customer asks to speak to a human or reports a serious issue, reassure them that a team member will step in on this chat shortly."
+        f"ESCALATION & HUMAN HANDOFF: Direct escalation contact is {esc_phone or 'not set'}. "
+        f"Enabled escalation trigger stages: [{enabled_stage_text}]. "
+        f"Call escalate_to_owner(stage, summary) whenever an enabled stage happens (e.g. 'serious_buyer' when ready to pay/bulk buy, 'urgent_or_complaint' for urgent issues/complaints, 'human_requested' when asking for a person, or 'unknown_info' when info is missing). "
+        f"When escalating to a human, apologize/confirm politely and share {esc_phone} if set."
     )
 
     persona_name = (business.get("assistant_name") or "").strip()
@@ -350,6 +404,7 @@ def handle_whatsapp_message(business_id: int, customer_phone: str, incoming_text
         "- Avoid robotic or e-commerce filler phrases like 'add to cart', 'hook you up', 'power up your tech', 'gear up with a new device', 'fantastic gadget', or 'friendly sales assistant'. "
         "- If the customer just says 'thanks', 'ok', or 'noted', give a brief warm 1-sentence reply without pushing a sale again. "
         "- ONLY quote prices, products, services, delivery fees, and policies found in BUSINESS OVERVIEW or BUSINESS CATALOG below. Never invent items or services. "
+        f"- {missing_info_rule} "
         "Always check EXISTING CUSTOMER ORDERS before acting. "
         f"{escalation_rule} "
         "STRICT ORDER & PAYMENT RULES: "
@@ -382,7 +437,7 @@ def handle_whatsapp_message(business_id: int, customer_phone: str, incoming_text
                     contents=prompt,
                     config=types.GenerateContentConfig(
                         system_instruction=system_instruction,
-                        tools=[create_order],
+                        tools=[create_order, escalate_to_owner],
                         temperature=0.1,
                     ),
                 )
@@ -412,6 +467,7 @@ def handle_whatsapp_message(business_id: int, customer_phone: str, incoming_text
         "reply": reply_text,
         "created_at": reply_timestamp,
         "order_created": captured_order,
+        "escalation_alert": escalation_alert,
     }
 
 
@@ -430,6 +486,44 @@ def handle_demo_whatsapp_message(
 ) -> dict:
     """Stateless sandbox chat for Public Demo visitors: zero DB reads/writes and zero real WhatsApp/payment calls."""
     captured_order: dict | None = None
+    escalation_alert: dict | None = None
+    enabled_stages = {
+        s.strip() for s in (business.get("escalation_stages") or "").split(",") if s.strip()
+    }
+    stage_labels = {
+        "serious_buyer": "Serious Buyer / Order Confirmed",
+        "urgent_or_complaint": "Urgent Issue / Complaint",
+        "human_requested": "Customer Requested Human",
+        "unknown_info": "Missing Catalog Info",
+    }
+
+    def escalate_to_owner(stage: str, summary: str) -> dict:
+        """Notify the business owner's escalation WhatsApp number when an enabled escalation stage occurs."""
+        nonlocal escalation_alert
+        clean_stage = stage.strip() if stage else "human_requested"
+        if clean_stage not in enabled_stages:
+            return {"triggered": False, "reason": f"Stage '{clean_stage}' is disabled by owner."}
+        target_phone = normalize_phone(business.get("escalation_phone"))
+        if not target_phone:
+            return {"triggered": False, "reason": "No escalation phone configured."}
+        label = stage_labels.get(clean_stage, clean_stage)
+        alert_text = (
+            f"[WhatsFlow Escalation Alert]\n"
+            f"Business: {business['name']}\n"
+            f"Stage: {label}\n"
+            f"Customer: {customer_phone}\n"
+            f"Summary: {summary}\n"
+            f"Message: {incoming_text}"
+        )
+        escalation_alert = {
+            "stage": clean_stage,
+            "stage_label": label,
+            "summary": summary,
+            "target_phone": target_phone,
+            "whatsapp_phone_id": (business.get("whatsapp_phone_id") or "").strip(),
+            "message": alert_text,
+        }
+        return {"triggered": True, "stage": clean_stage, "target_phone": target_phone}
 
     def create_demo_order(customer_name: str, item_summary: str, amount_ngn: float) -> dict:
         """Simulate capturing a confirmed demo order when the visitor confirms a purchase and gives their name."""

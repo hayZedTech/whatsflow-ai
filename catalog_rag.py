@@ -1,6 +1,7 @@
 import io
 import os
 import re
+import time
 from dotenv import load_dotenv
 from google import genai
 from google.genai import types
@@ -12,25 +13,47 @@ client = genai.Client()
 EMBED_MODEL = "gemini-embedding-001"
 
 
-def get_embedding(text: str, task_type: str = "RETRIEVAL_DOCUMENT") -> list[float]:
+def _is_rate_limit_error(exc: Exception) -> bool:
+    msg = str(exc)
+    return "429" in msg or "RESOURCE_EXHAUSTED" in msg or "quota" in msg.lower()
+
+
+def _embed_with_retry(contents, task_type: str):
     cfg = types.EmbedContentConfig(output_dimensionality=768, task_type=task_type)
-    res = client.models.embed_content(model=EMBED_MODEL, contents=text, config=cfg)
+    delays = [2.0, 5.0, 12.0]
+    for attempt in range(len(delays) + 1):
+        try:
+            return client.models.embed_content(model=EMBED_MODEL, contents=contents, config=cfg)
+        except Exception as exc:
+            if not _is_rate_limit_error(exc) or attempt >= len(delays):
+                raise
+            time.sleep(delays[attempt])
+
+
+def get_embedding(text: str, task_type: str = "RETRIEVAL_DOCUMENT") -> list[float]:
+    res = _embed_with_retry(text, task_type=task_type)
     return res.embeddings[0].values
 
 
 def get_embeddings_batch(texts: list[str], task_type: str = "RETRIEVAL_DOCUMENT") -> list[list[float]]:
     if not texts:
         return []
-    cfg = types.EmbedContentConfig(output_dimensionality=768, task_type=task_type)
-    res = client.models.embed_content(model=EMBED_MODEL, contents=texts, config=cfg)
-    return [e.values for e in res.embeddings]
+    vectors: list[list[float]] = []
+    batch_size = 40
+    for i in range(0, len(texts), batch_size):
+        batch = texts[i : i + batch_size]
+        res = _embed_with_retry(batch, task_type=task_type)
+        vectors.extend(e.values for e in res.embeddings)
+        if i + batch_size < len(texts):
+            time.sleep(1.0)
+    return vectors
 
 
 def to_pgvector(vec: list[float]) -> str:
     return "[" + ",".join(str(x) for x in vec) + "]"
 
 
-def chunk_text(text: str, chunk_size: int = 500, overlap: int = 80) -> list[str]:
+def chunk_text(text: str, chunk_size: int = 1200, overlap: int = 150) -> list[str]:
     clean = " ".join(text.split())
     chunks, start, step = [], 0, max(1, chunk_size - overlap)
     while start < len(clean):
@@ -65,6 +88,14 @@ def ingest_catalog_pdf(business_id: int, pdf_bytes: bytes, filename: str) -> dic
 
 
 def search_business_catalog(business_id: int, query: str, top_k: int = 5) -> list[dict]:
+    with get_conn() as conn, conn.cursor() as cur:
+        cur.execute(
+            "SELECT 1 FROM whatsflow_catalog_chunks WHERE business_id = %s LIMIT 1",
+            (business_id,),
+        )
+        if not cur.fetchone():
+            return []
+
     q_vec_str = to_pgvector(get_embedding(query, task_type="RETRIEVAL_QUERY"))
     keywords = [w for w in re.findall(r"[a-zA-Z0-9]+", query.lower()) if len(w) > 2]
     or_tsquery = " | ".join(keywords) if keywords else "product"

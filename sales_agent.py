@@ -414,6 +414,7 @@ def handle_whatsapp_message(business_id: int, customer_phone: str, incoming_text
         "- Avoid robotic or e-commerce filler phrases like 'add to cart', 'hook you up', 'power up your tech', 'gear up with a new device', 'fantastic gadget', or 'friendly sales assistant'. "
         "- If the customer just says 'thanks', 'ok', or 'noted', give a brief warm 1-sentence reply without pushing a sale again. "
         "- ONLY quote prices, products, services, delivery fees, and policies found in BUSINESS OVERVIEW or BUSINESS CATALOG below. Never invent items or services. "
+        "- Base your wording, metaphors, and emojis strictly on what the business actually sells in BUSINESS OVERVIEW and BUSINESS CATALOG (never force unrelated themes like cars, garages, or fleets unless the catalog itself is about them). "
         "- NEVER share bare relative URL paths like '/landing' or '/dashboard' on WhatsApp; only share a full https:// link if present in BUSINESS OVERVIEW or CATALOG, otherwise say you don't have the direct link handy. "
         f"- {missing_info_rule} "
         "Always check EXISTING CUSTOMER ORDERS before acting. "

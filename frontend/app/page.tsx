@@ -779,6 +779,33 @@ export default function WhatsFlowDashboard() {
     refreshBusinessData(selectedBizId);
   }, [selectedBizId, authChecked, authStatus?.authenticated]);
 
+  // Auto-sync live WhatsApp threads & active chat silently every 10s when Inbox is visible
+  useEffect(() => {
+    if (!authChecked || !authStatus?.authenticated || isDemoSandbox || !selectedBizId || activeTab !== "chat") {
+      return;
+    }
+    const timer = setInterval(() => {
+      if (typeof document !== "undefined" && document.hidden) return;
+      apiFetch(`/api/v1/businesses/${selectedBizId}/conversations`)
+        .then((r) => (r.ok ? r.json() : null))
+        .then((data) => {
+          if (Array.isArray(data)) setConversations(data);
+        })
+        .catch(() => {});
+      if (customerPhone.trim()) {
+        apiFetch(
+          `/api/v1/businesses/${selectedBizId}/messages?customer_phone=${encodeURIComponent(customerPhone.trim())}`
+        )
+          .then((r) => (r.ok ? r.json() : null))
+          .then((data) => {
+            if (Array.isArray(data)) setMessages(data);
+          })
+          .catch(() => {});
+      }
+    }, 10000);
+    return () => clearInterval(timer);
+  }, [authChecked, authStatus?.authenticated, isDemoSandbox, selectedBizId, activeTab, customerPhone]);
+
   useEffect(() => {
     const biz = businesses.find((b) => b.id === selectedBizId);
     if (!biz) return;

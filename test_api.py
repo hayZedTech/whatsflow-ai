@@ -2,10 +2,16 @@ import hashlib
 import hmac
 import json
 from unittest.mock import patch
+import pytest
 from fastapi.testclient import TestClient
 from api import app
 
 client = TestClient(app)
+
+
+@pytest.fixture(autouse=True)
+def _clear_owner_passcode_by_default(monkeypatch):
+    monkeypatch.delenv("OWNER_PASSCODE", raising=False)
 
 
 def test_health_check():

@@ -553,11 +553,24 @@ def handle_whatsapp_message(
         "4) After create_order succeeds, ALWAYS include the exact payment_instructions returned by create_order (bank account details, Paystack/Flutterwave link, or Pay on Delivery instructions) clearly in your reply."
     )
 
+    clean_for_lang = re.sub(r"^\[Voice Note\]:\s*", "", incoming_text or "", flags=re.IGNORECASE).strip()
+    has_yoruba_chars = bool(re.search(r"[ẹọṣàáèéìíòóùúÀÁÈÉÌÍÒÓÙÚẸỌṢ]", clean_for_lang))
+    has_pidgin_or_yoruba_words = bool(
+        re.search(r"\b(dey|wetin|sabi|abeg|yarn|wahala|omo|gidigba|shebi|yoruba|pidgin|bawo|se|ni|kilode)\b", clean_for_lang.lower())
+    )
+    language_override = ""
+    if clean_for_lang and not has_yoruba_chars and not has_pidgin_or_yoruba_words:
+        language_override = (
+            "CRITICAL LANGUAGE OVERRIDE: The customer's LATEST message is in ENGLISH. "
+            "You MUST reply 100% in standard English ONLY. Do NOT reply in Yoruba or Pidgin even if earlier messages in RECENT CHAT HISTORY were in Yoruba or Pidgin.\n\n"
+        )
+
     prompt = (
         f"{summary_block}"
         f"BUSINESS CATALOG:\n{catalog_context}\n\n"
         f"EXISTING CUSTOMER ORDERS:\n{orders_text}\n\n"
         f"RECENT CHAT HISTORY:\n{history_text}\n\n"
+        f"{language_override}"
         f"LATEST CUSTOMER MESSAGE:\n{incoming_text}"
     )
 

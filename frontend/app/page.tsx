@@ -248,7 +248,7 @@ export default function WhatsFlowDashboard() {
   // Tab 1: WhatsApp Inbox & Simulator
   const [conversations, setConversations] = useState<ConversationSummary[]>([]);
   const [chatSearch, setChatSearch] = useState("");
-  const [customerPhone, setCustomerPhone] = useState("+2348099990001");
+  const [customerPhone, setCustomerPhone] = useState("");
   const [newPhoneInput, setNewPhoneInput] = useState("");
   const [mobileShowList, setMobileShowList] = useState(false);
   const [composerMode, setComposerMode] = useState<"customer_ai" | "human_reply">("customer_ai");
@@ -1643,7 +1643,11 @@ export default function WhatsFlowDashboard() {
                         {isDemoSandbox ? "UrbanTech Store (Demo)" : activeBiz?.name || "WhatsFlow Business"}
                       </p>
                       <p className="text-[11px] text-emerald-100 truncate font-mono">
-                        {isDemoSandbox ? "Interactive Demo (15 msgs/hr limit)" : `Chatting with ${customerPhone}`}
+                        {isDemoSandbox
+                          ? "Interactive Demo (15 msgs/hr limit)"
+                          : customerPhone
+                          ? `Chatting with ${customerPhone}`
+                          : "Select or start a customer chat"}
                       </p>
                     </div>
                   </div>
@@ -1704,12 +1708,18 @@ export default function WhatsFlowDashboard() {
                     <div className="h-full flex flex-col items-center justify-center text-center px-4">
                       <div className="bg-white/90 dark:bg-slate-900/95 border border-gray-200 dark:border-slate-700 rounded-2xl px-4 py-3 shadow-2xs max-w-sm">
                         <p className="text-xs font-semibold text-gray-800 dark:text-white">
-                          {isDemoSandbox ? "Try the UrbanTech Demo Store" : `No messages yet with ${customerPhone}`}
+                          {isDemoSandbox
+                            ? "Try the UrbanTech Demo Store"
+                            : customerPhone
+                            ? `No messages yet with ${customerPhone}`
+                            : "No customer chat selected"}
                         </p>
                         <p className="text-[11px] text-gray-500 dark:text-slate-200 mt-1">
                           {isDemoSandbox
                             ? 'Try asking: "How much are Wireless Earbuds Pro and local delivery?"'
-                            : 'Try asking a price from your catalog, for example: "How much is iPhone 15 Pro?"'}
+                            : customerPhone
+                            ? "Send a test message below or wait for this customer to message your WhatsApp number."
+                            : 'Select a customer thread on the left, or enter a phone number in "Start new chat (+234...)".'}
                         </p>
                       </div>
                     </div>
@@ -1780,16 +1790,19 @@ export default function WhatsFlowDashboard() {
                       ref={chatInputRef}
                       value={chatInput}
                       onChange={(e) => setChatInput(e.target.value)}
+                      disabled={!isDemoSandbox && !customerPhone}
                       placeholder={
-                        composerMode === "human_reply"
+                        !isDemoSandbox && !customerPhone
+                          ? "Select or start a customer chat first..."
+                          : composerMode === "human_reply"
                           ? "Type a manual reply directly from the store..."
                           : "Type as the WhatsApp customer..."
                       }
-                      className="flex-1 min-w-0 bg-white dark:bg-slate-800 border border-gray-300 dark:border-slate-700 text-gray-900 dark:text-white placeholder-gray-400 dark:placeholder-slate-300 rounded-xl px-3.5 py-2.5 text-xs sm:text-sm focus:outline-none focus:ring-2 focus:ring-emerald-500"
+                      className="flex-1 min-w-0 bg-white dark:bg-slate-800 border border-gray-300 dark:border-slate-700 text-gray-900 dark:text-white placeholder-gray-400 dark:placeholder-slate-300 rounded-xl px-3.5 py-2.5 text-xs sm:text-sm focus:outline-none focus:ring-2 focus:ring-emerald-500 disabled:opacity-50"
                     />
                     <button
                       type="submit"
-                      disabled={sendingChat}
+                      disabled={sendingChat || (!isDemoSandbox && !customerPhone)}
                       className={`px-4 sm:px-5 py-2.5 rounded-xl text-xs sm:text-sm font-bold text-white shadow-xs disabled:opacity-50 cursor-pointer shrink-0 ${
                         composerMode === "human_reply"
                           ? "bg-gray-900 dark:bg-slate-700 hover:bg-gray-800 dark:hover:bg-slate-600"

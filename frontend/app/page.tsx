@@ -1261,9 +1261,9 @@ export default function WhatsFlowDashboard() {
                 {businesses.length === 0 ? (
                   <option value={0}>No Business Created Yet</option>
                 ) : (
-                  businesses.map((b) => (
+                  businesses.map((b, idx) => (
                     <option key={b.id} value={b.id}>
-                      #{b.id} {b.name} ({b.industry})
+                      #{idx + 1} {b.name} ({b.industry})
                     </option>
                   ))
                 )}

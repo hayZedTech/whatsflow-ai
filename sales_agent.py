@@ -546,8 +546,10 @@ def handle_whatsapp_message(
     tone_style = TONE_INSTRUCTIONS.get(business["ai_tone"], TONE_INSTRUCTIONS["friendly_lagos"])
     esc_phone = normalize_phone(business.get("escalation_phone"))
     missing_info_rule = (
-        "If the answer, product, price, or service is NOT in BUSINESS OVERVIEW or BUSINESS CATALOG (or if no catalog is uploaded yet), NEVER guess or invent details. "
-        "Tell the customer plainly that you do not have that information right now, and ask if they would like to speak with your superior or manager. "
+        "ALWAYS check BUSINESS OVERVIEW and BUSINESS CATALOG fresh for the latest information on EVERY new question. "
+        "Even if RECENT CHAT HISTORY shows you previously said you didn't have an answer or already alerted your manager/superior earlier, if the answer is NOW present in BUSINESS OVERVIEW or BUSINESS CATALOG (for example a 'Customer FAQ' entry), you MUST answer directly from BUSINESS CATALOG and NOT repeat the old escalation message. "
+        "Only if the answer, product, price, or service is STILL NOT in BUSINESS OVERVIEW or BUSINESS CATALOG (or if no catalog is uploaded yet), NEVER guess or invent details: "
+        "tell the customer plainly that you do not have that information right now, and ask if they would like to speak with your superior or manager. "
         "NEVER say 'human representative', 'human agent', or hint that you are an AI/bot. "
         "Do NOT share the escalation phone number or call escalate_to_owner yet until they confirm yes."
     )

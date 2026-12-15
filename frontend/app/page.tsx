@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import ResponsiveMobileCard, { MobileCardBadge } from "../components/ResponsiveMobileCard";
 import Pagination from "../components/Pagination";
 import LockScreen from "../components/LockScreen";
@@ -754,7 +754,11 @@ export default function WhatsFlowDashboard() {
       const res = await apiFetch(
         `/api/v1/businesses/${bizId}/messages?customer_phone=${encodeURIComponent(phone.trim())}`
       );
-      if (res.ok) setMessages(await res.json());
+      if (res.ok) {
+        const rows = await res.json();
+        forceScrollRef.current = true;
+        setMessages(rows);
+      }
     } catch {
       // handled silently
     } finally {
@@ -1103,13 +1107,14 @@ export default function WhatsFlowDashboard() {
     });
   }
 
-  useEffect(() => {
-    if (activeTab !== "chat") return;
+  useLayoutEffect(() => {
+    if (activeTab !== "chat" || loadingMessages) return;
     const container = chatContainerRef.current;
     if (!container) return;
     const distanceFromBottom = container.scrollHeight - container.scrollTop - container.clientHeight;
     if (forceScrollRef.current) {
       forceScrollRef.current = false;
+      container.scrollTop = container.scrollHeight;
       requestAnimationFrame(() => {
         container.scrollTop = container.scrollHeight;
         setShowScrollBottom(false);
@@ -1122,7 +1127,7 @@ export default function WhatsFlowDashboard() {
     } else if (messages.length > 0) {
       setShowScrollBottom(true);
     }
-  }, [messages, sendingChat, activeTab]);
+  }, [messages, loadingMessages, sendingChat, activeTab]);
 
   async function handleCreateBusiness(e: React.FormEvent) {
     e.preventDefault();

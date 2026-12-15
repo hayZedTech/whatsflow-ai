@@ -420,6 +420,7 @@ export default function WhatsFlowDashboard() {
   const [businesses, setBusinesses] = useState<Business[]>([]);
   const [selectedBizId, setSelectedBizId] = useState<number>(1);
   const [analytics, setAnalytics] = useState<Analytics | null>(null);
+  const [loadingAnalytics, setLoadingAnalytics] = useState(false);
   const [authStatus, setAuthStatus] = useState<AuthStatus | null>(null);
   const [authChecked, setAuthChecked] = useState(false);
   const [loadingBusinesses, setLoadingBusinesses] = useState(true);
@@ -587,11 +588,14 @@ export default function WhatsFlowDashboard() {
   }
 
   async function loadAnalytics(bizId: number) {
+    setLoadingAnalytics(true);
     try {
       const res = await apiFetch(`/api/v1/businesses/${bizId}/analytics`);
       if (res.ok) setAnalytics(await res.json());
     } catch {
       // handled silently
+    } finally {
+      setLoadingAnalytics(false);
     }
   }
 
@@ -1441,10 +1445,12 @@ export default function WhatsFlowDashboard() {
               <select
                 value={selectedBizId}
                 onChange={(e) => setSelectedBizId(Number(e.target.value))}
-                disabled={businesses.length === 0}
+                disabled={loadingBusinesses || businesses.length === 0}
                 className="w-full min-w-0 sm:w-auto flex-1 sm:flex-none bg-gray-50 dark:bg-slate-800 border border-gray-300 dark:border-slate-700 rounded-xl px-3 py-2 text-xs sm:text-sm font-semibold text-gray-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-emerald-500 disabled:opacity-60"
               >
-                {businesses.length === 0 ? (
+                {loadingBusinesses ? (
+                  <option value={0}>Loading businesses...</option>
+                ) : businesses.length === 0 ? (
                   <option value={0}>No Business Created Yet</option>
                 ) : (
                   businesses.map((b, idx) => (
@@ -1584,37 +1590,80 @@ export default function WhatsFlowDashboard() {
         {/* KPI Cards Strip (Owner Mode only) */}
         {!isDemoSandbox && (
         <section className="grid grid-cols-2 lg:grid-cols-4 gap-3 sm:gap-4">
-          <div className="bg-white dark:bg-slate-900 rounded-2xl border border-gray-200 dark:border-slate-700/80 p-3.5 sm:p-4 shadow-2xs">
-            <p className="text-[11px] font-semibold uppercase tracking-wide text-gray-500 dark:text-slate-200">Paid Revenue</p>
-            <p className="text-lg sm:text-xl font-black text-emerald-700 dark:text-emerald-300 mt-1 truncate">
-              {formatNgn(analytics?.paid_revenue ?? 0)}
-            </p>
-            <p className="text-[11px] text-gray-500 dark:text-slate-200 mt-0.5">{analytics?.completed_orders ?? 0} paid / fulfilled</p>
-          </div>
+          {(() => {
+            const kpiLoading = loadingBusinesses || syncingBusiness || loadingAnalytics;
+            return (
+              <>
+                <div className="bg-white dark:bg-slate-900 rounded-2xl border border-gray-200 dark:border-slate-700/80 p-3.5 sm:p-4 shadow-2xs">
+                  <p className="text-[11px] font-semibold uppercase tracking-wide text-gray-500 dark:text-slate-200">Paid Revenue</p>
+                  {kpiLoading ? (
+                    <div className="mt-2 space-y-1.5">
+                      <div className="h-6 w-24 rounded-lg bg-gray-200 dark:bg-slate-700 animate-pulse" />
+                      <div className="h-3 w-20 rounded bg-gray-100 dark:bg-slate-800 animate-pulse" />
+                    </div>
+                  ) : (
+                    <>
+                      <p className="text-lg sm:text-xl font-black text-emerald-700 dark:text-emerald-300 mt-1 truncate">
+                        {formatNgn(analytics?.paid_revenue ?? 0)}
+                      </p>
+                      <p className="text-[11px] text-gray-500 dark:text-slate-200 mt-0.5">{analytics?.completed_orders ?? 0} paid / fulfilled</p>
+                    </>
+                  )}
+                </div>
 
-          <div className="bg-white dark:bg-slate-900 rounded-2xl border border-gray-200 dark:border-slate-700/80 p-3.5 sm:p-4 shadow-2xs">
-            <p className="text-[11px] font-semibold uppercase tracking-wide text-gray-500 dark:text-slate-200">Pending Pipeline</p>
-            <p className="text-lg sm:text-xl font-black text-amber-600 dark:text-amber-300 mt-1 truncate">
-              {formatNgn(analytics?.pending_revenue ?? 0)}
-            </p>
-            <p className="text-[11px] text-gray-500 dark:text-slate-200 mt-0.5">{analytics?.pending_orders ?? 0} awaiting payment</p>
-          </div>
+                <div className="bg-white dark:bg-slate-900 rounded-2xl border border-gray-200 dark:border-slate-700/80 p-3.5 sm:p-4 shadow-2xs">
+                  <p className="text-[11px] font-semibold uppercase tracking-wide text-gray-500 dark:text-slate-200">Pending Pipeline</p>
+                  {kpiLoading ? (
+                    <div className="mt-2 space-y-1.5">
+                      <div className="h-6 w-24 rounded-lg bg-gray-200 dark:bg-slate-700 animate-pulse" />
+                      <div className="h-3 w-20 rounded bg-gray-100 dark:bg-slate-800 animate-pulse" />
+                    </div>
+                  ) : (
+                    <>
+                      <p className="text-lg sm:text-xl font-black text-amber-600 dark:text-amber-300 mt-1 truncate">
+                        {formatNgn(analytics?.pending_revenue ?? 0)}
+                      </p>
+                      <p className="text-[11px] text-gray-500 dark:text-slate-200 mt-0.5">{analytics?.pending_orders ?? 0} awaiting payment</p>
+                    </>
+                  )}
+                </div>
 
-          <div className="bg-white dark:bg-slate-900 rounded-2xl border border-gray-200 dark:border-slate-700/80 p-3.5 sm:p-4 shadow-2xs">
-            <p className="text-[11px] font-semibold uppercase tracking-wide text-gray-500 dark:text-slate-200">Chat Conversion</p>
-            <p className="text-lg sm:text-xl font-black text-gray-900 mt-1">{analytics?.conversion_rate ?? 0}%</p>
-            <p className="text-[11px] text-gray-500 dark:text-slate-200 mt-0.5">
-              {analytics?.unique_customers ?? 0} unique customer(s)
-            </p>
-          </div>
+                <div className="bg-white dark:bg-slate-900 rounded-2xl border border-gray-200 dark:border-slate-700/80 p-3.5 sm:p-4 shadow-2xs">
+                  <p className="text-[11px] font-semibold uppercase tracking-wide text-gray-500 dark:text-slate-200">Chat Conversion</p>
+                  {kpiLoading ? (
+                    <div className="mt-2 space-y-1.5">
+                      <div className="h-6 w-16 rounded-lg bg-gray-200 dark:bg-slate-700 animate-pulse" />
+                      <div className="h-3 w-24 rounded bg-gray-100 dark:bg-slate-800 animate-pulse" />
+                    </div>
+                  ) : (
+                    <>
+                      <p className="text-lg sm:text-xl font-black text-gray-900 dark:text-white mt-1">{analytics?.conversion_rate ?? 0}%</p>
+                      <p className="text-[11px] text-gray-500 dark:text-slate-200 mt-0.5">
+                        {analytics?.unique_customers ?? 0} unique customer(s)
+                      </p>
+                    </>
+                  )}
+                </div>
 
-          <div className="bg-white dark:bg-slate-900 rounded-2xl border border-gray-200 dark:border-slate-700/80 p-3.5 sm:p-4 shadow-2xs">
-            <p className="text-[11px] font-semibold uppercase tracking-wide text-gray-500 dark:text-slate-200">AI Messages &amp; Docs</p>
-            <p className="text-lg sm:text-xl font-black text-gray-900 mt-1">{analytics?.total_messages ?? 0}</p>
-            <p className="text-[11px] text-gray-500 dark:text-slate-200 mt-0.5">
-              {analytics?.catalog_sources ?? 0} catalog source(s) indexed
-            </p>
-          </div>
+                <div className="bg-white dark:bg-slate-900 rounded-2xl border border-gray-200 dark:border-slate-700/80 p-3.5 sm:p-4 shadow-2xs">
+                  <p className="text-[11px] font-semibold uppercase tracking-wide text-gray-500 dark:text-slate-200">AI Messages &amp; Docs</p>
+                  {kpiLoading ? (
+                    <div className="mt-2 space-y-1.5">
+                      <div className="h-6 w-16 rounded-lg bg-gray-200 dark:bg-slate-700 animate-pulse" />
+                      <div className="h-3 w-28 rounded bg-gray-100 dark:bg-slate-800 animate-pulse" />
+                    </div>
+                  ) : (
+                    <>
+                      <p className="text-lg sm:text-xl font-black text-gray-900 dark:text-white mt-1">{analytics?.total_messages ?? 0}</p>
+                      <p className="text-[11px] text-gray-500 dark:text-slate-200 mt-0.5">
+                        {analytics?.catalog_sources ?? 0} catalog source(s) indexed
+                      </p>
+                    </>
+                  )}
+                </div>
+              </>
+            );
+          })()}
         </section>
         )}
 
@@ -1909,7 +1958,9 @@ export default function WhatsFlowDashboard() {
                     </div>
                     <div className="min-w-0 flex-1">
                       <p className="font-bold text-sm truncate">
-                        {isDemoSandbox ? "UrbanTech Store (Demo)" : activeBiz?.name || "WhatsFlow Business"}
+                        {isDemoSandbox
+                          ? "UrbanTech Store (Demo)"
+                          : activeBiz?.name || (loadingBusinesses ? "Loading store..." : "WhatsFlow Business")}
                       </p>
                       <p className="text-[11px] text-emerald-100 truncate font-mono">
                         {isDemoSandbox

@@ -2455,6 +2455,50 @@ export default function WhatsFlowDashboard() {
                                 )}
                               </div>
                             );
+                          })() : /^\[(Attached[^\]]*|PDF File|File):/i.test(m.content) ? (() => {
+                            const attKey = `att-${m.id ?? i}-${m.created_at ?? ""}`;
+                            const isExpanded = Boolean(expandedTranscripts[attKey]);
+                            const lines = m.content.split("\n");
+                            const headerLine = lines[0] || "";
+                            const nameMatch = headerLine.match(/^\[(?:Attached[^:]*|PDF File|File):\s*([^\]]+)\]/i);
+                            const displayName = m.media_name || (nameMatch ? nameMatch[1].trim() : "Attachment");
+                            const restText = lines.slice(1).join("\n").trim();
+                            const captionMatch = restText.match(/Customer note:\s*([\s\S]+)$/i);
+                            const captionText = captionMatch ? captionMatch[1].trim() : "";
+                            const extractedBody = captionMatch
+                              ? restText.slice(0, captionMatch.index).trim()
+                              : restText;
+                            return (
+                              <div className="space-y-1.5">
+                                {captionText && <div className="leading-relaxed">{captionText}</div>}
+                                {!m.media_url && (
+                                  <div className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-black/5 dark:bg-white/10 text-xs font-semibold">
+                                    <span>{displayName}</span>
+                                  </div>
+                                )}
+                                {extractedBody && (
+                                  <div>
+                                    <button
+                                      type="button"
+                                      onClick={() =>
+                                        setExpandedTranscripts((prev) => ({
+                                          ...prev,
+                                          [attKey]: !prev[attKey],
+                                        }))
+                                      }
+                                      className="text-[11px] font-semibold text-emerald-700 dark:text-emerald-300 hover:underline cursor-pointer"
+                                    >
+                                      {isExpanded ? "Hide Extracted Text" : "Show Extracted Text"}
+                                    </button>
+                                    {isExpanded && (
+                                      <div className="mt-1 p-2 rounded-xl bg-black/5 dark:bg-white/10 text-xs leading-relaxed">
+                                        {extractedBody}
+                                      </div>
+                                    )}
+                                  </div>
+                                )}
+                              </div>
+                            );
                           })() : (
                             <>
                               <div className="leading-relaxed">

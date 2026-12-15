@@ -442,4 +442,101 @@ def test_catalog_search_skips_embedding_when_empty():
     mock_embed.assert_not_called()
 
 
+def test_dashboard_voice_note_endpoint():
+    mock_reply = {
+        "business_id": 3,
+        "customer_phone": "+2348072178062",
+        "reply": "Got your voice note! Qidvent Starter plan is available.",
+        "created_at": "2026-12-15T10:30:00+00:00",
+        "order_created": None,
+        "escalation_alert": None,
+    }
+    with patch("api.transcribe_whatsapp_audio", return_value="Tell me about Starter plan"), \
+         patch("api.handle_whatsapp_message", return_value=mock_reply) as mock_handle:
+        res = client.post(
+            "/api/v1/chat/voice",
+            data={"business_id": "3", "customer_phone": "2348072178062", "composer_mode": "customer_ai"},
+            files={"audio": ("voicenote.webm", b"fake-audio-bytes", "audio/webm")},
+        )
+
+    assert res.status_code == 200
+    body = res.json()
+    assert body["transcript"] == "Tell me about Starter plan"
+    assert "Starter plan" in body["reply"]
+    mock_handle.assert_called_once_with(3, "+2348072178062", "[Voice Note]: Tell me about Starter plan")
+
+
+def test_dashboard_attachment_endpoint_reads_text_file():
+    mock_reply = {
+        "business_id": 3,
+        "customer_phone": "+2348072178062",
+        "reply": "I received your order list and can confirm availability.",
+        "created_at": "2026-12-15T10:31:00+00:00",
+        "order_created": None,
+        "escalation_alert": None,
+    }
+    with patch("api.handle_whatsapp_message", return_value=mock_reply) as mock_handle:
+        res = client.post(
+            "/api/v1/chat/attachment",
+            data={"business_id": "3", "customer_phone": "+2348072178062", "caption": "Check this list"},
+            files={"file": ("order.txt", b"2x Starter License", "text/plain")},
+        )
+
+    assert res.status_code == 200
+    body = res.json()
+    assert body["filename"] == "order.txt"
+    assert "2x Starter License" in body["analyzed_text"]
+    mock_handle.assert_called_once()
+
+
+def test_whatsapp_webhook_handles_image_attachment(monkeypatch):
+    monkeypatch.delenv("WHATSAPP_APP_SECRET", raising=False)
+    monkeypatch.delenv("META_APP_SECRET", raising=False)
+    payload = {
+        "entry": [
+            {
+                "changes": [
+                    {
+                        "value": {
+                            "metadata": {"phone_number_id": "1555260094339049"},
+                            "messages": [
+                                {
+                                    "id": "wamid.img123",
+                                    "from": "2348072178062",
+                                    "type": "image",
+                                    "image": {"id": "media_img_123", "caption": "My payment receipt"},
+                                }
+                            ],
+                        }
+                    }
+                ]
+            }
+        ]
+    }
+    mock_reply = {
+        "business_id": 3,
+        "customer_phone": "+2348072178062",
+        "reply": "Thank you! We received your receipt.",
+        "created_at": "2026-12-15T10:32:00+00:00",
+        "order_created": None,
+        "escalation_alert": None,
+    }
+    with patch("api.get_conn") as mock_conn, \
+         patch("api.download_whatsapp_media", return_value=(b"\x89PNGfake", "image/png")), \
+         patch("api.analyze_whatsapp_attachment", return_value="[Attached image/png]: NGN 50,000 transfer receipt") as mock_analyze, \
+         patch("api.mark_whatsapp_message_read", return_value=True) as mock_read, \
+         patch("api.is_chat_ai_paused", return_value=False), \
+         patch("api.handle_whatsapp_message", return_value=mock_reply), \
+         patch("api.send_whatsapp_cloud_reply", return_value=True):
+        mock_cur = mock_conn.return_value.__enter__.return_value.cursor.return_value.__enter__.return_value
+        mock_cur.fetchone.return_value = (3,)
+        res = client.post("/webhook/whatsapp", json=payload)
+
+    assert res.status_code == 200
+    assert res.json()["status"] == "processed"
+    mock_analyze.assert_called_once()
+    mock_read.assert_called_once_with("1555260094339049", "wamid.img123")
+
+
+
 

@@ -1,3 +1,4 @@
+import io
 import os
 import re
 import time
@@ -5,6 +6,7 @@ from concurrent.futures import ThreadPoolExecutor
 from dotenv import load_dotenv
 from google import genai
 from google.genai import types
+from pypdf import PdfReader
 from catalog_rag import search_business_catalog
 from db import get_conn, normalize_phone
 from payment_providers import build_payment_options
@@ -202,6 +204,60 @@ def transcribe_whatsapp_audio(audio_bytes: bytes, mime_type: str = "audio/ogg") 
             if idx == 0:
                 time.sleep(0.4)
     raise RuntimeError(f"Audio transcription failed: {last_err}") from last_err
+
+
+def analyze_whatsapp_attachment(
+    file_bytes: bytes,
+    mime_type: str = "application/octet-stream",
+    filename: str = "attachment",
+    caption: str = "",
+) -> str:
+    """Extract readable text or multimodal summary from a customer-uploaded image, PDF, or text file."""
+    lower_name = (filename or "").lower()
+    clean_mime = (mime_type or "application/octet-stream").split(";")[0].strip().lower()
+
+    if clean_mime.startswith("text/") or lower_name.endswith((".txt", ".csv", ".md", ".json", ".log")):
+        text_content = file_bytes.decode("utf-8", errors="replace").strip()
+        summary = text_content[:3500]
+        return f"[File: {filename}]\n{summary}" + (f"\nCustomer note: {caption}" if caption else "")
+
+    if clean_mime == "application/pdf" or lower_name.endswith(".pdf"):
+        try:
+            reader = PdfReader(io.BytesIO(file_bytes))
+            extracted = "\n".join(page.extract_text() or "" for page in reader.pages).strip()
+            if len(extracted) >= 30:
+                return f"[PDF File: {filename}]\n{extracted[:3500]}" + (f"\nCustomer note: {caption}" if caption else "")
+        except Exception:
+            pass
+        clean_mime = "application/pdf"
+
+    if clean_mime.startswith("image/") or clean_mime == "application/pdf":
+        candidate_models = [m for m in [GEN_MODEL, *FALLBACK_MODELS] if m]
+        part = types.Part.from_bytes(data=file_bytes, mime_type=clean_mime)
+        prompt_text = (
+            "Read this customer-uploaded file/image carefully and extract all key details factually "
+            "(any visible text, product details, invoice/receipt amount, sender/bank/reference, or question). "
+            "Be concise and accurate."
+        )
+        last_err: Exception | None = None
+        for idx, model_name in enumerate(candidate_models):
+            try:
+                resp = client.models.generate_content(
+                    model=model_name,
+                    contents=[part, prompt_text],
+                    config=types.GenerateContentConfig(temperature=0.0),
+                )
+                extracted = (resp.text or "").strip()
+                return f"[Attached {clean_mime}: {filename}]\n{extracted}" + (f"\nCustomer note: {caption}" if caption else "")
+            except Exception as exc:
+                last_err = exc
+                if not _is_transient_ai_error(exc):
+                    raise
+                if idx == 0:
+                    time.sleep(0.4)
+        raise RuntimeError(f"Attachment analysis failed: {last_err}") from last_err
+
+    return f"[Attached File: {filename} ({clean_mime})]" + (f" Customer note: {caption}" if caption else "")
 
 
 _SIMPLE_GREETING_RE = re.compile(

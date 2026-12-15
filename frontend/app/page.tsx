@@ -517,8 +517,15 @@ export default function WhatsFlowDashboard() {
   const [savingRename, setSavingRename] = useState(false);
   const [chatInput, setChatInput] = useState("");
   const [sendingChat, setSendingChat] = useState(false);
+  const [chatAttachment, setChatAttachment] = useState<File | null>(null);
+  const [recordingVoice, setRecordingVoice] = useState(false);
+  const [recordingSeconds, setRecordingSeconds] = useState(0);
   const chatContainerRef = useRef<HTMLDivElement | null>(null);
-  const chatInputRef = useRef<HTMLInputElement | null>(null);
+  const chatInputRef = useRef<HTMLTextAreaElement | null>(null);
+  const mediaRecorderRef = useRef<MediaRecorder | null>(null);
+  const audioChunksRef = useRef<Blob[]>([]);
+  const recordTimerRef = useRef<ReturnType<typeof setInterval> | null>(null);
+  const cancelVoiceRef = useRef(false);
 
   // Tab 2: Orders (Search, Filter, Pagination, Detail Modal)
   const [orders, setOrders] = useState<Order[]>([]);
@@ -1079,17 +1086,157 @@ export default function WhatsFlowDashboard() {
     }
   }
 
+  async function startVoiceRecording() {
+    if (isDemoSandbox || !customerPhone.trim() || sendingChat || recordingVoice) return;
+    if (typeof navigator === "undefined" || !navigator.mediaDevices?.getUserMedia) {
+      notifyError("Voice recording is not supported in this browser.", "Mic Unavailable");
+      return;
+    }
+    try {
+      const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+      const recorder = new MediaRecorder(stream);
+      audioChunksRef.current = [];
+      cancelVoiceRef.current = false;
+      mediaRecorderRef.current = recorder;
+
+      recorder.ondataavailable = (ev) => {
+        if (ev.data && ev.data.size > 0) audioChunksRef.current.push(ev.data);
+      };
+
+      recorder.onstop = async () => {
+        stream.getTracks().forEach((t) => t.stop());
+        if (recordTimerRef.current) {
+          clearInterval(recordTimerRef.current);
+          recordTimerRef.current = null;
+        }
+        setRecordingVoice(false);
+        setRecordingSeconds(0);
+        if (cancelVoiceRef.current || audioChunksRef.current.length === 0) return;
+
+        const mimeType = recorder.mimeType || "audio/webm";
+        const blob = new Blob(audioChunksRef.current, { type: mimeType });
+        const ext = mimeType.includes("ogg") ? "ogg" : mimeType.includes("mp4") ? "mp4" : "webm";
+        const formData = new FormData();
+        formData.append("business_id", String(selectedBizId));
+        formData.append("customer_phone", customerPhone.trim());
+        formData.append("composer_mode", composerMode);
+        formData.append("audio", blob, `voicenote.${ext}`);
+
+        setSendingChat(true);
+        try {
+          const res = await apiFetch("/api/v1/chat/voice", { method: "POST", body: formData });
+          if (!res.ok) {
+            const errBody = await res.json().catch(() => ({}));
+            throw new Error(errBody.detail || `HTTP ${res.status}`);
+          }
+          const data = await res.json();
+          if (composerMode === "human_reply") {
+            setMessages((prev) => [
+              ...prev,
+              { role: "assistant", content: data.content, created_at: data.created_at || new Date().toISOString() },
+            ]);
+          } else {
+            const nowIso = new Date().toISOString();
+            setMessages((prev) => [
+              ...prev,
+              { role: "user", content: data.user_message || `[Voice Note]: ${data.transcript}`, created_at: nowIso },
+              {
+                role: "assistant",
+                content: data.reply,
+                created_at: data.created_at || nowIso,
+                order_created: data.order_created,
+              },
+            ]);
+            if (data.order_created) {
+              loadOrders(selectedBizId);
+              notify(`New Order #${data.order_created.order_id} captured!`, "Order Captured");
+            }
+            if (data.escalation_alert) {
+              notify(
+                `Stage: ${data.escalation_alert.stage_label} -> ${data.escalation_alert.target_phone}`,
+                data.escalation_sent ? "WhatsApp Escalation Sent" : "Escalation Alert Triggered"
+              );
+            }
+          }
+          loadConversations(selectedBizId);
+          loadAnalytics(selectedBizId);
+        } catch (err) {
+          notifyError(err instanceof Error ? err.message : "Voice note failed", "Voice Error");
+        } finally {
+          setSendingChat(false);
+          chatInputRef.current?.focus();
+        }
+      };
+
+      recorder.start();
+      setRecordingVoice(true);
+      setRecordingSeconds(0);
+      recordTimerRef.current = setInterval(() => {
+        setRecordingSeconds((s) => s + 1);
+      }, 1000);
+    } catch {
+      notifyError("Microphone permission denied or unavailable.", "Mic Permission Needed");
+    }
+  }
+
+  function stopVoiceRecording(cancel = false) {
+    cancelVoiceRef.current = cancel;
+    if (mediaRecorderRef.current && mediaRecorderRef.current.state !== "inactive") {
+      mediaRecorderRef.current.stop();
+    }
+  }
+
   async function handleSendMessage(e: React.FormEvent) {
     e.preventDefault();
-    if (!chatInput.trim() || sendingChat) return;
+    if ((!chatInput.trim() && !chatAttachment) || sendingChat) return;
     const text = chatInput.trim();
+    const attached = chatAttachment;
     const phone = customerPhone.trim();
     if (!isDemoSandbox && !phone) return;
     let appendedOptimisticUser = false;
     setChatInput("");
+    setChatAttachment(null);
     setSendingChat(true);
 
     try {
+      if (!isDemoSandbox && attached) {
+        const displayUser = `[Attached: ${attached.name}]${text ? ` ${text}` : ""}`;
+        appendedOptimisticUser = true;
+        setMessages((prev) => [...prev, { role: "user", content: displayUser, created_at: new Date().toISOString() }]);
+        const formData = new FormData();
+        formData.append("business_id", String(selectedBizId));
+        formData.append("customer_phone", phone);
+        formData.append("caption", text);
+        formData.append("file", attached);
+        const res = await apiFetch("/api/v1/chat/attachment", { method: "POST", body: formData });
+        if (!res.ok) {
+          const errBody = await res.json().catch(() => ({}));
+          throw new Error(errBody.detail || `HTTP ${res.status}`);
+        }
+        const data = await res.json();
+        setMessages((prev) => [
+          ...prev,
+          {
+            role: "assistant",
+            content: data.reply,
+            created_at: data.created_at || new Date().toISOString(),
+            order_created: data.order_created,
+          },
+        ]);
+        loadConversations(selectedBizId);
+        loadAnalytics(selectedBizId);
+        if (data.order_created) {
+          loadOrders(selectedBizId);
+          notify(`New Order #${data.order_created.order_id} captured!`, "Order Captured");
+        }
+        if (data.escalation_alert) {
+          notify(
+            `Stage: ${data.escalation_alert.stage_label} -> ${data.escalation_alert.target_phone}`,
+            data.escalation_sent ? "WhatsApp Escalation Sent" : "Escalation Alert Triggered"
+          );
+        }
+        return;
+      }
       if (isDemoSandbox) {
         const nextHistory = [...messages, { role: "user" as const, content: text, created_at: new Date().toISOString() }];
         appendedOptimisticUser = true;
@@ -1230,6 +1377,7 @@ export default function WhatsFlowDashboard() {
     setCustomerPhone(phone);
     setMobileShowList(false);
     loadMessages(selectedBizId, phone);
+    setTimeout(() => chatInputRef.current?.focus(), 60);
   }
 
   function handleStartNewPhone(e: React.FormEvent) {
@@ -1985,7 +2133,7 @@ export default function WhatsFlowDashboard() {
                                 </span>
                               )}
                             </div>
-                            <div className="flex items-center gap-1 shrink-0">
+                            <div className="flex items-center gap-3 sm:gap-2 shrink-0">
                               <button
                                 type="button"
                                 onClick={(e) => {
@@ -1994,9 +2142,9 @@ export default function WhatsFlowDashboard() {
                                 }}
                                 title="Edit contact name"
                                 aria-label="Edit contact name"
-                                className="text-gray-400 hover:text-emerald-600 dark:hover:text-emerald-300 p-1 rounded-md hover:bg-emerald-50 dark:hover:bg-emerald-500/15 transition cursor-pointer shrink-0"
+                                className="bg-gray-100/80 dark:bg-slate-800 text-gray-600 dark:text-slate-200 hover:text-emerald-600 dark:hover:text-emerald-300 p-2 sm:p-1.5 rounded-lg hover:bg-emerald-50 dark:hover:bg-emerald-500/15 transition cursor-pointer shrink-0"
                               >
-                                <svg className="w-3.5 h-3.5" fill="none" stroke="currentColor" strokeWidth={2} viewBox="0 0 24 24">
+                                <svg className="w-4 h-4" fill="none" stroke="currentColor" strokeWidth={2} viewBox="0 0 24 24">
                                   <path strokeLinecap="round" strokeLinejoin="round" d="M16.862 4.487l1.687-1.688a1.875 1.875 0 112.652 2.652L10.582 16.07a4.5 4.5 0 01-1.897 1.13L6 18l.8-2.685a4.5 4.5 0 011.13-1.897l8.932-8.931z" />
                                 </svg>
                               </button>
@@ -2008,9 +2156,9 @@ export default function WhatsFlowDashboard() {
                                 }}
                                 title="Delete chat thread"
                                 aria-label="Delete chat thread"
-                                className="text-rose-500 hover:text-rose-700 dark:text-rose-400 dark:hover:text-rose-300 p-1 rounded-md hover:bg-rose-50 dark:hover:bg-rose-500/15 transition cursor-pointer shrink-0"
+                                className="bg-rose-50 dark:bg-rose-500/15 text-rose-500 hover:text-rose-700 dark:text-rose-400 dark:hover:text-rose-300 p-2 sm:p-1.5 rounded-lg hover:bg-rose-100 dark:hover:bg-rose-500/25 transition cursor-pointer shrink-0"
                               >
-                                <svg className="w-3.5 h-3.5" fill="none" stroke="currentColor" strokeWidth={2} viewBox="0 0 24 24">
+                                <svg className="w-4 h-4" fill="none" stroke="currentColor" strokeWidth={2} viewBox="0 0 24 24">
                                   <path strokeLinecap="round" strokeLinejoin="round" d="M14.74 9l-.346 9m-4.788 0L9.26 9m9.968-3.21c.342.052.682.107 1.022.166m-1.022-.165L18.16 19.673a2.25 2.25 0 01-2.244 2.077H8.084a2.25 2.25 0 01-2.244-2.077L4.772 5.79m14.456 0a48.108 48.108 0 00-3.478-.397m-12 .562c.34-.059.68-.114 1.022-.165m0 0a48.11 48.11 0 013.478-.397m7.5 0v-.916c0-1.18-.91-2.164-2.09-2.201a51.964 51.964 0 00-3.32 0c-1.18.037-2.09 1.022-2.09 2.201v.916m7.5 0a48.667 48.667 0 00-7.5 0" />
                                 </svg>
                               </button>
@@ -2098,7 +2246,7 @@ export default function WhatsFlowDashboard() {
                 {/* WhatsApp Chat Canvas */}
                 <div
                   ref={chatContainerRef}
-                  className="flex-1 p-3.5 sm:p-5 h-[380px] sm:h-[420px] max-h-[460px] overflow-y-auto space-y-2.5 bg-[#EFEAE2] dark:bg-[#0B141A]"
+                  className="flex-1 p-3.5 sm:p-5 h-[440px] sm:h-[520px] max-h-[600px] overflow-y-auto space-y-2.5 bg-[#EFEAE2] dark:bg-[#0B141A]"
                 >
                   {loadingMessages ? (
                     <div className="h-full flex flex-col items-center justify-center text-center px-4">
@@ -2161,8 +2309,13 @@ export default function WhatsFlowDashboard() {
                   )}
                   {sendingChat && (
                     <div className="flex items-start">
-                      <div className="bg-white dark:bg-slate-800 border border-gray-200 dark:border-slate-700 rounded-2xl px-3.5 py-2 text-xs text-emerald-700 dark:text-emerald-300 font-medium animate-pulse">
-                        {composerMode === "human_reply" ? "Sending manual reply..." : "AI sales assistant is typing..."}
+                      <div className="bg-white dark:bg-[#202C33] border border-gray-200 dark:border-slate-700 rounded-2xl px-3.5 py-2.5 text-xs text-emerald-700 dark:text-emerald-300 font-semibold flex items-center gap-2 shadow-2xs">
+                        <span className="flex items-center gap-1">
+                          <span className="w-1.5 h-1.5 rounded-full bg-emerald-600 animate-bounce" />
+                          <span className="w-1.5 h-1.5 rounded-full bg-emerald-600 animate-bounce [animation-delay:150ms]" />
+                          <span className="w-1.5 h-1.5 rounded-full bg-emerald-600 animate-bounce [animation-delay:300ms]" />
+                        </span>
+                        <span>{composerMode === "human_reply" ? "Sending..." : "Typing..."}</span>
                       </div>
                     </div>
                   )}
@@ -2195,33 +2348,121 @@ export default function WhatsFlowDashboard() {
                     </div>
                   )}
 
-                  <form onSubmit={handleSendMessage} className="flex gap-2 min-w-0">
-                    <input
-                      ref={chatInputRef}
-                      value={chatInput}
-                      onChange={(e) => setChatInput(e.target.value)}
-                      disabled={!isDemoSandbox && !customerPhone}
-                      placeholder={
-                        !isDemoSandbox && !customerPhone
-                          ? "Select or start a customer chat first..."
-                          : composerMode === "human_reply"
-                          ? "Type a manual reply directly from the store..."
-                          : "Type as the WhatsApp customer..."
-                      }
-                      className="flex-1 min-w-0 bg-white dark:bg-slate-800 border border-gray-300 dark:border-slate-700 text-gray-900 dark:text-white placeholder-gray-400 dark:placeholder-slate-300 rounded-xl px-3.5 py-2.5 text-xs sm:text-sm focus:outline-none focus:ring-2 focus:ring-emerald-500 disabled:opacity-50"
-                    />
-                    <button
-                      type="submit"
-                      disabled={sendingChat || (!isDemoSandbox && !customerPhone)}
-                      className={`px-4 sm:px-5 py-2.5 rounded-xl text-xs sm:text-sm font-bold text-white shadow-xs disabled:opacity-50 cursor-pointer shrink-0 ${
-                        composerMode === "human_reply"
-                          ? "bg-gray-900 dark:bg-slate-700 hover:bg-gray-800 dark:hover:bg-slate-600"
-                          : "bg-emerald-600 hover:bg-emerald-700"
-                      }`}
-                    >
-                      Send
-                    </button>
-                  </form>
+                  {chatAttachment && (
+                    <div className="flex items-center justify-between gap-2 px-3 py-1.5 rounded-xl bg-emerald-50 dark:bg-emerald-500/20 border border-emerald-200 dark:border-emerald-500/40 text-xs text-emerald-900 dark:text-emerald-100">
+                      <span className="truncate font-semibold">Attached: {chatAttachment.name}</span>
+                      <button
+                        type="button"
+                        onClick={() => setChatAttachment(null)}
+                        className="text-rose-600 dark:text-rose-300 font-bold cursor-pointer shrink-0"
+                        title="Remove file"
+                      >
+                        &times;
+                      </button>
+                    </div>
+                  )}
+
+                  {recordingVoice ? (
+                    <div className="flex items-center justify-between gap-2 bg-rose-50 dark:bg-rose-950/50 border border-rose-200 dark:border-rose-500/40 rounded-xl px-3 py-2">
+                      <div className="flex items-center gap-2 text-xs font-bold text-rose-700 dark:text-rose-200">
+                        <span className="w-2.5 h-2.5 rounded-full bg-rose-600 animate-ping" />
+                        <span>
+                          Recording voice note ({Math.floor(recordingSeconds / 60)}:
+                          {String(recordingSeconds % 60).padStart(2, "0")})
+                        </span>
+                      </div>
+                      <div className="flex items-center gap-2 shrink-0">
+                        <button
+                          type="button"
+                          onClick={() => stopVoiceRecording(true)}
+                          className="px-2.5 py-1.5 rounded-lg text-xs font-semibold bg-white dark:bg-slate-800 text-gray-700 dark:text-slate-200 border border-gray-200 dark:border-slate-700 cursor-pointer"
+                        >
+                          Cancel
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => stopVoiceRecording(false)}
+                          className="px-3 py-1.5 rounded-lg text-xs font-bold bg-emerald-600 hover:bg-emerald-700 text-white cursor-pointer"
+                        >
+                          Send Voice
+                        </button>
+                      </div>
+                    </div>
+                  ) : (
+                    <form onSubmit={handleSendMessage} className="flex items-end gap-2 min-w-0">
+                      {!isDemoSandbox && (
+                        <>
+                          <label
+                            title="Attach image, PDF, or text file for AI to read"
+                            className={`p-2.5 rounded-xl bg-white dark:bg-slate-800 border border-gray-300 dark:border-slate-700 text-gray-600 dark:text-slate-200 hover:text-emerald-600 dark:hover:text-emerald-300 transition shrink-0 ${
+                              !customerPhone || sendingChat ? "opacity-40 pointer-events-none" : "cursor-pointer"
+                            }`}
+                          >
+                            <svg className="w-4 h-4" fill="none" stroke="currentColor" strokeWidth={2} viewBox="0 0 24 24">
+                              <path strokeLinecap="round" strokeLinejoin="round" d="M18.375 12.739l-7.693 7.693a4.5 4.5 0 01-6.364-6.364l10.94-10.94A3 3 0 1119.5 7.372L8.552 18.32m.009-.01l-.01.01m5.699-9.941l-7.81 7.81a1.5 1.5 0 002.112 2.13" />
+                            </svg>
+                            <input
+                              type="file"
+                              accept=".png,.jpg,.jpeg,.webp,.pdf,.txt,.csv,.md"
+                              disabled={!customerPhone || sendingChat}
+                              onChange={(e) => {
+                                const f = e.target.files?.[0] || null;
+                                e.target.value = "";
+                                if (f) setChatAttachment(f);
+                              }}
+                              className="hidden"
+                            />
+                          </label>
+                          <button
+                            type="button"
+                            disabled={!customerPhone || sendingChat}
+                            onClick={startVoiceRecording}
+                            title="Record a voice note"
+                            aria-label="Record voice note"
+                            className="p-2.5 rounded-xl bg-white dark:bg-slate-800 border border-gray-300 dark:border-slate-700 text-gray-600 dark:text-slate-200 hover:text-rose-600 dark:hover:text-rose-300 disabled:opacity-40 disabled:cursor-not-allowed cursor-pointer shrink-0 transition"
+                          >
+                            <svg className="w-4 h-4" fill="none" stroke="currentColor" strokeWidth={2} viewBox="0 0 24 24">
+                              <path strokeLinecap="round" strokeLinejoin="round" d="M12 18.75a6 6 0 006-6v-1.5m-6 7.5a6 6 0 01-6-6v-1.5m6 7.5v3.75m-3.75 0h7.5M12 15.75a3 3 0 01-3-3V4.5a3 3 0 116 0v8.25a3 3 0 01-3 3z" />
+                            </svg>
+                          </button>
+                        </>
+                      )}
+                      <textarea
+                        ref={chatInputRef}
+                        rows={1}
+                        value={chatInput}
+                        onChange={(e) => setChatInput(e.target.value)}
+                        onKeyDown={(e) => {
+                          if (e.key === "Enter" && !e.shiftKey) {
+                            e.preventDefault();
+                            void handleSendMessage(e as unknown as React.FormEvent);
+                          }
+                        }}
+                        disabled={!isDemoSandbox && !customerPhone}
+                        placeholder={
+                          !isDemoSandbox && !customerPhone
+                            ? "Select or start a customer chat first..."
+                            : chatAttachment
+                            ? "Add a question or caption for this file (optional)..."
+                            : composerMode === "human_reply"
+                            ? "Type a manual reply directly from the store..."
+                            : "Type a message (Enter to send, Shift+Enter for new line)..."
+                        }
+                        className="flex-1 min-w-0 bg-white dark:bg-slate-800 border border-gray-300 dark:border-slate-700 text-gray-900 dark:text-white placeholder-gray-400 dark:placeholder-slate-300 rounded-xl px-3.5 py-2.5 text-xs sm:text-sm focus:outline-none focus:ring-2 focus:ring-emerald-500 disabled:opacity-50 resize-none max-h-28 overflow-y-auto"
+                      />
+                      <button
+                        type="submit"
+                        disabled={sendingChat || (!isDemoSandbox && !customerPhone) || (!chatInput.trim() && !chatAttachment)}
+                        className={`px-4 sm:px-5 py-2.5 rounded-xl text-xs sm:text-sm font-bold text-white shadow-xs disabled:opacity-50 cursor-pointer shrink-0 ${
+                          composerMode === "human_reply"
+                            ? "bg-gray-900 dark:bg-slate-700 hover:bg-gray-800 dark:hover:bg-slate-600"
+                            : "bg-emerald-600 hover:bg-emerald-700"
+                        }`}
+                      >
+                        Send
+                      </button>
+                    </form>
+                  )}
                 </div>
               </div>
             </div>

@@ -16,7 +16,13 @@ from pydantic import BaseModel, Field
 import auth
 from catalog_rag import ingest_catalog_pdf, ingest_catalog_text
 from db import ensure_schema_updates, get_conn, normalize_phone
-from sales_agent import handle_demo_whatsapp_message, handle_whatsapp_message, save_message, transcribe_whatsapp_audio
+from sales_agent import (
+    analyze_whatsapp_attachment,
+    handle_demo_whatsapp_message,
+    handle_whatsapp_message,
+    save_message,
+    transcribe_whatsapp_audio,
+)
 
 load_dotenv()
 WHATSAPP_VERIFY_TOKEN = os.getenv("WHATSAPP_VERIFY_TOKEN", "whatsflow_verify_123")
@@ -617,6 +623,84 @@ async def simulate_chat(payload: SimulateChatRequest) -> dict:
         raise HTTPException(status_code=503, detail=str(exc)) from exc
 
 
+@app.post("/api/v1/chat/voice", tags=["WhatsApp Chat"], dependencies=[Depends(auth.require_owner)])
+async def send_voice_chat(
+    business_id: int = Form(...),
+    customer_phone: str = Form(...),
+    composer_mode: str = Form("customer_ai"),
+    audio: UploadFile = File(...),
+) -> dict:
+    """Transcribe a recorded voice note and process it as customer message or store reply."""
+    audio_bytes = await audio.read()
+    if not audio_bytes:
+        raise HTTPException(status_code=400, detail="Empty voice recording.")
+    if len(audio_bytes) > 12 * 1024 * 1024:
+        raise HTTPException(status_code=413, detail="Voice recording exceeds 12MB limit.")
+    mime = (audio.content_type or "audio/webm").split(";")[0].strip()
+    try:
+        transcript = await asyncio.to_thread(transcribe_whatsapp_audio, audio_bytes, mime)
+        if not transcript:
+            raise HTTPException(status_code=422, detail="Could not transcribe any speech from recording.")
+        text_body = f"[Voice Note]: {transcript}"
+        norm_phone = normalize_phone(customer_phone)
+        if composer_mode == "human_reply":
+            with get_conn() as conn, conn.cursor() as cur:
+                cur.execute("SELECT whatsapp_phone_id FROM whatsflow_businesses WHERE id = %s", (business_id,))
+                row = cur.fetchone()
+            if not row:
+                raise HTTPException(status_code=404, detail="Business not found.")
+            created_at = await asyncio.to_thread(save_message, business_id, norm_phone, "assistant", text_body)
+            if row[0] and os.getenv("WHATSAPP_ACCESS_TOKEN", WHATSAPP_ACCESS_TOKEN).strip():
+                await asyncio.to_thread(send_whatsapp_cloud_reply, row[0], norm_phone, text_body)
+            return {
+                "business_id": business_id,
+                "customer_phone": norm_phone,
+                "transcript": transcript,
+                "content": text_body,
+                "created_at": created_at,
+                "composer_mode": "human_reply",
+            }
+        result = await asyncio.to_thread(handle_whatsapp_message, business_id, norm_phone, text_body)
+        await asyncio.to_thread(_dispatch_escalation_whatsapp, result)
+        return {"transcript": transcript, "user_message": text_body, **result}
+    except HTTPException:
+        raise
+    except ValueError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except Exception as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
+
+
+@app.post("/api/v1/chat/attachment", tags=["WhatsApp Chat"], dependencies=[Depends(auth.require_owner)])
+async def send_attachment_chat(
+    business_id: int = Form(...),
+    customer_phone: str = Form(...),
+    caption: str = Form(""),
+    file: UploadFile = File(...),
+) -> dict:
+    """Read an uploaded image, PDF, or text file and generate an AI response."""
+    file_bytes = await file.read()
+    if not file_bytes:
+        raise HTTPException(status_code=400, detail="Uploaded file is empty.")
+    if len(file_bytes) > 12 * 1024 * 1024:
+        raise HTTPException(status_code=413, detail="File exceeds 12MB limit.")
+    filename = file.filename or "attachment"
+    mime = (file.content_type or "application/octet-stream").split(";")[0].strip()
+    try:
+        analyzed = await asyncio.to_thread(
+            analyze_whatsapp_attachment, file_bytes, mime, filename, caption.strip()
+        )
+        norm_phone = normalize_phone(customer_phone)
+        display_msg = f"[Attached: {filename}]" + (f" {caption.strip()}" if caption.strip() else "")
+        result = await asyncio.to_thread(handle_whatsapp_message, business_id, norm_phone, analyzed)
+        await asyncio.to_thread(_dispatch_escalation_whatsapp, result)
+        return {"filename": filename, "user_message": display_msg, "analyzed_text": analyzed, **result}
+    except ValueError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except Exception as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
+
+
 @app.post("/api/v1/businesses/{business_id}/messages/manual", tags=["WhatsApp Chat"], dependencies=[Depends(auth.require_owner)])
 async def send_manual_reply(business_id: int, payload: ManualReplyRequest) -> dict:
     """Human Takeover: allows the business owner to send a direct manual reply to the customer."""
@@ -966,6 +1050,17 @@ async def receive_whatsapp_webhook(
             if not transcript:
                 return {"status": "audio_empty"}
             text_body = f"[Voice Note]: {transcript}"
+        elif msg_type in ("image", "document"):
+            media_obj = msg.get(msg_type) or {}
+            media_id = media_obj.get("id")
+            caption = (media_obj.get("caption") or "").strip()
+            filename = media_obj.get("filename") or f"whatsapp_{msg_type}"
+            media = await asyncio.to_thread(download_whatsapp_media, media_id)
+            if not media:
+                return {"status": f"{msg_type}_download_failed"}
+            text_body = await asyncio.to_thread(
+                analyze_whatsapp_attachment, media[0], media[1], filename, caption
+            )
         else:
             return {"status": "unsupported_type_ignored", "type": msg_type}
 

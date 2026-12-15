@@ -98,6 +98,23 @@ def ensure_schema_updates() -> None:
             )
             """
         )
+        cur.execute(
+            """
+            CREATE TABLE IF NOT EXISTS whatsflow_escalations (
+                id SERIAL PRIMARY KEY,
+                business_id INTEGER NOT NULL,
+                customer_phone TEXT NOT NULL,
+                stage TEXT NOT NULL,
+                stage_label TEXT,
+                question TEXT,
+                summary TEXT,
+                target_phone TEXT,
+                whatsapp_sent BOOLEAN NOT NULL DEFAULT FALSE,
+                resolved BOOLEAN NOT NULL DEFAULT FALSE,
+                created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+            )
+            """
+        )
         # Merge legacy un-prefixed numeric phones (e.g. '23480...') with '+23480...'
         cur.execute(
             "UPDATE whatsflow_messages SET customer_phone = '+' || customer_phone WHERE customer_phone ~ '^[0-9]{7,}$'"

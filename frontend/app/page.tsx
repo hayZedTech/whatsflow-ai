@@ -106,6 +106,19 @@ interface ConversationSummary {
   ai_paused?: boolean;
 }
 
+interface EscalationItem {
+  id: number;
+  customer_phone: string;
+  stage: string;
+  stage_label: string | null;
+  question: string | null;
+  summary: string | null;
+  target_phone: string | null;
+  whatsapp_sent: boolean;
+  resolved: boolean;
+  created_at: string | null;
+}
+
 interface ChatMessage {
   id?: number;
   role: "user" | "assistant";
@@ -591,6 +604,7 @@ export default function WhatsFlowDashboard() {
 
   // Tab 2: Orders (Search, Filter, Pagination, Detail Modal)
   const [orders, setOrders] = useState<Order[]>([]);
+  const [escalations, setEscalations] = useState<EscalationItem[]>([]);
   const [loadingOrders, setLoadingOrders] = useState(false);
   const [orderSearch, setOrderSearch] = useState("");
   const [orderStatusFilter, setOrderStatusFilter] = useState<string>("all");
@@ -792,6 +806,29 @@ export default function WhatsFlowDashboard() {
     }
   }
 
+  async function loadEscalations(bizId: number) {
+    try {
+      const res = await apiFetch(`/api/v1/businesses/${bizId}/escalations`);
+      if (res.ok) setEscalations(await res.json());
+    } catch {
+      // handled silently
+    }
+  }
+
+  async function handleResolveEscalation(escalationId: number) {
+    setEscalations((prev) => prev.filter((e) => e.id !== escalationId));
+    try {
+      const res = await apiFetch(`/api/v1/escalations/${escalationId}/resolve`, {
+        method: "PATCH",
+      });
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      notify("Marked follow-up as handled.", "Follow-Up Resolved");
+    } catch {
+      void loadEscalations(selectedBizId);
+      notifyError("Failed to update follow-up status.");
+    }
+  }
+
   async function refreshBusinessData(bizId: number) {
     setSyncingBusiness(true);
     setLoadingConversations(true);
@@ -804,6 +841,7 @@ export default function WhatsFlowDashboard() {
         loadMessages(bizId, customerPhone),
         loadOrders(bizId),
         loadCatalogSources(bizId),
+        loadEscalations(bizId),
       ]);
     } finally {
       setSyncingBusiness(false);
@@ -1343,6 +1381,7 @@ export default function WhatsFlowDashboard() {
         ]);
         loadConversations(selectedBizId);
         loadAnalytics(selectedBizId);
+        void loadEscalations(selectedBizId);
         if (data.order_created) {
           loadOrders(selectedBizId);
           notify(`New Order #${data.order_created.order_id} captured!`, "Order Captured");
@@ -1399,6 +1438,7 @@ export default function WhatsFlowDashboard() {
         ]);
         loadConversations(selectedBizId);
         loadAnalytics(selectedBizId);
+        void loadEscalations(selectedBizId);
       } else {
         appendedOptimisticUser = true;
         setMessages((prev) => [...prev, { role: "user", content: text, created_at: new Date().toISOString() }]);
@@ -1427,6 +1467,7 @@ export default function WhatsFlowDashboard() {
         ]);
         loadConversations(selectedBizId);
         loadAnalytics(selectedBizId);
+        void loadEscalations(selectedBizId);
         if (data.order_created) {
           loadOrders(selectedBizId);
           notify(`New Order #${data.order_created.order_id} captured!`, "Order Captured");
@@ -2082,6 +2123,58 @@ export default function WhatsFlowDashboard() {
               <div className="px-4 py-2 bg-emerald-50/90 dark:bg-emerald-950/50 border-b border-emerald-200 dark:border-emerald-500/30 flex items-center gap-2 text-xs font-semibold text-emerald-800 dark:text-emerald-200">
                 <span className="w-3.5 h-3.5 rounded-full border-2 border-emerald-600 border-t-transparent animate-spin shrink-0" />
                 <span>Fetching WhatsApp threads for {activeBiz?.name || "your store"}...</span>
+              </div>
+            )}
+            {!isDemoSandbox && escalations.length > 0 && (
+              <div className="px-4 py-3 bg-amber-50/90 dark:bg-amber-950/35 border-b border-amber-200 dark:border-amber-500/30 space-y-2">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-xs font-bold uppercase tracking-wide text-amber-800 dark:text-amber-200">
+                    Customer Follow-Ups Needed ({escalations.length})
+                  </span>
+                </div>
+                <div className="grid gap-2 sm:grid-cols-2">
+                  {escalations.slice(0, 4).map((esc) => (
+                    <div
+                      key={esc.id}
+                      className="rounded-xl bg-white dark:bg-slate-900 border border-amber-200/80 dark:border-amber-500/30 p-2.5 flex flex-col gap-1.5 shadow-2xs"
+                    >
+                      <div className="flex items-center justify-between gap-2 text-xs">
+                        <span className="font-bold text-gray-900 dark:text-slate-100 truncate">
+                          {esc.customer_phone}
+                        </span>
+                        <span className="text-[10px] font-semibold px-2 py-0.5 rounded-full bg-amber-100 text-amber-800 dark:bg-amber-900/60 dark:text-amber-200 shrink-0">
+                          {esc.stage_label || esc.stage}
+                        </span>
+                      </div>
+                      {esc.question && (
+                        <p className="text-xs text-gray-800 dark:text-slate-200 line-clamp-2">
+                          <span className="font-semibold">Question:</span> {esc.question}
+                        </p>
+                      )}
+                      {esc.summary && esc.summary !== esc.question && (
+                        <p className="text-[11px] text-gray-500 dark:text-slate-400 line-clamp-1">
+                          {esc.summary}
+                        </p>
+                      )}
+                      <div className="flex items-center gap-2 pt-0.5">
+                        <button
+                          type="button"
+                          onClick={() => handleSelectConversation(esc.customer_phone)}
+                          className="text-[11px] font-semibold px-2.5 py-1 rounded-lg bg-emerald-600 text-white hover:bg-emerald-700 transition cursor-pointer"
+                        >
+                          Open Chat
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => void handleResolveEscalation(esc.id)}
+                          className="text-[11px] font-semibold px-2.5 py-1 rounded-lg border border-gray-200 dark:border-slate-700 text-gray-700 dark:text-slate-300 hover:bg-gray-100 dark:hover:bg-slate-800 transition cursor-pointer"
+                        >
+                          Mark Followed Up
+                        </button>
+                      </div>
+                    </div>
+                  ))}
+                </div>
               </div>
             )}
             <div className="grid md:grid-cols-12 min-h-[520px] min-w-0">

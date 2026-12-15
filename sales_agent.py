@@ -385,33 +385,82 @@ def handle_whatsapp_message(
         "unknown_info": "Missing Catalog Info",
     }
 
-    def escalate_to_owner(stage: str, summary: str) -> dict:
-        """Notify the business owner's escalation WhatsApp number when an enabled escalation stage occurs."""
+    def _resolve_customer_question(latest_text: str, chat_history: list[dict]) -> str:
+        """If latest_text is a short affirmative ('yes', 'ok', etc.), pull the customer's prior unanswered question."""
+        cleaned = re.sub(r"[^\w\s]", "", (latest_text or "").lower()).strip()
+        affirmative = {
+            "yes", "yeah", "yep", "yup", "sure", "ok", "okay", "alright", "please",
+            "yes please", "go ahead", "do it", "connect me", "yes connect me",
+            "drop the number", "send the number", "give me the number", "i want to",
+        }
+        is_short_yes = cleaned in affirmative or (len(cleaned.split()) <= 3 and cleaned.startswith(("yes", "yeah", "sure", "ok", "please")))
+        if is_short_yes:
+            for msg in reversed(chat_history):
+                if msg.get("role") in ("user", "customer"):
+                    prev_text = (msg.get("content") or "").strip()
+                    prev_clean = re.sub(r"[^\w\s]", "", prev_text.lower()).strip()
+                    if prev_clean and prev_clean not in affirmative and len(prev_clean) > 2:
+                        return prev_text
+        return (latest_text or "").strip()
+
+    def escalate_to_owner(stage: str, summary: str, customer_question: str = "") -> dict:
+        """Notify the business owner's escalation WhatsApp number and log a follow-up alert when an enabled escalation stage occurs."""
         nonlocal escalation_alert
         clean_stage = stage.strip() if stage else "human_requested"
         if clean_stage not in enabled_stages:
-            return {"triggered": False, "reason": f"Stage '{clean_stage}' is disabled by owner."}
+            if clean_stage == "unknown_info" and "human_requested" in enabled_stages:
+                clean_stage = "human_requested"
+            else:
+                return {"triggered": False, "reason": f"Stage '{clean_stage}' is disabled by owner."}
+
+        question_text = (customer_question or "").strip() or _resolve_customer_question(incoming_text, history)
         target_phone = normalize_phone(business.get("escalation_phone"))
-        if not target_phone:
-            return {"triggered": False, "reason": "No escalation phone configured."}
         label = stage_labels.get(clean_stage, clean_stage)
         alert_text = (
             f"[WhatsFlow Escalation Alert]\n"
             f"Business: {business['name']}\n"
             f"Stage: {label}\n"
-            f"Customer: {customer_phone}\n"
-            f"Summary: {summary}\n"
-            f"Message: {incoming_text}"
+            f"Customer Phone: {customer_phone}\n"
+            f"Customer Question: {question_text}\n"
+            f"Summary: {summary}"
         )
+        escalation_id: int | None = None
+        try:
+            with get_conn() as conn, conn.cursor() as cur:
+                cur.execute(
+                    """
+                    INSERT INTO whatsflow_escalations (business_id, customer_phone, stage, stage_label, question, summary, target_phone)
+                    VALUES (%s, %s, %s, %s, %s, %s, %s)
+                    RETURNING id
+                    """,
+                    (business_id, customer_phone, clean_stage, label, question_text, summary, target_phone or None),
+                )
+                row = cur.fetchone()
+                if row:
+                    escalation_id = int(row[0])
+        except Exception:
+            escalation_id = None
+
+        if not target_phone:
+            return {
+                "triggered": True,
+                "stage": clean_stage,
+                "logged_for_owner": True,
+                "target_phone": None,
+                "reason": "Logged in dashboard follow-ups (no escalation WhatsApp phone configured).",
+            }
+
         escalation_alert = {
+            "escalation_id": escalation_id,
             "stage": clean_stage,
             "stage_label": label,
+            "question": question_text,
             "summary": summary,
             "target_phone": target_phone,
             "whatsapp_phone_id": (business.get("whatsapp_phone_id") or "").strip(),
             "message": alert_text,
         }
-        return {"triggered": True, "stage": clean_stage, "target_phone": target_phone}
+        return {"triggered": True, "stage": clean_stage, "target_phone": target_phone, "question": question_text}
 
     def create_order(customer_name: str, item_summary: str, amount_ngn: float) -> dict:
         """Create and save a NEW confirmed customer order in the database. NEVER call this for polite closings like 'thanks', 'alright', or 'ok', and NEVER call it if an identical pending order already exists for this customer unless they explicitly ask for a second additional order."""
@@ -497,16 +546,22 @@ def handle_whatsapp_message(
     tone_style = TONE_INSTRUCTIONS.get(business["ai_tone"], TONE_INSTRUCTIONS["friendly_lagos"])
     esc_phone = normalize_phone(business.get("escalation_phone"))
     missing_info_rule = (
-        f"If the answer, product, price, or service is NOT in BUSINESS OVERVIEW or BUSINESS CATALOG (or if no catalog is uploaded yet), NEVER guess or invent details. Say plainly that you do not have that information at the moment and tell the customer to contact {esc_phone}."
-        if esc_phone
-        else "If the answer, product, price, or service is NOT in BUSINESS OVERVIEW or BUSINESS CATALOG (or if no catalog is uploaded yet), NEVER guess or invent details. Say plainly that you do not have that information at the moment and that a team member will follow up."
+        "If the answer, product, price, or service is NOT in BUSINESS OVERVIEW or BUSINESS CATALOG (or if no catalog is uploaded yet), NEVER guess or invent details. "
+        "Tell the customer plainly that you do not have that information right now, and ask if they would like to speak with your superior (a human representative). "
+        "Do NOT share the escalation phone number or call escalate_to_owner yet until they confirm yes."
     )
     enabled_stage_text = ", ".join(stage_labels[s] for s in enabled_stages if s in stage_labels) or "None"
+    handoff_contact_note = (
+        f"share {esc_phone} directly and confirm your superior has been notified with their question and phone number to follow up."
+        if esc_phone
+        else "confirm your superior has been notified with their question and phone number so they can follow up shortly."
+    )
     escalation_rule = (
-        f"ESCALATION & HUMAN HANDOFF: Direct escalation contact is {esc_phone or 'not set'}. "
+        f"ESCALATION & TWO-STEP SUPERIOR HANDOFF: Direct escalation contact is {esc_phone or 'not set'}. "
         f"Enabled escalation trigger stages: [{enabled_stage_text}]. "
-        f"Call escalate_to_owner(stage, summary) whenever an enabled stage happens (e.g. 'serious_buyer' when ready to pay/bulk buy, 'urgent_or_complaint' for urgent issues/complaints, 'human_requested' when asking for a person, or 'unknown_info' when info is missing). "
-        f"When escalating to a human, apologize/confirm politely and share {esc_phone} if set."
+        "1) If you previously asked whether they want to talk to your superior/human representative and the customer replies 'Yes', 'Sure', 'Okay', 'Please', etc. (or if the customer directly asks for a human/superior), IMMEDIATELY call escalate_to_owner(stage='human_requested', summary=..., customer_question=...) using their original unanswered question from RECENT CHAT HISTORY as customer_question, and then "
+        f"{handoff_contact_note} "
+        "2) Also call escalate_to_owner(stage, summary, customer_question) for other enabled stages ('serious_buyer' when ready to pay/bulk buy, 'urgent_or_complaint' for urgent issues/complaints)."
     )
 
     persona_name = (business.get("assistant_name") or "").strip()

@@ -161,6 +161,15 @@ def _dispatch_escalation_whatsapp(result: dict, fallback_phone_id: str | None = 
         return False
     sent = send_whatsapp_cloud_reply(phone_id, target_phone, alert["message"])
     result["escalation_sent"] = sent
+    if sent and alert.get("escalation_id"):
+        try:
+            with get_conn() as conn, conn.cursor() as cur:
+                cur.execute(
+                    "UPDATE whatsflow_escalations SET whatsapp_sent = TRUE WHERE id = %s",
+                    (alert["escalation_id"],),
+                )
+        except Exception:
+            pass
     return sent
 
 
@@ -929,6 +938,53 @@ def restore_order(order_id: int) -> dict:
     if not row:
         raise HTTPException(status_code=404, detail="Deleted order not found.")
     return {"restored_id": row[0]}
+
+
+@app.get("/api/v1/businesses/{business_id}/escalations", tags=["Escalations"], dependencies=[Depends(auth.require_owner)])
+def list_escalations(business_id: int, include_resolved: bool = False) -> list[dict]:
+    """List customer follow-up escalations (with customer phone and original question) for the business owner."""
+    ensure_schema_updates()
+    where_resolved = "" if include_resolved else "AND resolved = FALSE"
+    sql = f"""
+        SELECT id, customer_phone, stage, stage_label, question, summary, target_phone, whatsapp_sent, resolved, created_at
+        FROM whatsflow_escalations
+        WHERE business_id = %s {where_resolved}
+        ORDER BY resolved ASC, created_at DESC
+        LIMIT 50
+    """
+    with get_conn() as conn, conn.cursor() as cur:
+        cur.execute(sql, (business_id,))
+        rows = cur.fetchall()
+    return [
+        {
+            "id": r[0],
+            "customer_phone": r[1],
+            "stage": r[2],
+            "stage_label": r[3],
+            "question": r[4],
+            "summary": r[5],
+            "target_phone": r[6],
+            "whatsapp_sent": bool(r[7]),
+            "resolved": bool(r[8]),
+            "created_at": r[9].isoformat() if r[9] else None,
+        }
+        for r in rows
+    ]
+
+
+@app.patch("/api/v1/escalations/{escalation_id}/resolve", tags=["Escalations"], dependencies=[Depends(auth.require_owner)])
+def resolve_escalation(escalation_id: int) -> dict:
+    """Mark an escalation follow-up as handled by the owner."""
+    ensure_schema_updates()
+    with get_conn() as conn, conn.cursor() as cur:
+        cur.execute(
+            "UPDATE whatsflow_escalations SET resolved = TRUE WHERE id = %s RETURNING id, resolved",
+            (escalation_id,),
+        )
+        row = cur.fetchone()
+    if not row:
+        raise HTTPException(status_code=404, detail="Escalation not found.")
+    return {"id": row[0], "resolved": bool(row[1])}
 
 
 @app.post("/api/v1/orders/{order_id}/remind", tags=["Orders"], dependencies=[Depends(auth.require_owner)])

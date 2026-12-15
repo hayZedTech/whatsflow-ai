@@ -755,6 +755,30 @@ def test_soft_delete_and_restore_single_message():
         assert "SET deleted_at = NULL" in mock_cur.execute.call_args_list[-1][0][0]
 
 
+def test_learn_from_escalation_indexes_faq_and_resolves():
+    with patch("api.ensure_schema_updates"), \
+         patch("api.get_conn") as mock_conn, \
+         patch("api.ingest_catalog_text", return_value={"chunks_indexed": 1}) as mock_ingest:
+        mock_cur = mock_conn.return_value.__enter__.return_value.cursor.return_value.__enter__.return_value
+        mock_cur.fetchone.return_value = (3, "Do you offer custom SAP integration?")
+        res = client.post(
+            "/api/v1/escalations/14/learn",
+            json={"answer": "Yes, Enterprise plan supports custom SAP integration via API."},
+        )
+    assert res.status_code == 200
+    body = res.json()
+    assert body["filename"] == "learned_faq_14.txt"
+    assert body["chunks_indexed"] == 1
+    assert body["resolved"] is True
+    mock_ingest.assert_called_once()
+    args = mock_ingest.call_args[0]
+    assert args[0] == 3
+    assert "Do you offer custom SAP integration?" in args[1]
+    assert "Enterprise plan supports custom SAP integration" in args[1]
+    assert args[2] == "learned_faq_14.txt"
+
+
+
 
 
 

@@ -86,6 +86,12 @@ class CatalogTextRequest(BaseModel):
     raw_text: str = Field(..., min_length=10)
 
 
+class EscalationLearnRequest(BaseModel):
+    answer: str = Field(..., min_length=2)
+    question: Optional[str] = None
+    resolve: bool = True
+
+
 class SimulateChatRequest(BaseModel):
     business_id: int = 1
     customer_phone: str = Field(..., min_length=6)
@@ -1013,6 +1019,39 @@ def resolve_escalation(escalation_id: int) -> dict:
     if not row:
         raise HTTPException(status_code=404, detail="Escalation not found.")
     return {"id": row[0], "resolved": bool(row[1])}
+
+
+@app.post("/api/v1/escalations/{escalation_id}/learn", tags=["Escalations"], dependencies=[Depends(auth.require_owner)])
+async def learn_from_escalation(escalation_id: int, payload: EscalationLearnRequest) -> dict:
+    """Save the owner's answer to an unanswered escalation directly into the business AI catalog."""
+    ensure_schema_updates()
+    with get_conn() as conn, conn.cursor() as cur:
+        cur.execute(
+            "SELECT business_id, question FROM whatsflow_escalations WHERE id = %s",
+            (escalation_id,),
+        )
+        row = cur.fetchone()
+    if not row:
+        raise HTTPException(status_code=404, detail="Escalation not found.")
+    biz_id = int(row[0])
+    q_text = (payload.question or row[1] or "Customer Inquiry").strip()
+    a_text = payload.answer.strip()
+    qa_text = f"Customer FAQ\nQuestion: {q_text}\nAnswer: {a_text}"
+    filename = f"learned_faq_{escalation_id}.txt"
+    try:
+        ingest_res = await asyncio.to_thread(ingest_catalog_text, biz_id, qa_text, filename)
+    except Exception as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
+    if payload.resolve:
+        with get_conn() as conn, conn.cursor() as cur:
+            cur.execute("UPDATE whatsflow_escalations SET resolved = TRUE WHERE id = %s", (escalation_id,))
+    return {
+        "escalation_id": escalation_id,
+        "business_id": biz_id,
+        "filename": filename,
+        "chunks_indexed": ingest_res.get("chunks_indexed", 1),
+        "resolved": payload.resolve,
+    }
 
 
 @app.post("/api/v1/orders/{order_id}/remind", tags=["Orders"], dependencies=[Depends(auth.require_owner)])

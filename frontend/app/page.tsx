@@ -587,6 +587,8 @@ export default function WhatsFlowDashboard() {
   const [loadingCatalog, setLoadingCatalog] = useState(false);
   const [renameModal, setRenameModal] = useState<{ phone: string; name: string } | null>(null);
   const [savingRename, setSavingRename] = useState(false);
+  const [learnModal, setLearnModal] = useState<{ id: number; question: string; answer: string } | null>(null);
+  const [savingLearn, setSavingLearn] = useState(false);
   const [chatInput, setChatInput] = useState("");
   const [sendingChat, setSendingChat] = useState(false);
   const sendingChatRef = useRef(false);
@@ -829,6 +831,36 @@ export default function WhatsFlowDashboard() {
     } catch {
       void loadEscalations(selectedBizId);
       notifyError("Failed to update follow-up status.");
+    }
+  }
+
+  async function handleSaveEscalationAnswer(e: React.FormEvent) {
+    e.preventDefault();
+    if (!learnModal || !learnModal.answer.trim()) return;
+    setSavingLearn(true);
+    try {
+      const res = await apiFetch(`/api/v1/escalations/${learnModal.id}/learn`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          question: learnModal.question.trim() || undefined,
+          answer: learnModal.answer.trim(),
+          resolve: true,
+        }),
+      });
+      if (!res.ok) {
+        const errBody = await res.json().catch(() => ({}));
+        throw new Error(errBody.detail || `HTTP ${res.status}`);
+      }
+      setEscalations((prev) => prev.filter((item) => item.id !== learnModal.id));
+      setLearnModal(null);
+      void loadCatalogSources(selectedBizId);
+      void loadAnalytics(selectedBizId);
+      notify("Answer added to AI Catalog & follow-up marked resolved.", "AI Learned FAQ");
+    } catch (err) {
+      notifyError(err instanceof Error ? err.message : "Failed to save answer to catalog.");
+    } finally {
+      setSavingLearn(false);
     }
   }
 
@@ -2210,13 +2242,26 @@ export default function WhatsFlowDashboard() {
                           {esc.summary}
                         </p>
                       )}
-                      <div className="flex items-center gap-2 pt-0.5">
+                      <div className="flex flex-wrap items-center gap-2 pt-0.5">
                         <button
                           type="button"
                           onClick={() => handleSelectConversation(esc.customer_phone)}
                           className="text-[11px] font-semibold px-2.5 py-1 rounded-lg bg-emerald-600 text-white hover:bg-emerald-700 transition cursor-pointer"
                         >
                           Open Chat
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setLearnModal({
+                              id: esc.id,
+                              question: esc.question || "",
+                              answer: "",
+                            })
+                          }
+                          className="text-[11px] font-semibold px-2.5 py-1 rounded-lg bg-sky-600 text-white hover:bg-sky-700 transition cursor-pointer"
+                        >
+                          Add Answer to AI
                         </button>
                         <button
                           type="button"
@@ -3918,6 +3963,70 @@ export default function WhatsFlowDashboard() {
         }}
         onConfirm={runConfirm}
       />
+
+      {learnModal && (
+        <div
+          className="fixed inset-0 z-[80] bg-slate-950/70 backdrop-blur-xs flex items-center justify-center p-4"
+          onClick={() => {
+            if (!savingLearn) setLearnModal(null);
+          }}
+        >
+          <form
+            onSubmit={handleSaveEscalationAnswer}
+            onClick={(e) => e.stopPropagation()}
+            className="bg-white dark:bg-slate-900 rounded-3xl border border-gray-200 dark:border-slate-700/80 shadow-2xl w-full max-w-md p-6 space-y-4 animate-modal-pop"
+          >
+            <div>
+              <h3 className="text-base font-black text-gray-900 dark:text-white">Teach AI This Answer</h3>
+              <p className="text-xs text-gray-500 dark:text-slate-300 mt-0.5">
+                Save the answer to your business catalog so the AI answers this automatically next time.
+              </p>
+            </div>
+            <div className="space-y-1.5">
+              <label className="block text-[11px] font-bold uppercase tracking-wide text-gray-600 dark:text-slate-300">
+                Customer Question
+              </label>
+              <input
+                value={learnModal.question}
+                onChange={(e) => setLearnModal({ ...learnModal, question: e.target.value })}
+                placeholder="Customer question..."
+                className="w-full bg-gray-50 dark:bg-slate-800 border border-gray-300 dark:border-slate-700 text-gray-900 dark:text-white rounded-xl px-3.5 py-2 text-xs sm:text-sm focus:outline-none focus:ring-2 focus:ring-sky-500"
+              />
+            </div>
+            <div className="space-y-1.5">
+              <label className="block text-[11px] font-bold uppercase tracking-wide text-gray-600 dark:text-slate-300">
+                Your Answer for AI Catalog
+              </label>
+              <textarea
+                autoFocus
+                rows={4}
+                required
+                value={learnModal.answer}
+                onChange={(e) => setLearnModal({ ...learnModal, answer: e.target.value })}
+                placeholder="Write the official answer, price, or policy..."
+                className="w-full bg-gray-50 dark:bg-slate-800 border border-gray-300 dark:border-slate-700 text-gray-900 dark:text-white rounded-xl px-3.5 py-2.5 text-xs sm:text-sm focus:outline-none focus:ring-2 focus:ring-sky-500 resize-y"
+              />
+            </div>
+            <div className="flex items-center gap-2.5">
+              <button
+                type="button"
+                disabled={savingLearn}
+                onClick={() => setLearnModal(null)}
+                className="flex-1 py-2.5 px-4 rounded-xl text-xs font-bold bg-gray-100 dark:bg-slate-800 hover:bg-gray-200 dark:hover:bg-slate-700 text-gray-800 dark:text-white cursor-pointer"
+              >
+                Cancel
+              </button>
+              <button
+                type="submit"
+                disabled={savingLearn || !learnModal.answer.trim()}
+                className="flex-1 py-2.5 px-4 rounded-xl text-xs font-extrabold bg-sky-600 hover:bg-sky-700 text-white cursor-pointer disabled:opacity-50"
+              >
+                {savingLearn ? "Indexing..." : "Save to AI Catalog"}
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
 
       {renameModal && (
         <div

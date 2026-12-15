@@ -1769,7 +1769,7 @@ export default function WhatsFlowDashboard() {
                     <input
                       value={newPhoneInput}
                       onChange={(e) => setNewPhoneInput(e.target.value)}
-                      placeholder={newPhoneCountryCode ? "8072178062 or +234..." : "+2348072178062"}
+                      placeholder={newPhoneCountryCode ? "Phone number (e.g. 800 000 0000)" : "Full number (e.g. +2348000000000)"}
                       className="flex-1 min-w-0 w-full bg-white dark:bg-slate-800 border border-gray-200 dark:border-slate-700 rounded-xl px-2.5 py-1.5 text-xs focus:outline-none focus:ring-2 focus:ring-emerald-500/40 focus:border-emerald-500 transition"
                     />
                     <button

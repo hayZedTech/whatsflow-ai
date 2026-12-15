@@ -70,6 +70,7 @@ class BusinessSettingsUpdate(BaseModel):
     assistant_name: Optional[str] = None
     business_summary: Optional[str] = None
     escalation_stages: Optional[str] = None
+    auto_remind_hours: Optional[int] = Field(default=None, ge=0, le=23)
 
 
 class AiToggleRequest(BaseModel):
@@ -291,7 +292,8 @@ def list_businesses() -> list[dict]:
                    COALESCE(ai_tone, 'friendly_lagos'), escalation_phone,
                    COALESCE(payment_mode, 'bank_transfer'), bank_details, created_at,
                    COALESCE(assistant_name, ''), COALESCE(business_summary, ''),
-                   COALESCE(escalation_stages, 'serious_buyer,urgent_or_complaint,human_requested')
+                   COALESCE(escalation_stages, 'serious_buyer,urgent_or_complaint,human_requested'),
+                   COALESCE(auto_remind_hours, 0)
             FROM whatsflow_businesses
             ORDER BY id ASC
             """
@@ -313,6 +315,7 @@ def list_businesses() -> list[dict]:
             "assistant_name": r[10],
             "business_summary": r[11],
             "escalation_stages": r[12],
+            "auto_remind_hours": int(r[13] or 0),
         }
         for r in rows
     ]
@@ -394,9 +397,10 @@ def update_business_settings(business_id: int, payload: BusinessSettingsUpdate) 
             bank_details = %s,
             assistant_name = %s,
             business_summary = %s,
-            escalation_stages = COALESCE(%s, escalation_stages)
+            escalation_stages = COALESCE(%s, escalation_stages),
+            auto_remind_hours = COALESCE(%s, auto_remind_hours)
         WHERE id = %s
-        RETURNING id, name, industry, whatsapp_phone_id, welcome_message, ai_tone, escalation_phone, payment_mode, bank_details, created_at, COALESCE(assistant_name, ''), COALESCE(business_summary, ''), COALESCE(escalation_stages, 'serious_buyer,urgent_or_complaint,human_requested')
+        RETURNING id, name, industry, whatsapp_phone_id, welcome_message, ai_tone, escalation_phone, payment_mode, bank_details, created_at, COALESCE(assistant_name, ''), COALESCE(business_summary, ''), COALESCE(escalation_stages, 'serious_buyer,urgent_or_complaint,human_requested'), COALESCE(auto_remind_hours, 0)
     """
     try:
         with get_conn() as conn, conn.cursor() as cur:
@@ -414,6 +418,7 @@ def update_business_settings(business_id: int, payload: BusinessSettingsUpdate) 
                     payload.assistant_name or None,
                     payload.business_summary or None,
                     payload.escalation_stages,
+                    payload.auto_remind_hours,
                     business_id,
                 ),
             )
@@ -437,6 +442,7 @@ def update_business_settings(business_id: int, payload: BusinessSettingsUpdate) 
         "assistant_name": r[10],
         "business_summary": r[11],
         "escalation_stages": r[12],
+        "auto_remind_hours": int(r[13] or 0),
     }
 
 
@@ -1138,6 +1144,88 @@ async def learn_from_escalation(escalation_id: int, payload: EscalationLearnRequ
     }
 
 
+def _build_order_reminder_text(
+    cust_name: str | None,
+    order_id: int,
+    item_summary: str,
+    amount_ngn: float,
+    biz_name: str,
+    payment_url: str | None,
+    bank_details: str | None,
+) -> str:
+    clean_name = cust_name or "there"
+    extra = (
+        f" You can complete payment here: {payment_url}"
+        if payment_url
+        else (f" Transfer details: {bank_details}" if bank_details else "")
+    )
+    return (
+        f"Hi {clean_name}, gentle reminder from {biz_name} regarding your pending Order #{order_id} "
+        f"({item_summary}, NGN {float(amount_ngn or 0):,.0f}).{extra} Let us know if you need any help."
+    )
+
+
+def run_due_order_reminders(business_id: int | None = None) -> int:
+    """Send one-time automatic payment reminders for pending orders within Meta's 24h session window."""
+    ensure_schema_updates()
+    biz_filter = "AND o.business_id = %s" if business_id is not None else ""
+    params = (business_id,) if business_id is not None else ()
+    sql = f"""
+        SELECT o.id, o.business_id, o.customer_phone, o.customer_name, o.item_summary, o.amount_ngn,
+               o.payment_url, b.name, b.whatsapp_phone_id, b.bank_details
+        FROM whatsflow_orders o
+        JOIN whatsflow_businesses b ON b.id = o.business_id
+        WHERE o.payment_status = 'pending'
+          AND o.deleted_at IS NULL
+          AND o.reminded_at IS NULL
+          AND COALESCE(b.auto_remind_hours, 0) > 0
+          AND b.whatsapp_phone_id IS NOT NULL
+          AND b.whatsapp_phone_id != ''
+          AND o.created_at <= NOW() - (b.auto_remind_hours || ' hours')::interval
+          AND o.created_at >= NOW() - INTERVAL '23 hours'
+          {biz_filter}
+        ORDER BY o.created_at ASC
+        LIMIT 25
+    """
+    with get_conn() as conn, conn.cursor() as cur:
+        cur.execute(sql, params)
+        rows = cur.fetchall()
+    sent_count = 0
+    for r in rows:
+        order_id, biz_id, cust_phone, cust_name, item_summary, amount_ngn, payment_url, biz_name, phone_id, bank_details = r
+        reminder_text = _build_order_reminder_text(
+            cust_name, order_id, item_summary, float(amount_ngn or 0), biz_name, payment_url, bank_details
+        )
+        sent = send_whatsapp_cloud_reply(phone_id, cust_phone, reminder_text)
+        if sent:
+            save_message(biz_id, cust_phone, "assistant", reminder_text)
+            with get_conn() as conn, conn.cursor() as cur:
+                cur.execute("UPDATE whatsflow_orders SET reminded_at = NOW() WHERE id = %s", (order_id,))
+            publish_business_event(biz_id, "inbox_update", {"customer_phone": normalize_phone(cust_phone), "has_order": True})
+            sent_count += 1
+    return sent_count
+
+
+@app.post("/api/v1/businesses/{business_id}/orders/run-reminders", tags=["Orders"], dependencies=[Depends(auth.require_owner)])
+async def trigger_due_order_reminders(business_id: int) -> dict:
+    """Manually trigger due automatic payment reminders for a business."""
+    count = await asyncio.to_thread(run_due_order_reminders, business_id)
+    return {"business_id": business_id, "reminders_sent": count}
+
+
+@app.on_event("startup")
+async def _start_order_reminder_worker() -> None:
+    async def _loop() -> None:
+        while True:
+            await asyncio.sleep(300)
+            try:
+                await asyncio.to_thread(run_due_order_reminders)
+            except Exception:
+                pass
+
+    asyncio.create_task(_loop())
+
+
 @app.post("/api/v1/orders/{order_id}/remind", tags=["Orders"], dependencies=[Depends(auth.require_owner)])
 async def send_order_payment_reminder(order_id: int) -> dict:
     """Send a polite WhatsApp payment reminder for a pending order."""
@@ -1157,22 +1245,15 @@ async def send_order_payment_reminder(order_id: int) -> dict:
     if not row:
         raise HTTPException(status_code=404, detail="Order not found.")
 
-    cust_name = row[3] or "there"
-    payment_url = row[7]
-    bank_details = row[11]
-    extra = (
-        f" You can complete payment here: {payment_url}"
-        if payment_url
-        else (f" Transfer details: {bank_details}" if bank_details else "")
-    )
-    reminder_text = (
-        f"Hi {cust_name}, gentle reminder from {row[9]} regarding your pending Order #{row[0]} "
-        f"({row[4]}, NGN {float(row[5] or 0):,.0f}).{extra} Let us know if you need any help."
+    reminder_text = _build_order_reminder_text(
+        row[3], row[0], row[4], float(row[5] or 0), row[9], row[7], row[11]
     )
     await asyncio.to_thread(save_message, row[1], row[2], "assistant", reminder_text)
     sent_live = False
     if row[10]:
         sent_live = await asyncio.to_thread(send_whatsapp_cloud_reply, row[10], row[2], reminder_text)
+    with get_conn() as conn, conn.cursor() as cur:
+        cur.execute("UPDATE whatsflow_orders SET reminded_at = NOW() WHERE id = %s", (order_id,))
     return {
         "order_id": row[0],
         "customer_phone": normalize_phone(row[2]),

@@ -835,6 +835,40 @@ def test_publish_business_event_broadcasts_to_subscriber():
         api._EVENT_SUBSCRIBERS[42].discard(q)
 
 
+def test_run_due_order_reminders_sends_once_and_marks_reminded():
+    import api
+
+    due_row = (
+        18,
+        3,
+        "+2348072178062",
+        "Ada Obi",
+        "1x Growth Plan",
+        35000.0,
+        "https://paystack.com/pay/test18",
+        "Qidvent",
+        "1555260094339049",
+        "GTBank 0123456789",
+    )
+    with patch("api.ensure_schema_updates"), \
+         patch("api.get_conn") as mock_conn, \
+         patch("api.send_whatsapp_cloud_reply", return_value=True) as mock_send, \
+         patch("api.save_message") as mock_save, \
+         patch("api.publish_business_event") as mock_pub:
+        mock_cur = mock_conn.return_value.__enter__.return_value.cursor.return_value.__enter__.return_value
+        mock_cur.fetchall.return_value = [due_row]
+        sent_count = api.run_due_order_reminders(business_id=3)
+
+    assert sent_count == 1
+    mock_send.assert_called_once()
+    assert "Order #18" in mock_send.call_args[0][2]
+    assert "https://paystack.com/pay/test18" in mock_send.call_args[0][2]
+    mock_save.assert_called_once()
+    mock_pub.assert_called_once()
+    assert any("SET reminded_at = NOW()" in call[0][0] for call in mock_cur.execute.call_args_list)
+
+
+
 
 
 

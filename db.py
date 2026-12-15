@@ -89,6 +89,8 @@ def ensure_schema_updates() -> None:
         cur.execute("ALTER TABLE whatsflow_messages ADD COLUMN IF NOT EXISTS media_name TEXT")
         cur.execute("ALTER TABLE whatsflow_messages ADD COLUMN IF NOT EXISTS deleted_at TIMESTAMPTZ DEFAULT NULL")
         cur.execute("ALTER TABLE whatsflow_orders ADD COLUMN IF NOT EXISTS deleted_at TIMESTAMPTZ DEFAULT NULL")
+        cur.execute("ALTER TABLE whatsflow_orders ADD COLUMN IF NOT EXISTS reminded_at TIMESTAMPTZ DEFAULT NULL")
+        cur.execute("ALTER TABLE whatsflow_businesses ADD COLUMN IF NOT EXISTS auto_remind_hours INTEGER NOT NULL DEFAULT 0")
         cur.execute("ALTER TABLE whatsflow_catalog_chunks ADD COLUMN IF NOT EXISTS source_url TEXT")
         cur.execute(
             """

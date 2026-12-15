@@ -38,6 +38,7 @@ interface Business {
   assistant_name?: string | null;
   business_summary?: string | null;
   escalation_stages?: string | null;
+  auto_remind_hours?: number;
 }
 
 const ESCALATION_STAGE_OPTIONS: { key: string; label: string; hint: string }[] = [
@@ -669,6 +670,7 @@ export default function WhatsFlowDashboard() {
     "urgent_or_complaint",
     "human_requested",
   ]);
+  const [settingsAutoRemindHours, setSettingsAutoRemindHours] = useState<number>(0);
   const [savingSettings, setSavingSettings] = useState(false);
   const [catalogFilename, setCatalogFilename] = useState("");
   const [catalogText, setCatalogText] = useState("");
@@ -1171,6 +1173,7 @@ export default function WhatsFlowDashboard() {
       .map((s) => s.trim())
       .filter(Boolean);
     setSettingsEscalationStages(parsedStages);
+    setSettingsAutoRemindHours(biz.auto_remind_hours ?? 0);
   }, [businesses, selectedBizId]);
 
   async function handleSaveBusinessSettings(e: React.FormEvent) {
@@ -1192,6 +1195,7 @@ export default function WhatsFlowDashboard() {
           assistant_name: settingsAssistantName.trim() || null,
           business_summary: settingsBusinessSummary.trim() || null,
           escalation_stages: settingsEscalationStages.join(","),
+          auto_remind_hours: settingsAutoRemindHours,
         }),
       });
       if (!res.ok) {
@@ -4041,6 +4045,29 @@ export default function WhatsFlowDashboard() {
                     );
                   })}
                 </div>
+              </div>
+
+              {/* Auto Payment Reminder Setting */}
+              <div className="rounded-xl border border-gray-200 dark:border-slate-700/80 bg-gray-50/70 dark:bg-slate-800/50 p-3.5 space-y-2">
+                <div>
+                  <label className="block text-xs font-bold text-gray-800 dark:text-slate-100">
+                    Auto Payment Reminder (Pending Orders)
+                  </label>
+                  <p className="text-[11px] text-gray-500 dark:text-slate-300 mt-0.5">
+                    Automatically send one polite WhatsApp payment nudge if an order stays pending (within Meta&apos;s 24h window).
+                  </p>
+                </div>
+                <select
+                  value={settingsAutoRemindHours}
+                  onChange={(e) => setSettingsAutoRemindHours(Number(e.target.value))}
+                  className="w-full sm:w-72 bg-white dark:bg-slate-900 border border-gray-300 dark:border-slate-700 text-gray-900 dark:text-white rounded-xl px-3 py-2 text-xs sm:text-sm font-semibold focus:outline-none focus:ring-2 focus:ring-emerald-500"
+                >
+                  <option value={0}>Off (Manual Reminders Only)</option>
+                  <option value={1}>After 1 hour</option>
+                  <option value={2}>After 2 hours</option>
+                  <option value={6}>After 6 hours</option>
+                  <option value={12}>After 12 hours</option>
+                </select>
               </div>
 
               {/* Developer Options (Last & Minimized by Default) */}

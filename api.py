@@ -123,6 +123,25 @@ def send_whatsapp_cloud_reply(phone_number_id: str, to_phone: str, text: str) ->
         return False
 
 
+def mark_whatsapp_message_read(phone_number_id: str, message_id: str) -> bool:
+    """Send Meta read receipt so the customer sees blue double-ticks (✓✓)."""
+    token = os.getenv("WHATSAPP_ACCESS_TOKEN", WHATSAPP_ACCESS_TOKEN).strip()
+    if not token or not phone_number_id or not message_id:
+        return False
+    url = f"https://graph.facebook.com/v21.0/{phone_number_id}/messages"
+    headers = {"Authorization": f"Bearer {token}", "Content-Type": "application/json"}
+    payload = {
+        "messaging_product": "whatsapp",
+        "status": "read",
+        "message_id": message_id,
+    }
+    try:
+        res = httpx.post(url, json=payload, headers=headers, timeout=8)
+        return res.status_code in (200, 201)
+    except Exception:
+        return False
+
+
 def _dispatch_escalation_whatsapp(result: dict, fallback_phone_id: str | None = None) -> bool:
     """Send a proactive WhatsApp alert to the business owner's escalation phone when triggered."""
     alert = result.get("escalation_alert")
@@ -956,6 +975,9 @@ async def receive_whatsapp_webhook(
             if not row:
                 return {"status": "unlinked_phone_number"}
             business_id = row[0]
+
+        if msg.get("id"):
+            await asyncio.to_thread(mark_whatsapp_message_read, phone_number_id, msg["id"])
 
         if await asyncio.to_thread(is_chat_ai_paused, business_id, from_phone):
             await asyncio.to_thread(save_message, business_id, from_phone, "user", text_body)

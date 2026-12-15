@@ -354,7 +354,15 @@ export default function WhatsFlowDashboard() {
       if (!res.ok) throw new Error(`HTTP ${res.status}`);
       const data: Business[] = await res.json();
       setBusinesses(data);
-      const targetBizId = data.length > 0 && !data.some((b) => b.id === selectedBizId) ? data[0].id : selectedBizId;
+      if (data.length === 0) {
+        setSelectedBizId(0);
+        setOrders([]);
+        setCatalogSources([]);
+        setConversations([]);
+        setAnalytics(null);
+        return;
+      }
+      const targetBizId = !data.some((b) => b.id === selectedBizId) ? data[0].id : selectedBizId;
       if (targetBizId !== selectedBizId) {
         setSelectedBizId(targetBizId);
       }
@@ -550,7 +558,15 @@ export default function WhatsFlowDashboard() {
           if (!res.ok) throw new Error(data.detail || "Could not delete business");
           const remaining = businesses.filter((b) => b.id !== activeBiz.id);
           setBusinesses(remaining);
-          if (remaining.length > 0) setSelectedBizId(remaining[0].id);
+          if (remaining.length > 0) {
+            setSelectedBizId(remaining[0].id);
+          } else {
+            setSelectedBizId(0);
+            setOrders([]);
+            setCatalogSources([]);
+            setConversations([]);
+            setAnalytics(null);
+          }
           notify(`Deleted "${activeBiz.name}".`, "Store Removed");
         } catch (err) {
           notifyError(err instanceof Error ? err.message : "Delete failed");
@@ -1220,13 +1236,18 @@ export default function WhatsFlowDashboard() {
               <select
                 value={selectedBizId}
                 onChange={(e) => setSelectedBizId(Number(e.target.value))}
-                className="w-full min-w-0 sm:w-auto flex-1 sm:flex-none bg-gray-50 dark:bg-slate-800 border border-gray-300 dark:border-slate-700 rounded-xl px-3 py-2 text-xs sm:text-sm font-semibold text-gray-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-emerald-500"
+                disabled={businesses.length === 0}
+                className="w-full min-w-0 sm:w-auto flex-1 sm:flex-none bg-gray-50 dark:bg-slate-800 border border-gray-300 dark:border-slate-700 rounded-xl px-3 py-2 text-xs sm:text-sm font-semibold text-gray-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-emerald-500 disabled:opacity-60"
               >
-                {businesses.map((b) => (
-                  <option key={b.id} value={b.id}>
-                    #{b.id} {b.name} ({b.industry})
-                  </option>
-                ))}
+                {businesses.length === 0 ? (
+                  <option value={0}>No Business Created Yet</option>
+                ) : (
+                  businesses.map((b) => (
+                    <option key={b.id} value={b.id}>
+                      #{b.id} {b.name} ({b.industry})
+                    </option>
+                  ))
+                )}
               </select>
             )}
             <button
@@ -1381,6 +1402,28 @@ export default function WhatsFlowDashboard() {
           </div>
         )}
 
+        {/* EMPTY OWNER WORKSPACE ONBOARDING */}
+        {!isDemoSandbox && authChecked && authStatus?.authenticated && businesses.length === 0 ? (
+          <section className="bg-white dark:bg-slate-900 rounded-2xl border border-gray-200 dark:border-slate-700/80 p-6 sm:p-10 text-center space-y-4 shadow-2xs max-w-xl mx-auto">
+            <div className="w-12 h-12 rounded-2xl bg-emerald-600 text-white flex items-center justify-center font-black text-xl mx-auto shadow-xs">
+              W
+            </div>
+            <h2 className="text-lg sm:text-xl font-extrabold text-gray-900 dark:text-white">
+              Create Your First Business
+            </h2>
+            <p className="text-xs sm:text-sm text-gray-600 dark:text-slate-200 leading-relaxed">
+              Your real owner workspace is completely clean. Add your business name, industry, welcome greeting, and product catalog to go live on WhatsApp.
+            </p>
+            <button
+              type="button"
+              onClick={() => setShowNewBiz(true)}
+              className="inline-flex items-center justify-center bg-emerald-600 hover:bg-emerald-700 text-white text-sm font-bold px-5 py-2.5 rounded-xl shadow-xs cursor-pointer"
+            >
+              + Create First Business
+            </button>
+          </section>
+        ) : (
+        <>
         {/* TAB 1: WHATSAPP INBOX & SIMULATOR */}
         {activeTab === "chat" && (
           <section className="w-full min-w-0 bg-white dark:bg-slate-900 rounded-2xl border border-gray-200 dark:border-slate-700/80 shadow-xs overflow-hidden">
@@ -2428,23 +2471,23 @@ export default function WhatsFlowDashboard() {
                 </div>
               </details>
 
-              {businesses.length > 1 && (
-                <div className="pt-2 border-t border-gray-200 dark:border-slate-800 flex items-center justify-between gap-3">
-                  <span className="text-xs text-gray-500 dark:text-slate-300">
-                    Remove this business and all of its data permanently
-                  </span>
-                  <button
-                    type="button"
-                    onClick={handleDeleteBusiness}
-                    className="px-3.5 py-2 rounded-xl text-xs font-bold bg-rose-50 dark:bg-rose-500/20 hover:bg-rose-100 dark:hover:bg-rose-500/30 text-rose-700 dark:text-rose-200 border border-rose-200 dark:border-rose-500/40 cursor-pointer shrink-0"
-                  >
-                    Delete Store
-                  </button>
-                </div>
-              )}
+              <div className="pt-2 border-t border-gray-200 dark:border-slate-800 flex flex-wrap items-center justify-between gap-3">
+                <span className="text-xs text-gray-500 dark:text-slate-300">
+                  Remove this business and all of its chats, orders, and catalog files permanently
+                </span>
+                <button
+                  type="button"
+                  onClick={handleDeleteBusiness}
+                  className="px-3.5 py-2 rounded-xl text-xs font-bold bg-rose-50 dark:bg-rose-500/20 hover:bg-rose-100 dark:hover:bg-rose-500/30 text-rose-700 dark:text-rose-200 border border-rose-200 dark:border-rose-500/40 cursor-pointer shrink-0"
+                >
+                  Delete Store
+                </button>
+              </div>
             </form>
           </section>
           ))}
+        </>
+        )}
       </main>
 
       {/* NEW BUSINESS MODAL */}

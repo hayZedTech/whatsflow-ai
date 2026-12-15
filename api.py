@@ -305,10 +305,6 @@ def create_business(payload: BusinessCreate) -> dict:
 @app.delete("/api/v1/businesses/{business_id}", tags=["Businesses"], dependencies=[Depends(auth.require_owner)])
 def delete_business(business_id: int) -> dict:
     with get_conn() as conn, conn.cursor() as cur:
-        cur.execute("SELECT COUNT(*) FROM whatsflow_businesses")
-        total = int(cur.fetchone()[0] or 0)
-        if total <= 1:
-            raise HTTPException(status_code=400, detail="Cannot delete your only business. Create another store first.")
         cur.execute("DELETE FROM whatsflow_catalog_chunks WHERE business_id = %s", (business_id,))
         cur.execute("DELETE FROM whatsflow_chat_states WHERE business_id = %s", (business_id,))
         cur.execute("DELETE FROM whatsflow_messages WHERE business_id = %s", (business_id,))
@@ -381,10 +377,6 @@ def update_business_settings(business_id: int, payload: BusinessSettingsUpdate) 
 @app.delete("/api/v1/businesses/{business_id}", tags=["Businesses"], dependencies=[Depends(auth.require_owner)])
 def delete_business(business_id: int) -> dict:
     with get_conn() as conn, conn.cursor() as cur:
-        cur.execute("SELECT COUNT(*) FROM whatsflow_businesses")
-        total = int(cur.fetchone()[0] or 0)
-        if total <= 1:
-            raise HTTPException(status_code=400, detail="Cannot delete your only business. Create another store first.")
         cur.execute("DELETE FROM whatsflow_catalog_chunks WHERE business_id = %s", (business_id,))
         cur.execute("DELETE FROM whatsflow_chat_states WHERE business_id = %s", (business_id,))
         cur.execute("DELETE FROM whatsflow_messages WHERE business_id = %s", (business_id,))
@@ -948,7 +940,12 @@ async def receive_whatsapp_webhook(
         with get_conn() as conn, conn.cursor() as cur:
             cur.execute("SELECT id FROM whatsflow_businesses WHERE whatsapp_phone_id = %s", (phone_number_id,))
             row = cur.fetchone()
-            business_id = row[0] if row else 1
+            if not row:
+                cur.execute("SELECT id FROM whatsflow_businesses ORDER BY id ASC LIMIT 1")
+                row = cur.fetchone()
+            if not row:
+                return {"status": "no_business_configured"}
+            business_id = row[0]
 
         if await asyncio.to_thread(is_chat_ai_paused, business_id, from_phone):
             await asyncio.to_thread(save_message, business_id, from_phone, "user", text_body)

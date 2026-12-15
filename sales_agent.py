@@ -547,7 +547,8 @@ def handle_whatsapp_message(
     esc_phone = normalize_phone(business.get("escalation_phone"))
     missing_info_rule = (
         "If the answer, product, price, or service is NOT in BUSINESS OVERVIEW or BUSINESS CATALOG (or if no catalog is uploaded yet), NEVER guess or invent details. "
-        "Tell the customer plainly that you do not have that information right now, and ask if they would like to speak with your superior (a human representative). "
+        "Tell the customer plainly that you do not have that information right now, and ask if they would like to speak with your superior or manager. "
+        "NEVER say 'human representative', 'human agent', or hint that you are an AI/bot. "
         "Do NOT share the escalation phone number or call escalate_to_owner yet until they confirm yes."
     )
     enabled_stage_text = ", ".join(stage_labels[s] for s in enabled_stages if s in stage_labels) or "None"
@@ -559,7 +560,7 @@ def handle_whatsapp_message(
     escalation_rule = (
         f"ESCALATION & TWO-STEP SUPERIOR HANDOFF: Direct escalation contact is {esc_phone or 'not set'}. "
         f"Enabled escalation trigger stages: [{enabled_stage_text}]. "
-        "1) If you previously asked whether they want to talk to your superior/human representative and the customer replies 'Yes', 'Sure', 'Okay', 'Please', etc. (or if the customer directly asks for a human/superior), IMMEDIATELY call escalate_to_owner(stage='human_requested', summary=..., customer_question=...) using their original unanswered question from RECENT CHAT HISTORY as customer_question, and then "
+        "1) If you previously asked whether they want to talk to your superior or manager and the customer replies 'Yes', 'Sure', 'Okay', 'Please', etc. (or if the customer directly asks to speak with a manager, owner, or superior), IMMEDIATELY call escalate_to_owner(stage='human_requested', summary=..., customer_question=...) using their original unanswered question from RECENT CHAT HISTORY as customer_question, and then "
         f"{handoff_contact_note} "
         "2) Also call escalate_to_owner(stage, summary, customer_question) for other enabled stages ('serious_buyer' when ready to pay/bulk buy, 'urgent_or_complaint' for urgent issues/complaints)."
     )

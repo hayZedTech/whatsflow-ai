@@ -555,15 +555,24 @@ def handle_whatsapp_message(
 
     clean_for_lang = re.sub(r"^\[Voice Note\]:\s*", "", incoming_text or "", flags=re.IGNORECASE).strip()
     has_yoruba_chars = bool(re.search(r"[ẹọṣàáèéìíòóùúÀÁÈÉÌÍÒÓÙÚẸỌṢ]", clean_for_lang))
-    has_pidgin_or_yoruba_words = bool(
-        re.search(r"\b(dey|wetin|sabi|abeg|yarn|wahala|omo|gidigba|shebi|yoruba|pidgin|bawo|se|ni|kilode)\b", clean_for_lang.lower())
+    has_yoruba_words = bool(
+        re.search(r"\b(bawo|yoruba|se|ni|kilode|eku|aro|osan|ale|jowo|e\s+se|o\s+se)\b", clean_for_lang.lower())
     )
-    language_override = ""
-    if clean_for_lang and not has_yoruba_chars and not has_pidgin_or_yoruba_words:
-        language_override = (
-            "CRITICAL LANGUAGE OVERRIDE: The customer's LATEST message is in ENGLISH. "
-            "You MUST reply 100% in standard English ONLY. Do NOT reply in Yoruba or Pidgin even if earlier messages in RECENT CHAT HISTORY were in Yoruba or Pidgin.\n\n"
-        )
+    has_pidgin_words = bool(
+        re.search(r"\b(dey|wetin|sabi|abeg|yarn|wahala|omo|gidigba|shebi|pidgin|una|abi|na\s+so)\b", clean_for_lang.lower())
+    )
+    if has_yoruba_chars or has_yoruba_words:
+        detected_lang = "Yoruba"
+    elif has_pidgin_words:
+        detected_lang = "Nigerian Pidgin"
+    else:
+        detected_lang = "English"
+
+    language_override = (
+        f"CRITICAL LANGUAGE & TONE OVERRIDE: The customer's LATEST message is in {detected_lang}. "
+        f"You MUST reply in {detected_lang} ONLY (do NOT copy a different language from older chat history) "
+        f"while strictly following your configured TONE ({business['ai_tone']}: {tone_style}).\n\n"
+    )
 
     prompt = (
         f"{summary_block}"

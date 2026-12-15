@@ -673,6 +673,7 @@ def handle_whatsapp_message(
             live_api_key,
             {
                 "table": matched["name"],
+                "search": query,
                 "q": query,
                 "customer_phone": customer_phone_filter or customer_phone,
                 "limit": 10,

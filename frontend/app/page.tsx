@@ -2654,6 +2654,66 @@ export default function WhatsFlowDashboard() {
                   </div>
                 </div>
 
+                {!isDemoSandbox && customerPhone && (() => {
+                  const latestOrder = orders.find(
+                    (o) => o.customer_phone === customerPhone && o.payment_status !== "cancelled"
+                  );
+                  if (!latestOrder) return null;
+                  return (
+                    <div className="px-3 sm:px-4 py-2 bg-emerald-50/95 dark:bg-slate-800/95 border-b border-emerald-200 dark:border-slate-700 flex flex-wrap items-center justify-between gap-2 text-xs">
+                      <div className="min-w-0 flex-1 flex flex-wrap items-center gap-1.5">
+                        <span className="font-extrabold text-emerald-900 dark:text-emerald-200">
+                          Order #{latestOrder.id}
+                        </span>
+                        <span className="text-gray-700 dark:text-slate-200 truncate max-w-[200px] sm:max-w-xs">
+                          {latestOrder.item_summary}
+                        </span>
+                        <span className="font-bold text-gray-900 dark:text-white">
+                          ({formatNgn(latestOrder.amount_ngn)})
+                        </span>
+                        <span
+                          className={`text-[10px] font-bold px-2 py-0.5 rounded-full uppercase ${
+                            latestOrder.payment_status === "paid" || latestOrder.payment_status === "fulfilled"
+                              ? "bg-emerald-100 text-emerald-800 dark:bg-emerald-900/60 dark:text-emerald-200"
+                              : "bg-amber-100 text-amber-800 dark:bg-amber-900/60 dark:text-amber-200"
+                          }`}
+                        >
+                          {latestOrder.payment_status}
+                        </span>
+                      </div>
+                      <div className="flex items-center gap-1.5 shrink-0">
+                        {latestOrder.payment_status === "pending" && (
+                          <>
+                            <button
+                              type="button"
+                              onClick={() => void handleStatusChange(latestOrder.id, "paid")}
+                              className="px-2.5 py-1 rounded-lg text-[11px] font-bold bg-emerald-600 hover:bg-emerald-700 text-white cursor-pointer"
+                            >
+                              Mark Paid
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => handleRemindOrder(latestOrder)}
+                              className="px-2.5 py-1 rounded-lg text-[11px] font-semibold bg-amber-500 hover:bg-amber-600 text-slate-950 cursor-pointer"
+                            >
+                              Remind
+                            </button>
+                          </>
+                        )}
+                        {latestOrder.payment_status === "paid" && (
+                          <button
+                            type="button"
+                            onClick={() => void handleStatusChange(latestOrder.id, "fulfilled")}
+                            className="px-2.5 py-1 rounded-lg text-[11px] font-bold bg-sky-600 hover:bg-sky-700 text-white cursor-pointer"
+                          >
+                            Mark Fulfilled
+                          </button>
+                        )}
+                      </div>
+                    </div>
+                  );
+                })()}
+
                 {/* WhatsApp Chat Canvas */}
                 <div className="relative flex-1 min-w-0">
                 <div
@@ -2947,6 +3007,43 @@ export default function WhatsFlowDashboard() {
                       </>
                     );
                   })()}
+
+                  {!isDemoSandbox && composerMode === "human_reply" && (
+                    <div className="flex items-center gap-1.5 overflow-x-auto pb-0.5 text-[11px]">
+                      {[
+                        {
+                          label: "Bank Details",
+                          text: activeBiz?.bank_details?.trim()
+                            ? `Here are our bank transfer details: ${activeBiz.bank_details.trim()}`
+                            : "Please share your preferred payment method or let us know once you are ready to transfer.",
+                        },
+                        {
+                          label: "Payment Confirmed",
+                          text: "Thank you! Your payment has been confirmed and we are processing your order right away.",
+                        },
+                        {
+                          label: "Out for Delivery",
+                          text: "Good news! Your order is out for delivery and our rider will reach out shortly.",
+                        },
+                        {
+                          label: "Following Up",
+                          text: "Thank you for reaching out. I am checking on this for you right now and will update you shortly.",
+                        },
+                      ].map((tpl) => (
+                        <button
+                          key={tpl.label}
+                          type="button"
+                          onClick={() => {
+                            setChatInput(tpl.text);
+                            setTimeout(() => chatInputRef.current?.focus(), 30);
+                          }}
+                          className="shrink-0 px-2.5 py-1 rounded-full bg-white dark:bg-slate-800 border border-gray-300 dark:border-slate-700 text-gray-700 dark:text-slate-200 hover:border-emerald-500 hover:text-emerald-700 dark:hover:text-emerald-300 font-semibold cursor-pointer transition"
+                        >
+                          + {tpl.label}
+                        </button>
+                      ))}
+                    </div>
+                  )}
 
                   {chatAttachment && (
                     <div className="flex items-center justify-between gap-2 px-3 py-1.5 rounded-xl bg-emerald-50 dark:bg-emerald-500/20 border border-emerald-200 dark:border-emerald-500/40 text-xs text-emerald-900 dark:text-emerald-100">

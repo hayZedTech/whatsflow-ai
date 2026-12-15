@@ -621,6 +621,9 @@ export default function WhatsFlowDashboard() {
   const sendingChatRef = useRef(false);
   sendingChatRef.current = sendingChat;
   const pollEpochRef = useRef(0);
+  const customerPhoneRef = useRef("");
+  customerPhoneRef.current = customerPhone;
+  const [liveSseConnected, setLiveSseConnected] = useState(false);
   const [chatAttachment, setChatAttachment] = useState<File | null>(null);
   const [recordingVoice, setRecordingVoice] = useState(false);
   const [recordingSeconds, setRecordingSeconds] = useState(0);
@@ -1054,6 +1057,94 @@ export default function WhatsFlowDashboard() {
     }, 10000);
     return () => clearInterval(timer);
   }, [authChecked, authStatus?.authenticated, isDemoSandbox, selectedBizId, activeTab, customerPhone]);
+
+  // Real-time Server-Sent Events (SSE) stream for instant WhatsApp inbox & order updates
+  useEffect(() => {
+    if (!authChecked || !authStatus?.authenticated || isDemoSandbox || !selectedBizId || activeTab !== "chat") {
+      setLiveSseConnected(false);
+      return;
+    }
+    let cancelled = false;
+    let retryTimer: ReturnType<typeof setTimeout> | null = null;
+    let controller = new AbortController();
+
+    async function connectSse() {
+      controller = new AbortController();
+      try {
+        const res = await apiFetch(`/api/v1/businesses/${selectedBizId}/events`, {
+          signal: controller.signal,
+          headers: { Accept: "text/event-stream" },
+        });
+        if (!res.ok || !res.body) throw new Error(`SSE HTTP ${res.status}`);
+        if (!cancelled) setLiveSseConnected(true);
+        const reader = res.body.getReader();
+        const decoder = new TextDecoder();
+        let buffer = "";
+        while (!cancelled) {
+          const { value, done } = await reader.read();
+          if (done) break;
+          buffer += decoder.decode(value, { stream: true });
+          const frames = buffer.split("\n\n");
+          buffer = frames.pop() || "";
+          for (const frame of frames) {
+            const dataLine = frame
+              .split("\n")
+              .find((l) => l.startsWith("data:"));
+            if (!dataLine) continue;
+            try {
+              const evt = JSON.parse(dataLine.slice(5).trim()) as {
+                type?: string;
+                customer_phone?: string;
+                has_order?: boolean;
+                has_escalation?: boolean;
+              };
+              if (!sendingChatRef.current) {
+                void loadConversations(selectedBizId);
+              }
+              void loadAnalytics(selectedBizId);
+              if (evt.has_order) void loadOrders(selectedBizId);
+              if (evt.has_escalation) void loadEscalations(selectedBizId);
+              const activePhone = customerPhoneRef.current.trim();
+              if (activePhone && (!evt.customer_phone || evt.customer_phone === activePhone)) {
+                const myEpoch = pollEpochRef.current;
+                apiFetch(
+                  `/api/v1/businesses/${selectedBizId}/messages?customer_phone=${encodeURIComponent(activePhone)}`
+                )
+                  .then((r) => (r.ok ? r.json() : null))
+                  .then((rows) => {
+                    if (!Array.isArray(rows)) return;
+                    setMessages((prev) => {
+                      if (sendingChatRef.current || pollEpochRef.current !== myEpoch) return prev;
+                      return rows;
+                    });
+                  })
+                  .catch(() => {});
+              }
+            } catch {
+              // ignore malformed SSE frame
+            }
+          }
+        }
+      } catch {
+        // silent reconnect
+      } finally {
+        if (!cancelled) {
+          setLiveSseConnected(false);
+          retryTimer = setTimeout(() => {
+            if (!cancelled) void connectSse();
+          }, 4000);
+        }
+      }
+    }
+
+    void connectSse();
+    return () => {
+      cancelled = true;
+      setLiveSseConnected(false);
+      controller.abort();
+      if (retryTimer) clearTimeout(retryTimer);
+    };
+  }, [authChecked, authStatus?.authenticated, isDemoSandbox, selectedBizId, activeTab]);
 
   useEffect(() => {
     const biz = businesses.find((b) => b.id === selectedBizId);
@@ -2601,10 +2692,21 @@ export default function WhatsFlowDashboard() {
                       {isDemoSandbox ? "U" : (activeBiz?.name || "W").charAt(0).toUpperCase()}
                     </div>
                     <div className="min-w-0 flex-1">
-                      <p className="font-bold text-sm truncate">
-                        {isDemoSandbox
-                          ? "UrbanTech Store (Demo)"
-                          : activeBiz?.name || (loadingBusinesses ? "Loading store..." : "WhatsFlow Business")}
+                      <p className="font-bold text-sm truncate flex items-center gap-1.5">
+                        <span className="truncate">
+                          {isDemoSandbox
+                            ? "UrbanTech Store (Demo)"
+                            : activeBiz?.name || (loadingBusinesses ? "Loading store..." : "WhatsFlow Business")}
+                        </span>
+                        {!isDemoSandbox && liveSseConnected && (
+                          <span
+                            title="Real-time WhatsApp updates connected"
+                            className="inline-flex items-center gap-1 text-[10px] font-bold px-1.5 py-0.5 rounded-full bg-emerald-400/20 text-emerald-100 border border-emerald-300/30 shrink-0"
+                          >
+                            <span className="w-1.5 h-1.5 rounded-full bg-emerald-300 animate-pulse" />
+                            Live
+                          </span>
+                        )}
                       </p>
                       <p className="text-[11px] text-emerald-100 truncate font-mono">
                         {isDemoSandbox

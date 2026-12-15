@@ -5,13 +5,14 @@ import hmac
 import json
 import os
 import re
+from collections import defaultdict
 from typing import Literal, Optional
 from xml.sax.saxutils import escape as xml_escape
 import httpx
 from dotenv import load_dotenv
 from fastapi import BackgroundTasks, Depends, FastAPI, File, Form, Header, HTTPException, Query, Request, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import PlainTextResponse, Response
+from fastapi.responses import PlainTextResponse, Response, StreamingResponse
 from pydantic import BaseModel, Field
 import auth
 from catalog_rag import ingest_catalog_pdf, ingest_catalog_text
@@ -1028,6 +1029,35 @@ def restore_order(order_id: int) -> dict:
     return {"restored_id": row[0]}
 
 
+@app.get("/api/v1/businesses/{business_id}/events", tags=["Analytics"], dependencies=[Depends(auth.require_owner)])
+async def stream_business_events(business_id: int, request: Request) -> StreamingResponse:
+    """Server-Sent Events stream for real-time inbox, order, and escalation updates."""
+    global _MAIN_EVENT_LOOP
+    _MAIN_EVENT_LOOP = asyncio.get_running_loop()
+    queue: asyncio.Queue[str] = asyncio.Queue(maxsize=50)
+    _EVENT_SUBSCRIBERS[business_id].add(queue)
+
+    async def event_generator():
+        try:
+            yield ": connected\n\n"
+            while True:
+                if await request.is_disconnected():
+                    break
+                try:
+                    msg = await asyncio.wait_for(queue.get(), timeout=25.0)
+                    yield f"data: {msg}\n\n"
+                except asyncio.TimeoutError:
+                    yield ": ping\n\n"
+        finally:
+            _EVENT_SUBSCRIBERS[business_id].discard(queue)
+
+    return StreamingResponse(
+        event_generator(),
+        media_type="text/event-stream",
+        headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
+    )
+
+
 @app.get("/api/v1/businesses/{business_id}/escalations", tags=["Escalations"], dependencies=[Depends(auth.require_owner)])
 def list_escalations(business_id: int, include_resolved: bool = False) -> list[dict]:
     """List customer follow-up escalations (with customer phone and original question) for the business owner."""
@@ -1296,6 +1326,35 @@ def _verify_twilio_signature(request: Request, form_data: dict[str, str], signat
 
 
 _SEEN_WEBHOOK_IDS: set[str] = set()
+_EVENT_SUBSCRIBERS: dict[int, set[asyncio.Queue[str]]] = defaultdict(set)
+_MAIN_EVENT_LOOP: asyncio.AbstractEventLoop | None = None
+
+
+def publish_business_event(business_id: int, event_type: str, payload: dict | None = None) -> None:
+    """Broadcast a real-time SSE event to connected dashboard tabs for this business."""
+    subs = list(_EVENT_SUBSCRIBERS.get(business_id, ()))
+    if not subs:
+        return
+    message = json.dumps({"type": event_type, "business_id": business_id, **(payload or {})})
+
+    def _enqueue(q: asyncio.Queue[str]) -> None:
+        if q.full():
+            try:
+                q.get_nowait()
+            except asyncio.QueueEmpty:
+                pass
+        try:
+            q.put_nowait(message)
+        except asyncio.QueueFull:
+            pass
+
+    loop = _MAIN_EVENT_LOOP
+    if loop and loop.is_running():
+        for q in subs:
+            loop.call_soon_threadsafe(_enqueue, q)
+    else:
+        for q in subs:
+            _enqueue(q)
 
 
 def _claim_webhook_message_id(message_id: str) -> bool:
@@ -1383,6 +1442,7 @@ def _process_meta_webhook_message(business_id: int, phone_number_id: str, msg: d
                 media_url=media_url,
                 media_name=media_name,
             )
+            publish_business_event(business_id, "inbox_update", {"customer_phone": from_phone})
             return
 
         result = handle_whatsapp_message(
@@ -1396,6 +1456,15 @@ def _process_meta_webhook_message(business_id: int, phone_number_id: str, msg: d
         )
         send_whatsapp_cloud_reply(phone_number_id, from_phone, result["reply"])
         _dispatch_escalation_whatsapp(result, phone_number_id)
+        publish_business_event(
+            business_id,
+            "inbox_update",
+            {
+                "customer_phone": from_phone,
+                "has_order": bool(result.get("order_created")),
+                "has_escalation": bool(result.get("escalation_alert")),
+            },
+        )
     except Exception as exc:
         print(f"[META WEBHOOK BG ERROR] {exc}")
 

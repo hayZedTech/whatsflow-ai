@@ -817,6 +817,25 @@ def test_list_trash_returns_deleted_messages_and_orders():
     assert body["orders"][0]["customer_name"] == "Ada Obi"
 
 
+def test_publish_business_event_broadcasts_to_subscriber():
+    import asyncio
+    import api
+
+    q: asyncio.Queue[str] = asyncio.Queue(maxsize=10)
+    api._EVENT_SUBSCRIBERS[42].add(q)
+    try:
+        api.publish_business_event(42, "inbox_update", {"customer_phone": "+2348072178062", "has_order": True})
+        raw = q.get_nowait()
+        payload = json.loads(raw)
+        assert payload["type"] == "inbox_update"
+        assert payload["business_id"] == 42
+        assert payload["customer_phone"] == "+2348072178062"
+        assert payload["has_order"] is True
+    finally:
+        api._EVENT_SUBSCRIBERS[42].discard(q)
+
+
+
 
 
 

@@ -210,6 +210,20 @@ def handle_whatsapp_message(business_id: int, customer_phone: str, incoming_text
             raise ValueError(f"Business ID {business_id} not found.")
         catalog_matches = cat_future.result()
 
+    welcome_msg = (business.get("welcome_message") or "").strip()
+    if not history and welcome_msg and re.fullmatch(
+        r"(?i)\s*(hi|hello|hey|good\s+(morning|afternoon|evening)|hola|greetings|yo|sup|howdy)[!.\s]*",
+        incoming_text or "",
+    ):
+        reply_timestamp = save_conversation_turn(business_id, customer_phone, incoming_text, welcome_msg)
+        return {
+            "business_id": business_id,
+            "customer_phone": customer_phone,
+            "reply": welcome_msg,
+            "created_at": reply_timestamp,
+            "order_created": None,
+        }
+
     catalog_context = "\n".join(f"- {m['content']}" for m in catalog_matches) or "No catalog items uploaded yet."
     history_text = "\n".join(f"{m['role'].upper()}: {m['content']}" for m in history) or "None yet."
     orders_text = (
@@ -318,15 +332,22 @@ def handle_whatsapp_message(business_id: int, customer_phone: str, incoming_text
         else ""
     )
 
+    welcome_rule = (
+        f"OWNER WELCOME GREETING: \"{welcome_msg}\". When a customer sends a simple greeting ('Hello', 'Hi', 'Good morning') with no specific question yet, respond with this welcome greeting and do NOT invent product categories like 'new device' or 'gadget'. "
+        if welcome_msg
+        else ""
+    )
+
     system_instruction = (
         f"{persona_rule}"
         f"Industry: {business['industry']}. TONE: {tone_style} "
+        f"{welcome_rule}"
         "SOUND LIKE A REAL HUMAN ON WHATSAPP: "
         "- Keep replies concise and natural (1 to 3 short sentences max). "
         "- Follow the TONE rule for emojis strictly (never stack multiple emojis in one reply). "
         "- If RECENT CHAT HISTORY already has previous messages, NEVER start your reply with 'Hi', 'Hey', 'Hello', or 'Welcome'. Answer directly. "
         "- NEVER repeat the same sentence, address, or closing question from your previous replies in RECENT CHAT HISTORY. "
-        "- Avoid robotic or e-commerce filler phrases like 'add to cart', 'hook you up', 'power up your tech', 'fantastic gadget', or 'friendly sales assistant'. "
+        "- Avoid robotic or e-commerce filler phrases like 'add to cart', 'hook you up', 'power up your tech', 'gear up with a new device', 'fantastic gadget', or 'friendly sales assistant'. "
         "- If the customer just says 'thanks', 'ok', or 'noted', give a brief warm 1-sentence reply without pushing a sale again. "
         "- ONLY quote prices, products, services, delivery fees, and policies found in BUSINESS OVERVIEW or BUSINESS CATALOG below. Never invent items or services. "
         "Always check EXISTING CUSTOMER ORDERS before acting. "

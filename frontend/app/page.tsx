@@ -879,6 +879,26 @@ export default function WhatsFlowDashboard() {
     handleSelectConversation(phone);
   }
 
+  async function handleImportTextFile(e: React.ChangeEvent<HTMLInputElement>) {
+    const file = e.target.files?.[0];
+    e.target.value = "";
+    if (!file) return;
+    if (file.name.toLowerCase().endsWith(".pdf")) {
+      setPdfFile(file);
+      setCatalogFilename(file.name);
+      notify(`Selected PDF "${file.name}". Click "Upload & Index PDF" to process it.`, "PDF Selected");
+      return;
+    }
+    try {
+      const content = await file.text();
+      setCatalogFilename(file.name);
+      setCatalogText(content);
+      notify(`Loaded "${file.name}" into the editor. Review and click "Save & Index Text Catalog".`, "File Loaded");
+    } catch {
+      notifyError("Could not read that file as text. Use the PDF uploader for PDFs.");
+    }
+  }
+
   async function handleSaveCatalogText(e: React.FormEvent) {
     e.preventDefault();
     if (!catalogText.trim()) return;
@@ -2031,6 +2051,15 @@ export default function WhatsFlowDashboard() {
               >
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <h2 className="font-bold text-base text-gray-900 dark:text-white">Paste Text Price List / Business Info</h2>
+                  <label className="text-[11px] font-semibold px-2.5 py-1 rounded-xl bg-gray-100 dark:bg-slate-800 hover:bg-gray-200 dark:hover:bg-slate-700 text-gray-700 dark:text-slate-100 border border-gray-200 dark:border-slate-700 cursor-pointer transition">
+                    Import .txt / .csv
+                    <input
+                      type="file"
+                      accept=".txt,.md,.csv,.json,.pdf"
+                      onChange={handleImportTextFile}
+                      className="hidden"
+                    />
+                  </label>
                 </div>
                 <div className="flex flex-wrap gap-1.5">
                   {KNOWLEDGE_TEMPLATES.map((tpl) => (
@@ -2105,7 +2134,11 @@ export default function WhatsFlowDashboard() {
                   <input
                     type="file"
                     accept=".pdf"
-                    onChange={(e) => setPdfFile(e.target.files?.[0] || null)}
+                    onChange={(e) => {
+                      const f = e.target.files?.[0] || null;
+                      setPdfFile(f);
+                      if (f) setCatalogFilename(f.name);
+                    }}
                     className="block w-full text-xs sm:text-sm text-gray-700 file:mr-3 file:py-2 file:px-4 file:rounded-xl file:border-0 file:bg-emerald-50 dark:file:bg-emerald-500/20 file:text-emerald-700 dark:text-emerald-300 dark:file:text-emerald-200 file:font-semibold hover:file:bg-emerald-100 dark:hover:file:bg-emerald-500/30"
                   />
                 </div>

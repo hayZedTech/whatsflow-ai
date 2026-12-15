@@ -778,6 +778,46 @@ def test_learn_from_escalation_indexes_faq_and_resolves():
     assert args[2] == "learned_faq_14.txt"
 
 
+def test_list_trash_returns_deleted_messages_and_orders():
+    from datetime import datetime, timezone
+
+    with patch("api.ensure_schema_updates"), patch("api.get_conn") as mock_conn:
+        mock_cur = mock_conn.return_value.__enter__.return_value.cursor.return_value.__enter__.return_value
+        mock_cur.fetchall.side_effect = [
+            [
+                (
+                    101,
+                    "+2348072178062",
+                    "user",
+                    "Old deleted question",
+                    datetime(2026, 12, 15, 10, 0, tzinfo=timezone.utc),
+                    datetime(2026, 12, 15, 11, 0, tzinfo=timezone.utc),
+                )
+            ],
+            [
+                (
+                    55,
+                    "+2348072178062",
+                    "Ada Obi",
+                    "1x Starter Plan",
+                    15000.0,
+                    "pending",
+                    datetime(2026, 12, 15, 11, 5, tzinfo=timezone.utc),
+                )
+            ],
+        ]
+        res = client.get("/api/v1/businesses/3/trash")
+    assert res.status_code == 200
+    body = res.json()
+    assert len(body["messages"]) == 1
+    assert body["messages"][0]["id"] == 101
+    assert body["messages"][0]["content"] == "Old deleted question"
+    assert len(body["orders"]) == 1
+    assert body["orders"][0]["id"] == 55
+    assert body["orders"][0]["customer_name"] == "Ada Obi"
+
+
+
 
 
 

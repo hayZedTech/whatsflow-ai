@@ -912,6 +912,60 @@ def restore_single_message(business_id: int, message_id: int) -> dict:
     return {"restored_id": row[0]}
 
 
+@app.get("/api/v1/businesses/{business_id}/trash", tags=["Trash"], dependencies=[Depends(auth.require_owner)])
+def list_trash(business_id: int) -> dict:
+    """List soft-deleted messages and orders so the owner can restore them."""
+    ensure_schema_updates()
+    with get_conn() as conn, conn.cursor() as cur:
+        cur.execute(
+            """
+            SELECT id, customer_phone, role, content, created_at, deleted_at
+            FROM whatsflow_messages
+            WHERE business_id = %s AND deleted_at IS NOT NULL
+            ORDER BY deleted_at DESC, id DESC
+            LIMIT 50
+            """,
+            (business_id,),
+        )
+        msg_rows = cur.fetchall()
+        cur.execute(
+            """
+            SELECT id, customer_phone, customer_name, item_summary, amount_ngn, payment_status, deleted_at
+            FROM whatsflow_orders
+            WHERE business_id = %s AND deleted_at IS NOT NULL
+            ORDER BY deleted_at DESC, id DESC
+            LIMIT 50
+            """,
+            (business_id,),
+        )
+        ord_rows = cur.fetchall()
+    return {
+        "messages": [
+            {
+                "id": r[0],
+                "customer_phone": r[1],
+                "role": r[2],
+                "content": r[3],
+                "created_at": r[4].isoformat() if r[4] else None,
+                "deleted_at": r[5].isoformat() if r[5] else None,
+            }
+            for r in msg_rows
+        ],
+        "orders": [
+            {
+                "id": r[0],
+                "customer_phone": r[1],
+                "customer_name": r[2],
+                "item_summary": r[3],
+                "amount_ngn": float(r[4]) if r[4] is not None else 0.0,
+                "payment_status": r[5],
+                "deleted_at": r[6].isoformat() if r[6] else None,
+            }
+            for r in ord_rows
+        ],
+    }
+
+
 @app.get("/api/v1/businesses/{business_id}/orders", tags=["Orders"], dependencies=[Depends(auth.require_owner)])
 def list_orders(business_id: int) -> list[dict]:
     sql = """

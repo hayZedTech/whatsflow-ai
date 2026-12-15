@@ -112,6 +112,9 @@ interface ChatMessage {
   content: string;
   created_at?: string | null;
   has_audio?: boolean;
+  media_url?: string | null;
+  media_mime?: string | null;
+  media_name?: string | null;
   local_audio_url?: string;
   order_created?: {
     order_id: number;
@@ -139,6 +142,7 @@ interface CatalogSource {
   chunk_count: number;
   updated_at: string | null;
   preview: string;
+  source_url?: string | null;
 }
 
 function formatNgn(amount: number): string {
@@ -266,12 +270,15 @@ function VoiceNotePlayer({
   businessId,
   messageId,
   localUrl,
+  mediaUrl,
 }: {
   businessId: number;
   messageId?: number;
   localUrl?: string;
+  mediaUrl?: string | null;
 }) {
-  const [srcUrl, setSrcUrl] = useState<string | null>(localUrl || null);
+  const directUrl = mediaUrl || localUrl || null;
+  const [srcUrl, setSrcUrl] = useState<string | null>(directUrl);
   const [loading, setLoading] = useState(false);
 
   async function handleLoadAudio() {
@@ -288,13 +295,13 @@ function VoiceNotePlayer({
     }
   }
 
-  if (srcUrl || localUrl) {
+  if (srcUrl || directUrl) {
     return (
       <audio
         controls
         preload="metadata"
-        autoPlay={!localUrl}
-        src={srcUrl || localUrl}
+        autoPlay={!directUrl}
+        src={srcUrl || directUrl || undefined}
         className="mt-1.5 h-8 w-full max-w-[230px]"
       />
     );
@@ -1216,6 +1223,7 @@ export default function WhatsFlowDashboard() {
                 role: "assistant",
                 content: data.content,
                 created_at: data.created_at || new Date().toISOString(),
+                media_url: data.media_url,
                 local_audio_url: localAudioUrl,
               },
             ]);
@@ -1227,6 +1235,7 @@ export default function WhatsFlowDashboard() {
                 role: "user",
                 content: data.user_message || `[Voice Note]: ${data.transcript}`,
                 created_at: nowIso,
+                media_url: data.media_url,
                 local_audio_url: localAudioUrl,
               },
               {
@@ -1305,7 +1314,15 @@ export default function WhatsFlowDashboard() {
         }
         const data = await res.json();
         setMessages((prev) => [
-          ...prev,
+          ...prev.slice(0, -1),
+          {
+            role: "user",
+            content: displayUser,
+            created_at: new Date().toISOString(),
+            media_url: data.media_url,
+            media_mime: data.media_mime,
+            media_name: data.filename,
+          },
           {
             role: "assistant",
             content: data.reply,
@@ -2389,12 +2406,33 @@ export default function WhatsFlowDashboard() {
                               notify(`Copied ${url}`, "Link Copied");
                             })}
                           </div>
-                          {(m.has_audio || m.local_audio_url) && (
+                          {(m.has_audio || m.local_audio_url || (m.media_url && m.media_mime?.startsWith("audio/"))) && (
                             <VoiceNotePlayer
                               businessId={selectedBizId}
                               messageId={m.id}
                               localUrl={m.local_audio_url}
+                              mediaUrl={m.media_url}
                             />
+                          )}
+                          {m.media_url && !m.media_mime?.startsWith("audio/") && (
+                            m.media_mime?.startsWith("image/") ? (
+                              <a href={m.media_url} target="_blank" rel="noopener noreferrer" className="block mt-1.5">
+                                <img
+                                  src={m.media_url}
+                                  alt={m.media_name || "Attachment"}
+                                  className="rounded-xl max-h-48 object-cover border border-gray-200 dark:border-slate-700"
+                                />
+                              </a>
+                            ) : (
+                              <a
+                                href={m.media_url}
+                                target="_blank"
+                                rel="noopener noreferrer"
+                                className="mt-1.5 inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-sky-50 dark:bg-sky-500/20 text-sky-700 dark:text-sky-200 border border-sky-200 dark:border-sky-500/40 text-[11px] font-semibold underline"
+                              >
+                                Open File: {m.media_name || "Attachment"}
+                              </a>
+                            )
                           )}
                           <div className="text-[10px] text-gray-500 dark:text-slate-200 mt-1 flex items-center justify-end gap-1">
                             <span>{formatChatTime(m.created_at)}</span>
@@ -3031,7 +3069,26 @@ export default function WhatsFlowDashboard() {
                       title={src.filename}
                       subtitle={`Updated ${formatDateTime(src.updated_at)}`}
                       badge={{ label: `${src.chunk_count} chunks`, variant: "emerald" }}
-                      rows={[{ label: "Preview", value: `${src.preview}...` }]}
+                      rows={[
+                        { label: "Preview", value: `${src.preview}...` },
+                        ...(src.source_url
+                          ? [
+                              {
+                                label: "Cloud File",
+                                value: (
+                                  <a
+                                    href={src.source_url}
+                                    target="_blank"
+                                    rel="noopener noreferrer"
+                                    className="text-sky-600 dark:text-sky-300 underline font-semibold"
+                                  >
+                                    Open Uploaded File
+                                  </a>
+                                ),
+                              },
+                            ]
+                          : []),
+                      ]}
                       onDelete={() => handleDeleteCatalog(src.filename)}
                       deleteTitle="Delete Catalog Source"
                     />
@@ -3078,7 +3135,17 @@ export default function WhatsFlowDashboard() {
                           </td>
                           <td className="text-gray-600 dark:text-slate-100 max-w-md truncate">{src.preview}...</td>
                           <td className="text-gray-500 dark:text-slate-200 whitespace-nowrap">{formatDateTime(src.updated_at)}</td>
-                          <td className="text-right">
+                          <td className="text-right whitespace-nowrap space-x-2">
+                            {src.source_url && (
+                              <a
+                                href={src.source_url}
+                                target="_blank"
+                                rel="noopener noreferrer"
+                                className="inline-block px-2.5 py-1 text-xs font-semibold bg-sky-50 dark:bg-sky-500/20 hover:bg-sky-100 dark:hover:bg-sky-500/30 text-sky-700 dark:text-sky-200 border border-sky-200 dark:border-sky-500/40 rounded-lg"
+                              >
+                                View File
+                              </a>
+                            )}
                             <button
                               type="button"
                               onClick={() => handleDeleteCatalog(src.filename)}

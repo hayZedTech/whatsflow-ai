@@ -6,7 +6,8 @@ from dotenv import load_dotenv
 from google import genai
 from google.genai import types
 from pypdf import PdfReader
-from db import get_conn
+from cloudinary_storage import upload_to_cloudinary
+from db import ensure_schema_updates, get_conn
 
 load_dotenv()
 client = genai.Client()
@@ -64,12 +65,25 @@ def chunk_text(text: str, chunk_size: int = 1200, overlap: int = 150) -> list[st
     return chunks
 
 
-def ingest_catalog_text(business_id: int, raw_text: str, filename: str = "catalog.txt") -> dict:
+def ingest_catalog_text(
+    business_id: int,
+    raw_text: str,
+    filename: str = "catalog.txt",
+    source_url: str | None = None,
+) -> dict:
+    ensure_schema_updates()
+    if source_url is None and raw_text.strip():
+        source_url = upload_to_cloudinary(
+            raw_text.encode("utf-8"),
+            filename=filename,
+            folder=f"whatsflow/catalogs/biz_{business_id}",
+            resource_type="raw",
+        )
     chunks = chunk_text(raw_text)
     vectors = get_embeddings_batch(chunks, task_type="RETRIEVAL_DOCUMENT")
     sql = """
-        INSERT INTO whatsflow_catalog_chunks (business_id, filename, chunk_index, content, embedding)
-        VALUES (%s, %s, %s, %s, %s::vector)
+        INSERT INTO whatsflow_catalog_chunks (business_id, filename, chunk_index, content, embedding, source_url)
+        VALUES (%s, %s, %s, %s, %s::vector, %s)
     """
     with get_conn() as conn, conn.cursor() as cur:
         cur.execute(
@@ -77,14 +91,20 @@ def ingest_catalog_text(business_id: int, raw_text: str, filename: str = "catalo
             (business_id, filename),
         )
         for idx, (chunk, vec) in enumerate(zip(chunks, vectors)):
-            cur.execute(sql, (business_id, filename, idx, chunk, to_pgvector(vec)))
-    return {"business_id": business_id, "filename": filename, "chunks_stored": len(chunks)}
+            cur.execute(sql, (business_id, filename, idx, chunk, to_pgvector(vec), source_url))
+    return {"business_id": business_id, "filename": filename, "chunks_stored": len(chunks), "source_url": source_url}
 
 
 def ingest_catalog_pdf(business_id: int, pdf_bytes: bytes, filename: str) -> dict:
+    source_url = upload_to_cloudinary(
+        pdf_bytes,
+        filename=filename,
+        folder=f"whatsflow/catalogs/biz_{business_id}",
+        resource_type="raw",
+    )
     reader = PdfReader(io.BytesIO(pdf_bytes))
     full_text = "\n".join(page.extract_text() or "" for page in reader.pages)
-    return ingest_catalog_text(business_id, full_text, filename=filename)
+    return ingest_catalog_text(business_id, full_text, filename=filename, source_url=source_url)
 
 
 def search_business_catalog(business_id: int, query: str, top_k: int = 5) -> list[dict]:

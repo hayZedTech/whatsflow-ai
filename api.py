@@ -15,6 +15,7 @@ from fastapi.responses import PlainTextResponse, Response
 from pydantic import BaseModel, Field
 import auth
 from catalog_rag import ingest_catalog_pdf, ingest_catalog_text
+from cloudinary_storage import upload_to_cloudinary
 from db import ensure_schema_updates, get_conn, normalize_phone
 from sales_agent import (
     analyze_whatsapp_attachment,
@@ -476,8 +477,9 @@ def get_business_analytics(business_id: int) -> dict:
 
 @app.get("/api/v1/businesses/{business_id}/catalog", tags=["Catalog"], dependencies=[Depends(auth.require_owner)])
 def list_catalog_sources(business_id: int) -> list[dict]:
+    ensure_schema_updates()
     sql = """
-        SELECT filename, COUNT(*) AS chunk_count, MAX(created_at) AS updated_at, MIN(content) AS sample_preview
+        SELECT filename, COUNT(*) AS chunk_count, MAX(created_at) AS updated_at, MIN(content) AS sample_preview, MAX(source_url) AS source_url
         FROM whatsflow_catalog_chunks
         WHERE business_id = %s
         GROUP BY filename
@@ -492,6 +494,7 @@ def list_catalog_sources(business_id: int) -> list[dict]:
             "chunk_count": int(r[1]),
             "updated_at": r[2].isoformat() if r[2] else None,
             "preview": (r[3] or "")[:140],
+            "source_url": r[4],
         }
         for r in rows
     ]
@@ -641,6 +644,13 @@ async def send_voice_chat(
         transcript = await asyncio.to_thread(transcribe_whatsapp_audio, audio_bytes, mime)
         if not transcript:
             raise HTTPException(status_code=422, detail="Could not transcribe any speech from recording.")
+        media_url = await asyncio.to_thread(
+            upload_to_cloudinary,
+            audio_bytes,
+            audio.filename or "voicenote.webm",
+            f"whatsflow/voice/biz_{business_id}",
+            "video",
+        )
         text_body = f"[Voice Note]: {transcript}"
         norm_phone = normalize_phone(customer_phone)
         if composer_mode == "human_reply":
@@ -650,7 +660,15 @@ async def send_voice_chat(
             if not row:
                 raise HTTPException(status_code=404, detail="Business not found.")
             created_at = await asyncio.to_thread(
-                save_message, business_id, norm_phone, "assistant", text_body, media_data=audio_bytes, media_mime=mime
+                save_message,
+                business_id,
+                norm_phone,
+                "assistant",
+                text_body,
+                media_data=None if media_url else audio_bytes,
+                media_mime=mime,
+                media_url=media_url,
+                media_name=audio.filename or "voicenote.webm",
             )
             if row[0] and os.getenv("WHATSAPP_ACCESS_TOKEN", WHATSAPP_ACCESS_TOKEN).strip():
                 await asyncio.to_thread(send_whatsapp_cloud_reply, row[0], norm_phone, text_body)
@@ -661,12 +679,20 @@ async def send_voice_chat(
                 "content": text_body,
                 "created_at": created_at,
                 "composer_mode": "human_reply",
+                "media_url": media_url,
             }
         result = await asyncio.to_thread(
-            handle_whatsapp_message, business_id, norm_phone, text_body, media_data=audio_bytes, media_mime=mime
+            handle_whatsapp_message,
+            business_id,
+            norm_phone,
+            text_body,
+            media_data=None if media_url else audio_bytes,
+            media_mime=mime,
+            media_url=media_url,
+            media_name=audio.filename or "voicenote.webm",
         )
         await asyncio.to_thread(_dispatch_escalation_whatsapp, result)
-        return {"transcript": transcript, "user_message": text_body, **result}
+        return {"transcript": transcript, "user_message": text_body, "media_url": media_url, **result}
     except HTTPException:
         raise
     except ValueError as exc:
@@ -694,11 +720,33 @@ async def send_attachment_chat(
         analyzed = await asyncio.to_thread(
             analyze_whatsapp_attachment, file_bytes, mime, filename, caption.strip()
         )
+        media_url = await asyncio.to_thread(
+            upload_to_cloudinary,
+            file_bytes,
+            filename,
+            f"whatsflow/attachments/biz_{business_id}",
+            "auto",
+        )
         norm_phone = normalize_phone(customer_phone)
         display_msg = f"[Attached: {filename}]" + (f" {caption.strip()}" if caption.strip() else "")
-        result = await asyncio.to_thread(handle_whatsapp_message, business_id, norm_phone, analyzed)
+        result = await asyncio.to_thread(
+            handle_whatsapp_message,
+            business_id,
+            norm_phone,
+            analyzed,
+            media_mime=mime,
+            media_url=media_url,
+            media_name=filename,
+        )
         await asyncio.to_thread(_dispatch_escalation_whatsapp, result)
-        return {"filename": filename, "user_message": display_msg, "analyzed_text": analyzed, **result}
+        return {
+            "filename": filename,
+            "user_message": display_msg,
+            "analyzed_text": analyzed,
+            "media_url": media_url,
+            "media_mime": mime,
+            **result,
+        }
     except ValueError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
     except Exception as exc:
@@ -738,7 +786,7 @@ def list_messages(business_id: int, customer_phone: Optional[str] = None, limit:
         with get_conn() as conn, conn.cursor() as cur:
             cur.execute(
                 """
-                SELECT id, customer_phone, role, content, created_at, media_mime
+                SELECT id, customer_phone, role, content, created_at, media_mime, media_url, media_name
                 FROM whatsflow_messages
                 WHERE business_id = %s AND customer_phone = %s
                 ORDER BY created_at ASC, id ASC LIMIT %s
@@ -750,7 +798,7 @@ def list_messages(business_id: int, customer_phone: Optional[str] = None, limit:
         with get_conn() as conn, conn.cursor() as cur:
             cur.execute(
                 """
-                SELECT id, customer_phone, role, content, created_at, media_mime
+                SELECT id, customer_phone, role, content, created_at, media_mime, media_url, media_name
                 FROM whatsflow_messages
                 WHERE business_id = %s
                 ORDER BY created_at DESC, id DESC LIMIT %s
@@ -766,6 +814,9 @@ def list_messages(business_id: int, customer_phone: Optional[str] = None, limit:
             "content": r[3],
             "created_at": r[4].isoformat() if r[4] else None,
             "has_audio": bool(r[5] and str(r[5]).startswith("audio/")),
+            "media_mime": r[5],
+            "media_url": r[6],
+            "media_name": r[7],
         }
         for r in rows
     ]
@@ -1081,6 +1132,8 @@ def _process_meta_webhook_message(business_id: int, phone_number_id: str, msg: d
         from_phone = normalize_phone(msg["from"])
         media_data: bytes | None = None
         media_mime: str | None = None
+        media_url: str | None = None
+        media_name: str | None = None
 
         if msg.get("id"):
             mark_whatsapp_message_read(phone_number_id, msg["id"])
@@ -1093,6 +1146,10 @@ def _process_meta_webhook_message(business_id: int, phone_number_id: str, msg: d
             if not media:
                 return
             media_data, media_mime = media[0], media[1]
+            media_name = f"whatsapp_voice.{media_mime.split('/')[-1]}"
+            media_url = upload_to_cloudinary(
+                media_data, media_name, f"whatsflow/voice/biz_{business_id}", "video"
+            )
             transcript = transcribe_whatsapp_audio(media_data, media_mime)
             if not transcript:
                 return
@@ -1105,18 +1162,36 @@ def _process_meta_webhook_message(business_id: int, phone_number_id: str, msg: d
             media = download_whatsapp_media(media_id)
             if not media:
                 return
+            media_mime = media[1]
+            media_name = filename
+            media_url = upload_to_cloudinary(
+                media[0], filename, f"whatsflow/whatsapp/biz_{business_id}", "auto"
+            )
             text_body = analyze_whatsapp_attachment(media[0], media[1], filename, caption)
         else:
             return
 
         if is_chat_ai_paused(business_id, from_phone):
             save_message(
-                business_id, from_phone, "user", text_body, media_data=media_data, media_mime=media_mime
+                business_id,
+                from_phone,
+                "user",
+                text_body,
+                media_data=None if media_url else media_data,
+                media_mime=media_mime,
+                media_url=media_url,
+                media_name=media_name,
             )
             return
 
         result = handle_whatsapp_message(
-            business_id, from_phone, text_body, media_data=media_data, media_mime=media_mime
+            business_id,
+            from_phone,
+            text_body,
+            media_data=None if media_url else media_data,
+            media_mime=media_mime,
+            media_url=media_url,
+            media_name=media_name,
         )
         send_whatsapp_cloud_reply(phone_number_id, from_phone, result["reply"])
         _dispatch_escalation_whatsapp(result, phone_number_id)

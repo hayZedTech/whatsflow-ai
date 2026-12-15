@@ -288,7 +288,13 @@ def test_whatsapp_voice_note_transcription_and_reply(monkeypatch):
     assert res.status_code == 200
     assert res.json()["status"] == "accepted"
     mock_handle.assert_called_once_with(
-        1, "+2348072178062", "[Voice Note]: How much is AirPods Pro?", media_data=b"OggSfake", media_mime="audio/ogg"
+        1,
+        "+2348072178062",
+        "[Voice Note]: How much is AirPods Pro?",
+        media_data=b"OggSfake",
+        media_mime="audio/ogg",
+        media_url=None,
+        media_name="whatsapp_voice.ogg",
     )
 
 
@@ -327,7 +333,9 @@ def test_whatsapp_webhook_skips_ai_when_paused(monkeypatch):
 
     assert res.status_code == 200
     assert res.json() == {"status": "accepted"}
-    mock_save.assert_called_once_with(1, "+2348072178062", "user", "Hello boss", media_data=None, media_mime=None)
+    mock_save.assert_called_once_with(
+        1, "+2348072178062", "user", "Hello boss", media_data=None, media_mime=None, media_url=None, media_name=None
+    )
     mock_handle.assert_not_called()
 
 
@@ -471,6 +479,8 @@ def test_dashboard_voice_note_endpoint():
         "[Voice Note]: Tell me about Starter plan",
         media_data=b"fake-audio-bytes",
         media_mime="audio/webm",
+        media_url=None,
+        media_name="voicenote.webm",
     )
 
 
@@ -592,6 +602,19 @@ def test_whatsapp_webhook_deduplicates_duplicate_wamid(monkeypatch):
     assert res1.json() == {"status": "accepted"}
     assert res2.json() == {"status": "duplicate_ignored"}
     mock_handle.assert_called_once()
+
+
+def test_cloudinary_signed_upload_and_attachment_url(monkeypatch):
+    import cloudinary_storage
+
+    monkeypatch.setenv("CLOUDINARY_URL", "cloudinary://key123:secret456@mycloud")
+    fake_res = type("Resp", (), {"status_code": 200, "json": lambda self: {"secure_url": "https://res.cloudinary.com/mycloud/image/upload/v1/receipt.png"}})()
+    with patch("cloudinary_storage.httpx.post", return_value=fake_res) as mock_post:
+        url = cloudinary_storage.upload_to_cloudinary(b"\x89PNG", "receipt.png", "whatsflow/attachments/biz_3", "auto")
+
+    assert url == "https://res.cloudinary.com/mycloud/image/upload/v1/receipt.png"
+    assert "mycloud" in mock_post.call_args[0][0]
+
 
 
 

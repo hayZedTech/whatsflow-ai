@@ -157,14 +157,17 @@ def save_message(
     content: str,
     media_data: bytes | None = None,
     media_mime: str | None = None,
+    media_url: str | None = None,
+    media_name: str | None = None,
 ) -> str | None:
     ensure_schema_updates()
     norm_phone = normalize_phone(customer_phone)
     sql = """
-        INSERT INTO whatsflow_messages (business_id, customer_phone, role, content, media_data, media_mime)
-        VALUES (%s, %s, %s, %s, %s, %s)
+        INSERT INTO whatsflow_messages (business_id, customer_phone, role, content, media_data, media_mime, media_url, media_name)
+        VALUES (%s, %s, %s, %s, %s, %s, %s, %s)
         RETURNING created_at
     """
+    keep_bytes = media_data if (media_data and not media_url) else None
     with get_conn() as conn, conn.cursor() as cur:
         cur.execute(
             sql,
@@ -173,8 +176,10 @@ def save_message(
                 norm_phone,
                 role,
                 content,
-                psycopg2.Binary(media_data) if media_data else None,
-                media_mime if media_data else None,
+                psycopg2.Binary(keep_bytes) if keep_bytes else None,
+                media_mime if (media_data or media_url) else None,
+                media_url,
+                media_name,
             ),
         )
         row = cur.fetchone()
@@ -188,15 +193,18 @@ def save_conversation_turn(
     assistant_text: str,
     media_data: bytes | None = None,
     media_mime: str | None = None,
+    media_url: str | None = None,
+    media_name: str | None = None,
 ) -> str | None:
     """Save both user and assistant messages in one pooled DB roundtrip."""
     ensure_schema_updates()
     norm_phone = normalize_phone(customer_phone)
     sql = """
-        INSERT INTO whatsflow_messages (business_id, customer_phone, role, content, media_data, media_mime)
-        VALUES (%s, %s, %s, %s, %s, %s)
+        INSERT INTO whatsflow_messages (business_id, customer_phone, role, content, media_data, media_mime, media_url, media_name)
+        VALUES (%s, %s, %s, %s, %s, %s, %s, %s)
         RETURNING id, created_at
     """
+    keep_bytes = media_data if (media_data and not media_url) else None
     with get_conn() as conn, conn.cursor() as cur:
         cur.execute(
             sql,
@@ -205,11 +213,13 @@ def save_conversation_turn(
                 norm_phone,
                 "user",
                 user_text,
-                psycopg2.Binary(media_data) if media_data else None,
-                media_mime if media_data else None,
+                psycopg2.Binary(keep_bytes) if keep_bytes else None,
+                media_mime if (media_data or media_url) else None,
+                media_url,
+                media_name,
             ),
         )
-        cur.execute(sql, (business_id, norm_phone, "assistant", assistant_text, None, None))
+        cur.execute(sql, (business_id, norm_phone, "assistant", assistant_text, None, None, None, None))
         row = cur.fetchone()
     return row[1].isoformat() if row and row[1] else None
 
@@ -313,6 +323,8 @@ def handle_whatsapp_message(
     incoming_text: str,
     media_data: bytes | None = None,
     media_mime: str | None = None,
+    media_url: str | None = None,
+    media_name: str | None = None,
 ) -> dict:
     customer_phone = normalize_phone(customer_phone)
     if _SIMPLE_GREETING_RE.fullmatch(incoming_text or ""):
@@ -322,7 +334,14 @@ def handle_whatsapp_message(
         welcome_msg = (business.get("welcome_message") or "").strip()
         if not history and welcome_msg:
             reply_timestamp = save_conversation_turn(
-                business_id, customer_phone, incoming_text, welcome_msg, media_data=media_data, media_mime=media_mime
+                business_id,
+                customer_phone,
+                incoming_text,
+                welcome_msg,
+                media_data=media_data,
+                media_mime=media_mime,
+                media_url=media_url,
+                media_name=media_name,
             )
             return {
                 "business_id": business_id,
@@ -580,7 +599,14 @@ def handle_whatsapp_message(
 
     reply_text = (response.text or "").strip() or "Thank you! A team member will follow up with you shortly."
     reply_timestamp = save_conversation_turn(
-        business_id, customer_phone, incoming_text, reply_text, media_data=media_data, media_mime=media_mime
+        business_id,
+        customer_phone,
+        incoming_text,
+        reply_text,
+        media_data=media_data,
+        media_mime=media_mime,
+        media_url=media_url,
+        media_name=media_name,
     )
 
     return {

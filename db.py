@@ -85,6 +85,9 @@ def ensure_schema_updates() -> None:
         cur.execute("ALTER TABLE whatsflow_chat_states ADD COLUMN IF NOT EXISTS customer_name TEXT")
         cur.execute("ALTER TABLE whatsflow_messages ADD COLUMN IF NOT EXISTS media_data BYTEA")
         cur.execute("ALTER TABLE whatsflow_messages ADD COLUMN IF NOT EXISTS media_mime TEXT")
+        cur.execute("ALTER TABLE whatsflow_messages ADD COLUMN IF NOT EXISTS media_url TEXT")
+        cur.execute("ALTER TABLE whatsflow_messages ADD COLUMN IF NOT EXISTS media_name TEXT")
+        cur.execute("ALTER TABLE whatsflow_catalog_chunks ADD COLUMN IF NOT EXISTS source_url TEXT")
         cur.execute(
             """
             CREATE TABLE IF NOT EXISTS whatsflow_processed_webhooks (

@@ -436,7 +436,7 @@ def get_business_analytics(business_id: int) -> dict:
                 COUNT(*) FILTER (WHERE payment_status = 'pending') AS pending_orders,
                 COUNT(*) FILTER (WHERE payment_status IN ('paid', 'fulfilled')) AS completed_orders
             FROM whatsflow_orders
-            WHERE business_id = %s
+            WHERE business_id = %s AND deleted_at IS NULL
             """,
             (business_id,),
         )
@@ -446,7 +446,7 @@ def get_business_analytics(business_id: int) -> dict:
             """
             SELECT COUNT(*) AS total_messages, COUNT(DISTINCT customer_phone) AS unique_customers
             FROM whatsflow_messages
-            WHERE business_id = %s
+            WHERE business_id = %s AND deleted_at IS NULL
             """,
             (business_id,),
         )
@@ -541,15 +541,15 @@ def list_conversations(business_id: int) -> list[dict]:
             m.content AS last_message,
             m.role AS last_role,
             m.created_at AS last_message_at,
-            (SELECT COUNT(*) FROM whatsflow_messages m2 WHERE m2.business_id = m.business_id AND m2.customer_phone = m.customer_phone) AS message_count,
+            (SELECT COUNT(*) FROM whatsflow_messages m2 WHERE m2.business_id = m.business_id AND m2.customer_phone = m.customer_phone AND m2.deleted_at IS NULL) AS message_count,
             COALESCE(
                 NULLIF((SELECT cs.customer_name FROM whatsflow_chat_states cs WHERE cs.business_id = m.business_id AND cs.customer_phone = m.customer_phone), ''),
-                (SELECT o.customer_name FROM whatsflow_orders o WHERE o.business_id = m.business_id AND o.customer_phone = m.customer_phone ORDER BY o.created_at DESC LIMIT 1)
+                (SELECT o.customer_name FROM whatsflow_orders o WHERE o.business_id = m.business_id AND o.customer_phone = m.customer_phone AND o.deleted_at IS NULL ORDER BY o.created_at DESC LIMIT 1)
             ) AS customer_name,
-            (SELECT COUNT(*) FROM whatsflow_orders o WHERE o.business_id = m.business_id AND o.customer_phone = m.customer_phone AND o.payment_status != 'cancelled') AS order_count,
+            (SELECT COUNT(*) FROM whatsflow_orders o WHERE o.business_id = m.business_id AND o.customer_phone = m.customer_phone AND o.payment_status != 'cancelled' AND o.deleted_at IS NULL) AS order_count,
             COALESCE((SELECT cs.ai_paused FROM whatsflow_chat_states cs WHERE cs.business_id = m.business_id AND cs.customer_phone = m.customer_phone), FALSE) AS ai_paused
         FROM whatsflow_messages m
-        WHERE m.business_id = %s
+        WHERE m.business_id = %s AND m.deleted_at IS NULL
         ORDER BY m.customer_phone, m.created_at DESC, m.id DESC
     """
     with get_conn() as conn, conn.cursor() as cur:
@@ -788,7 +788,7 @@ def list_messages(business_id: int, customer_phone: Optional[str] = None, limit:
                 """
                 SELECT id, customer_phone, role, content, created_at, media_mime, media_url, media_name
                 FROM whatsflow_messages
-                WHERE business_id = %s AND customer_phone = %s
+                WHERE business_id = %s AND customer_phone = %s AND deleted_at IS NULL
                 ORDER BY created_at ASC, id ASC LIMIT %s
                 """,
                 (business_id, norm_phone, limit),
@@ -800,7 +800,7 @@ def list_messages(business_id: int, customer_phone: Optional[str] = None, limit:
                 """
                 SELECT id, customer_phone, role, content, created_at, media_mime, media_url, media_name
                 FROM whatsflow_messages
-                WHERE business_id = %s
+                WHERE business_id = %s AND deleted_at IS NULL
                 ORDER BY created_at DESC, id DESC LIMIT %s
                 """,
                 (business_id, limit),
@@ -845,7 +845,7 @@ def clear_customer_chat(business_id: int, customer_phone: str) -> dict:
     norm_phone = normalize_phone(customer_phone)
     with get_conn() as conn, conn.cursor() as cur:
         cur.execute(
-            "DELETE FROM whatsflow_messages WHERE business_id = %s AND customer_phone = %s",
+            "UPDATE whatsflow_messages SET deleted_at = NOW() WHERE business_id = %s AND customer_phone = %s AND deleted_at IS NULL",
             (business_id, norm_phone),
         )
         deleted = cur.rowcount
@@ -853,7 +853,20 @@ def clear_customer_chat(business_id: int, customer_phone: str) -> dict:
             "DELETE FROM whatsflow_chat_states WHERE business_id = %s AND customer_phone = %s",
             (business_id, norm_phone),
         )
-    return {"customer_phone": norm_phone, "messages_deleted": deleted}
+    return {"customer_phone": norm_phone, "messages_deleted": deleted, "soft_deleted": True}
+
+
+@app.post("/api/v1/businesses/{business_id}/messages/restore", tags=["WhatsApp Chat"], dependencies=[Depends(auth.require_owner)])
+def restore_customer_chat(business_id: int, customer_phone: str) -> dict:
+    """Restore soft-deleted messages for a customer thread from backend backup."""
+    norm_phone = normalize_phone(customer_phone)
+    with get_conn() as conn, conn.cursor() as cur:
+        cur.execute(
+            "UPDATE whatsflow_messages SET deleted_at = NULL WHERE business_id = %s AND customer_phone = %s AND deleted_at IS NOT NULL",
+            (business_id, norm_phone),
+        )
+        restored = cur.rowcount
+    return {"customer_phone": norm_phone, "messages_restored": restored}
 
 
 @app.get("/api/v1/businesses/{business_id}/orders", tags=["Orders"], dependencies=[Depends(auth.require_owner)])
@@ -862,7 +875,7 @@ def list_orders(business_id: int) -> list[dict]:
         SELECT id, customer_phone, customer_name, item_summary, amount_ngn,
                payment_status, payment_url, COALESCE(payment_method, 'bank_transfer'), created_at
         FROM whatsflow_orders
-        WHERE business_id = %s
+        WHERE business_id = %s AND deleted_at IS NULL
         ORDER BY created_at DESC
     """
     with get_conn() as conn, conn.cursor() as cur:
@@ -900,11 +913,22 @@ def update_order_status(order_id: int, payload: OrderStatusUpdate) -> dict:
 @app.delete("/api/v1/orders/{order_id}", tags=["Orders"], dependencies=[Depends(auth.require_owner)])
 def delete_order(order_id: int) -> dict:
     with get_conn() as conn, conn.cursor() as cur:
-        cur.execute("DELETE FROM whatsflow_orders WHERE id = %s RETURNING id", (order_id,))
+        cur.execute("UPDATE whatsflow_orders SET deleted_at = NOW() WHERE id = %s AND deleted_at IS NULL RETURNING id", (order_id,))
         row = cur.fetchone()
     if not row:
         raise HTTPException(status_code=404, detail="Order not found.")
-    return {"deleted_id": row[0]}
+    return {"deleted_id": row[0], "soft_deleted": True}
+
+
+@app.post("/api/v1/orders/{order_id}/restore", tags=["Orders"], dependencies=[Depends(auth.require_owner)])
+def restore_order(order_id: int) -> dict:
+    """Restore a soft-deleted order from backend backup."""
+    with get_conn() as conn, conn.cursor() as cur:
+        cur.execute("UPDATE whatsflow_orders SET deleted_at = NULL WHERE id = %s AND deleted_at IS NOT NULL RETURNING id", (order_id,))
+        row = cur.fetchone()
+    if not row:
+        raise HTTPException(status_code=404, detail="Deleted order not found.")
+    return {"restored_id": row[0]}
 
 
 @app.post("/api/v1/orders/{order_id}/remind", tags=["Orders"], dependencies=[Depends(auth.require_owner)])

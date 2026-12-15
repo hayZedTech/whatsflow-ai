@@ -623,6 +623,41 @@ def test_cloudinary_signed_upload_and_attachment_url(monkeypatch):
     assert mock_post.call_args[1]["data"]["folder"] == "whatsflow-ai/attachments/biz_3"
 
 
+def test_soft_delete_and_restore_customer_chat():
+    with patch("api.get_conn") as mock_conn:
+        mock_cur = mock_conn.return_value.__enter__.return_value.cursor.return_value.__enter__.return_value
+        mock_cur.rowcount = 4
+        del_res = client.delete("/api/v1/businesses/3/messages?customer_phone=2348072178062")
+        assert del_res.status_code == 200
+        assert del_res.json() == {"customer_phone": "+2348072178062", "messages_deleted": 4, "soft_deleted": True}
+        first_sql = mock_cur.execute.call_args_list[0][0][0]
+        assert "UPDATE whatsflow_messages SET deleted_at = NOW()" in first_sql
+
+        mock_cur.rowcount = 4
+        restore_res = client.post("/api/v1/businesses/3/messages/restore?customer_phone=2348072178062")
+        assert restore_res.status_code == 200
+        assert restore_res.json() == {"customer_phone": "+2348072178062", "messages_restored": 4}
+        restore_sql = mock_cur.execute.call_args_list[-1][0][0]
+        assert "SET deleted_at = NULL" in restore_sql
+
+
+def test_soft_delete_and_restore_order():
+    with patch("api.get_conn") as mock_conn:
+        mock_cur = mock_conn.return_value.__enter__.return_value.cursor.return_value.__enter__.return_value
+        mock_cur.fetchone.return_value = (12,)
+        del_res = client.delete("/api/v1/orders/12")
+        assert del_res.status_code == 200
+        assert del_res.json() == {"deleted_id": 12, "soft_deleted": True}
+        assert "UPDATE whatsflow_orders SET deleted_at = NOW()" in mock_cur.execute.call_args_list[0][0][0]
+
+        mock_cur.fetchone.return_value = (12,)
+        restore_res = client.post("/api/v1/orders/12/restore")
+        assert restore_res.status_code == 200
+        assert restore_res.json() == {"restored_id": 12}
+        assert "SET deleted_at = NULL" in mock_cur.execute.call_args_list[-1][0][0]
+
+
+
 
 
 

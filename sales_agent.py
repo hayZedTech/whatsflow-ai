@@ -112,7 +112,7 @@ def get_chat_context(business_id: int, customer_phone: str, msg_limit: int = 8, 
             """
             SELECT role, content, created_at
             FROM whatsflow_messages
-            WHERE business_id = %s AND customer_phone = %s
+            WHERE business_id = %s AND customer_phone = %s AND deleted_at IS NULL
             ORDER BY created_at DESC, id DESC
             LIMIT %s
             """,
@@ -128,7 +128,7 @@ def get_chat_context(business_id: int, customer_phone: str, msg_limit: int = 8, 
             """
             SELECT id, customer_name, item_summary, amount_ngn, payment_status, COALESCE(payment_method, 'bank_transfer'), created_at
             FROM whatsflow_orders
-            WHERE business_id = %s AND customer_phone = %s
+            WHERE business_id = %s AND customer_phone = %s AND deleted_at IS NULL
             ORDER BY created_at DESC, id DESC
             LIMIT %s
             """,
@@ -429,6 +429,7 @@ def handle_whatsapp_message(
             WHERE business_id = %s
               AND customer_phone = %s
               AND payment_status = 'pending'
+              AND deleted_at IS NULL
               AND amount_ngn = %s
               AND created_at >= NOW() - INTERVAL '10 minutes'
             ORDER BY created_at DESC, id DESC

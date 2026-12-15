@@ -988,9 +988,9 @@ export default function WhatsFlowDashboard() {
 
   function handleDeleteThread(phone: string) {
     confirmAction({
-      title: "Delete Conversation?",
-      message: `Permanently delete all chat messages with ${phone}?`,
-      confirmLabel: "Yes, Delete Chat",
+      title: "Clear for Store (Delete for Me)?",
+      message: `Remove ${phone} from your store inbox and reset AI memory? The customer still keeps their chat history on their WhatsApp phone, and a soft-deleted backup is kept in the backend.`,
+      confirmLabel: "Clear for Store",
       cancelLabel: "Cancel",
       variant: "danger",
       onConfirm: () => {
@@ -1452,11 +1452,11 @@ export default function WhatsFlowDashboard() {
 
   function handleClearChat() {
     confirmAction({
-      title: "Clear Chat History?",
+      title: "Clear for Store (Delete for Me)?",
       message: isDemoSandbox
         ? "Clear the sample demo chat messages?"
-        : `Are you sure you want to permanently clear all messages with ${customerPhone}?`,
-      confirmLabel: "Yes, Clear Chat",
+        : `Clear chat history with ${customerPhone} from your store dashboard and reset AI memory? The customer keeps their WhatsApp messages on their phone, and a soft-deleted backup remains in the backend.`,
+      confirmLabel: "Clear for Store",
       cancelLabel: "Keep Messages",
       variant: "warning",
       onConfirm: () => {

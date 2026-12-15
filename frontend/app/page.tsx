@@ -347,7 +347,6 @@ export default function WhatsFlowDashboard() {
       if (!authRes.ok) throw new Error(`HTTP ${authRes.status}`);
       const statusData: AuthStatus = await authRes.json();
       setAuthStatus(statusData);
-      setAuthChecked(true);
 
       if (!statusData.authenticated) {
         setBusinesses([]);
@@ -381,11 +380,12 @@ export default function WhatsFlowDashboard() {
       }
       void refreshBusinessData(targetBizId);
     } catch {
-      setAuthChecked(true);
       notifyError(
         "Could not connect to WhatsFlow API. Make sure FastAPI is running.",
         "Backend Offline"
       );
+    } finally {
+      setAuthChecked(true);
     }
   }
 

@@ -13,7 +13,7 @@ import {
   ToastStack,
 } from "../components/AlertSystem";
 
-type TabId = "chat" | "orders" | "catalog" | "connect";
+type TabId = "chat" | "orders" | "catalog" | "staff" | "connect";
 
 type AiTone = "friendly_lagos" | "playful" | "informal" | "formal" | "concise" | "luxury";
 
@@ -43,6 +43,16 @@ interface Business {
   live_sales_url?: string | null;
   has_live_api_key?: boolean;
   live_api_sources?: LiveApiSource[];
+  has_staff_pin?: boolean;
+  has_developer_pin?: boolean;
+}
+
+interface StaffMember {
+  id: number;
+  full_name: string;
+  phone: string;
+  role: string;
+  created_at: string | null;
 }
 
 interface LiveApiSource {
@@ -697,6 +707,35 @@ export default function WhatsFlowDashboard() {
   const [savingLiveApi, setSavingLiveApi] = useState(false);
   const [showBulkLive, setShowBulkLive] = useState(false);
   const [bulkLiveText, setBulkLiveText] = useState("");
+  const [staffList, setStaffList] = useState<StaffMember[]>([]);
+  const [loadingStaff, setLoadingStaff] = useState(false);
+  const [staffTabUnlocked, setStaffTabUnlocked] = useState(false);
+  const [staffPanelMode, setStaffPanelMode] = useState<"list" | "add" | "roles" | "pins">("list");
+  const [editingStaffId, setEditingStaffId] = useState<number | null>(null);
+  const [staffNameInput, setStaffNameInput] = useState("");
+  const [staffCountryCode, setStaffCountryCode] = useState("+234");
+  const [staffPhoneInput, setStaffPhoneInput] = useState("");
+  const [staffRoleInput, setStaffRoleInput] = useState("cashier");
+  const [savingStaff, setSavingStaff] = useState(false);
+  const [rolePermissions, setRolePermissions] = useState<Record<string, string[]>>({
+    cashier: ["view_stock_counts", "view_deliveries"],
+    inventory_manager: ["view_stock_counts", "view_deliveries"],
+    manager: ["view_stock_counts", "view_daily_sales", "view_inbox_stats", "view_customers", "view_deliveries"],
+    owner: ["view_stock_counts", "view_daily_sales", "view_inbox_stats", "view_customers", "view_deliveries"],
+  });
+  const [savingRolePerm, setSavingRolePerm] = useState<string | null>(null);
+  const [pinTypeEdit, setPinTypeEdit] = useState<"staff" | "developer">("staff");
+  const [currentPinInput, setCurrentPinInput] = useState("");
+  const [newPinInput, setNewPinInput] = useState("");
+  const [savingPin, setSavingPin] = useState(false);
+  const [pinPrompt, setPinPrompt] = useState<{
+    pinType: "staff" | "developer";
+    title: string;
+    subtitle: string;
+    onVerified: (pin: string) => Promise<void> | void;
+  } | null>(null);
+  const [pinPromptValue, setPinPromptValue] = useState("");
+  const [pinPromptBusy, setPinPromptBusy] = useState(false);
   const [teamMembers, setTeamMembers] = useState<TeamMember[]>([]);
   const [newMemberEmail, setNewMemberEmail] = useState("");
   const [newMemberRole, setNewMemberRole] = useState<"agent" | "owner">("agent");
@@ -1086,8 +1125,156 @@ export default function WhatsFlowDashboard() {
     notify(`Added ${parsed.length} table endpoint(s). Click "Save Live Tables" to persist.`, "Bulk Import");
   }
 
-  async function saveLiveApiConfig(silent = false): Promise<boolean> {
+  async function loadStaffAndRoles(bizId: number) {
+    if (!bizId) return;
+    setLoadingStaff(true);
+    try {
+      const [staffRes, rolesRes] = await Promise.all([
+        apiFetch(`/api/v1/businesses/${bizId}/staff`),
+        apiFetch(`/api/v1/businesses/${bizId}/staff/roles`),
+      ]);
+      if (staffRes.ok) setStaffList(await staffRes.json());
+      if (rolesRes.ok) setRolePermissions(await rolesRes.json());
+    } catch {
+      // handled silently
+    } finally {
+      setLoadingStaff(false);
+    }
+  }
+
+  async function handleSaveStaff(e: React.FormEvent) {
+    e.preventDefault();
+    if (!selectedBizId || !staffNameInput.trim() || !staffPhoneInput.trim()) return;
+    const formattedPhone = formatPhoneWithDialCode(staffPhoneInput, staffCountryCode);
+    setSavingStaff(true);
+    try {
+      const isEdit = editingStaffId !== null;
+      const url = isEdit
+        ? `/api/v1/businesses/${selectedBizId}/staff/${editingStaffId}`
+        : `/api/v1/businesses/${selectedBizId}/staff`;
+      const res = await apiFetch(url, {
+        method: isEdit ? "PATCH" : "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          full_name: staffNameInput.trim(),
+          phone: formattedPhone,
+          role: staffRoleInput,
+        }),
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.detail || `HTTP ${res.status}`);
+      setStaffNameInput("");
+      setStaffPhoneInput("");
+      setEditingStaffId(null);
+      setStaffPanelMode("list");
+      await loadStaffAndRoles(selectedBizId);
+      notify(isEdit ? "Staff member updated." : "Staff member added.", "Staff Saved");
+    } catch (err) {
+      notifyError(err instanceof Error ? err.message : "Failed to save staff member");
+    } finally {
+      setSavingStaff(false);
+    }
+  }
+
+  function handleDeleteStaff(staff: StaffMember) {
+    confirmAction({
+      title: `Remove ${staff.full_name}?`,
+      message: `Remove ${staff.full_name} (${staff.phone}) from registered staff? The AI will treat them as a regular customer.`,
+      confirmLabel: "Remove Staff",
+      cancelLabel: "Cancel",
+      variant: "danger",
+      onConfirm: async () => {
+        try {
+          const res = await apiFetch(`/api/v1/businesses/${selectedBizId}/staff/${staff.id}`, {
+            method: "DELETE",
+          });
+          if (!res.ok) throw new Error(`HTTP ${res.status}`);
+          setStaffList((prev) => prev.filter((s) => s.id !== staff.id));
+          notify(`Removed ${staff.full_name}.`, "Staff Removed");
+        } catch {
+          notifyError("Failed to remove staff member.");
+        }
+      },
+    });
+  }
+
+  async function handleSaveRolePermissions(roleKey: string, nextPerms: string[]) {
+    if (!selectedBizId) return;
+    setRolePermissions((prev) => ({ ...prev, [roleKey]: nextPerms }));
+    setSavingRolePerm(roleKey);
+    try {
+      const res = await apiFetch(`/api/v1/businesses/${selectedBizId}/staff/roles`, {
+        method: "PUT",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ role: roleKey, permissions: nextPerms }),
+      });
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      notify(`Updated permissions for ${roleKey}.`, "Role Updated");
+    } catch {
+      notifyError("Failed to save role permissions.");
+      void loadStaffAndRoles(selectedBizId);
+    } finally {
+      setSavingRolePerm(null);
+    }
+  }
+
+  async function handleUpdateSecurityPin(e: React.FormEvent) {
+    e.preventDefault();
+    if (!selectedBizId) return;
+    setSavingPin(true);
+    try {
+      const res = await apiFetch(`/api/v1/businesses/${selectedBizId}/pins`, {
+        method: "PUT",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          pin_type: pinTypeEdit,
+          current_pin: currentPinInput.trim() || null,
+          new_pin: newPinInput.trim(),
+        }),
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.detail || `HTTP ${res.status}`);
+      setBusinesses((prev) =>
+        prev.map((b) =>
+          b.id === selectedBizId
+            ? {
+                ...b,
+                has_staff_pin: pinTypeEdit === "staff" ? data.has_pin : b.has_staff_pin,
+                has_developer_pin: pinTypeEdit === "developer" ? data.has_pin : b.has_developer_pin,
+              }
+            : b
+        )
+      );
+      setCurrentPinInput("");
+      setNewPinInput("");
+      notify(
+        data.has_pin
+          ? `${pinTypeEdit === "staff" ? "Staff" : "Developer"} PIN updated.`
+          : `${pinTypeEdit === "staff" ? "Staff" : "Developer"} PIN cleared.`,
+        "Security PIN Updated"
+      );
+    } catch (err) {
+      notifyError(err instanceof Error ? err.message : "Failed to update PIN");
+    } finally {
+      setSavingPin(false);
+    }
+  }
+
+  async function saveLiveApiConfig(silent = false, developerPin?: string): Promise<boolean> {
     if (!selectedBizId) return false;
+    const biz = businesses.find((b) => b.id === selectedBizId);
+    if (biz?.has_developer_pin && !developerPin) {
+      setPinPromptValue("");
+      setPinPrompt({
+        pinType: "developer",
+        title: "Developer PIN Required",
+        subtitle: "Enter your Developer PIN to save Live Database API endpoints or API key.",
+        onVerified: async (pin) => {
+          await saveLiveApiConfig(silent, pin);
+        },
+      });
+      return false;
+    }
     setSavingLiveApi(true);
     try {
       const cleanSources = settingsLiveSources
@@ -1103,6 +1290,7 @@ export default function WhatsFlowDashboard() {
         body: JSON.stringify({
           live_api_sources: cleanSources,
           live_api_key: settingsLiveApiKey.trim() || null,
+          developer_pin: developerPin || null,
         }),
       });
       const data = await res.json();
@@ -1127,6 +1315,37 @@ export default function WhatsFlowDashboard() {
 
   async function handleTestLiveApi() {
     if (!selectedBizId) return;
+    const biz = businesses.find((b) => b.id === selectedBizId);
+    if (biz?.has_developer_pin) {
+      setPinPromptValue("");
+      setPinPrompt({
+        pinType: "developer",
+        title: "Developer PIN Required",
+        subtitle: "Enter your Developer PIN to save & test Live Database API endpoints.",
+        onVerified: async (pin) => {
+          setTestingLiveApi(true);
+          try {
+            const saved = await saveLiveApiConfig(true, pin);
+            if (!saved) return;
+            const res = await apiFetch(`/api/v1/businesses/${selectedBizId}/live-api/test`, { method: "POST" });
+            const data = await res.json();
+            if (!res.ok) throw new Error(data.detail || `HTTP ${res.status}`);
+            const results = Array.isArray(data?.results) ? data.results : [];
+            const summary = results
+              .map((r: { name: string; ok: boolean; count: number; error?: string }) =>
+                r.ok ? `${r.name}: OK (${r.count})` : `${r.name}: Err (${r.error || "failed"})`
+              )
+              .join(" | ");
+            notify(summary || "No live table endpoints saved yet.", "Live API Test");
+          } catch (err) {
+            notifyError(err instanceof Error ? err.message : "Live API test failed");
+          } finally {
+            setTestingLiveApi(false);
+          }
+        },
+      });
+      return;
+    }
     setTestingLiveApi(true);
     try {
       const saved = await saveLiveApiConfig(true);
@@ -1181,6 +1400,7 @@ export default function WhatsFlowDashboard() {
         loadCatalogSources(bizId),
         loadEscalations(bizId),
         loadTeamMembers(bizId),
+        loadStaffAndRoles(bizId),
       ]);
     } finally {
       setSyncingBusiness(false);
@@ -1227,6 +1447,8 @@ export default function WhatsFlowDashboard() {
   useEffect(() => {
     if (!authChecked || !authStatus?.authenticated) return;
     setOrderPage(1);
+    setStaffTabUnlocked(false);
+    setStaffPanelMode("list");
     refreshBusinessData(selectedBizId);
   }, [selectedBizId, authChecked, authStatus?.authenticated]);
 
@@ -1399,8 +1621,21 @@ export default function WhatsFlowDashboard() {
     setSettingsLiveApiKey("");
   }, [businesses, selectedBizId]);
 
-  async function handleSaveBusinessSettings(e: React.FormEvent) {
+  async function handleSaveBusinessSettings(e: React.FormEvent, developerPin?: string) {
     e.preventDefault();
+    const active = businesses.find((b) => b.id === selectedBizId);
+    if (active?.has_developer_pin && (settingsPhoneId.trim() || settingsLiveApiKey.trim()) && !developerPin) {
+      setPinPromptValue("");
+      setPinPrompt({
+        pinType: "developer",
+        title: "Developer PIN Required",
+        subtitle: "Enter your Developer PIN before replacing WhatsApp Phone Number ID or Live API Key.",
+        onVerified: async (pin) => {
+          await handleSaveBusinessSettings(e, pin);
+        },
+      });
+      return;
+    }
     setSavingSettings(true);
     try {
       const res = await apiFetch(`/api/v1/businesses/${selectedBizId}/settings`, {
@@ -1429,6 +1664,7 @@ export default function WhatsFlowDashboard() {
             }))
             .filter((s) => s.name && s.url),
           live_api_key: settingsLiveApiKey.trim() || null,
+          developer_pin: developerPin || null,
         }),
       });
       if (!res.ok) {
@@ -2457,6 +2693,14 @@ export default function WhatsFlowDashboard() {
                 hasCount: true,
               },
               {
+                id: "staff" as TabId,
+                mobileLabel: "Staff",
+                label: "Staff & Roles",
+                count: staffList.length,
+                loading: !isDemoSandbox && (loadingBusinesses || loadingStaff),
+                hasCount: true,
+              },
+              {
                 id: "connect" as TabId,
                 mobileLabel: "Business Settings",
                 label: "Business & AI Settings",
@@ -2478,7 +2722,22 @@ export default function WhatsFlowDashboard() {
                 <button
                   key={tab.id}
                   type="button"
-                  onClick={() => setActiveTab(tab.id)}
+                  onClick={() => {
+                    if (tab.id === "staff" && !isDemoSandbox && activeBiz?.has_staff_pin && !staffTabUnlocked) {
+                      setPinPromptValue("");
+                      setPinPrompt({
+                        pinType: "staff",
+                        title: "Staff & Security PIN",
+                        subtitle: "Enter your Staff Management PIN to view, add, or edit staff & roles.",
+                        onVerified: () => {
+                          setStaffTabUnlocked(true);
+                          setActiveTab("staff");
+                        },
+                      });
+                      return;
+                    }
+                    setActiveTab(tab.id);
+                  }}
                   className={`px-3 py-1.5 rounded-xl text-xs sm:text-sm font-semibold transition cursor-pointer text-center truncate inline-flex items-center justify-center gap-1.5 ${
                     isActive
                       ? "bg-emerald-600 text-white shadow-xs"
@@ -4056,7 +4315,352 @@ export default function WhatsFlowDashboard() {
           </section>
           ))}
 
-        {/* TAB 4: AI PERSONALITY SETTINGS + META WHATSAPP & PAYSTACK WEBHOOKS */}
+        {/* TAB 4: STAFF, ROLE PERMISSIONS & SECURITY PINS */}
+        {activeTab === "staff" &&
+          (isDemoSandbox ? (
+            <LockedOwnerPanel
+              badge="Owner Protected"
+              title="Staff Recognition, Role Permissions & Security PINs"
+              description="Manage registered staff phone numbers, role-based AI access rules, and Developer/Staff PINs in Owner Mode."
+              features={[
+                { title: "Staff Recognition", detail: "AI greets registered staff by first name and shares internal metrics based on their role." },
+                { title: "Customer Privacy & PINs", detail: "Customers only see product prices & availability, while PINs protect Staff and Developer settings." },
+              ]}
+              onTryDemo={() => setActiveTab("chat")}
+              onUnlock={() => setShowUnlockModal(true)}
+            />
+          ) : (
+            <section className="w-full min-w-0 bg-white dark:bg-slate-900 rounded-2xl border border-gray-200 dark:border-slate-700/80 shadow-xs p-4 sm:p-6 space-y-5">
+              <div className="flex flex-wrap items-center justify-between gap-3">
+                <div>
+                  <h2 className="text-base sm:text-lg font-extrabold text-gray-900 dark:text-white">
+                    Staff Recognition, Roles &amp; Security PINs
+                  </h2>
+                  <p className="text-xs text-gray-500 dark:text-slate-300 mt-0.5">
+                    Registered staff are greeted by first name on WhatsApp and get internal insights permitted by their role. Customers only see product prices and availability.
+                  </p>
+                </div>
+                <div className="flex flex-wrap items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setEditingStaffId(null);
+                      setStaffNameInput("");
+                      setStaffPhoneInput("");
+                      setStaffRoleInput("cashier");
+                      setStaffPanelMode(staffPanelMode === "add" ? "list" : "add");
+                    }}
+                    className={`px-3.5 py-2 rounded-xl text-xs font-bold cursor-pointer transition ${
+                      staffPanelMode === "add"
+                        ? "bg-emerald-700 text-white"
+                        : "bg-emerald-600 hover:bg-emerald-700 text-white"
+                    }`}
+                  >
+                    + Add New Staff
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setStaffPanelMode(staffPanelMode === "roles" ? "list" : "roles")}
+                    className={`px-3.5 py-2 rounded-xl text-xs font-bold cursor-pointer border transition ${
+                      staffPanelMode === "roles"
+                        ? "bg-sky-600 text-white border-sky-600"
+                        : "bg-gray-50 dark:bg-slate-800 text-gray-800 dark:text-white border-gray-200 dark:border-slate-700 hover:bg-gray-100 dark:hover:bg-slate-700"
+                    }`}
+                  >
+                    Role Permissions
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setStaffPanelMode(staffPanelMode === "pins" ? "list" : "pins")}
+                    className={`px-3.5 py-2 rounded-xl text-xs font-bold cursor-pointer border transition ${
+                      staffPanelMode === "pins"
+                        ? "bg-amber-500 text-slate-950 border-amber-500"
+                        : "bg-gray-50 dark:bg-slate-800 text-gray-800 dark:text-white border-gray-200 dark:border-slate-700 hover:bg-gray-100 dark:hover:bg-slate-700"
+                    }`}
+                  >
+                    Security PINs
+                  </button>
+                </div>
+              </div>
+
+              {staffPanelMode === "add" && (
+                <form
+                  onSubmit={handleSaveStaff}
+                  className="rounded-2xl border border-emerald-200 dark:border-emerald-500/40 bg-emerald-50/50 dark:bg-emerald-950/25 p-4 space-y-3"
+                >
+                  <h3 className="text-sm font-bold text-gray-900 dark:text-white">
+                    {editingStaffId !== null ? "Edit Staff Member" : "Add New Staff Member"}
+                  </h3>
+                  <div className="grid sm:grid-cols-12 gap-3">
+                    <div className="sm:col-span-4">
+                      <label className="block text-xs font-semibold text-gray-700 dark:text-slate-200 mb-1">
+                        Full Name (AI greets by First Name)
+                      </label>
+                      <input
+                        type="text"
+                        required
+                        value={staffNameInput}
+                        onChange={(e) => setStaffNameInput(e.target.value)}
+                        placeholder="e.g. Tunde Balogun"
+                        className="w-full bg-white dark:bg-slate-900 border border-gray-300 dark:border-slate-700 text-gray-900 dark:text-white rounded-xl px-3 py-2 text-xs sm:text-sm focus:outline-none focus:ring-2 focus:ring-emerald-500"
+                      />
+                    </div>
+                    <div className="sm:col-span-5">
+                      <label className="block text-xs font-semibold text-gray-700 dark:text-slate-200 mb-1">
+                        WhatsApp Phone Number
+                      </label>
+                      <div className="flex gap-1.5">
+                        <select
+                          value={staffCountryCode}
+                          onChange={(e) => setStaffCountryCode(e.target.value)}
+                          className="bg-white dark:bg-slate-900 border border-gray-300 dark:border-slate-700 text-gray-900 dark:text-white rounded-xl px-2 py-2 text-xs font-semibold"
+                        >
+                          {COUNTRY_DIAL_CODES.map((c) => (
+                            <option key={c.code} value={c.code}>
+                              {c.label}
+                            </option>
+                          ))}
+                        </select>
+                        <input
+                          type="tel"
+                          required
+                          value={staffPhoneInput}
+                          onChange={(e) => setStaffPhoneInput(e.target.value)}
+                          placeholder="8072178062"
+                          className="flex-1 min-w-0 bg-white dark:bg-slate-900 border border-gray-300 dark:border-slate-700 text-gray-900 dark:text-white rounded-xl px-3 py-2 text-xs sm:text-sm font-mono focus:outline-none focus:ring-2 focus:ring-emerald-500"
+                        />
+                      </div>
+                    </div>
+                    <div className="sm:col-span-3">
+                      <label className="block text-xs font-semibold text-gray-700 dark:text-slate-200 mb-1">
+                        Staff Role
+                      </label>
+                      <select
+                        value={staffRoleInput}
+                        onChange={(e) => setStaffRoleInput(e.target.value)}
+                        className="w-full bg-white dark:bg-slate-900 border border-gray-300 dark:border-slate-700 text-gray-900 dark:text-white rounded-xl px-3 py-2 text-xs sm:text-sm font-semibold"
+                      >
+                        <option value="cashier">Cashier</option>
+                        <option value="inventory_manager">Inventory Manager</option>
+                        <option value="manager">Manager</option>
+                        <option value="owner">Owner</option>
+                      </select>
+                    </div>
+                  </div>
+                  <div className="flex items-center gap-2">
+                    <button
+                      type="submit"
+                      disabled={savingStaff}
+                      className="px-4 py-2 rounded-xl text-xs font-extrabold bg-emerald-600 hover:bg-emerald-700 text-white disabled:opacity-50 cursor-pointer"
+                    >
+                      {savingStaff ? "Saving..." : editingStaffId !== null ? "Update Staff" : "Save Staff Member"}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setEditingStaffId(null);
+                        setStaffPanelMode("list");
+                      }}
+                      className="px-3.5 py-2 rounded-xl text-xs font-bold bg-gray-100 dark:bg-slate-800 text-gray-700 dark:text-slate-200 cursor-pointer"
+                    >
+                      Cancel
+                    </button>
+                  </div>
+                </form>
+              )}
+
+              {staffPanelMode === "roles" && (
+                <div className="rounded-2xl border border-sky-200 dark:border-sky-500/40 bg-sky-50/40 dark:bg-sky-950/20 p-4 space-y-3">
+                  <div>
+                    <h3 className="text-sm font-bold text-gray-900 dark:text-white">
+                      Configure Role Permissions
+                    </h3>
+                    <p className="text-[11px] text-gray-500 dark:text-slate-300">
+                      Choose what sensitive store data each staff role can ask the AI for on WhatsApp.
+                    </p>
+                  </div>
+                  <div className="grid sm:grid-cols-2 gap-3">
+                    {["cashier", "inventory_manager", "manager", "owner"].map((roleKey) => {
+                      const perms = rolePermissions[roleKey] || [];
+                      const allOpts = [
+                        { key: "view_stock_counts", label: "Exact Stock Counts & Low Stock" },
+                        { key: "view_daily_sales", label: "Daily Sales, Revenue & Receipts" },
+                        { key: "view_inbox_stats", label: "Today's Messages & Enquiry Counts" },
+                        { key: "view_customers", label: "Customer Balances & Debts" },
+                        { key: "view_deliveries", label: "Dispatch & Delivery Status" },
+                      ];
+                      return (
+                        <div
+                          key={roleKey}
+                          className="rounded-xl bg-white dark:bg-slate-900 border border-gray-200 dark:border-slate-700 p-3 space-y-2"
+                        >
+                          <div className="flex items-center justify-between">
+                            <span className="text-xs font-extrabold uppercase tracking-wide text-gray-900 dark:text-white">
+                              {roleKey.replace("_", " ")}
+                            </span>
+                            {savingRolePerm === roleKey && (
+                              <span className="text-[10px] font-semibold text-sky-600">Saving...</span>
+                            )}
+                          </div>
+                          <div className="space-y-1.5">
+                            {allOpts.map((opt) => {
+                              const checked = perms.includes(opt.key);
+                              return (
+                                <label key={opt.key} className="flex items-center gap-2 text-xs text-gray-700 dark:text-slate-200 cursor-pointer">
+                                  <input
+                                    type="checkbox"
+                                    checked={checked}
+                                    onChange={(e) => {
+                                      const next = e.target.checked
+                                        ? [...perms, opt.key]
+                                        : perms.filter((p) => p !== opt.key);
+                                      void handleSaveRolePermissions(roleKey, next);
+                                    }}
+                                    className="accent-sky-600 rounded cursor-pointer"
+                                  />
+                                  <span>{opt.label}</span>
+                                </label>
+                              );
+                            })}
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+                </div>
+              )}
+
+              {staffPanelMode === "pins" && (
+                <form
+                  onSubmit={handleUpdateSecurityPin}
+                  className="rounded-2xl border border-amber-200 dark:border-amber-500/40 bg-amber-50/50 dark:bg-amber-950/25 p-4 space-y-3"
+                >
+                  <div>
+                    <h3 className="text-sm font-bold text-gray-900 dark:text-white">
+                      Manage Security PINs (Staff &amp; Developer Protection)
+                    </h3>
+                    <p className="text-[11px] text-gray-600 dark:text-slate-300">
+                      Staff PIN locks this Staff &amp; Roles tab. Developer PIN locks Meta WhatsApp Phone Number ID and Live Database API endpoints against accidental edits.
+                    </p>
+                  </div>
+                  <div className="flex flex-wrap gap-2 text-[11px] font-bold">
+                    <span className={`px-2.5 py-1 rounded-full ${activeBiz?.has_staff_pin ? "bg-emerald-100 text-emerald-800 dark:bg-emerald-900/50 dark:text-emerald-200" : "bg-gray-200 text-gray-700 dark:bg-slate-800 dark:text-slate-300"}`}>
+                      Staff PIN: {activeBiz?.has_staff_pin ? "Active" : "Not Set"}
+                    </span>
+                    <span className={`px-2.5 py-1 rounded-full ${activeBiz?.has_developer_pin ? "bg-emerald-100 text-emerald-800 dark:bg-emerald-900/50 dark:text-emerald-200" : "bg-gray-200 text-gray-700 dark:bg-slate-800 dark:text-slate-300"}`}>
+                      Developer PIN: {activeBiz?.has_developer_pin ? "Active" : "Not Set"}
+                    </span>
+                  </div>
+                  <div className="grid sm:grid-cols-3 gap-3">
+                    <div>
+                      <label className="block text-xs font-semibold text-gray-700 dark:text-slate-200 mb-1">
+                        Which PIN?
+                      </label>
+                      <select
+                        value={pinTypeEdit}
+                        onChange={(e) => setPinTypeEdit(e.target.value as "staff" | "developer")}
+                        className="w-full bg-white dark:bg-slate-900 border border-gray-300 dark:border-slate-700 text-gray-900 dark:text-white rounded-xl px-3 py-2 text-xs font-semibold"
+                      >
+                        <option value="staff">Staff Management PIN</option>
+                        <option value="developer">Developer Config PIN</option>
+                      </select>
+                    </div>
+                    <div>
+                      <label className="block text-xs font-semibold text-gray-700 dark:text-slate-200 mb-1">
+                        Current PIN (if already set)
+                      </label>
+                      <input
+                        type="password"
+                        value={currentPinInput}
+                        onChange={(e) => setCurrentPinInput(e.target.value)}
+                        placeholder="Current PIN..."
+                        className="w-full bg-white dark:bg-slate-900 border border-gray-300 dark:border-slate-700 text-gray-900 dark:text-white rounded-xl px-3 py-2 text-xs"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-xs font-semibold text-gray-700 dark:text-slate-200 mb-1">
+                        New PIN (min 4 chars, or blank to clear)
+                      </label>
+                      <input
+                        type="password"
+                        value={newPinInput}
+                        onChange={(e) => setNewPinInput(e.target.value)}
+                        placeholder="New PIN..."
+                        className="w-full bg-white dark:bg-slate-900 border border-gray-300 dark:border-slate-700 text-gray-900 dark:text-white rounded-xl px-3 py-2 text-xs"
+                      />
+                    </div>
+                  </div>
+                  <button
+                    type="submit"
+                    disabled={savingPin}
+                    className="px-4 py-2 rounded-xl text-xs font-extrabold bg-amber-500 hover:bg-amber-600 text-slate-950 disabled:opacity-50 cursor-pointer"
+                  >
+                    {savingPin ? "Updating..." : "Save PIN"}
+                  </button>
+                </form>
+              )}
+
+              <div className="space-y-2">
+                <h3 className="text-xs font-bold uppercase tracking-wide text-gray-500 dark:text-slate-300">
+                  Registered Staff ({staffList.length})
+                </h3>
+                {loadingStaff ? (
+                  <p className="text-xs text-gray-500 dark:text-slate-300 py-4">Loading staff...</p>
+                ) : staffList.length === 0 ? (
+                  <div className="rounded-xl border border-dashed border-gray-300 dark:border-slate-700 p-6 text-center text-xs text-gray-500 dark:text-slate-300">
+                    No staff added yet. Click <strong>+ Add New Staff</strong> above so the AI recognizes your team on WhatsApp.
+                  </div>
+                ) : (
+                  <div className="grid sm:grid-cols-2 gap-2.5">
+                    {staffList.map((s) => (
+                      <div
+                        key={s.id}
+                        className="rounded-xl border border-gray-200 dark:border-slate-700 bg-gray-50/70 dark:bg-slate-800/60 p-3 flex items-center justify-between gap-3"
+                      >
+                        <div className="min-w-0">
+                          <div className="flex items-center gap-2">
+                            <span className="font-bold text-sm text-gray-900 dark:text-white truncate">
+                              {s.full_name}
+                            </span>
+                            <span className="px-2 py-0.5 rounded-full text-[10px] font-bold uppercase bg-emerald-100 text-emerald-800 dark:bg-emerald-900/60 dark:text-emerald-200">
+                              {s.role.replace("_", " ")}
+                            </span>
+                          </div>
+                          <p className="text-xs font-mono text-gray-500 dark:text-slate-300 mt-0.5">{s.phone}</p>
+                        </div>
+                        <div className="flex items-center gap-2 shrink-0">
+                          <button
+                            type="button"
+                            onClick={() => {
+                              const split = splitPhoneAndDialCode(s.phone);
+                              setEditingStaffId(s.id);
+                              setStaffNameInput(s.full_name);
+                              setStaffCountryCode(split.dialCode);
+                              setStaffPhoneInput(split.local);
+                              setStaffRoleInput(s.role);
+                              setStaffPanelMode("add");
+                            }}
+                            className="px-2.5 py-1 rounded-lg text-xs font-semibold bg-white dark:bg-slate-900 border border-gray-200 dark:border-slate-700 text-gray-700 dark:text-slate-200 hover:bg-gray-100 cursor-pointer"
+                          >
+                            Edit
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => handleDeleteStaff(s)}
+                            className="px-2.5 py-1 rounded-lg text-xs font-semibold bg-rose-50 dark:bg-rose-500/20 text-rose-700 dark:text-rose-300 border border-rose-200 dark:border-rose-500/40 hover:bg-rose-100 cursor-pointer"
+                          >
+                            Delete
+                          </button>
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
+            </section>
+          ))}
+
+        {/* TAB 5: AI PERSONALITY SETTINGS + META WHATSAPP & PAYSTACK WEBHOOKS */}
         {activeTab === "connect" &&
           (isDemoSandbox ? (
             <LockedOwnerPanel
@@ -4929,6 +5533,74 @@ export default function WhatsFlowDashboard() {
                 className="flex-1 py-2.5 px-4 rounded-xl text-xs font-extrabold bg-sky-600 hover:bg-sky-700 text-white cursor-pointer disabled:opacity-50"
               >
                 {savingLearn ? "Indexing..." : "Save to AI Catalog"}
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
+
+      {pinPrompt && (
+        <div
+          className="fixed inset-0 z-[85] bg-slate-950/70 backdrop-blur-xs flex items-center justify-center p-4"
+          onClick={() => {
+            if (!pinPromptBusy) setPinPrompt(null);
+          }}
+        >
+          <form
+            onSubmit={async (e) => {
+              e.preventDefault();
+              if (!pinPromptValue.trim() || pinPromptBusy) return;
+              setPinPromptBusy(true);
+              try {
+                const res = await apiFetch(`/api/v1/businesses/${selectedBizId}/pins/verify`, {
+                  method: "POST",
+                  headers: { "Content-Type": "application/json" },
+                  body: JSON.stringify({ pin_type: pinPrompt.pinType, pin: pinPromptValue.trim() }),
+                });
+                const data = await res.json();
+                if (!res.ok) throw new Error(data.detail || "Incorrect PIN");
+                const verifiedPin = pinPromptValue.trim();
+                const cb = pinPrompt.onVerified;
+                setPinPrompt(null);
+                setPinPromptValue("");
+                await cb(verifiedPin);
+              } catch (err) {
+                notifyError(err instanceof Error ? err.message : "PIN verification failed");
+              } finally {
+                setPinPromptBusy(false);
+              }
+            }}
+            onClick={(e) => e.stopPropagation()}
+            className="bg-white dark:bg-slate-900 rounded-3xl border border-gray-200 dark:border-slate-700/80 shadow-2xl w-full max-w-sm p-6 space-y-4 animate-modal-pop"
+          >
+            <div>
+              <h3 className="text-base font-black text-gray-900 dark:text-white">{pinPrompt.title}</h3>
+              <p className="text-xs text-gray-500 dark:text-slate-300 mt-0.5">{pinPrompt.subtitle}</p>
+            </div>
+            <input
+              type="password"
+              autoFocus
+              required
+              value={pinPromptValue}
+              onChange={(e) => setPinPromptValue(e.target.value)}
+              placeholder="Enter PIN..."
+              className="w-full bg-gray-50 dark:bg-slate-800 border border-gray-300 dark:border-slate-700 text-gray-900 dark:text-white rounded-xl px-3.5 py-2.5 text-sm focus:outline-none focus:ring-2 focus:ring-amber-500"
+            />
+            <div className="flex items-center gap-2.5">
+              <button
+                type="button"
+                disabled={pinPromptBusy}
+                onClick={() => setPinPrompt(null)}
+                className="flex-1 py-2.5 px-4 rounded-xl text-xs font-bold bg-gray-100 dark:bg-slate-800 text-gray-800 dark:text-white cursor-pointer"
+              >
+                Cancel
+              </button>
+              <button
+                type="submit"
+                disabled={pinPromptBusy || !pinPromptValue.trim()}
+                className="flex-1 py-2.5 px-4 rounded-xl text-xs font-extrabold bg-amber-500 hover:bg-amber-600 text-slate-950 cursor-pointer disabled:opacity-50"
+              >
+                {pinPromptBusy ? "Verifying..." : "Verify PIN"}
               </button>
             </div>
           </form>

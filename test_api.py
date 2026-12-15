@@ -992,13 +992,16 @@ def test_live_business_api_isolation_and_test_endpoint():
 
     with patch("api.ensure_schema_updates"), patch("api.get_conn") as mock_conn:
         mock_cur = mock_conn.return_value.__enter__.return_value.cursor.return_value.__enter__.return_value
-        mock_cur.fetchone.return_value = (
-            3,
-            "qid-secret-key",
-            json.dumps([{"name": "products", "url": "https://qidvent.com/api/v1/public/products", "description": "Live prices"}]),
-            "",
-            "",
-        )
+        mock_cur.fetchone.side_effect = [
+            (None,),
+            (
+                3,
+                "qid-secret-key",
+                json.dumps([{"name": "products", "url": "https://qidvent.com/api/v1/public/products", "description": "Live prices"}]),
+                "",
+                "",
+            ),
+        ]
         patch_res = client.patch(
             "/api/v1/businesses/3/live-api",
             json={
@@ -1011,6 +1014,130 @@ def test_live_business_api_isolation_and_test_endpoint():
     assert patch_res.status_code == 200
     assert patch_res.json()["has_live_api_key"] is True
     assert patch_res.json()["live_api_sources"][0]["name"] == "products"
+
+
+def test_staff_crud_pins_and_developer_pin_enforcement():
+    import auth
+
+    dev_hash = auth.hash_password("9876")
+    with patch("api.ensure_schema_updates"), patch("api.get_conn") as mock_conn:
+        mock_cur = mock_conn.return_value.__enter__.return_value.cursor.return_value.__enter__.return_value
+
+        # Developer PIN required when updating live-api
+        mock_cur.fetchone.return_value = (dev_hash,)
+        blocked_res = client.patch(
+            "/api/v1/businesses/3/live-api",
+            json={"live_api_sources": [], "developer_pin": "0000"},
+        )
+        assert blocked_res.status_code == 403
+
+        mock_cur.fetchone.side_effect = [
+            (dev_hash,),
+            (3, "qid-key", "[]", "", ""),
+        ]
+        ok_res = client.patch(
+            "/api/v1/businesses/3/live-api",
+            json={"live_api_sources": [], "developer_pin": "9876"},
+        )
+        assert ok_res.status_code == 200
+
+        # Verify PIN endpoint
+        mock_cur.fetchone.side_effect = None
+        mock_cur.fetchone.return_value = (dev_hash,)
+        verify_ok = client.post("/api/v1/businesses/3/pins/verify", json={"pin_type": "developer", "pin": "9876"})
+        assert verify_ok.status_code == 200
+        assert verify_ok.json()["verified"] is True
+
+        # Add staff
+        from datetime import datetime, timezone
+        mock_cur.fetchone.return_value = (
+            5,
+            "Tunde Balogun",
+            "+2348072178062",
+            "manager",
+            datetime(2026, 12, 15, 23, 0, tzinfo=timezone.utc),
+        )
+        add_res = client.post(
+            "/api/v1/businesses/3/staff",
+            json={"full_name": "Tunde Balogun", "phone": "2348072178062", "role": "manager"},
+        )
+        assert add_res.status_code == 200
+        assert add_res.json()["full_name"] == "Tunde Balogun"
+        assert add_res.json()["role"] == "manager"
+
+
+def test_staff_vs_customer_privacy_and_role_permissions():
+    import sales_agent
+
+    base_biz = {
+        "id": 3,
+        "name": "Qidvent",
+        "industry": "software_saas",
+        "welcome_message": "Hello!",
+        "ai_tone": "warm_and_friendly",
+        "escalation_phone": "+2348011112222",
+        "payment_mode": "bank_transfer",
+        "bank_details": "",
+        "assistant_name": "Lina",
+        "business_summary": "POS & inventory.",
+        "whatsapp_phone_id": "1555260094339049",
+        "escalation_stages": "serious_buyer,urgent_or_complaint,human_requested",
+        "live_api_sources": [
+            {"name": "products", "url": "https://qidvent.com/api/v1/public/products"},
+            {"name": "sales", "url": "https://qidvent.com/api/v1/public/sales"},
+        ],
+        "live_api_key": "qid-secret",
+        "staff_member": None,
+    }
+
+    prod_resp = type(
+        "Resp",
+        (),
+        {"status_code": 200, "json": lambda self: {"items": [{"name": "POS Terminal", "price": 50000, "stock": 4}]}},
+    )()
+
+    # 1) Regular customer: stock count stripped, only availability returned
+    def customer_gen(*, model, contents, config):
+        tool_fn = config.tools[2]
+        res = tool_fn(table_name="products", query="POS")
+        assert "stock" not in res["items"][0]
+        assert res["items"][0]["availability"] == "In Stock"
+        return type("Resp", (), {"text": "POS Terminal is NGN 50,000 and currently in stock."})()
+
+    fake_client = type("FakeClient", (), {"models": type("FakeModels", (), {"generate_content": staticmethod(customer_gen)})()})()
+    with patch("sales_agent.get_chat_context", return_value=(dict(base_biz), [], [])), \
+         patch("sales_agent.search_business_catalog", return_value=[]), \
+         patch("sales_agent.client", fake_client), \
+         patch("sales_agent.save_conversation_turn", return_value="2026-12-15T23:00:00+00:00"), \
+         patch("sales_agent.httpx.get", return_value=prod_resp):
+        cust_out = sales_agent.handle_whatsapp_message(3, "+2348099998888", "How many POS Terminal in stock?")
+    assert "50,000" in cust_out["reply"]
+
+    # 2) Registered cashier (no view_daily_sales): blocked from sales table
+    cashier_biz = dict(base_biz)
+    cashier_biz["staff_member"] = {
+        "id": 5,
+        "full_name": "Tunde Balogun",
+        "first_name": "Tunde",
+        "role": "cashier",
+        "permissions": ["view_stock_counts", "view_deliveries"],
+    }
+
+    def cashier_gen(*, model, contents, config):
+        tool_fn = config.tools[2]
+        sales_res = tool_fn(table_name="sales", query="today")
+        assert sales_res["ok"] is False
+        assert "does not have permission" in sales_res["error"]
+        return type("Resp", (), {"text": "Sorry Tunde, your cashier role does not have access to daily sales."})()
+
+    fake_cashier_client = type("FakeClient", (), {"models": type("FakeModels", (), {"generate_content": staticmethod(cashier_gen)})()})()
+    with patch("sales_agent.get_chat_context", return_value=(cashier_biz, [], [])), \
+         patch("sales_agent.search_business_catalog", return_value=[]), \
+         patch("sales_agent.client", fake_cashier_client), \
+         patch("sales_agent.save_conversation_turn", return_value="2026-12-15T23:00:00+00:00"):
+        cashier_out = sales_agent.handle_whatsapp_message(3, "+2348072178062", "What are sales today?")
+    assert "Tunde" in cashier_out["reply"]
+
 
 
 

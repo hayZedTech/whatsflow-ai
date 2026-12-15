@@ -17,7 +17,7 @@ from pydantic import BaseModel, Field
 import auth
 from catalog_rag import ingest_catalog_pdf, ingest_catalog_text
 from cloudinary_storage import upload_to_cloudinary
-from db import ensure_schema_updates, get_conn, normalize_phone
+from db import DEFAULT_ROLE_PERMISSIONS, ensure_schema_updates, get_conn, normalize_phone
 from sales_agent import (
     analyze_whatsapp_attachment,
     fetch_live_business_data,
@@ -55,6 +55,35 @@ class LiveApiSourceItem(BaseModel):
 class LiveApiConfigUpdate(BaseModel):
     live_api_sources: list[LiveApiSourceItem] = Field(default_factory=list)
     live_api_key: Optional[str] = None
+    developer_pin: Optional[str] = None
+
+
+class StaffCreateRequest(BaseModel):
+    full_name: str = Field(..., min_length=1)
+    phone: str = Field(..., min_length=6)
+    role: str = Field(default="cashier", min_length=2)
+
+
+class StaffUpdateRequest(BaseModel):
+    full_name: Optional[str] = None
+    phone: Optional[str] = None
+    role: Optional[str] = None
+
+
+class RolePermissionsUpdateRequest(BaseModel):
+    role: str = Field(..., min_length=2)
+    permissions: list[str] = Field(default_factory=list)
+
+
+class PinVerifyRequest(BaseModel):
+    pin_type: Literal["staff", "developer"]
+    pin: str = Field(..., min_length=1)
+
+
+class PinUpdateRequest(BaseModel):
+    pin_type: Literal["staff", "developer"]
+    current_pin: Optional[str] = None
+    new_pin: str = Field(default="")
 
 
 class BusinessCreate(BaseModel):
@@ -73,6 +102,7 @@ class BusinessCreate(BaseModel):
     live_sales_url: Optional[str] = None
     live_api_key: Optional[str] = None
     live_api_sources: Optional[list[LiveApiSourceItem]] = None
+    developer_pin: Optional[str] = None
 
 
 class BusinessSettingsUpdate(BaseModel):
@@ -92,6 +122,7 @@ class BusinessSettingsUpdate(BaseModel):
     live_sales_url: Optional[str] = None
     live_api_key: Optional[str] = None
     live_api_sources: Optional[list[LiveApiSourceItem]] = None
+    developer_pin: Optional[str] = None
 
 
 class AiToggleRequest(BaseModel):
@@ -403,7 +434,9 @@ def list_businesses(actor: dict = Depends(auth.get_auth_actor)) -> list[dict]:
                        COALESCE(live_products_url, ''),
                        COALESCE(live_sales_url, ''),
                        live_api_key,
-                       COALESCE(live_api_sources, '')
+                       COALESCE(live_api_sources, ''),
+                       staff_pin_hash,
+                       developer_pin_hash
                 FROM whatsflow_businesses
                 WHERE owner_user_id = %s
                    OR id IN (SELECT business_id FROM whatsflow_business_members WHERE user_id = %s)
@@ -423,7 +456,9 @@ def list_businesses(actor: dict = Depends(auth.get_auth_actor)) -> list[dict]:
                        COALESCE(live_products_url, ''),
                        COALESCE(live_sales_url, ''),
                        live_api_key,
-                       COALESCE(live_api_sources, '')
+                       COALESCE(live_api_sources, ''),
+                       staff_pin_hash,
+                       developer_pin_hash
                 FROM whatsflow_businesses
                 ORDER BY id ASC
                 """
@@ -450,6 +485,8 @@ def list_businesses(actor: dict = Depends(auth.get_auth_actor)) -> list[dict]:
             "live_sales_url": r[15] or None,
             "has_live_api_key": bool(r[16]),
             "live_api_sources": resolve_live_sources(r[17], r[14], r[15]),
+            "has_staff_pin": bool(r[18]),
+            "has_developer_pin": bool(r[19]),
         }
         for r in rows
     ]
@@ -629,9 +666,25 @@ def delete_business(business_id: int) -> dict:
     return {"deleted_id": deleted[0], "name": deleted[1]}
 
 
+def _require_developer_pin_if_set(business_id: int, provided_pin: str | None) -> None:
+    with get_conn() as conn, conn.cursor() as cur:
+        cur.execute("SELECT developer_pin_hash FROM whatsflow_businesses WHERE id = %s", (business_id,))
+        row = cur.fetchone()
+    if not row:
+        raise HTTPException(status_code=404, detail="Business not found.")
+    pin_hash = row[0]
+    if pin_hash and not auth.verify_password((provided_pin or "").strip(), pin_hash):
+        raise HTTPException(
+            status_code=403,
+            detail="Developer PIN required to update WhatsApp Phone ID or Live Database API settings.",
+        )
+
+
 @app.patch("/api/v1/businesses/{business_id}/settings", tags=["Businesses"], dependencies=[Depends(auth.require_owner)])
 def update_business_settings(business_id: int, payload: BusinessSettingsUpdate) -> dict:
     ensure_schema_updates()
+    if (payload.whatsapp_phone_id or "").strip() or (payload.live_api_key or "").strip():
+        _require_developer_pin_if_set(business_id, payload.developer_pin)
     sources_json = (
         json.dumps([s.model_dump() for s in payload.live_api_sources])
         if payload.live_api_sources is not None
@@ -707,13 +760,16 @@ def update_business_settings(business_id: int, payload: BusinessSettingsUpdate) 
         "live_sales_url": r[15] or None,
         "has_live_api_key": bool(r[16]),
         "live_api_sources": resolve_live_sources(r[17], r[14], r[15]),
+        "has_staff_pin": bool(r[18]),
+        "has_developer_pin": bool(r[19]),
     }
 
 
 @app.patch("/api/v1/businesses/{business_id}/live-api", tags=["Businesses"], dependencies=[Depends(auth.require_owner)])
 def update_business_live_api(business_id: int, payload: LiveApiConfigUpdate) -> dict:
-    """Save a business's live database table endpoints & API key directly."""
+    """Save a business's live database table endpoints & API key directly (protected by Developer PIN if set)."""
     ensure_schema_updates()
+    _require_developer_pin_if_set(business_id, payload.developer_pin)
     sources_json = json.dumps([s.model_dump() for s in payload.live_api_sources])
     with get_conn() as conn, conn.cursor() as cur:
         cur.execute(
@@ -761,6 +817,163 @@ async def test_business_live_api(business_id: int) -> dict:
             "error": res.get("error"),
         })
     return {"business_id": business_id, "results": results}
+
+
+@app.get("/api/v1/businesses/{business_id}/staff", tags=["Staff & Security"], dependencies=[Depends(auth.require_owner)])
+def list_staff(business_id: int) -> list[dict]:
+    ensure_schema_updates()
+    with get_conn() as conn, conn.cursor() as cur:
+        cur.execute(
+            "SELECT id, full_name, phone, role, created_at FROM whatsflow_staff WHERE business_id = %s ORDER BY id ASC",
+            (business_id,),
+        )
+        rows = cur.fetchall()
+    return [
+        {
+            "id": r[0],
+            "full_name": r[1],
+            "phone": r[2],
+            "role": r[3],
+            "created_at": r[4].isoformat() if r[4] else None,
+        }
+        for r in rows
+    ]
+
+
+@app.post("/api/v1/businesses/{business_id}/staff", tags=["Staff & Security"], dependencies=[Depends(auth.require_owner)])
+def add_staff(business_id: int, payload: StaffCreateRequest) -> dict:
+    ensure_schema_updates()
+    norm_phone = normalize_phone(payload.phone)
+    clean_name = payload.full_name.strip()
+    clean_role = payload.role.strip().lower() or "cashier"
+    try:
+        with get_conn() as conn, conn.cursor() as cur:
+            cur.execute(
+                """
+                INSERT INTO whatsflow_staff (business_id, full_name, phone, role)
+                VALUES (%s, %s, %s, %s)
+                RETURNING id, full_name, phone, role, created_at
+                """,
+                (business_id, clean_name, norm_phone, clean_role),
+            )
+            r = cur.fetchone()
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail="Staff phone already exists for this business or invalid input.") from exc
+    return {
+        "id": r[0],
+        "full_name": r[1],
+        "phone": r[2],
+        "role": r[3],
+        "created_at": r[4].isoformat() if r[4] else None,
+    }
+
+
+@app.patch("/api/v1/businesses/{business_id}/staff/{staff_id}", tags=["Staff & Security"], dependencies=[Depends(auth.require_owner)])
+def update_staff(business_id: int, staff_id: int, payload: StaffUpdateRequest) -> dict:
+    ensure_schema_updates()
+    norm_phone = normalize_phone(payload.phone) if payload.phone else None
+    with get_conn() as conn, conn.cursor() as cur:
+        cur.execute(
+            """
+            UPDATE whatsflow_staff
+            SET full_name = COALESCE(NULLIF(%s, ''), full_name),
+                phone = COALESCE(NULLIF(%s, ''), phone),
+                role = COALESCE(NULLIF(%s, ''), role)
+            WHERE id = %s AND business_id = %s
+            RETURNING id, full_name, phone, role, created_at
+            """,
+            (
+                (payload.full_name or "").strip(),
+                norm_phone or "",
+                (payload.role or "").strip().lower(),
+                staff_id,
+                business_id,
+            ),
+        )
+        r = cur.fetchone()
+    if not r:
+        raise HTTPException(status_code=404, detail="Staff member not found.")
+    return {
+        "id": r[0],
+        "full_name": r[1],
+        "phone": r[2],
+        "role": r[3],
+        "created_at": r[4].isoformat() if r[4] else None,
+    }
+
+
+@app.delete("/api/v1/businesses/{business_id}/staff/{staff_id}", tags=["Staff & Security"], dependencies=[Depends(auth.require_owner)])
+def delete_staff(business_id: int, staff_id: int) -> dict:
+    ensure_schema_updates()
+    with get_conn() as conn, conn.cursor() as cur:
+        cur.execute("DELETE FROM whatsflow_staff WHERE id = %s AND business_id = %s RETURNING id", (staff_id, business_id))
+        row = cur.fetchone()
+    if not row:
+        raise HTTPException(status_code=404, detail="Staff member not found.")
+    return {"deleted_id": row[0]}
+
+
+@app.get("/api/v1/businesses/{business_id}/staff/roles", tags=["Staff & Security"], dependencies=[Depends(auth.require_owner)])
+def get_role_permissions(business_id: int) -> dict[str, list[str]]:
+    ensure_schema_updates()
+    perms = {k: list(v) for k, v in DEFAULT_ROLE_PERMISSIONS.items()}
+    with get_conn() as conn, conn.cursor() as cur:
+        cur.execute("SELECT role, permissions FROM whatsflow_role_permissions WHERE business_id = %s", (business_id,))
+        for role, raw_perms in cur.fetchall():
+            perms[role] = [p.strip() for p in (raw_perms or "").split(",") if p.strip()]
+    return perms
+
+
+@app.put("/api/v1/businesses/{business_id}/staff/roles", tags=["Staff & Security"], dependencies=[Depends(auth.require_owner)])
+def save_role_permissions(business_id: int, payload: RolePermissionsUpdateRequest) -> dict:
+    ensure_schema_updates()
+    clean_role = payload.role.strip().lower()
+    clean_perms = ",".join(p.strip() for p in payload.permissions if p.strip())
+    with get_conn() as conn, conn.cursor() as cur:
+        cur.execute(
+            """
+            INSERT INTO whatsflow_role_permissions (business_id, role, permissions)
+            VALUES (%s, %s, %s)
+            ON CONFLICT (business_id, role) DO UPDATE SET permissions = EXCLUDED.permissions
+            """,
+            (business_id, clean_role, clean_perms),
+        )
+    return {"role": clean_role, "permissions": [p for p in clean_perms.split(",") if p]}
+
+
+@app.post("/api/v1/businesses/{business_id}/pins/verify", tags=["Staff & Security"], dependencies=[Depends(auth.require_owner)])
+def verify_business_pin(business_id: int, payload: PinVerifyRequest) -> dict:
+    ensure_schema_updates()
+    col = "staff_pin_hash" if payload.pin_type == "staff" else "developer_pin_hash"
+    with get_conn() as conn, conn.cursor() as cur:
+        cur.execute(f"SELECT {col} FROM whatsflow_businesses WHERE id = %s", (business_id,))
+        row = cur.fetchone()
+    if not row:
+        raise HTTPException(status_code=404, detail="Business not found.")
+    if not row[0]:
+        return {"verified": True, "pin_configured": False}
+    if not auth.verify_password(payload.pin.strip(), row[0]):
+        raise HTTPException(status_code=401, detail=f"Incorrect {payload.pin_type} PIN.")
+    return {"verified": True, "pin_configured": True}
+
+
+@app.put("/api/v1/businesses/{business_id}/pins", tags=["Staff & Security"], dependencies=[Depends(auth.require_owner)])
+def update_business_pin(business_id: int, payload: PinUpdateRequest) -> dict:
+    ensure_schema_updates()
+    col = "staff_pin_hash" if payload.pin_type == "staff" else "developer_pin_hash"
+    with get_conn() as conn, conn.cursor() as cur:
+        cur.execute(f"SELECT {col} FROM whatsflow_businesses WHERE id = %s", (business_id,))
+        row = cur.fetchone()
+        if not row:
+            raise HTTPException(status_code=404, detail="Business not found.")
+        if row[0] and not auth.verify_password((payload.current_pin or "").strip(), row[0]):
+            raise HTTPException(status_code=401, detail=f"Current {payload.pin_type} PIN is incorrect.")
+        new_clean = payload.new_pin.strip()
+        if new_clean and len(new_clean) < 4:
+            raise HTTPException(status_code=400, detail="PIN must be at least 4 characters (or leave empty to clear).")
+        new_hash = auth.hash_password(new_clean) if new_clean else None
+        cur.execute(f"UPDATE whatsflow_businesses SET {col} = %s WHERE id = %s", (new_hash, business_id))
+    return {"pin_type": payload.pin_type, "has_pin": bool(new_hash)}
 
 
 @app.get("/api/v1/businesses/{business_id}/analytics", tags=["Analytics"], dependencies=[Depends(auth.require_owner)])

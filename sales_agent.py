@@ -11,7 +11,7 @@ import httpx
 import psycopg2
 from pypdf import PdfReader
 from catalog_rag import search_business_catalog
-from db import ensure_schema_updates, get_conn, normalize_phone
+from db import DEFAULT_ROLE_PERMISSIONS, ensure_schema_updates, get_conn, normalize_phone
 from payment_providers import build_payment_options
 
 load_dotenv()
@@ -178,6 +178,33 @@ def get_chat_context(business_id: int, customer_phone: str, msg_limit: int = 8, 
             "live_api_key": b_row[14],
             "live_api_sources": live_sources,
         }
+
+        cur.execute(
+            "SELECT id, full_name, role FROM whatsflow_staff WHERE business_id = %s AND phone = %s LIMIT 1",
+            (business_id, customer_phone),
+        )
+        staff_row = cur.fetchone()
+        staff_member = None
+        if staff_row:
+            s_role = (staff_row[2] or "cashier").strip().lower()
+            cur.execute(
+                "SELECT permissions FROM whatsflow_role_permissions WHERE business_id = %s AND role = %s",
+                (business_id, s_role),
+            )
+            perm_row = cur.fetchone()
+            if perm_row and perm_row[0] is not None:
+                perms = [p.strip() for p in perm_row[0].split(",") if p.strip()]
+            else:
+                perms = list(DEFAULT_ROLE_PERMISSIONS.get(s_role, DEFAULT_ROLE_PERMISSIONS["cashier"]))
+            s_full = (staff_row[1] or "").strip()
+            staff_member = {
+                "id": staff_row[0],
+                "full_name": s_full,
+                "first_name": s_full.split()[0] if s_full else "Team",
+                "role": s_role,
+                "permissions": perms,
+            }
+        business["staff_member"] = staff_member
 
         cur.execute(
             """
@@ -402,7 +429,31 @@ def handle_whatsapp_message(
         business, history, recent_orders = get_chat_context(business_id, customer_phone, 8, 5)
         if not business:
             raise ValueError(f"Business ID {business_id} not found.")
+        staff_info = business.get("staff_member")
         welcome_msg = (business.get("welcome_message") or "").strip()
+        if not history and staff_info:
+            staff_greeting = (
+                f"Hey {staff_info['first_name']}! Great to hear from you. "
+                f"What would you like to check on {business['name']} today?"
+            )
+            reply_timestamp = save_conversation_turn(
+                business_id,
+                customer_phone,
+                incoming_text,
+                staff_greeting,
+                media_data=media_data,
+                media_mime=media_mime,
+                media_url=media_url,
+                media_name=media_name,
+            )
+            return {
+                "business_id": business_id,
+                "customer_phone": customer_phone,
+                "reply": staff_greeting,
+                "created_at": reply_timestamp,
+                "order_created": None,
+                "escalation_alert": None,
+            }
         if not history and welcome_msg:
             reply_timestamp = save_conversation_turn(
                 business_id,
@@ -658,9 +709,75 @@ def handle_whatsapp_message(
     )
     live_api_key = (business.get("live_api_key") or "").strip()
 
+    staff_member = business.get("staff_member")
+    staff_perms = set(staff_member.get("permissions") or []) if staff_member else set()
+
+    def get_store_internal_stats() -> dict:
+        """Fetch today's internal store metrics (messages, enquiries, sales, orders) permitted for this staff member's role."""
+        if not staff_member:
+            return {"ok": False, "error": "Internal store statistics are restricted to registered staff."}
+        stats: dict = {"ok": True, "role": staff_member["role"]}
+        with get_conn() as conn, conn.cursor() as cur:
+            if "view_inbox_stats" in staff_perms:
+                cur.execute(
+                    """
+                    SELECT COUNT(*), COUNT(DISTINCT customer_phone)
+                    FROM whatsflow_messages
+                    WHERE business_id = %s AND deleted_at IS NULL AND created_at::date = CURRENT_DATE
+                    """,
+                    (business_id,),
+                )
+                m_row = cur.fetchone()
+                cur.execute(
+                    """
+                    SELECT COUNT(*)
+                    FROM whatsflow_escalations
+                    WHERE business_id = %s AND resolved = FALSE
+                    """,
+                    (business_id,),
+                )
+                e_row = cur.fetchone()
+                stats["messages_today"] = int(m_row[0] or 0) if m_row else 0
+                stats["unique_customers_today"] = int(m_row[1] or 0) if m_row else 0
+                stats["open_enquiries"] = int(e_row[0] or 0) if e_row else 0
+            if "view_daily_sales" in staff_perms:
+                cur.execute(
+                    """
+                    SELECT COUNT(*),
+                           COALESCE(SUM(CASE WHEN payment_status IN ('paid', 'fulfilled') THEN amount_ngn ELSE 0 END), 0),
+                           COALESCE(SUM(CASE WHEN payment_status = 'pending' THEN amount_ngn ELSE 0 END), 0)
+                    FROM whatsflow_orders
+                    WHERE business_id = %s AND deleted_at IS NULL AND created_at::date = CURRENT_DATE
+                    """,
+                    (business_id,),
+                )
+                o_row = cur.fetchone()
+                stats["orders_today"] = int(o_row[0] or 0) if o_row else 0
+                stats["paid_revenue_today_ngn"] = float(o_row[1] or 0) if o_row else 0.0
+                stats["pending_revenue_today_ngn"] = float(o_row[2] or 0) if o_row else 0.0
+        return stats
+
     def lookup_live_table(table_name: str, query: str = "", customer_phone_filter: str = "") -> dict:
         """Query any configured live database table API for this business (e.g. products, sales, services, bookings)."""
         clean_table = (table_name or "").strip().lower()
+        if staff_member:
+            table_perm_map = {
+                "sales": "view_daily_sales",
+                "invoices": "view_daily_sales",
+                "orders": "view_daily_sales",
+                "customers": "view_customers",
+                "deliveries": "view_deliveries",
+            }
+            req_perm = table_perm_map.get(clean_table)
+            if req_perm and req_perm not in staff_perms:
+                return {
+                    "ok": False,
+                    "error": f"Your staff role ({staff_member['role']}) does not have permission to access '{table_name}'.",
+                }
+        else:
+            if clean_table in ("sales", "customers", "invoices") and not (customer_phone_filter or customer_phone):
+                return {"ok": False, "error": "Access restricted to your own order records."}
+
         matched = next((s for s in live_sources if s["name"].lower() == clean_table), None)
         if not matched:
             return {
@@ -668,7 +785,7 @@ def handle_whatsapp_message(
                 "error": f"Table '{table_name}' is not configured for this business.",
                 "available_tables": [s["name"] for s in live_sources],
             }
-        return fetch_live_business_data(
+        res = fetch_live_business_data(
             matched["url"],
             live_api_key,
             {
@@ -679,8 +796,26 @@ def handle_whatsapp_message(
                 "limit": 10,
             },
         )
+        if not staff_member and clean_table in ("products", "inventory", "stock") and res.get("ok") and isinstance(res.get("items"), list):
+            # Strip exact stock counts before returning to regular customers
+            sanitized = []
+            for item in res["items"]:
+                if isinstance(item, dict):
+                    copy_item = {k: v for k, v in item.items() if k.lower() not in ("stock", "quantity", "qty", "stock_count", "reorder_level", "cost_price")}
+                    raw_qty = item.get("stock") if item.get("stock") is not None else item.get("quantity")
+                    if isinstance(raw_qty, (int, float)):
+                        copy_item["availability"] = "In Stock" if raw_qty > 0 else "Out of Stock"
+                    sanitized.append(copy_item)
+                else:
+                    sanitized.append(item)
+            res["items"] = sanitized
+        return res
 
-    live_tools = [lookup_live_table] if live_sources else []
+    live_tools = []
+    if live_sources:
+        live_tools.append(lookup_live_table)
+    if staff_member and ("view_daily_sales" in staff_perms or "view_inbox_stats" in staff_perms):
+        live_tools.append(get_store_internal_stats)
 
     live_api_rule = ""
     if live_sources:
@@ -690,8 +825,26 @@ def handle_whatsapp_message(
         )
         live_api_rule = (
             f"LIVE DATABASE TABLES AVAILABLE FOR THIS BUSINESS: [{table_desc}]. "
-            "Whenever a customer asks about information stored in these tables, call lookup_live_table(table_name, query, customer_phone_filter) "
+            "Whenever relevant, call lookup_live_table(table_name, query, customer_phone_filter) "
             "using the exact table_name from the list above to fetch live data from this store's database. "
+        )
+
+    if staff_member:
+        perms_list = ", ".join(sorted(staff_perms)) or "none"
+        role_access_rule = (
+            f"STAFF RECOGNITION & ROLE ACCESS: You are chatting with {staff_member['first_name']} ({staff_member['full_name']}), "
+            f"a registered staff member of {business['name']} with role '{staff_member['role']}'. "
+            f"Always be extra friendly, supportive, and address them naturally by their first name ({staff_member['first_name']}). "
+            f"Their allowed permissions are: [{perms_list}]. "
+            "Use get_store_internal_stats() for today's messages, enquiries, or daily sales totals, and lookup_live_table() for live stock/sales/customers/deliveries when permitted. "
+            "If they ask for sensitive metrics NOT in their allowed permissions, politely let them know their current role does not have access to that report."
+        )
+    else:
+        role_access_rule = (
+            "CUSTOMER PRIVACY GUARDRAIL: This sender is a regular customer, NOT a staff member. "
+            "They may ONLY ask about product names, prices, general availability ('available' or 'out of stock'), store locations, and their own order/delivery. "
+            "NEVER reveal exact stock unit quantities (e.g. 'we have 5 left'), low-stock alerts, daily sales totals, total message counts, or enquiry counts. "
+            "If a customer asks how many units are left in stock or asks for internal store metrics, politely confirm whether the item is available or offer to connect them to a manager."
         )
 
     welcome_rule = (
@@ -718,6 +871,7 @@ def handle_whatsapp_message(
         "- NEVER share bare relative URL paths like '/landing' or '/dashboard' on WhatsApp; only share a full https:// link if present in BUSINESS OVERVIEW or CATALOG, otherwise say you don't have the direct link handy. "
         f"- {missing_info_rule} "
         "Always check EXISTING CUSTOMER ORDERS before acting. "
+        f"{role_access_rule} "
         f"{live_api_rule}"
         f"{escalation_rule} "
         "STRICT ORDER & PAYMENT RULES: "

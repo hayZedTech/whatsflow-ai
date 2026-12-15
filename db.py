@@ -7,6 +7,13 @@ load_dotenv()
 
 DB_URL = os.environ["DATABASE_URL"]
 
+DEFAULT_ROLE_PERMISSIONS: dict[str, list[str]] = {
+    "cashier": ["view_stock_counts", "view_deliveries"],
+    "inventory_manager": ["view_stock_counts", "view_deliveries"],
+    "manager": ["view_stock_counts", "view_daily_sales", "view_inbox_stats", "view_customers", "view_deliveries"],
+    "owner": ["view_stock_counts", "view_daily_sales", "view_inbox_stats", "view_customers", "view_deliveries"],
+}
+
 _pool: ThreadedConnectionPool | None = None
 
 
@@ -96,6 +103,31 @@ def ensure_schema_updates() -> None:
         cur.execute("ALTER TABLE whatsflow_businesses ADD COLUMN IF NOT EXISTS live_sales_url TEXT DEFAULT NULL")
         cur.execute("ALTER TABLE whatsflow_businesses ADD COLUMN IF NOT EXISTS live_api_key TEXT DEFAULT NULL")
         cur.execute("ALTER TABLE whatsflow_businesses ADD COLUMN IF NOT EXISTS live_api_sources TEXT DEFAULT NULL")
+        cur.execute("ALTER TABLE whatsflow_businesses ADD COLUMN IF NOT EXISTS staff_pin_hash TEXT DEFAULT NULL")
+        cur.execute("ALTER TABLE whatsflow_businesses ADD COLUMN IF NOT EXISTS developer_pin_hash TEXT DEFAULT NULL")
+        cur.execute(
+            """
+            CREATE TABLE IF NOT EXISTS whatsflow_staff (
+                id SERIAL PRIMARY KEY,
+                business_id INTEGER NOT NULL,
+                full_name TEXT NOT NULL,
+                phone TEXT NOT NULL,
+                role TEXT NOT NULL DEFAULT 'cashier',
+                created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+                UNIQUE (business_id, phone)
+            )
+            """
+        )
+        cur.execute(
+            """
+            CREATE TABLE IF NOT EXISTS whatsflow_role_permissions (
+                business_id INTEGER NOT NULL,
+                role TEXT NOT NULL,
+                permissions TEXT NOT NULL,
+                PRIMARY KEY (business_id, role)
+            )
+            """
+        )
         cur.execute(
             """
             CREATE TABLE IF NOT EXISTS whatsflow_users (

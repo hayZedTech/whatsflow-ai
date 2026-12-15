@@ -113,6 +113,24 @@ class AuthLoginRequest(BaseModel):
     passcode: str = Field(..., min_length=1)
 
 
+class UserRegisterRequest(BaseModel):
+    email: str = Field(..., min_length=4)
+    password: str = Field(..., min_length=6)
+    full_name: str = Field(default="")
+
+
+class UserLoginEmailRequest(BaseModel):
+    email: str = Field(..., min_length=4)
+    password: str = Field(..., min_length=1)
+
+
+class BusinessMemberAddRequest(BaseModel):
+    email: str = Field(..., min_length=4)
+    role: Literal["owner", "agent"] = "agent"
+    full_name: Optional[str] = None
+    password: Optional[str] = None
+
+
 class DemoChatRequest(BaseModel):
     message: str = Field(..., min_length=1, max_length=500)
     ai_tone: AiTone = "friendly_lagos"
@@ -246,11 +264,23 @@ def health() -> dict[str, str]:
 @app.get("/api/v1/auth/status", tags=["Auth"])
 def get_auth_status(authorization: Optional[str] = Header(default=None)) -> dict:
     mode = auth.get_app_mode()
+    actor = auth.get_auth_actor(authorization)
+    user_info = (
+        {
+            "id": actor["user_id"],
+            "email": actor["email"],
+            "full_name": actor["full_name"],
+            "role": actor["role"],
+        }
+        if actor["user_id"] is not None
+        else None
+    )
     return {
         "app_mode": mode,
         "auth_enabled": auth.is_auth_enabled(),
         "authenticated": auth.is_owner_authenticated(authorization),
         "demo_available": mode == "demo",
+        "user": user_info,
     }
 
 
@@ -262,6 +292,59 @@ def owner_login(payload: AuthLoginRequest, request: Request) -> dict:
         "token": token,
         "authenticated": True,
         "app_mode": auth.get_app_mode(),
+    }
+
+
+@app.post("/api/v1/auth/register", tags=["Auth"])
+def register_user(payload: UserRegisterRequest) -> dict:
+    """Create a new SaaS user account with email + password."""
+    ensure_schema_updates()
+    clean_email = payload.email.strip().lower()
+    if "@" not in clean_email or "." not in clean_email.split("@", 1)[-1]:
+        raise HTTPException(status_code=400, detail="Please enter a valid email address.")
+    pw_hash = auth.hash_password(payload.password)
+    clean_name = payload.full_name.strip() or clean_email.split("@", 1)[0]
+    with get_conn() as conn, conn.cursor() as cur:
+        cur.execute("SELECT id FROM whatsflow_users WHERE email = %s", (clean_email,))
+        if cur.fetchone():
+            raise HTTPException(status_code=409, detail="An account with this email already exists.")
+        cur.execute(
+            """
+            INSERT INTO whatsflow_users (email, full_name, password_hash, role)
+            VALUES (%s, %s, %s, 'owner')
+            RETURNING id, email, full_name, role
+            """,
+            (clean_email, clean_name, pw_hash),
+        )
+        row = cur.fetchone()
+    token = auth.create_user_token(row[0], row[1], row[3], row[2] or "")
+    return {
+        "token": token,
+        "authenticated": True,
+        "app_mode": auth.get_app_mode(),
+        "user": {"id": row[0], "email": row[1], "full_name": row[2], "role": row[3]},
+    }
+
+
+@app.post("/api/v1/auth/login-email", tags=["Auth"])
+def login_with_email(payload: UserLoginEmailRequest) -> dict:
+    """Sign in with email + password."""
+    ensure_schema_updates()
+    clean_email = payload.email.strip().lower()
+    with get_conn() as conn, conn.cursor() as cur:
+        cur.execute(
+            "SELECT id, email, full_name, password_hash, role FROM whatsflow_users WHERE email = %s",
+            (clean_email,),
+        )
+        row = cur.fetchone()
+    if not row or not auth.verify_password(payload.password, row[3]):
+        raise HTTPException(status_code=401, detail="Invalid email or password.")
+    token = auth.create_user_token(row[0], row[1], row[4], row[2] or "")
+    return {
+        "token": token,
+        "authenticated": True,
+        "app_mode": auth.get_app_mode(),
+        "user": {"id": row[0], "email": row[1], "full_name": row[2], "role": row[4]},
     }
 
 
@@ -283,21 +366,39 @@ async def demo_sandbox_chat(payload: DemoChatRequest, request: Request) -> dict:
 
 
 @app.get("/api/v1/businesses", tags=["Businesses"], dependencies=[Depends(auth.require_owner)])
-def list_businesses() -> list[dict]:
+def list_businesses(actor: dict = Depends(auth.get_auth_actor)) -> list[dict]:
     ensure_schema_updates()
+    uid = actor.get("user_id")
     with get_conn() as conn, conn.cursor() as cur:
-        cur.execute(
-            """
-            SELECT id, name, industry, whatsapp_phone_id, welcome_message,
-                   COALESCE(ai_tone, 'friendly_lagos'), escalation_phone,
-                   COALESCE(payment_mode, 'bank_transfer'), bank_details, created_at,
-                   COALESCE(assistant_name, ''), COALESCE(business_summary, ''),
-                   COALESCE(escalation_stages, 'serious_buyer,urgent_or_complaint,human_requested'),
-                   COALESCE(auto_remind_hours, 0)
-            FROM whatsflow_businesses
-            ORDER BY id ASC
-            """
-        )
+        if uid is not None:
+            cur.execute(
+                """
+                SELECT id, name, industry, whatsapp_phone_id, welcome_message,
+                       COALESCE(ai_tone, 'friendly_lagos'), escalation_phone,
+                       COALESCE(payment_mode, 'bank_transfer'), bank_details, created_at,
+                       COALESCE(assistant_name, ''), COALESCE(business_summary, ''),
+                       COALESCE(escalation_stages, 'serious_buyer,urgent_or_complaint,human_requested'),
+                       COALESCE(auto_remind_hours, 0)
+                FROM whatsflow_businesses
+                WHERE owner_user_id = %s
+                   OR id IN (SELECT business_id FROM whatsflow_business_members WHERE user_id = %s)
+                ORDER BY id ASC
+                """,
+                (uid, uid),
+            )
+        else:
+            cur.execute(
+                """
+                SELECT id, name, industry, whatsapp_phone_id, welcome_message,
+                       COALESCE(ai_tone, 'friendly_lagos'), escalation_phone,
+                       COALESCE(payment_mode, 'bank_transfer'), bank_details, created_at,
+                       COALESCE(assistant_name, ''), COALESCE(business_summary, ''),
+                       COALESCE(escalation_stages, 'serious_buyer,urgent_or_complaint,human_requested'),
+                       COALESCE(auto_remind_hours, 0)
+                FROM whatsflow_businesses
+                ORDER BY id ASC
+                """
+            )
         rows = cur.fetchall()
     return [
         {
@@ -322,12 +423,13 @@ def list_businesses() -> list[dict]:
 
 
 @app.post("/api/v1/businesses", tags=["Businesses"], dependencies=[Depends(auth.require_owner)])
-def create_business(payload: BusinessCreate) -> dict:
+def create_business(payload: BusinessCreate, actor: dict = Depends(auth.get_auth_actor)) -> dict:
     ensure_schema_updates()
+    uid = actor.get("user_id")
     sql = """
-        INSERT INTO whatsflow_businesses (name, industry, whatsapp_phone_id, welcome_message, ai_tone, escalation_phone, payment_mode, bank_details, assistant_name, business_summary, escalation_stages)
-        VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
-        RETURNING id, name, industry, whatsapp_phone_id, welcome_message, ai_tone, escalation_phone, payment_mode, bank_details, created_at, COALESCE(assistant_name, ''), COALESCE(business_summary, ''), COALESCE(escalation_stages, 'serious_buyer,urgent_or_complaint,human_requested')
+        INSERT INTO whatsflow_businesses (name, industry, whatsapp_phone_id, welcome_message, ai_tone, escalation_phone, payment_mode, bank_details, assistant_name, business_summary, escalation_stages, owner_user_id)
+        VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
+        RETURNING id, name, industry, whatsapp_phone_id, welcome_message, ai_tone, escalation_phone, payment_mode, bank_details, created_at, COALESCE(assistant_name, ''), COALESCE(business_summary, ''), COALESCE(escalation_stages, 'serious_buyer,urgent_or_complaint,human_requested'), COALESCE(auto_remind_hours, 0)
     """
     try:
         with get_conn() as conn, conn.cursor() as cur:
@@ -345,9 +447,19 @@ def create_business(payload: BusinessCreate) -> dict:
                     payload.assistant_name or None,
                     payload.business_summary or None,
                     payload.escalation_stages or "serious_buyer,urgent_or_complaint,human_requested",
+                    uid,
                 ),
             )
             r = cur.fetchone()
+            if uid is not None and r:
+                cur.execute(
+                    """
+                    INSERT INTO whatsflow_business_members (business_id, user_id, role)
+                    VALUES (%s, %s, 'owner')
+                    ON CONFLICT (business_id, user_id) DO NOTHING
+                    """,
+                    (r[0], uid),
+                )
     except Exception as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     return {
@@ -365,7 +477,96 @@ def create_business(payload: BusinessCreate) -> dict:
         "assistant_name": r[10],
         "business_summary": r[11],
         "escalation_stages": r[12],
+        "auto_remind_hours": int(r[13] or 0),
     }
+
+
+@app.get("/api/v1/businesses/{business_id}/members", tags=["Team"], dependencies=[Depends(auth.require_owner)])
+def list_business_members(business_id: int) -> list[dict]:
+    """List staff & owner members assigned to this business."""
+    ensure_schema_updates()
+    with get_conn() as conn, conn.cursor() as cur:
+        cur.execute(
+            """
+            SELECT u.id, u.email, COALESCE(u.full_name, ''), m.role, m.created_at
+            FROM whatsflow_business_members m
+            JOIN whatsflow_users u ON u.id = m.user_id
+            WHERE m.business_id = %s
+            ORDER BY m.created_at ASC
+            """,
+            (business_id,),
+        )
+        rows = cur.fetchall()
+    return [
+        {
+            "user_id": r[0],
+            "email": r[1],
+            "full_name": r[2],
+            "role": r[3],
+            "created_at": r[4].isoformat() if r[4] else None,
+        }
+        for r in rows
+    ]
+
+
+@app.post("/api/v1/businesses/{business_id}/members", tags=["Team"], dependencies=[Depends(auth.require_owner)])
+def add_business_member(business_id: int, payload: BusinessMemberAddRequest) -> dict:
+    """Invite or attach a staff member/owner to this business by email."""
+    ensure_schema_updates()
+    clean_email = payload.email.strip().lower()
+    if "@" not in clean_email:
+        raise HTTPException(status_code=400, detail="Valid email is required.")
+    with get_conn() as conn, conn.cursor() as cur:
+        cur.execute("SELECT id, email, COALESCE(full_name, '') FROM whatsflow_users WHERE email = %s", (clean_email,))
+        u = cur.fetchone()
+        if not u:
+            if not payload.password or len(payload.password) < 6:
+                raise HTTPException(
+                    status_code=404,
+                    detail="User not found. Provide an initial password (6+ chars) to create their staff account.",
+                )
+            pw_hash = auth.hash_password(payload.password)
+            c_name = (payload.full_name or "").strip() or clean_email.split("@", 1)[0]
+            cur.execute(
+                """
+                INSERT INTO whatsflow_users (email, full_name, password_hash, role)
+                VALUES (%s, %s, %s, %s)
+                RETURNING id, email, COALESCE(full_name, '')
+                """,
+                (clean_email, c_name, pw_hash, payload.role),
+            )
+            u = cur.fetchone()
+        cur.execute(
+            """
+            INSERT INTO whatsflow_business_members (business_id, user_id, role)
+            VALUES (%s, %s, %s)
+            ON CONFLICT (business_id, user_id) DO UPDATE SET role = EXCLUDED.role
+            RETURNING created_at
+            """,
+            (business_id, u[0], payload.role),
+        )
+        m_row = cur.fetchone()
+    return {
+        "user_id": u[0],
+        "email": u[1],
+        "full_name": u[2],
+        "role": payload.role,
+        "created_at": m_row[0].isoformat() if m_row and m_row[0] else None,
+    }
+
+
+@app.delete("/api/v1/businesses/{business_id}/members/{user_id}", tags=["Team"], dependencies=[Depends(auth.require_owner)])
+def remove_business_member(business_id: int, user_id: int) -> dict:
+    ensure_schema_updates()
+    with get_conn() as conn, conn.cursor() as cur:
+        cur.execute(
+            "DELETE FROM whatsflow_business_members WHERE business_id = %s AND user_id = %s RETURNING user_id",
+            (business_id, user_id),
+        )
+        row = cur.fetchone()
+    if not row:
+        raise HTTPException(status_code=404, detail="Team member not found.")
+    return {"removed_user_id": row[0]}
 
 
 @app.delete("/api/v1/businesses/{business_id}", tags=["Businesses"], dependencies=[Depends(auth.require_owner)])

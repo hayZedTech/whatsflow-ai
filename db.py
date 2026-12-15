@@ -91,6 +91,30 @@ def ensure_schema_updates() -> None:
         cur.execute("ALTER TABLE whatsflow_orders ADD COLUMN IF NOT EXISTS deleted_at TIMESTAMPTZ DEFAULT NULL")
         cur.execute("ALTER TABLE whatsflow_orders ADD COLUMN IF NOT EXISTS reminded_at TIMESTAMPTZ DEFAULT NULL")
         cur.execute("ALTER TABLE whatsflow_businesses ADD COLUMN IF NOT EXISTS auto_remind_hours INTEGER NOT NULL DEFAULT 0")
+        cur.execute("ALTER TABLE whatsflow_businesses ADD COLUMN IF NOT EXISTS owner_user_id INTEGER DEFAULT NULL")
+        cur.execute(
+            """
+            CREATE TABLE IF NOT EXISTS whatsflow_users (
+                id SERIAL PRIMARY KEY,
+                email TEXT UNIQUE NOT NULL,
+                full_name TEXT,
+                password_hash TEXT NOT NULL,
+                role TEXT NOT NULL DEFAULT 'owner',
+                created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+            )
+            """
+        )
+        cur.execute(
+            """
+            CREATE TABLE IF NOT EXISTS whatsflow_business_members (
+                business_id INTEGER NOT NULL,
+                user_id INTEGER NOT NULL,
+                role TEXT NOT NULL DEFAULT 'agent',
+                created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+                PRIMARY KEY (business_id, user_id)
+            )
+            """
+        )
         cur.execute("ALTER TABLE whatsflow_catalog_chunks ADD COLUMN IF NOT EXISTS source_url TEXT")
         cur.execute(
             """

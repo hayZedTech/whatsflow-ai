@@ -10,29 +10,54 @@ interface LockScreenProps {
 }
 
 export default function LockScreen({ isModal = false, onUnlocked, onCloseModal }: LockScreenProps) {
+  const [authTab, setAuthTab] = useState<"passcode" | "signin" | "signup">("passcode");
   const [passcode, setPasscode] = useState("");
+  const [email, setEmail] = useState("");
+  const [password, setPassword] = useState("");
+  const [fullName, setFullName] = useState("");
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState("");
 
   async function handleSubmit(e: React.FormEvent) {
     e.preventDefault();
-    if (!passcode.trim() || loading) return;
+    if (loading) return;
     setLoading(true);
     setError("");
     try {
-      const res = await apiFetch("/api/v1/auth/login", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ passcode: passcode.trim() }),
-      });
+      let res: Response;
+      if (authTab === "signin") {
+        res = await apiFetch("/api/v1/auth/login-email", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ email: email.trim(), password }),
+        });
+      } else if (authTab === "signup") {
+        res = await apiFetch("/api/v1/auth/register", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            email: email.trim(),
+            password,
+            full_name: fullName.trim(),
+          }),
+        });
+      } else {
+        if (!passcode.trim()) return;
+        res = await apiFetch("/api/v1/auth/login", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ passcode: passcode.trim() }),
+        });
+      }
       const data = await res.json();
-      if (!res.ok) throw new Error(data.detail || "Invalid passcode");
+      if (!res.ok) throw new Error(data.detail || "Authentication failed");
       setOwnerToken(data.token);
       setPasscode("");
+      setPassword("");
       if (onCloseModal) onCloseModal();
       void onUnlocked();
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Unlock failed");
+      setError(err instanceof Error ? err.message : "Authentication failed");
     } finally {
       setLoading(false);
     }
@@ -53,10 +78,10 @@ export default function LockScreen({ isModal = false, onUnlocked, onCloseModal }
           </div>
           <div>
             <h2 className="text-lg font-extrabold text-gray-900 dark:text-white leading-tight">
-              {isModal ? "Unlock Owner Workspace" : "WhatsFlow AI Protected"}
+              {isModal ? "Sign In or Unlock Workspace" : "WhatsFlow AI Protected"}
             </h2>
             <p className="text-xs text-gray-500 dark:text-slate-200 mt-0.5">
-              Enter your owner passcode to access live stores, orders, and WhatsApp settings.
+              Sign in with your account or enter the owner passcode to access live stores.
             </p>
           </div>
         </div>
@@ -71,20 +96,91 @@ export default function LockScreen({ isModal = false, onUnlocked, onCloseModal }
         )}
       </div>
 
-      <form onSubmit={handleSubmit} className="space-y-4">
-        <div>
-          <label className="block text-xs font-bold text-gray-700 dark:text-slate-100 mb-1.5">
-            Owner Passcode
-          </label>
-          <input
-            type="password"
-            autoFocus
-            value={passcode}
-            onChange={(e) => setPasscode(e.target.value)}
-            placeholder="Enter passcode..."
-            className="w-full bg-gray-50 dark:bg-slate-800 border border-gray-300 dark:border-slate-700 text-gray-900 dark:text-white rounded-xl px-4 py-3 text-sm focus:outline-none focus:ring-2 focus:ring-emerald-500"
-          />
-        </div>
+      <div className="grid grid-cols-3 bg-gray-100 dark:bg-slate-800 rounded-xl p-1 text-[11px] font-bold">
+        {[
+          { id: "passcode" as const, label: "Passcode" },
+          { id: "signin" as const, label: "Email Sign In" },
+          { id: "signup" as const, label: "Create Account" },
+        ].map((t) => (
+          <button
+            key={t.id}
+            type="button"
+            onClick={() => {
+              setAuthTab(t.id);
+              setError("");
+            }}
+            className={`py-1.5 px-2 rounded-lg cursor-pointer transition ${
+              authTab === t.id
+                ? "bg-white dark:bg-slate-900 text-emerald-700 dark:text-emerald-300 shadow-2xs"
+                : "text-gray-600 dark:text-slate-300"
+            }`}
+          >
+            {t.label}
+          </button>
+        ))}
+      </div>
+
+      <form onSubmit={handleSubmit} className="space-y-3.5">
+        {authTab === "passcode" ? (
+          <div>
+            <label className="block text-xs font-bold text-gray-700 dark:text-slate-100 mb-1.5">
+              Owner Passcode
+            </label>
+            <input
+              type="password"
+              autoFocus
+              value={passcode}
+              onChange={(e) => setPasscode(e.target.value)}
+              placeholder="Enter passcode..."
+              className="w-full bg-gray-50 dark:bg-slate-800 border border-gray-300 dark:border-slate-700 text-gray-900 dark:text-white rounded-xl px-4 py-3 text-sm focus:outline-none focus:ring-2 focus:ring-emerald-500"
+            />
+          </div>
+        ) : (
+          <>
+            {authTab === "signup" && (
+              <div>
+                <label className="block text-xs font-bold text-gray-700 dark:text-slate-100 mb-1">
+                  Full Name
+                </label>
+                <input
+                  type="text"
+                  value={fullName}
+                  onChange={(e) => setFullName(e.target.value)}
+                  placeholder="e.g. Azeez Ololade"
+                  className="w-full bg-gray-50 dark:bg-slate-800 border border-gray-300 dark:border-slate-700 text-gray-900 dark:text-white rounded-xl px-3.5 py-2.5 text-sm focus:outline-none focus:ring-2 focus:ring-emerald-500"
+                />
+              </div>
+            )}
+            <div>
+              <label className="block text-xs font-bold text-gray-700 dark:text-slate-100 mb-1">
+                Email Address
+              </label>
+              <input
+                type="email"
+                required
+                autoFocus
+                value={email}
+                onChange={(e) => setEmail(e.target.value)}
+                placeholder="you@business.com"
+                className="w-full bg-gray-50 dark:bg-slate-800 border border-gray-300 dark:border-slate-700 text-gray-900 dark:text-white rounded-xl px-3.5 py-2.5 text-sm focus:outline-none focus:ring-2 focus:ring-emerald-500"
+              />
+            </div>
+            <div>
+              <label className="block text-xs font-bold text-gray-700 dark:text-slate-100 mb-1">
+                Password {authTab === "signup" && "(min 6 chars)"}
+              </label>
+              <input
+                type="password"
+                required
+                minLength={authTab === "signup" ? 6 : 1}
+                value={password}
+                onChange={(e) => setPassword(e.target.value)}
+                placeholder="Enter password..."
+                className="w-full bg-gray-50 dark:bg-slate-800 border border-gray-300 dark:border-slate-700 text-gray-900 dark:text-white rounded-xl px-3.5 py-2.5 text-sm focus:outline-none focus:ring-2 focus:ring-emerald-500"
+              />
+            </div>
+          </>
+        )}
 
         {error && (
           <div className="rounded-xl bg-rose-50 dark:bg-rose-950/60 border border-rose-200 dark:border-rose-500/40 px-3.5 py-2.5 text-xs font-semibold text-rose-700 dark:text-rose-200">
@@ -94,10 +190,19 @@ export default function LockScreen({ isModal = false, onUnlocked, onCloseModal }
 
         <button
           type="submit"
-          disabled={loading || !passcode.trim()}
+          disabled={
+            loading ||
+            (authTab === "passcode" ? !passcode.trim() : !email.trim() || !password)
+          }
           className="w-full bg-emerald-600 hover:bg-emerald-700 text-white font-extrabold text-sm py-3 rounded-xl shadow-xs transition disabled:opacity-50 cursor-pointer"
         >
-          {loading ? "Verifying..." : "Unlock Workspace"}
+          {loading
+            ? "Please wait..."
+            : authTab === "signin"
+            ? "Sign In"
+            : authTab === "signup"
+            ? "Create Account"
+            : "Unlock Workspace"}
         </button>
       </form>
     </div>

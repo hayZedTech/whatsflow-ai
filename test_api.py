@@ -868,6 +868,50 @@ def test_run_due_order_reminders_sends_once_and_marks_reminded():
     assert any("SET reminded_at = NOW()" in call[0][0] for call in mock_cur.execute.call_args_list)
 
 
+def test_user_register_login_and_team_member():
+    import auth
+
+    pw_hash = auth.hash_password("secret123")
+    with patch("api.ensure_schema_updates"), patch("api.get_conn") as mock_conn:
+        mock_cur = mock_conn.return_value.__enter__.return_value.cursor.return_value.__enter__.return_value
+        mock_cur.fetchone.side_effect = [
+            None,
+            (11, "owner@store.com", "Ada Owner", "owner"),
+        ]
+        reg_res = client.post(
+            "/api/v1/auth/register",
+            json={"email": "owner@store.com", "password": "secret123", "full_name": "Ada Owner"},
+        )
+        assert reg_res.status_code == 200
+        reg_body = reg_res.json()
+        assert reg_body["authenticated"] is True
+        assert reg_body["user"]["email"] == "owner@store.com"
+        assert auth.verify_owner_token(reg_body["token"]) is True
+
+        mock_cur.fetchone.side_effect = [
+            (11, "owner@store.com", "Ada Owner", pw_hash, "owner"),
+        ]
+        login_res = client.post(
+            "/api/v1/auth/login-email",
+            json={"email": "owner@store.com", "password": "secret123"},
+        )
+        assert login_res.status_code == 200
+        assert login_res.json()["user"]["id"] == 11
+
+        mock_cur.fetchone.side_effect = [
+            (22, "agent@store.com", "Store Agent"),
+            (None,),
+        ]
+        mem_res = client.post(
+            "/api/v1/businesses/3/members",
+            json={"email": "agent@store.com", "role": "agent"},
+        )
+        assert mem_res.status_code == 200
+        assert mem_res.json()["role"] == "agent"
+        assert mem_res.json()["email"] == "agent@store.com"
+
+
+
 
 
 

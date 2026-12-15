@@ -139,6 +139,14 @@ interface TrashOrder {
   deleted_at: string | null;
 }
 
+interface TeamMember {
+  user_id: number;
+  email: string;
+  full_name: string;
+  role: "owner" | "agent";
+  created_at: string | null;
+}
+
 interface ChatMessage {
   id?: number;
   role: "user" | "assistant";
@@ -671,6 +679,11 @@ export default function WhatsFlowDashboard() {
     "human_requested",
   ]);
   const [settingsAutoRemindHours, setSettingsAutoRemindHours] = useState<number>(0);
+  const [teamMembers, setTeamMembers] = useState<TeamMember[]>([]);
+  const [newMemberEmail, setNewMemberEmail] = useState("");
+  const [newMemberRole, setNewMemberRole] = useState<"agent" | "owner">("agent");
+  const [newMemberPassword, setNewMemberPassword] = useState("");
+  const [savingMember, setSavingMember] = useState(false);
   const [savingSettings, setSavingSettings] = useState(false);
   const [catalogFilename, setCatalogFilename] = useState("");
   const [catalogText, setCatalogText] = useState("");
@@ -957,6 +970,55 @@ export default function WhatsFlowDashboard() {
     }
   }
 
+  async function loadTeamMembers(bizId: number) {
+    if (!bizId) return;
+    try {
+      const res = await apiFetch(`/api/v1/businesses/${bizId}/members`);
+      if (res.ok) setTeamMembers(await res.json());
+    } catch {
+      // handled silently
+    }
+  }
+
+  async function handleAddTeamMember() {
+    if (!newMemberEmail.trim() || !selectedBizId) return;
+    setSavingMember(true);
+    try {
+      const res = await apiFetch(`/api/v1/businesses/${selectedBizId}/members`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          email: newMemberEmail.trim(),
+          role: newMemberRole,
+          password: newMemberPassword.trim() || undefined,
+        }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(data.detail || `HTTP ${res.status}`);
+      setNewMemberEmail("");
+      setNewMemberPassword("");
+      void loadTeamMembers(selectedBizId);
+      notify(`Added ${data.email} as ${data.role}.`, "Team Updated");
+    } catch (err) {
+      notifyError(err instanceof Error ? err.message : "Failed to add team member.");
+    } finally {
+      setSavingMember(false);
+    }
+  }
+
+  async function handleRemoveTeamMember(userId: number) {
+    try {
+      const res = await apiFetch(`/api/v1/businesses/${selectedBizId}/members/${userId}`, {
+        method: "DELETE",
+      });
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      setTeamMembers((prev) => prev.filter((m) => m.user_id !== userId));
+      notify("Team member removed.", "Team Updated");
+    } catch {
+      notifyError("Failed to remove team member.");
+    }
+  }
+
   async function refreshBusinessData(bizId: number) {
     setSyncingBusiness(true);
     setLoadingConversations(true);
@@ -970,6 +1032,7 @@ export default function WhatsFlowDashboard() {
         loadOrders(bizId),
         loadCatalogSources(bizId),
         loadEscalations(bizId),
+        loadTeamMembers(bizId),
       ]);
     } finally {
       setSyncingBusiness(false);
@@ -2090,18 +2153,18 @@ export default function WhatsFlowDashboard() {
                 >
                   + Business
                 </button>
-                {authStatus?.auth_enabled && (
+                {(authStatus?.auth_enabled || authStatus?.user) && (
                   <button
                     type="button"
                     onClick={() => {
                       clearOwnerToken();
                       loadBusinesses();
-                      notify("Workspace locked.", "Locked");
+                      notify(authStatus?.user ? "Signed out." : "Workspace locked.", "Signed Out");
                     }}
                     className="inline-flex items-center gap-1 bg-gray-100 dark:bg-slate-800 hover:bg-gray-200 dark:hover:bg-slate-700 text-gray-800 dark:text-white border border-gray-200 dark:border-slate-700 text-xs font-semibold px-2.5 py-2 rounded-xl cursor-pointer"
-                    title="Lock Workspace"
+                    title={authStatus?.user ? `Signed in as ${authStatus.user.email}` : "Lock Workspace"}
                   >
-                    Lock
+                    {authStatus?.user ? "Sign Out" : "Lock"}
                   </button>
                 )}
               </>
@@ -2168,17 +2231,25 @@ export default function WhatsFlowDashboard() {
                 >
                   + New Business
                 </button>
-                {authStatus?.auth_enabled && (
+                {authStatus?.user && (
+                  <span
+                    title={authStatus.user.email}
+                    className="hidden md:inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl bg-emerald-50 dark:bg-emerald-950/50 border border-emerald-200 dark:border-emerald-500/30 text-xs font-semibold text-emerald-800 dark:text-emerald-200 max-w-[180px] truncate"
+                  >
+                    {authStatus.user.full_name || authStatus.user.email}
+                  </span>
+                )}
+                {(authStatus?.auth_enabled || authStatus?.user) && (
                   <button
                     type="button"
                     onClick={() => {
                       clearOwnerToken();
                       loadBusinesses();
-                      notify("Workspace locked.", "Locked");
+                      notify(authStatus?.user ? "Signed out." : "Workspace locked.", "Signed Out");
                     }}
                     className="hidden sm:inline-flex items-center gap-1 bg-gray-100 dark:bg-slate-800 hover:bg-gray-200 dark:hover:bg-slate-700 text-gray-800 dark:text-white border border-gray-200 dark:border-slate-700 text-xs font-semibold px-3 py-2 rounded-xl transition cursor-pointer shrink-0"
                   >
-                    Lock
+                    {authStatus?.user ? "Sign Out" : "Lock"}
                   </button>
                 )}
               </>
@@ -4098,6 +4169,79 @@ export default function WhatsFlowDashboard() {
                   <p className="text-[11px] text-gray-500 dark:text-slate-300">
                     Cleared automatically after saving for privacy. Leave blank when updating other store settings.
                   </p>
+                </div>
+              </details>
+
+              {/* Team & Staff Access */}
+              <details className="rounded-xl border border-gray-200 dark:border-slate-700/80 bg-gray-50/70 dark:bg-slate-800/50 p-3.5">
+                <summary className="cursor-pointer text-xs font-bold text-gray-700 dark:text-slate-200 flex items-center justify-between">
+                  <span>Team &amp; Staff Access ({teamMembers.length})</span>
+                  <span className="text-[11px] font-normal text-gray-500 dark:text-slate-300">
+                    Invite staff to reply &amp; manage this store
+                  </span>
+                </summary>
+                <div className="mt-3 space-y-3">
+                  {teamMembers.length > 0 && (
+                    <div className="space-y-1.5">
+                      {teamMembers.map((m) => (
+                        <div
+                          key={m.user_id}
+                          className="flex items-center justify-between gap-2 bg-white dark:bg-slate-900 border border-gray-200 dark:border-slate-700 rounded-xl px-3 py-2 text-xs"
+                        >
+                          <div className="min-w-0">
+                            <p className="font-bold text-gray-900 dark:text-white truncate">
+                              {m.full_name || m.email}
+                            </p>
+                            <p className="text-[11px] text-gray-500 dark:text-slate-300 truncate">{m.email}</p>
+                          </div>
+                          <div className="flex items-center gap-2 shrink-0">
+                            <span className="px-2 py-0.5 rounded-full text-[10px] font-bold uppercase bg-emerald-100 text-emerald-800 dark:bg-emerald-900/60 dark:text-emerald-200">
+                              {m.role}
+                            </span>
+                            <button
+                              type="button"
+                              onClick={() => void handleRemoveTeamMember(m.user_id)}
+                              className="text-rose-600 dark:text-rose-400 hover:underline text-[11px] font-semibold cursor-pointer"
+                            >
+                              Remove
+                            </button>
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                  <div className="grid sm:grid-cols-12 gap-2">
+                    <input
+                      type="email"
+                      value={newMemberEmail}
+                      onChange={(e) => setNewMemberEmail(e.target.value)}
+                      placeholder="Staff email (e.g. agent@store.com)"
+                      className="sm:col-span-5 bg-white dark:bg-slate-900 border border-gray-300 dark:border-slate-700 text-gray-900 dark:text-white rounded-xl px-3 py-2 text-xs focus:outline-none focus:ring-2 focus:ring-emerald-500"
+                    />
+                    <input
+                      type="password"
+                      value={newMemberPassword}
+                      onChange={(e) => setNewMemberPassword(e.target.value)}
+                      placeholder="Initial password (if new user)"
+                      className="sm:col-span-4 bg-white dark:bg-slate-900 border border-gray-300 dark:border-slate-700 text-gray-900 dark:text-white rounded-xl px-3 py-2 text-xs focus:outline-none focus:ring-2 focus:ring-emerald-500"
+                    />
+                    <select
+                      value={newMemberRole}
+                      onChange={(e) => setNewMemberRole(e.target.value as "agent" | "owner")}
+                      className="sm:col-span-3 bg-white dark:bg-slate-900 border border-gray-300 dark:border-slate-700 text-gray-900 dark:text-white rounded-xl px-2.5 py-2 text-xs font-semibold"
+                    >
+                      <option value="agent">Support Agent</option>
+                      <option value="owner">Co-Owner</option>
+                    </select>
+                  </div>
+                  <button
+                    type="button"
+                    disabled={savingMember || !newMemberEmail.trim()}
+                    onClick={() => void handleAddTeamMember()}
+                    className="px-3.5 py-2 rounded-xl text-xs font-bold bg-emerald-600 hover:bg-emerald-700 text-white disabled:opacity-50 cursor-pointer"
+                  >
+                    {savingMember ? "Adding..." : "+ Add Team Member"}
+                  </button>
                 </div>
               </details>
 

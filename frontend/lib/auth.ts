@@ -4,11 +4,19 @@ const OWNER_TOKEN_KEY = "whatsflow_owner_token";
 
 export type AppMode = "private" | "demo" | "open_local";
 
+export interface AuthUser {
+  id: number;
+  email: string;
+  full_name: string;
+  role: string;
+}
+
 export interface AuthStatus {
   app_mode: AppMode;
   auth_enabled: boolean;
   authenticated: boolean;
   demo_available: boolean;
+  user?: AuthUser | null;
 }
 
 export function getOwnerToken(): string | null {

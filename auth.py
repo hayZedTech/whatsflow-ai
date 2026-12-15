@@ -36,41 +36,99 @@ def get_app_mode() -> str:
 
 
 def _signing_key() -> bytes:
-    secret = os.getenv("AUTH_SECRET", "").strip() or get_owner_passcode()
+    secret = os.getenv("AUTH_SECRET", "").strip() or get_owner_passcode() or "whatsflow-local-dev-secret"
     return hashlib.sha256(f"whatsflow-auth::{secret}".encode("utf-8")).digest()
 
 
-def create_owner_token() -> str:
-    payload = {
-        "role": "owner",
-        "iat": int(time.time()),
-        "exp": int(time.time()) + TOKEN_TTL_SECONDS,
-    }
+def hash_password(password: str) -> str:
+    salt = os.urandom(16)
+    dk = hashlib.pbkdf2_hmac("sha256", password.encode("utf-8"), salt, 120_000)
+    return f"{salt.hex()}${dk.hex()}"
+
+
+def verify_password(password: str, stored_hash: str) -> bool:
+    try:
+        salt_hex, dk_hex = stored_hash.split("$", 1)
+        salt = bytes.fromhex(salt_hex)
+        expected = hashlib.pbkdf2_hmac("sha256", password.encode("utf-8"), salt, 120_000).hex()
+        return hmac.compare_digest(expected, dk_hex)
+    except Exception:
+        return False
+
+
+def _sign_payload(payload: dict) -> str:
     raw = json.dumps(payload, separators=(",", ":")).encode("utf-8")
     b64 = base64.urlsafe_b64encode(raw).decode("ascii").rstrip("=")
     sig = hmac.new(_signing_key(), b64.encode("ascii"), hashlib.sha256).hexdigest()
     return f"{b64}.{sig}"
 
 
-def verify_owner_token(token: str | None) -> bool:
-    if not is_auth_enabled():
-        return True
+def create_owner_token() -> str:
+    return _sign_payload(
+        {
+            "role": "owner",
+            "iat": int(time.time()),
+            "exp": int(time.time()) + TOKEN_TTL_SECONDS,
+        }
+    )
+
+
+def create_user_token(user_id: int, email: str, role: str = "owner", full_name: str = "") -> str:
+    return _sign_payload(
+        {
+            "role": role,
+            "user_id": int(user_id),
+            "email": email,
+            "full_name": full_name,
+            "iat": int(time.time()),
+            "exp": int(time.time()) + TOKEN_TTL_SECONDS,
+        }
+    )
+
+
+def decode_token(token: str | None) -> dict | None:
     if not token or "." not in token:
-        return False
+        return None
     b64, sig = token.split(".", 1)
     expected_sig = hmac.new(_signing_key(), b64.encode("ascii"), hashlib.sha256).hexdigest()
     if not hmac.compare_digest(sig, expected_sig):
-        return False
+        return None
     try:
         padding = "=" * (-len(b64) % 4)
         payload = json.loads(base64.urlsafe_b64decode(b64 + padding).decode("utf-8"))
-        if payload.get("role") != "owner":
-            return False
+        if payload.get("role") not in ("owner", "agent"):
+            return None
         if int(payload.get("exp", 0)) < int(time.time()):
-            return False
-        return True
+            return None
+        return payload
     except Exception:
-        return False
+        return None
+
+
+def verify_owner_token(token: str | None) -> bool:
+    if not is_auth_enabled():
+        return True
+    return decode_token(token) is not None
+
+
+def get_auth_actor(authorization: str | None = Header(default=None)) -> dict:
+    """Return the signed-in SaaS user if using a user token, or master owner context otherwise."""
+    payload = decode_token(extract_bearer_token(authorization))
+    if payload and payload.get("user_id") is not None:
+        return {
+            "is_master": False,
+            "user_id": int(payload["user_id"]),
+            "email": payload.get("email"),
+            "full_name": payload.get("full_name") or "",
+            "role": payload.get("role") or "owner",
+        }
+    return {
+        "is_master": True,
+        "user_id": None,
+        "email": None,
+        "full_name": None,
+        "role": "owner",
+    }
 
 
 def extract_bearer_token(authorization: str | None) -> str | None:

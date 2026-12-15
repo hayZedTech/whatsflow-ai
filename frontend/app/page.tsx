@@ -111,6 +111,8 @@ interface ChatMessage {
   role: "user" | "assistant";
   content: string;
   created_at?: string | null;
+  has_audio?: boolean;
+  local_audio_url?: string;
   order_created?: {
     order_id: number;
     customer_name: string;
@@ -258,6 +260,56 @@ function splitPhoneAndDialCode(fullPhone: string): { dialCode: string; local: st
     return { dialCode: matched.code, local: raw.slice(matched.code.length) };
   }
   return { dialCode: "", local: raw };
+}
+
+function VoiceNotePlayer({
+  businessId,
+  messageId,
+  localUrl,
+}: {
+  businessId: number;
+  messageId?: number;
+  localUrl?: string;
+}) {
+  const [srcUrl, setSrcUrl] = useState<string | null>(localUrl || null);
+  const [loading, setLoading] = useState(false);
+
+  async function handleLoadAudio() {
+    if (!messageId || srcUrl || loading) return;
+    setLoading(true);
+    try {
+      const res = await apiFetch(`/api/v1/businesses/${businessId}/messages/${messageId}/audio`);
+      if (res.ok) {
+        const blob = await res.blob();
+        setSrcUrl(URL.createObjectURL(blob));
+      }
+    } finally {
+      setLoading(false);
+    }
+  }
+
+  if (srcUrl || localUrl) {
+    return (
+      <audio
+        controls
+        preload="metadata"
+        autoPlay={!localUrl}
+        src={srcUrl || localUrl}
+        className="mt-1.5 h-8 w-full max-w-[230px]"
+      />
+    );
+  }
+  if (!messageId) return null;
+  return (
+    <button
+      type="button"
+      onClick={handleLoadAudio}
+      disabled={loading}
+      className="mt-1.5 inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-emerald-600/15 hover:bg-emerald-600/25 text-emerald-800 dark:text-emerald-200 text-[11px] font-semibold cursor-pointer disabled:opacity-50"
+    >
+      <span>{loading ? "Loading audio..." : "▶ Listen to Voice Note"}</span>
+    </button>
+  );
 }
 
 function renderMessageWithLinks(text: string, onCopyUrl?: (url: string) => void) {
@@ -526,6 +578,8 @@ export default function WhatsFlowDashboard() {
   const audioChunksRef = useRef<Blob[]>([]);
   const recordTimerRef = useRef<ReturnType<typeof setInterval> | null>(null);
   const cancelVoiceRef = useRef(false);
+  const forceScrollRef = useRef(true);
+  const [showScrollBottom, setShowScrollBottom] = useState(false);
 
   // Tab 2: Orders (Search, Filter, Pagination, Detail Modal)
   const [orders, setOrders] = useState<Order[]>([]);
@@ -686,6 +740,7 @@ export default function WhatsFlowDashboard() {
 
   async function loadMessages(bizId: number, phone: string) {
     if (!phone.trim()) return;
+    forceScrollRef.current = true;
     setMessages([]);
     setLoadingMessages(true);
     try {
@@ -805,7 +860,18 @@ export default function WhatsFlowDashboard() {
         )
           .then((r) => (r.ok ? r.json() : null))
           .then((data) => {
-            if (Array.isArray(data)) setMessages(data);
+            if (Array.isArray(data)) {
+              setMessages((prev) => {
+                if (
+                  prev.length === data.length &&
+                  prev[prev.length - 1]?.id === data[data.length - 1]?.id &&
+                  prev[prev.length - 1]?.content === data[data.length - 1]?.content
+                ) {
+                  return prev;
+                }
+                return data;
+              });
+            }
           })
           .catch(() => {});
       }
@@ -1034,9 +1100,16 @@ export default function WhatsFlowDashboard() {
     if (activeTab !== "chat") return;
     const container = chatContainerRef.current;
     if (!container) return;
-    requestAnimationFrame(() => {
-      container.scrollTo({ top: container.scrollHeight, behavior: "smooth" });
-    });
+    const distanceFromBottom = container.scrollHeight - container.scrollTop - container.clientHeight;
+    if (forceScrollRef.current || distanceFromBottom < 140) {
+      forceScrollRef.current = false;
+      requestAnimationFrame(() => {
+        container.scrollTo({ top: container.scrollHeight, behavior: "smooth" });
+        setShowScrollBottom(false);
+      });
+    } else if (messages.length > 0) {
+      setShowScrollBottom(true);
+    }
   }, [messages, sendingChat, activeTab]);
 
   async function handleCreateBusiness(e: React.FormEvent) {
@@ -1115,6 +1188,11 @@ export default function WhatsFlowDashboard() {
 
         const mimeType = recorder.mimeType || "audio/webm";
         const blob = new Blob(audioChunksRef.current, { type: mimeType });
+        if (blob.size < 800) {
+          notifyError("Voice note was too short. Please speak clearly for at least 1 second.", "Recording Too Short");
+          return;
+        }
+        const localAudioUrl = URL.createObjectURL(blob);
         const ext = mimeType.includes("ogg") ? "ogg" : mimeType.includes("mp4") ? "mp4" : "webm";
         const formData = new FormData();
         formData.append("business_id", String(selectedBizId));
@@ -1122,6 +1200,7 @@ export default function WhatsFlowDashboard() {
         formData.append("composer_mode", composerMode);
         formData.append("audio", blob, `voicenote.${ext}`);
 
+        forceScrollRef.current = true;
         setSendingChat(true);
         try {
           const res = await apiFetch("/api/v1/chat/voice", { method: "POST", body: formData });
@@ -1133,13 +1212,23 @@ export default function WhatsFlowDashboard() {
           if (composerMode === "human_reply") {
             setMessages((prev) => [
               ...prev,
-              { role: "assistant", content: data.content, created_at: data.created_at || new Date().toISOString() },
+              {
+                role: "assistant",
+                content: data.content,
+                created_at: data.created_at || new Date().toISOString(),
+                local_audio_url: localAudioUrl,
+              },
             ]);
           } else {
             const nowIso = new Date().toISOString();
             setMessages((prev) => [
               ...prev,
-              { role: "user", content: data.user_message || `[Voice Note]: ${data.transcript}`, created_at: nowIso },
+              {
+                role: "user",
+                content: data.user_message || `[Voice Note]: ${data.transcript}`,
+                created_at: nowIso,
+                local_audio_url: localAudioUrl,
+              },
               {
                 role: "assistant",
                 content: data.reply,
@@ -1194,6 +1283,7 @@ export default function WhatsFlowDashboard() {
     const phone = customerPhone.trim();
     if (!isDemoSandbox && !phone) return;
     let appendedOptimisticUser = false;
+    forceScrollRef.current = true;
     setChatInput("");
     setChatAttachment(null);
     setSendingChat(true);
@@ -2244,9 +2334,16 @@ export default function WhatsFlowDashboard() {
                 </div>
 
                 {/* WhatsApp Chat Canvas */}
+                <div className="relative flex-1 min-w-0">
                 <div
                   ref={chatContainerRef}
-                  className="flex-1 p-3.5 sm:p-5 h-[440px] sm:h-[520px] max-h-[600px] overflow-y-auto space-y-2.5 bg-[#EFEAE2] dark:bg-[#0B141A]"
+                  onScroll={() => {
+                    const c = chatContainerRef.current;
+                    if (!c) return;
+                    const dist = c.scrollHeight - c.scrollTop - c.clientHeight;
+                    setShowScrollBottom(dist > 140);
+                  }}
+                  className="p-3.5 sm:p-5 h-[440px] sm:h-[520px] max-h-[600px] overflow-y-auto space-y-2.5 bg-[#EFEAE2] dark:bg-[#0B141A]"
                 >
                   {loadingMessages ? (
                     <div className="h-full flex flex-col items-center justify-center text-center px-4">
@@ -2292,6 +2389,13 @@ export default function WhatsFlowDashboard() {
                               notify(`Copied ${url}`, "Link Copied");
                             })}
                           </div>
+                          {(m.has_audio || m.local_audio_url) && (
+                            <VoiceNotePlayer
+                              businessId={selectedBizId}
+                              messageId={m.id}
+                              localUrl={m.local_audio_url}
+                            />
+                          )}
                           <div className="text-[10px] text-gray-500 dark:text-slate-200 mt-1 flex items-center justify-end gap-1">
                             <span>{formatChatTime(m.created_at)}</span>
                             {m.role === "user" && <span className="text-sky-500 font-bold">&#10003;&#10003;</span>}
@@ -2319,6 +2423,21 @@ export default function WhatsFlowDashboard() {
                       </div>
                     </div>
                   )}
+                </div>
+                {showScrollBottom && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const c = chatContainerRef.current;
+                      if (c) c.scrollTo({ top: c.scrollHeight, behavior: "smooth" });
+                      setShowScrollBottom(false);
+                    }}
+                    title="Jump to latest message"
+                    className="absolute bottom-3 right-3 z-10 w-9 h-9 rounded-full bg-white dark:bg-slate-800 border border-gray-300 dark:border-slate-600 shadow-md flex items-center justify-center text-emerald-700 dark:text-emerald-300 font-bold text-sm hover:bg-emerald-50 dark:hover:bg-slate-700 cursor-pointer"
+                  >
+                    &darr;
+                  </button>
+                )}
                 </div>
 
                 {/* Composer Mode Toggle + Input */}

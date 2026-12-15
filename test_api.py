@@ -286,8 +286,10 @@ def test_whatsapp_voice_note_transcription_and_reply(monkeypatch):
         res = client.post("/webhook/whatsapp", json=payload)
 
     assert res.status_code == 200
-    assert res.json()["status"] == "processed"
-    mock_handle.assert_called_once_with(1, "+2348072178062", "[Voice Note]: How much is AirPods Pro?")
+    assert res.json()["status"] == "accepted"
+    mock_handle.assert_called_once_with(
+        1, "+2348072178062", "[Voice Note]: How much is AirPods Pro?", media_data=b"OggSfake", media_mime="audio/ogg"
+    )
 
 
 def test_whatsapp_webhook_skips_ai_when_paused(monkeypatch):
@@ -324,8 +326,8 @@ def test_whatsapp_webhook_skips_ai_when_paused(monkeypatch):
         res = client.post("/webhook/whatsapp", json=payload)
 
     assert res.status_code == 200
-    assert res.json() == {"status": "saved_ai_paused"}
-    mock_save.assert_called_once_with(1, "+2348072178062", "user", "Hello boss")
+    assert res.json() == {"status": "accepted"}
+    mock_save.assert_called_once_with(1, "+2348072178062", "user", "Hello boss", media_data=None, media_mime=None)
     mock_handle.assert_not_called()
 
 
@@ -463,7 +465,13 @@ def test_dashboard_voice_note_endpoint():
     body = res.json()
     assert body["transcript"] == "Tell me about Starter plan"
     assert "Starter plan" in body["reply"]
-    mock_handle.assert_called_once_with(3, "+2348072178062", "[Voice Note]: Tell me about Starter plan")
+    mock_handle.assert_called_once_with(
+        3,
+        "+2348072178062",
+        "[Voice Note]: Tell me about Starter plan",
+        media_data=b"fake-audio-bytes",
+        media_mime="audio/webm",
+    )
 
 
 def test_dashboard_attachment_endpoint_reads_text_file():
@@ -533,9 +541,58 @@ def test_whatsapp_webhook_handles_image_attachment(monkeypatch):
         res = client.post("/webhook/whatsapp", json=payload)
 
     assert res.status_code == 200
-    assert res.json()["status"] == "processed"
+    assert res.json()["status"] == "accepted"
     mock_analyze.assert_called_once()
     mock_read.assert_called_once_with("1555260094339049", "wamid.img123")
+
+
+def test_whatsapp_webhook_deduplicates_duplicate_wamid(monkeypatch):
+    import api
+
+    monkeypatch.delenv("WHATSAPP_APP_SECRET", raising=False)
+    monkeypatch.delenv("META_APP_SECRET", raising=False)
+    api._SEEN_WEBHOOK_IDS.clear()
+
+    payload = {
+        "entry": [
+            {
+                "changes": [
+                    {
+                        "value": {
+                            "metadata": {"phone_number_id": "1555260094339049"},
+                            "messages": [
+                                {"id": "wamid.dup_999", "from": "2348072178062", "type": "text", "text": {"body": "Hi"}}
+                            ],
+                        }
+                    }
+                ]
+            }
+        ]
+    }
+    mock_reply = {
+        "business_id": 3,
+        "customer_phone": "+2348072178062",
+        "reply": "Hello!",
+        "created_at": "2026-12-15T10:35:00+00:00",
+        "order_created": None,
+        "escalation_alert": None,
+    }
+    with patch("api.ensure_schema_updates"), \
+         patch("api.get_conn") as mock_conn, \
+         patch("api.is_chat_ai_paused", return_value=False), \
+         patch("api.mark_whatsapp_message_read", return_value=True), \
+         patch("api.handle_whatsapp_message", return_value=mock_reply) as mock_handle, \
+         patch("api.send_whatsapp_cloud_reply", return_value=True):
+        mock_cur = mock_conn.return_value.__enter__.return_value.cursor.return_value.__enter__.return_value
+        mock_cur.fetchone.return_value = (3,)
+        mock_cur.rowcount = 1
+        res1 = client.post("/webhook/whatsapp", json=payload)
+        res2 = client.post("/webhook/whatsapp", json=payload)
+
+    assert res1.json() == {"status": "accepted"}
+    assert res2.json() == {"status": "duplicate_ignored"}
+    mock_handle.assert_called_once()
+
 
 
 

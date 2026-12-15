@@ -9,7 +9,7 @@ from typing import Literal, Optional
 from xml.sax.saxutils import escape as xml_escape
 import httpx
 from dotenv import load_dotenv
-from fastapi import Depends, FastAPI, File, Form, Header, HTTPException, Query, Request, UploadFile
+from fastapi import BackgroundTasks, Depends, FastAPI, File, Form, Header, HTTPException, Query, Request, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import PlainTextResponse, Response
 from pydantic import BaseModel, Field
@@ -649,7 +649,9 @@ async def send_voice_chat(
                 row = cur.fetchone()
             if not row:
                 raise HTTPException(status_code=404, detail="Business not found.")
-            created_at = await asyncio.to_thread(save_message, business_id, norm_phone, "assistant", text_body)
+            created_at = await asyncio.to_thread(
+                save_message, business_id, norm_phone, "assistant", text_body, media_data=audio_bytes, media_mime=mime
+            )
             if row[0] and os.getenv("WHATSAPP_ACCESS_TOKEN", WHATSAPP_ACCESS_TOKEN).strip():
                 await asyncio.to_thread(send_whatsapp_cloud_reply, row[0], norm_phone, text_body)
             return {
@@ -660,7 +662,9 @@ async def send_voice_chat(
                 "created_at": created_at,
                 "composer_mode": "human_reply",
             }
-        result = await asyncio.to_thread(handle_whatsapp_message, business_id, norm_phone, text_body)
+        result = await asyncio.to_thread(
+            handle_whatsapp_message, business_id, norm_phone, text_body, media_data=audio_bytes, media_mime=mime
+        )
         await asyncio.to_thread(_dispatch_escalation_whatsapp, result)
         return {"transcript": transcript, "user_message": text_body, **result}
     except HTTPException:
@@ -728,12 +732,13 @@ async def send_manual_reply(business_id: int, payload: ManualReplyRequest) -> di
 
 @app.get("/api/v1/businesses/{business_id}/messages", tags=["WhatsApp Chat"], dependencies=[Depends(auth.require_owner)])
 def list_messages(business_id: int, customer_phone: Optional[str] = None, limit: int = 80) -> list[dict]:
+    ensure_schema_updates()
     if customer_phone:
         norm_phone = normalize_phone(customer_phone)
         with get_conn() as conn, conn.cursor() as cur:
             cur.execute(
                 """
-                SELECT id, customer_phone, role, content, created_at
+                SELECT id, customer_phone, role, content, created_at, media_mime
                 FROM whatsflow_messages
                 WHERE business_id = %s AND customer_phone = %s
                 ORDER BY created_at ASC, id ASC LIMIT %s
@@ -745,7 +750,7 @@ def list_messages(business_id: int, customer_phone: Optional[str] = None, limit:
         with get_conn() as conn, conn.cursor() as cur:
             cur.execute(
                 """
-                SELECT id, customer_phone, role, content, created_at
+                SELECT id, customer_phone, role, content, created_at, media_mime
                 FROM whatsflow_messages
                 WHERE business_id = %s
                 ORDER BY created_at DESC, id DESC LIMIT %s
@@ -760,9 +765,28 @@ def list_messages(business_id: int, customer_phone: Optional[str] = None, limit:
             "role": r[2],
             "content": r[3],
             "created_at": r[4].isoformat() if r[4] else None,
+            "has_audio": bool(r[5] and str(r[5]).startswith("audio/")),
         }
         for r in rows
     ]
+
+
+@app.get(
+    "/api/v1/businesses/{business_id}/messages/{message_id}/audio",
+    tags=["WhatsApp Chat"],
+    dependencies=[Depends(auth.require_owner)],
+)
+def get_message_audio(business_id: int, message_id: int) -> Response:
+    ensure_schema_updates()
+    with get_conn() as conn, conn.cursor() as cur:
+        cur.execute(
+            "SELECT media_data, media_mime FROM whatsflow_messages WHERE id = %s AND business_id = %s",
+            (message_id, business_id),
+        )
+        row = cur.fetchone()
+    if not row or not row[0]:
+        raise HTTPException(status_code=404, detail="Audio recording not found.")
+    return Response(content=bytes(row[0]), media_type=row[1] or "audio/webm")
 
 
 @app.delete("/api/v1/businesses/{business_id}/messages", tags=["WhatsApp Chat"], dependencies=[Depends(auth.require_owner)])
@@ -1019,10 +1043,92 @@ def _verify_twilio_signature(request: Request, form_data: dict[str, str], signat
     raise HTTPException(status_code=401, detail="Invalid Twilio webhook signature.")
 
 
+_SEEN_WEBHOOK_IDS: set[str] = set()
+
+
+def _claim_webhook_message_id(message_id: str) -> bool:
+    """Return True if this Meta wamid has not been claimed yet, False if it is a duplicate retry."""
+    if not message_id:
+        return True
+    if message_id in _SEEN_WEBHOOK_IDS:
+        return False
+    ensure_schema_updates()
+    try:
+        with get_conn() as conn, conn.cursor() as cur:
+            cur.execute(
+                """
+                INSERT INTO whatsflow_processed_webhooks (message_id)
+                VALUES (%s)
+                ON CONFLICT (message_id) DO NOTHING
+                """,
+                (message_id,),
+            )
+            if cur.rowcount == 0:
+                _SEEN_WEBHOOK_IDS.add(message_id)
+                return False
+    except Exception:
+        pass
+    if len(_SEEN_WEBHOOK_IDS) > 2000:
+        _SEEN_WEBHOOK_IDS.clear()
+    _SEEN_WEBHOOK_IDS.add(message_id)
+    return True
+
+
+def _process_meta_webhook_message(business_id: int, phone_number_id: str, msg: dict) -> None:
+    """Run slow media/transcription/LLM work in background so Meta gets HTTP 200 in <200ms."""
+    try:
+        msg_type = msg.get("type")
+        from_phone = normalize_phone(msg["from"])
+        media_data: bytes | None = None
+        media_mime: str | None = None
+
+        if msg.get("id"):
+            mark_whatsapp_message_read(phone_number_id, msg["id"])
+
+        if msg_type == "text":
+            text_body = msg["text"]["body"]
+        elif msg_type == "audio":
+            media_id = (msg.get("audio") or {}).get("id")
+            media = download_whatsapp_media(media_id)
+            if not media:
+                return
+            media_data, media_mime = media[0], media[1]
+            transcript = transcribe_whatsapp_audio(media_data, media_mime)
+            if not transcript:
+                return
+            text_body = f"[Voice Note]: {transcript}"
+        elif msg_type in ("image", "document"):
+            media_obj = msg.get(msg_type) or {}
+            media_id = media_obj.get("id")
+            caption = (media_obj.get("caption") or "").strip()
+            filename = media_obj.get("filename") or f"whatsapp_{msg_type}"
+            media = download_whatsapp_media(media_id)
+            if not media:
+                return
+            text_body = analyze_whatsapp_attachment(media[0], media[1], filename, caption)
+        else:
+            return
+
+        if is_chat_ai_paused(business_id, from_phone):
+            save_message(
+                business_id, from_phone, "user", text_body, media_data=media_data, media_mime=media_mime
+            )
+            return
+
+        result = handle_whatsapp_message(
+            business_id, from_phone, text_body, media_data=media_data, media_mime=media_mime
+        )
+        send_whatsapp_cloud_reply(phone_number_id, from_phone, result["reply"])
+        _dispatch_escalation_whatsapp(result, phone_number_id)
+    except Exception as exc:
+        print(f"[META WEBHOOK BG ERROR] {exc}")
+
+
 # Real Meta WhatsApp Business Cloud API Incoming Message Webhook
 @app.post("/webhook/whatsapp", tags=["Meta WhatsApp Webhook"])
 async def receive_whatsapp_webhook(
     request: Request,
+    background_tasks: BackgroundTasks,
     x_hub_signature_256: Optional[str] = Header(default=None, alias="X-Hub-Signature-256"),
 ) -> dict:
     raw_body = await request.body()
@@ -1037,31 +1143,7 @@ async def receive_whatsapp_webhook(
         phone_number_id = entry["metadata"]["phone_number_id"]
         msg = messages[0]
         msg_type = msg.get("type")
-        from_phone = normalize_phone(msg["from"])
-
-        if msg_type == "text":
-            text_body = msg["text"]["body"]
-        elif msg_type == "audio":
-            media_id = (msg.get("audio") or {}).get("id")
-            media = await asyncio.to_thread(download_whatsapp_media, media_id)
-            if not media:
-                return {"status": "audio_download_failed"}
-            transcript = await asyncio.to_thread(transcribe_whatsapp_audio, media[0], media[1])
-            if not transcript:
-                return {"status": "audio_empty"}
-            text_body = f"[Voice Note]: {transcript}"
-        elif msg_type in ("image", "document"):
-            media_obj = msg.get(msg_type) or {}
-            media_id = media_obj.get("id")
-            caption = (media_obj.get("caption") or "").strip()
-            filename = media_obj.get("filename") or f"whatsapp_{msg_type}"
-            media = await asyncio.to_thread(download_whatsapp_media, media_id)
-            if not media:
-                return {"status": f"{msg_type}_download_failed"}
-            text_body = await asyncio.to_thread(
-                analyze_whatsapp_attachment, media[0], media[1], filename, caption
-            )
-        else:
+        if msg_type not in ("text", "audio", "image", "document"):
             return {"status": "unsupported_type_ignored", "type": msg_type}
 
         with get_conn() as conn, conn.cursor() as cur:
@@ -1071,17 +1153,12 @@ async def receive_whatsapp_webhook(
                 return {"status": "unlinked_phone_number"}
             business_id = row[0]
 
-        if msg.get("id"):
-            await asyncio.to_thread(mark_whatsapp_message_read, phone_number_id, msg["id"])
+        msg_id = (msg.get("id") or "").strip()
+        if msg_id and not await asyncio.to_thread(_claim_webhook_message_id, msg_id):
+            return {"status": "duplicate_ignored"}
 
-        if await asyncio.to_thread(is_chat_ai_paused, business_id, from_phone):
-            await asyncio.to_thread(save_message, business_id, from_phone, "user", text_body)
-            return {"status": "saved_ai_paused"}
-
-        result = await asyncio.to_thread(handle_whatsapp_message, business_id, from_phone, text_body)
-        await asyncio.to_thread(send_whatsapp_cloud_reply, phone_number_id, from_phone, result["reply"])
-        await asyncio.to_thread(_dispatch_escalation_whatsapp, result, phone_number_id)
-        return {"status": "processed", "order_created": result["order_created"], "escalation_sent": result.get("escalation_sent", False)}
+        background_tasks.add_task(_process_meta_webhook_message, business_id, phone_number_id, msg)
+        return {"status": "accepted"}
     except Exception as exc:
         return {"status": "error", "detail": str(exc)}
 

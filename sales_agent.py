@@ -1,4 +1,5 @@
 import io
+import io
 import os
 import re
 import time
@@ -6,9 +7,10 @@ from concurrent.futures import ThreadPoolExecutor
 from dotenv import load_dotenv
 from google import genai
 from google.genai import types
+import psycopg2
 from pypdf import PdfReader
 from catalog_rag import search_business_catalog
-from db import get_conn, normalize_phone
+from db import ensure_schema_updates, get_conn, normalize_phone
 from payment_providers import build_payment_options
 
 load_dotenv()
@@ -148,32 +150,68 @@ def get_chat_context(business_id: int, customer_phone: str, msg_limit: int = 8, 
     return business, history, recent_orders
 
 
-def save_message(business_id: int, customer_phone: str, role: str, content: str) -> str | None:
+def save_message(
+    business_id: int,
+    customer_phone: str,
+    role: str,
+    content: str,
+    media_data: bytes | None = None,
+    media_mime: str | None = None,
+) -> str | None:
+    ensure_schema_updates()
     norm_phone = normalize_phone(customer_phone)
     sql = """
-        INSERT INTO whatsflow_messages (business_id, customer_phone, role, content)
-        VALUES (%s, %s, %s, %s)
+        INSERT INTO whatsflow_messages (business_id, customer_phone, role, content, media_data, media_mime)
+        VALUES (%s, %s, %s, %s, %s, %s)
         RETURNING created_at
     """
     with get_conn() as conn, conn.cursor() as cur:
-        cur.execute(sql, (business_id, norm_phone, role, content))
+        cur.execute(
+            sql,
+            (
+                business_id,
+                norm_phone,
+                role,
+                content,
+                psycopg2.Binary(media_data) if media_data else None,
+                media_mime if media_data else None,
+            ),
+        )
         row = cur.fetchone()
     return row[0].isoformat() if row and row[0] else None
 
 
-def save_conversation_turn(business_id: int, customer_phone: str, user_text: str, assistant_text: str) -> str | None:
+def save_conversation_turn(
+    business_id: int,
+    customer_phone: str,
+    user_text: str,
+    assistant_text: str,
+    media_data: bytes | None = None,
+    media_mime: str | None = None,
+) -> str | None:
     """Save both user and assistant messages in one pooled DB roundtrip."""
+    ensure_schema_updates()
     norm_phone = normalize_phone(customer_phone)
     sql = """
-        INSERT INTO whatsflow_messages (business_id, customer_phone, role, content)
-        VALUES (%s, %s, %s, %s)
-        RETURNING created_at
+        INSERT INTO whatsflow_messages (business_id, customer_phone, role, content, media_data, media_mime)
+        VALUES (%s, %s, %s, %s, %s, %s)
+        RETURNING id, created_at
     """
     with get_conn() as conn, conn.cursor() as cur:
-        cur.execute(sql, (business_id, norm_phone, "user", user_text))
-        cur.execute(sql, (business_id, norm_phone, "assistant", assistant_text))
+        cur.execute(
+            sql,
+            (
+                business_id,
+                norm_phone,
+                "user",
+                user_text,
+                psycopg2.Binary(media_data) if media_data else None,
+                media_mime if media_data else None,
+            ),
+        )
+        cur.execute(sql, (business_id, norm_phone, "assistant", assistant_text, None, None))
         row = cur.fetchone()
-    return row[0].isoformat() if row and row[0] else None
+    return row[1].isoformat() if row and row[1] else None
 
 
 def _is_transient_ai_error(exc: Exception) -> bool:
@@ -192,7 +230,11 @@ def transcribe_whatsapp_audio(audio_bytes: bytes, mime_type: str = "audio/ogg") 
                 model=model_name,
                 contents=[
                     part,
-                    "Transcribe this WhatsApp customer voice note accurately into plain text. Return only the spoken words.",
+                    (
+                        "Listen carefully to this voice note. Detect the actual language spoken by the speaker "
+                        "(e.g. English, Nigerian Pidgin, Yoruba, Igbo, Hausa) and transcribe the exact spoken words verbatim "
+                        "without translating or inventing unrelated words. Return only the spoken words, or an empty string if silent/unclear."
+                    ),
                 ],
                 config=types.GenerateContentConfig(temperature=0.0),
             )
@@ -265,7 +307,13 @@ _SIMPLE_GREETING_RE = re.compile(
 )
 
 
-def handle_whatsapp_message(business_id: int, customer_phone: str, incoming_text: str) -> dict:
+def handle_whatsapp_message(
+    business_id: int,
+    customer_phone: str,
+    incoming_text: str,
+    media_data: bytes | None = None,
+    media_mime: str | None = None,
+) -> dict:
     customer_phone = normalize_phone(customer_phone)
     if _SIMPLE_GREETING_RE.fullmatch(incoming_text or ""):
         business, history, recent_orders = get_chat_context(business_id, customer_phone, 8, 5)
@@ -273,7 +321,9 @@ def handle_whatsapp_message(business_id: int, customer_phone: str, incoming_text
             raise ValueError(f"Business ID {business_id} not found.")
         welcome_msg = (business.get("welcome_message") or "").strip()
         if not history and welcome_msg:
-            reply_timestamp = save_conversation_turn(business_id, customer_phone, incoming_text, welcome_msg)
+            reply_timestamp = save_conversation_turn(
+                business_id, customer_phone, incoming_text, welcome_msg, media_data=media_data, media_mime=media_mime
+            )
             return {
                 "business_id": business_id,
                 "customer_phone": customer_phone,
@@ -469,6 +519,8 @@ def handle_whatsapp_message(business_id: int, customer_phone: str, incoming_text
         "- NEVER repeat the same sentence, address, or closing question from your previous replies in RECENT CHAT HISTORY. "
         "- Avoid robotic or e-commerce filler phrases like 'add to cart', 'hook you up', 'power up your tech', 'gear up with a new device', 'fantastic gadget', or 'friendly sales assistant'. "
         "- If the customer just says 'thanks', 'ok', or 'noted', give a brief warm 1-sentence reply without pushing a sale again. "
+        "- Always reply in the SAME language as the LATEST CUSTOMER MESSAGE (e.g., if the latest message is in English, reply in clear English even if earlier history was in Yoruba or Pidgin). "
+        "- Keep wording natural, clear, and dignified (never echo garbled slang like 'Wala o' or nonsensical transcription words). "
         "- ONLY quote prices, products, services, delivery fees, and policies found in BUSINESS OVERVIEW or BUSINESS CATALOG below. Never invent items or services. "
         "- Base your wording, metaphors, and emojis strictly on what the business actually sells in BUSINESS OVERVIEW and BUSINESS CATALOG (never force unrelated themes like cars, garages, or fleets unless the catalog itself is about them). "
         "- NEVER share bare relative URL paths like '/landing' or '/dashboard' on WhatsApp; only share a full https:// link if present in BUSINESS OVERVIEW or CATALOG, otherwise say you don't have the direct link handy. "
@@ -527,7 +579,9 @@ def handle_whatsapp_message(business_id: int, customer_phone: str, incoming_text
         ) from last_err
 
     reply_text = (response.text or "").strip() or "Thank you! A team member will follow up with you shortly."
-    reply_timestamp = save_conversation_turn(business_id, customer_phone, incoming_text, reply_text)
+    reply_timestamp = save_conversation_turn(
+        business_id, customer_phone, incoming_text, reply_text, media_data=media_data, media_mime=media_mime
+    )
 
     return {
         "business_id": business_id,

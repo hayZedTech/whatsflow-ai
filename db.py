@@ -83,6 +83,16 @@ def ensure_schema_updates() -> None:
             """
         )
         cur.execute("ALTER TABLE whatsflow_chat_states ADD COLUMN IF NOT EXISTS customer_name TEXT")
+        cur.execute("ALTER TABLE whatsflow_messages ADD COLUMN IF NOT EXISTS media_data BYTEA")
+        cur.execute("ALTER TABLE whatsflow_messages ADD COLUMN IF NOT EXISTS media_mime TEXT")
+        cur.execute(
+            """
+            CREATE TABLE IF NOT EXISTS whatsflow_processed_webhooks (
+                message_id TEXT PRIMARY KEY,
+                created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+            )
+            """
+        )
         # Merge legacy un-prefixed numeric phones (e.g. '23480...') with '+23480...'
         cur.execute(
             "UPDATE whatsflow_messages SET customer_phone = '+' || customer_phone WHERE customer_phone ~ '^[0-9]{7,}$'"

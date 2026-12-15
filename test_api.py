@@ -990,6 +990,29 @@ def test_live_business_api_isolation_and_test_endpoint():
     assert [r["name"] for r in results] == ["products", "appointments"]
     assert all(r["ok"] is True for r in results)
 
+    with patch("api.ensure_schema_updates"), patch("api.get_conn") as mock_conn:
+        mock_cur = mock_conn.return_value.__enter__.return_value.cursor.return_value.__enter__.return_value
+        mock_cur.fetchone.return_value = (
+            3,
+            "qid-secret-key",
+            json.dumps([{"name": "products", "url": "https://qidvent.com/api/v1/public/products", "description": "Live prices"}]),
+            "",
+            "",
+        )
+        patch_res = client.patch(
+            "/api/v1/businesses/3/live-api",
+            json={
+                "live_api_sources": [
+                    {"name": "products", "url": "https://qidvent.com/api/v1/public/products", "description": "Live prices"}
+                ],
+                "live_api_key": "qid-secret-key",
+            },
+        )
+    assert patch_res.status_code == 200
+    assert patch_res.json()["has_live_api_key"] is True
+    assert patch_res.json()["live_api_sources"][0]["name"] == "products"
+
+
 
 
 

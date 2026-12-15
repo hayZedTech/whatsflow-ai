@@ -694,6 +694,9 @@ export default function WhatsFlowDashboard() {
   const [settingsLiveSources, setSettingsLiveSources] = useState<LiveApiSource[]>([]);
   const [settingsLiveApiKey, setSettingsLiveApiKey] = useState("");
   const [testingLiveApi, setTestingLiveApi] = useState(false);
+  const [savingLiveApi, setSavingLiveApi] = useState(false);
+  const [showBulkLive, setShowBulkLive] = useState(false);
+  const [bulkLiveText, setBulkLiveText] = useState("");
   const [teamMembers, setTeamMembers] = useState<TeamMember[]>([]);
   const [newMemberEmail, setNewMemberEmail] = useState("");
   const [newMemberRole, setNewMemberRole] = useState<"agent" | "owner">("agent");
@@ -1021,10 +1024,113 @@ export default function WhatsFlowDashboard() {
     }
   }
 
+  function handleBulkParseLiveSources() {
+    const raw = bulkLiveText.trim();
+    if (!raw) return;
+    let parsed: LiveApiSource[] = [];
+    if (raw.startsWith("[")) {
+      try {
+        const arr = JSON.parse(raw);
+        if (Array.isArray(arr)) {
+          parsed = arr
+            .filter((x) => x && typeof x.name === "string" && typeof x.url === "string")
+            .map((x) => ({
+              name: x.name.trim(),
+              url: x.url.trim(),
+              description: typeof x.description === "string" ? x.description.trim() : "",
+            }));
+        }
+      } catch {
+        // fall through to line parser
+      }
+    }
+    if (parsed.length === 0) {
+      for (const rawLine of raw.split(/\r?\n/)) {
+        const line = rawLine.trim();
+        if (!line) continue;
+        // Support: "name -> url (Description: desc)" or "name | url | desc" or "name, url, desc"
+        const arrowMatch = line.match(/^([a-zA-Z0-9_-]+)\s*->\s*(https?:\/\/\S+)(?:\s*\((?:Description:\s*)?([^)]+)\))?/i);
+        if (arrowMatch) {
+          parsed.push({
+            name: arrowMatch[1].trim(),
+            url: arrowMatch[2].trim(),
+            description: (arrowMatch[3] || "").trim(),
+          });
+          continue;
+        }
+        const sepParts = line.split(/\s*\|\s*/);
+        if (sepParts.length >= 2 && /^https?:\/\//i.test(sepParts[1])) {
+          parsed.push({
+            name: sepParts[0].trim(),
+            url: sepParts[1].trim(),
+            description: (sepParts[2] || "").trim(),
+          });
+        }
+      }
+    }
+    if (parsed.length === 0) {
+      notifyError("Could not parse lines. Use format: products -> https://... (Description: ...)");
+      return;
+    }
+    setSettingsLiveSources((prev) => {
+      const next = [...prev.filter((p) => p.name.trim() && p.url.trim())];
+      for (const item of parsed) {
+        const idx = next.findIndex((x) => x.name.toLowerCase() === item.name.toLowerCase());
+        if (idx >= 0) next[idx] = item;
+        else next.push(item);
+      }
+      return next;
+    });
+    setBulkLiveText("");
+    setShowBulkLive(false);
+    notify(`Added ${parsed.length} table endpoint(s). Click "Save Live Tables" to persist.`, "Bulk Import");
+  }
+
+  async function saveLiveApiConfig(silent = false): Promise<boolean> {
+    if (!selectedBizId) return false;
+    setSavingLiveApi(true);
+    try {
+      const cleanSources = settingsLiveSources
+        .map((s) => ({
+          name: s.name.trim(),
+          url: s.url.trim(),
+          description: (s.description || "").trim() || undefined,
+        }))
+        .filter((s) => s.name && s.url);
+      const res = await apiFetch(`/api/v1/businesses/${selectedBizId}/live-api`, {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          live_api_sources: cleanSources,
+          live_api_key: settingsLiveApiKey.trim() || null,
+        }),
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.detail || `HTTP ${res.status}`);
+      setBusinesses((prev) =>
+        prev.map((b) =>
+          b.id === selectedBizId
+            ? { ...b, live_api_sources: data.live_api_sources, has_live_api_key: data.has_live_api_key }
+            : b
+        )
+      );
+      setSettingsLiveApiKey("");
+      if (!silent) notify(`Saved ${cleanSources.length} live table endpoint(s).`, "Live API Saved");
+      return true;
+    } catch (err) {
+      notifyError(err instanceof Error ? err.message : "Failed to save live API settings");
+      return false;
+    } finally {
+      setSavingLiveApi(false);
+    }
+  }
+
   async function handleTestLiveApi() {
     if (!selectedBizId) return;
     setTestingLiveApi(true);
     try {
+      const saved = await saveLiveApiConfig(true);
+      if (!saved) return;
       const res = await apiFetch(`/api/v1/businesses/${selectedBizId}/live-api/test`, {
         method: "POST",
       });
@@ -4281,17 +4387,54 @@ export default function WhatsFlowDashboard() {
                     >
                       + Add Table / Endpoint
                     </button>
+                    <button
+                      type="button"
+                      onClick={() => setShowBulkLive((v) => !v)}
+                      className="px-3 py-1.5 rounded-xl text-xs font-bold bg-gray-200 dark:bg-slate-700 hover:bg-gray-300 dark:hover:bg-slate-600 text-gray-800 dark:text-white cursor-pointer"
+                    >
+                      {showBulkLive ? "Hide Bulk Paste" : "Bulk Paste Tables"}
+                    </button>
+                    <button
+                      type="button"
+                      disabled={savingLiveApi}
+                      onClick={() => void saveLiveApiConfig(false)}
+                      className="px-3 py-1.5 rounded-xl text-xs font-bold bg-emerald-700 hover:bg-emerald-800 text-white disabled:opacity-50 cursor-pointer"
+                    >
+                      {savingLiveApi ? "Saving..." : "Save Live Tables"}
+                    </button>
                     {settingsLiveSources.length > 0 && (
                       <button
                         type="button"
-                        disabled={testingLiveApi}
+                        disabled={testingLiveApi || savingLiveApi}
                         onClick={() => void handleTestLiveApi()}
                         className="px-3 py-1.5 rounded-xl text-xs font-bold bg-sky-600 hover:bg-sky-700 text-white disabled:opacity-50 cursor-pointer"
                       >
-                        {testingLiveApi ? "Testing..." : "Test Saved Endpoints"}
+                        {testingLiveApi ? "Testing..." : "Save & Test Endpoints"}
                       </button>
                     )}
                   </div>
+                  {showBulkLive && (
+                    <div className="rounded-xl bg-white dark:bg-slate-900 border border-emerald-200 dark:border-emerald-500/40 p-3 space-y-2">
+                      <p className="text-[11px] font-semibold text-gray-700 dark:text-slate-200">
+                        Paste multiple tables at once (one per line, e.g. <code className="font-mono">products -&gt; https://... (Description: ...)</code> or <code className="font-mono">name | url | description</code> or JSON):
+                      </p>
+                      <textarea
+                        rows={5}
+                        value={bulkLiveText}
+                        onChange={(e) => setBulkLiveText(e.target.value)}
+                        placeholder={"products -> https://qidvent.com/api/v1/public/products (Description: Live prices, stock)\nsales -> https://qidvent.com/api/v1/public/sales (Description: Receipts and payment status)"}
+                        className="w-full bg-gray-50 dark:bg-slate-800 border border-gray-300 dark:border-slate-700 text-gray-900 dark:text-white rounded-xl px-3 py-2 text-xs font-mono focus:outline-none focus:ring-2 focus:ring-emerald-500"
+                      />
+                      <button
+                        type="button"
+                        disabled={!bulkLiveText.trim()}
+                        onClick={handleBulkParseLiveSources}
+                        className="px-3 py-1.5 rounded-xl text-xs font-bold bg-emerald-600 hover:bg-emerald-700 text-white disabled:opacity-50 cursor-pointer"
+                      >
+                        Parse &amp; Add All
+                      </button>
+                    </div>
+                  )}
                   <div>
                     <label className="block text-xs font-semibold text-gray-700 dark:text-slate-100 mb-1">
                       API Key Header (X-API-Key)

@@ -52,6 +52,11 @@ class LiveApiSourceItem(BaseModel):
     description: Optional[str] = None
 
 
+class LiveApiConfigUpdate(BaseModel):
+    live_api_sources: list[LiveApiSourceItem] = Field(default_factory=list)
+    live_api_key: Optional[str] = None
+
+
 class BusinessCreate(BaseModel):
     name: str = Field(..., min_length=2)
     industry: str = "retail"
@@ -702,6 +707,32 @@ def update_business_settings(business_id: int, payload: BusinessSettingsUpdate) 
         "live_sales_url": r[15] or None,
         "has_live_api_key": bool(r[16]),
         "live_api_sources": resolve_live_sources(r[17], r[14], r[15]),
+    }
+
+
+@app.patch("/api/v1/businesses/{business_id}/live-api", tags=["Businesses"], dependencies=[Depends(auth.require_owner)])
+def update_business_live_api(business_id: int, payload: LiveApiConfigUpdate) -> dict:
+    """Save a business's live database table endpoints & API key directly."""
+    ensure_schema_updates()
+    sources_json = json.dumps([s.model_dump() for s in payload.live_api_sources])
+    with get_conn() as conn, conn.cursor() as cur:
+        cur.execute(
+            """
+            UPDATE whatsflow_businesses
+            SET live_api_sources = %s,
+                live_api_key = COALESCE(NULLIF(%s, ''), live_api_key)
+            WHERE id = %s
+            RETURNING id, live_api_key, COALESCE(live_api_sources, ''), COALESCE(live_products_url, ''), COALESCE(live_sales_url, '')
+            """,
+            (sources_json, (payload.live_api_key or "").strip(), business_id),
+        )
+        r = cur.fetchone()
+    if not r:
+        raise HTTPException(status_code=404, detail="Business not found.")
+    return {
+        "id": r[0],
+        "has_live_api_key": bool(r[1]),
+        "live_api_sources": resolve_live_sources(r[2], r[3], r[4]),
     }
 
 

@@ -591,6 +591,7 @@ export default function WhatsFlowDashboard() {
   const [sendingChat, setSendingChat] = useState(false);
   const sendingChatRef = useRef(false);
   sendingChatRef.current = sendingChat;
+  const pollEpochRef = useRef(0);
   const [chatAttachment, setChatAttachment] = useState<File | null>(null);
   const [recordingVoice, setRecordingVoice] = useState(false);
   const [recordingSeconds, setRecordingSeconds] = useState(0);
@@ -908,6 +909,7 @@ export default function WhatsFlowDashboard() {
         })
         .catch(() => {});
       if (customerPhone.trim()) {
+        const myEpoch = pollEpochRef.current;
         apiFetch(
           `/api/v1/businesses/${selectedBizId}/messages?customer_phone=${encodeURIComponent(customerPhone.trim())}`
         )
@@ -915,7 +917,7 @@ export default function WhatsFlowDashboard() {
           .then((data) => {
             if (Array.isArray(data)) {
               setMessages((prev) => {
-                if (sendingChatRef.current) return prev;
+                if (sendingChatRef.current || pollEpochRef.current !== myEpoch) return prev;
                 if (
                   prev.length === data.length &&
                   prev[prev.length - 1]?.id === data[data.length - 1]?.id &&
@@ -1357,6 +1359,7 @@ export default function WhatsFlowDashboard() {
     let appendedOptimisticUser = false;
     forceScrollRef.current = true;
     sendingChatRef.current = true;
+    pollEpochRef.current += 1;
     setChatInput("");
     if (chatInputRef.current) chatInputRef.current.style.height = "auto";
     setChatAttachment(null);
@@ -1503,6 +1506,7 @@ export default function WhatsFlowDashboard() {
       setChatInput(text);
       notifyError(err instanceof Error ? err.message : "Message failed", "Reply Failed");
       } finally {
+      pollEpochRef.current += 1;
       sendingChatRef.current = false;
       setSendingChat(false);
       chatInputRef.current?.focus();

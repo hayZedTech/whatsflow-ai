@@ -260,6 +260,42 @@ function splitPhoneAndDialCode(fullPhone: string): { dialCode: string; local: st
   return { dialCode: "", local: raw };
 }
 
+function renderMessageWithLinks(text: string, onCopyUrl?: (url: string) => void) {
+  const urlRegex = /(https?:\/\/[^\s<>"']+)/g;
+  const parts = text.split(urlRegex);
+  return parts.map((part, idx) => {
+    if (!/^https?:\/\//i.test(part)) {
+      return <React.Fragment key={idx}>{part}</React.Fragment>;
+    }
+    const match = part.match(/^(https?:\/\/[^\s<>"']*?)([.,!?;:)\]]*)$/);
+    const cleanUrl = match ? match[1] : part;
+    const trailing = match ? match[2] : "";
+    return (
+      <React.Fragment key={idx}>
+        <a
+          href={cleanUrl}
+          target="_blank"
+          rel="noopener noreferrer"
+          className="underline font-semibold text-sky-600 dark:text-sky-300 hover:text-sky-700 dark:hover:text-sky-200 break-all"
+        >
+          {cleanUrl}
+        </a>
+        {onCopyUrl && (
+          <button
+            type="button"
+            onClick={() => onCopyUrl(cleanUrl)}
+            title="Copy link"
+            className="ml-1 inline-flex items-center px-1.5 py-0.5 rounded bg-gray-100 dark:bg-slate-700 hover:bg-gray-200 dark:hover:bg-slate-600 text-[10px] font-semibold text-gray-700 dark:text-slate-100 cursor-pointer align-middle"
+          >
+            Copy
+          </button>
+        )}
+        {trailing}
+      </React.Fragment>
+    );
+  });
+}
+
 function IndustryCombobox({
   value,
   query,
@@ -2075,7 +2111,12 @@ export default function WhatsFlowDashboard() {
                               : "bg-white dark:bg-[#202C33] text-gray-900 dark:text-white rounded-bl-xs border border-gray-200/70 dark:border-slate-700"
                           }`}
                         >
-                          <div className="leading-relaxed">{m.content}</div>
+                          <div className="leading-relaxed">
+                            {renderMessageWithLinks(m.content, (url) => {
+                              navigator.clipboard?.writeText(url);
+                              notify(`Copied ${url}`, "Link Copied");
+                            })}
+                          </div>
                           <div className="text-[10px] text-gray-500 dark:text-slate-200 mt-1 flex items-center justify-end gap-1">
                             <span>{formatChatTime(m.created_at)}</span>
                             {m.role === "user" && <span className="text-sky-500 font-bold">&#10003;&#10003;</span>}

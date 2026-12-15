@@ -1059,17 +1059,22 @@ export default function WhatsFlowDashboard() {
 
   function handleToggleAiPause(phone: string, nextPaused: boolean) {
     confirmAction({
-      title: nextPaused ? "Pause AI for This Chat?" : "Resume AI for This Chat?",
+      title: nextPaused ? "Pause AI & Reply as Store?" : "Resume AI for This Chat?",
       message: nextPaused
-        ? `The AI will stop replying automatically to ${phone} so you can handle the conversation manually.`
+        ? `The AI will stop replying automatically to ${phone} on WhatsApp, and your dashboard will switch to Reply as Store mode so you can message them directly.`
         : `The AI sales assistant will resume replying automatically to ${phone}.`,
-      confirmLabel: nextPaused ? "Yes, Pause AI" : "Yes, Resume AI",
+      confirmLabel: nextPaused ? "Pause AI & Reply as Store" : "Yes, Resume AI",
       cancelLabel: "Cancel",
       variant: nextPaused ? "warning" : "emerald",
       onConfirm: async () => {
         setConversations((prev) =>
           prev.map((c) => (c.customer_phone === phone ? { ...c, ai_paused: nextPaused } : c))
         );
+        if (nextPaused) {
+          setComposerMode("human_reply");
+        } else {
+          setComposerMode("customer_ai");
+        }
         try {
           const res = await apiFetch(`/api/v1/businesses/${selectedBizId}/conversations/ai-toggle`, {
             method: "POST",
@@ -1079,14 +1084,19 @@ export default function WhatsFlowDashboard() {
           if (!res.ok) throw new Error(`HTTP ${res.status}`);
           notify(
             nextPaused
-              ? `AI paused for ${phone}. You can reply manually.`
+              ? `AI paused for ${phone}. Switched to Reply as Store.`
               : `AI resumed for ${phone}.`,
-            nextPaused ? "AI Paused" : "AI Active"
+            nextPaused ? "Reply as Store Active" : "AI Active"
           );
         } catch {
           setConversations((prev) =>
             prev.map((c) => (c.customer_phone === phone ? { ...c, ai_paused: !nextPaused } : c))
           );
+          if (nextPaused) {
+            setComposerMode("customer_ai");
+          } else {
+            setComposerMode("human_reply");
+          }
           notifyError("Could not update AI status for this chat.");
         }
       },
@@ -1543,6 +1553,10 @@ export default function WhatsFlowDashboard() {
   function handleSelectConversation(phone: string) {
     setCustomerPhone(phone);
     setMobileShowList(false);
+    const conv = conversations.find((c) => c.customer_phone === phone);
+    if (conv?.ai_paused) {
+      setComposerMode("human_reply");
+    }
     loadMessages(selectedBizId, phone);
     setTimeout(() => chatInputRef.current?.focus(), 60);
   }
@@ -2684,32 +2698,64 @@ export default function WhatsFlowDashboard() {
 
                 {/* Composer Mode Toggle + Input */}
                 <div className="bg-gray-100 dark:bg-slate-900 border-t border-gray-200 dark:border-slate-700/80 p-2 sm:p-3 space-y-2">
-                  {!isDemoSandbox && (
-                    <div className="flex items-center justify-between gap-2 text-[11px]">
-                      <div className="grid grid-cols-2 w-full sm:w-auto sm:inline-flex bg-white dark:bg-slate-800 border border-gray-200 dark:border-slate-700 rounded-lg p-0.5">
-                        <button
-                          type="button"
-                          onClick={() => setComposerMode("customer_ai")}
-                          className={`px-2.5 py-1.5 sm:py-1 rounded-md font-semibold cursor-pointer truncate ${
-                            composerMode === "customer_ai" ? "bg-emerald-600 text-white" : "text-gray-600 dark:text-slate-100"
-                          }`}
-                        >
-                          <span className="sm:hidden">Customer (AI)</span>
-                          <span className="hidden sm:inline">Simulate Customer (AI Replies)</span>
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => setComposerMode("human_reply")}
-                          className={`px-2.5 py-1.5 sm:py-1 rounded-md font-semibold cursor-pointer truncate ${
-                            composerMode === "human_reply" ? "bg-gray-900 dark:bg-slate-700 text-white" : "text-gray-600 dark:text-slate-100"
-                          }`}
-                        >
-                          <span className="sm:hidden">Reply as Store</span>
-                          <span className="hidden sm:inline">Human Takeover (Reply as Store)</span>
-                        </button>
-                      </div>
-                    </div>
-                  )}
+                  {!isDemoSandbox && (() => {
+                    const activeConv = conversations.find((c) => c.customer_phone === customerPhone);
+                    const isActiveChatPaused = Boolean(activeConv?.ai_paused);
+                    return (
+                      <>
+                        {isActiveChatPaused && (
+                          <div className="flex items-center justify-between gap-2 px-3 py-1.5 rounded-xl bg-amber-50 dark:bg-amber-950/50 border border-amber-200 dark:border-amber-500/40 text-[11px] text-amber-900 dark:text-amber-100">
+                            <span className="font-semibold">
+                              AI Paused for this chat. Reply as Store mode is active.
+                            </span>
+                            <button
+                              type="button"
+                              onClick={() => handleToggleAiPause(customerPhone, false)}
+                              className="font-bold text-emerald-700 dark:text-emerald-300 hover:underline shrink-0 cursor-pointer"
+                            >
+                              Resume AI
+                            </button>
+                          </div>
+                        )}
+                        <div className="flex items-center justify-between gap-2 text-[11px]">
+                          <div className="grid grid-cols-2 w-full sm:w-auto sm:inline-flex bg-white dark:bg-slate-800 border border-gray-200 dark:border-slate-700 rounded-lg p-0.5">
+                            <button
+                              type="button"
+                              disabled={isActiveChatPaused}
+                              title={isActiveChatPaused ? "Resume AI to test Customer (AI) replies" : "Simulate a customer message to test AI replies"}
+                              onClick={() => setComposerMode("customer_ai")}
+                              className={`px-2.5 py-1.5 sm:py-1 rounded-md font-semibold cursor-pointer truncate disabled:opacity-40 disabled:cursor-not-allowed ${
+                                composerMode === "customer_ai" ? "bg-emerald-600 text-white" : "text-gray-600 dark:text-slate-100"
+                              }`}
+                            >
+                              <span className="sm:hidden">Customer (AI)</span>
+                              <span className="hidden sm:inline">Simulate Customer (AI Replies)</span>
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                if (composerMode === "human_reply") return;
+                                confirmAction({
+                                  title: "Switch to Reply as Store?",
+                                  message: `Messages sent in Reply as Store mode go directly to ${customerPhone || "this customer"} on WhatsApp as your business.`,
+                                  confirmLabel: "Yes, Reply as Store",
+                                  cancelLabel: "Cancel",
+                                  variant: "emerald",
+                                  onConfirm: () => setComposerMode("human_reply"),
+                                });
+                              }}
+                              className={`px-2.5 py-1.5 sm:py-1 rounded-md font-semibold cursor-pointer truncate ${
+                                composerMode === "human_reply" ? "bg-gray-900 dark:bg-slate-700 text-white" : "text-gray-600 dark:text-slate-100"
+                              }`}
+                            >
+                              <span className="sm:hidden">Reply as Store</span>
+                              <span className="hidden sm:inline">Human Takeover (Reply as Store)</span>
+                            </button>
+                          </div>
+                        </div>
+                      </>
+                    );
+                  })()}
 
                   {chatAttachment && (
                     <div className="flex items-center justify-between gap-2 px-3 py-1.5 rounded-xl bg-emerald-50 dark:bg-emerald-500/20 border border-emerald-200 dark:border-emerald-500/40 text-xs text-emerald-900 dark:text-emerald-100">

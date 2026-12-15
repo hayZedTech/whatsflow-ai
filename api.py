@@ -541,7 +541,7 @@ def list_conversations(business_id: int) -> list[dict]:
             COALESCE((SELECT cs.ai_paused FROM whatsflow_chat_states cs WHERE cs.business_id = m.business_id AND cs.customer_phone = m.customer_phone), FALSE) AS ai_paused
         FROM whatsflow_messages m
         WHERE m.business_id = %s
-        ORDER BY m.customer_phone, m.created_at DESC
+        ORDER BY m.customer_phone, m.created_at DESC, m.id DESC
     """
     with get_conn() as conn, conn.cursor() as cur:
         cur.execute(sql, (business_id,))
@@ -652,7 +652,7 @@ def list_messages(business_id: int, customer_phone: Optional[str] = None, limit:
                 SELECT id, customer_phone, role, content, created_at
                 FROM whatsflow_messages
                 WHERE business_id = %s AND customer_phone = %s
-                ORDER BY created_at ASC LIMIT %s
+                ORDER BY created_at ASC, id ASC LIMIT %s
                 """,
                 (business_id, norm_phone, limit),
             )
@@ -664,7 +664,7 @@ def list_messages(business_id: int, customer_phone: Optional[str] = None, limit:
                 SELECT id, customer_phone, role, content, created_at
                 FROM whatsflow_messages
                 WHERE business_id = %s
-                ORDER BY created_at DESC LIMIT %s
+                ORDER BY created_at DESC, id DESC LIMIT %s
                 """,
                 (business_id, limit),
             )

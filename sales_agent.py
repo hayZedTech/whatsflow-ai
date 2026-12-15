@@ -109,7 +109,7 @@ def get_chat_context(business_id: int, customer_phone: str, msg_limit: int = 8, 
             SELECT role, content, created_at
             FROM whatsflow_messages
             WHERE business_id = %s AND customer_phone = %s
-            ORDER BY created_at DESC
+            ORDER BY created_at DESC, id DESC
             LIMIT %s
             """,
             (business_id, customer_phone, msg_limit),
@@ -125,7 +125,7 @@ def get_chat_context(business_id: int, customer_phone: str, msg_limit: int = 8, 
             SELECT id, customer_name, item_summary, amount_ngn, payment_status, COALESCE(payment_method, 'bank_transfer'), created_at
             FROM whatsflow_orders
             WHERE business_id = %s AND customer_phone = %s
-            ORDER BY created_at DESC
+            ORDER BY created_at DESC, id DESC
             LIMIT %s
             """,
             (business_id, customer_phone, order_limit),
@@ -306,7 +306,7 @@ def handle_whatsapp_message(business_id: int, customer_phone: str, incoming_text
               AND payment_status = 'pending'
               AND amount_ngn = %s
               AND created_at >= NOW() - INTERVAL '10 minutes'
-            ORDER BY created_at DESC
+            ORDER BY created_at DESC, id DESC
             LIMIT 1
         """
         with get_conn() as conn, conn.cursor() as cur:

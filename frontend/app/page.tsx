@@ -302,7 +302,7 @@ function VoiceNotePlayer({
         preload="metadata"
         autoPlay={!directUrl}
         src={srcUrl || directUrl || undefined}
-        className="mt-1.5 h-8 w-full max-w-[230px]"
+        className="mt-1.5 h-9 min-w-[240px] sm:min-w-[280px] w-full max-w-full"
       />
     );
   }

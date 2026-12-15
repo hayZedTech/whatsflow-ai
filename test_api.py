@@ -329,3 +329,117 @@ def test_whatsapp_webhook_skips_ai_when_paused(monkeypatch):
     mock_handle.assert_not_called()
 
 
+def test_handle_whatsapp_message_fresh_greeting_uses_welcome_message():
+    import sales_agent
+
+    biz = {
+        "id": 3,
+        "name": "Qidvent",
+        "industry": "retail",
+        "welcome_message": "Hello! Welcome to Qidvent.",
+        "ai_tone": "friendly_lagos",
+        "escalation_phone": None,
+        "payment_mode": "bank_transfer",
+        "bank_details": None,
+        "assistant_name": "",
+        "business_summary": "",
+        "whatsapp_phone_id": "1555260094339049",
+        "escalation_stages": "serious_buyer",
+    }
+    with patch("sales_agent.get_chat_context", return_value=(biz, [], [])), \
+         patch("sales_agent.search_business_catalog") as mock_search, \
+         patch("sales_agent.save_conversation_turn", return_value="2026-12-15T07:00:00+00:00"), \
+         patch.object(sales_agent.client.models, "generate_content") as mock_gen:
+        out = sales_agent.handle_whatsapp_message(3, "2348072178062", "Hey")
+
+    assert out["reply"] == "Hello! Welcome to Qidvent."
+    assert out["customer_phone"] == "+2348072178062"
+    mock_search.assert_not_called()
+    mock_gen.assert_not_called()
+
+
+def test_demo_chat_handler_executes_without_name_error():
+    from types import SimpleNamespace
+    import sales_agent
+
+    fake_resp = SimpleNamespace(text="Wireless Earbuds Pro is NGN 85,000.")
+    with patch.object(sales_agent.client.models, "generate_content", return_value=fake_resp):
+        out = sales_agent.handle_demo_whatsapp_message("How much is earbuds?")
+
+    assert out["sandbox"] is True
+    assert "85,000" in out["reply"]
+
+
+def test_webhook_ignores_unlinked_phone_number(monkeypatch):
+    monkeypatch.delenv("WHATSAPP_APP_SECRET", raising=False)
+    monkeypatch.delenv("META_APP_SECRET", raising=False)
+    payload = {
+        "entry": [
+            {
+                "changes": [
+                    {
+                        "value": {
+                            "metadata": {"phone_number_id": "999999999999999"},
+                            "messages": [{"from": "2348072178062", "type": "text", "text": {"body": "Hi"}}],
+                        }
+                    }
+                ]
+            }
+        ]
+    }
+    with patch("api.get_conn") as mock_conn:
+        mock_cur = mock_conn.return_value.__enter__.return_value.cursor.return_value.__enter__.return_value
+        mock_cur.fetchone.return_value = None
+        res = client.post("/webhook/whatsapp", json=payload)
+
+    assert res.status_code == 200
+    assert res.json() == {"status": "unlinked_phone_number"}
+
+
+def test_dispatch_escalation_whatsapp_sends_alert():
+    import api
+
+    result = {
+        "escalation_alert": {
+            "stage": "serious_buyer",
+            "stage_label": "Serious Buyer / Order Confirmed",
+            "summary": "Customer ready to pay",
+            "target_phone": "+2348072178062",
+            "whatsapp_phone_id": "1555260094339049",
+            "message": "[WhatsFlow Escalation Alert] Ready to pay",
+        }
+    }
+    with patch("api.send_whatsapp_cloud_reply", return_value=True) as mock_send:
+        sent = api._dispatch_escalation_whatsapp(result)
+
+    assert sent is True
+    assert result["escalation_sent"] is True
+    mock_send.assert_called_once_with(
+        "1555260094339049", "+2348072178062", "[WhatsFlow Escalation Alert] Ready to pay"
+    )
+
+
+def test_delete_last_business_succeeds():
+    with patch("api.get_conn") as mock_conn:
+        mock_cur = mock_conn.return_value.__enter__.return_value.cursor.return_value.__enter__.return_value
+        mock_cur.fetchone.return_value = (3, "Qidvent")
+        res = client.delete("/api/v1/businesses/3")
+
+    assert res.status_code == 200
+    assert res.json() == {"deleted_id": 3, "name": "Qidvent"}
+
+
+def test_catalog_search_skips_embedding_when_empty():
+    import catalog_rag
+
+    with patch("catalog_rag.get_conn") as mock_conn, \
+         patch("catalog_rag.get_embedding") as mock_embed:
+        mock_cur = mock_conn.return_value.__enter__.return_value.cursor.return_value.__enter__.return_value
+        mock_cur.fetchone.return_value = None
+        rows = catalog_rag.search_business_catalog(99, "anything")
+
+    assert rows == []
+    mock_embed.assert_not_called()
+
+
+

@@ -398,20 +398,6 @@ def update_business_settings(business_id: int, payload: BusinessSettingsUpdate) 
     }
 
 
-@app.delete("/api/v1/businesses/{business_id}", tags=["Businesses"], dependencies=[Depends(auth.require_owner)])
-def delete_business(business_id: int) -> dict:
-    with get_conn() as conn, conn.cursor() as cur:
-        cur.execute("DELETE FROM whatsflow_catalog_chunks WHERE business_id = %s", (business_id,))
-        cur.execute("DELETE FROM whatsflow_chat_states WHERE business_id = %s", (business_id,))
-        cur.execute("DELETE FROM whatsflow_messages WHERE business_id = %s", (business_id,))
-        cur.execute("DELETE FROM whatsflow_orders WHERE business_id = %s", (business_id,))
-        cur.execute("DELETE FROM whatsflow_businesses WHERE id = %s RETURNING id, name", (business_id,))
-        deleted = cur.fetchone()
-    if not deleted:
-        raise HTTPException(status_code=404, detail="Business not found.")
-    return {"deleted_id": deleted[0], "name": deleted[1]}
-
-
 @app.get("/api/v1/businesses/{business_id}/analytics", tags=["Analytics"], dependencies=[Depends(auth.require_owner)])
 def get_business_analytics(business_id: int) -> dict:
     with get_conn() as conn, conn.cursor() as cur:
@@ -621,14 +607,15 @@ async def send_manual_reply(business_id: int, payload: ManualReplyRequest) -> di
     if not row:
         raise HTTPException(status_code=404, detail="Business not found.")
 
-    created_at = await asyncio.to_thread(save_message, business_id, payload.customer_phone, "assistant", payload.message)
+    norm_phone = normalize_phone(payload.customer_phone)
+    created_at = await asyncio.to_thread(save_message, business_id, norm_phone, "assistant", payload.message)
     sent_live = False
-    if row[0] and WHATSAPP_ACCESS_TOKEN:
-        sent_live = await asyncio.to_thread(send_whatsapp_cloud_reply, row[0], payload.customer_phone, payload.message)
+    if row[0] and os.getenv("WHATSAPP_ACCESS_TOKEN", WHATSAPP_ACCESS_TOKEN).strip():
+        sent_live = await asyncio.to_thread(send_whatsapp_cloud_reply, row[0], norm_phone, payload.message)
 
     return {
         "business_id": business_id,
-        "customer_phone": payload.customer_phone,
+        "customer_phone": norm_phone,
         "role": "assistant",
         "content": payload.message,
         "created_at": created_at,

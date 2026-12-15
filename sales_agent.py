@@ -176,7 +176,7 @@ def save_conversation_turn(business_id: int, customer_phone: str, user_text: str
 
 def _is_transient_ai_error(exc: Exception) -> bool:
     msg = str(exc).upper()
-    return any(tok in msg for tok in ("503", "UNAVAILABLE", "429", "RESOURCE_EXHAUSTED", "DEADLINE_EXCEEDED", "TIMEOUT"))
+    return any(tok in msg for tok in ("503", "UNAVAILABLE", "429", "RESOURCE_EXHAUSTED", "DEADLINE_EXCEEDED", "TIMEOUT", "404", "NOT_FOUND"))
 
 
 def transcribe_whatsapp_audio(audio_bytes: bytes, mime_type: str = "audio/ogg") -> str:
@@ -204,30 +204,39 @@ def transcribe_whatsapp_audio(audio_bytes: bytes, mime_type: str = "audio/ogg") 
     raise RuntimeError(f"Audio transcription failed: {last_err}") from last_err
 
 
+_SIMPLE_GREETING_RE = re.compile(
+    r"(?i)\s*(hi|hello|hey|good\s+(morning|afternoon|evening)|hola|greetings|yo|sup|howdy)[!.\s]*"
+)
+
+
 def handle_whatsapp_message(business_id: int, customer_phone: str, incoming_text: str) -> dict:
     customer_phone = normalize_phone(customer_phone)
-    # Run DB context load and catalog embedding/vector search in parallel
-    with ThreadPoolExecutor(max_workers=2) as pool:
-        ctx_future = pool.submit(get_chat_context, business_id, customer_phone, 8, 5)
-        cat_future = pool.submit(search_business_catalog, business_id, incoming_text, 6)
-        business, history, recent_orders = ctx_future.result()
+    if _SIMPLE_GREETING_RE.fullmatch(incoming_text or ""):
+        business, history, recent_orders = get_chat_context(business_id, customer_phone, 8, 5)
         if not business:
             raise ValueError(f"Business ID {business_id} not found.")
-        catalog_matches = cat_future.result()
-
-    welcome_msg = (business.get("welcome_message") or "").strip()
-    if not history and welcome_msg and re.fullmatch(
-        r"(?i)\s*(hi|hello|hey|good\s+(morning|afternoon|evening)|hola|greetings|yo|sup|howdy)[!.\s]*",
-        incoming_text or "",
-    ):
-        reply_timestamp = save_conversation_turn(business_id, customer_phone, incoming_text, welcome_msg)
-        return {
-            "business_id": business_id,
-            "customer_phone": customer_phone,
-            "reply": welcome_msg,
-            "created_at": reply_timestamp,
-            "order_created": None,
-        }
+        welcome_msg = (business.get("welcome_message") or "").strip()
+        if not history and welcome_msg:
+            reply_timestamp = save_conversation_turn(business_id, customer_phone, incoming_text, welcome_msg)
+            return {
+                "business_id": business_id,
+                "customer_phone": customer_phone,
+                "reply": welcome_msg,
+                "created_at": reply_timestamp,
+                "order_created": None,
+                "escalation_alert": None,
+            }
+        catalog_matches = search_business_catalog(business_id, incoming_text, 6)
+    else:
+        # Run DB context load and catalog embedding/vector search in parallel
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            ctx_future = pool.submit(get_chat_context, business_id, customer_phone, 8, 5)
+            cat_future = pool.submit(search_business_catalog, business_id, incoming_text, 6)
+            business, history, recent_orders = ctx_future.result()
+            if not business:
+                raise ValueError(f"Business ID {business_id} not found.")
+            catalog_matches = cat_future.result()
+        welcome_msg = (business.get("welcome_message") or "").strip()
 
     catalog_context = "\n".join(f"- {m['content']}" for m in catalog_matches) or "No catalog items uploaded yet."
     history_text = "\n".join(f"{m['role'].upper()}: {m['content']}" for m in history) or "None yet."
@@ -459,7 +468,7 @@ def handle_whatsapp_message(business_id: int, customer_phone: str, incoming_text
             "AI engine is temporarily busy right now. Please try sending your message again in a few seconds."
         ) from last_err
 
-    reply_text = (response.text or "").strip()
+    reply_text = (response.text or "").strip() or "Thank you! A team member will follow up with you shortly."
     reply_timestamp = save_conversation_turn(business_id, customer_phone, incoming_text, reply_text)
 
     return {
@@ -487,44 +496,6 @@ def handle_demo_whatsapp_message(
 ) -> dict:
     """Stateless sandbox chat for Public Demo visitors: zero DB reads/writes and zero real WhatsApp/payment calls."""
     captured_order: dict | None = None
-    escalation_alert: dict | None = None
-    enabled_stages = {
-        s.strip() for s in (business.get("escalation_stages") or "").split(",") if s.strip()
-    }
-    stage_labels = {
-        "serious_buyer": "Serious Buyer / Order Confirmed",
-        "urgent_or_complaint": "Urgent Issue / Complaint",
-        "human_requested": "Customer Requested Human",
-        "unknown_info": "Missing Catalog Info",
-    }
-
-    def escalate_to_owner(stage: str, summary: str) -> dict:
-        """Notify the business owner's escalation WhatsApp number when an enabled escalation stage occurs."""
-        nonlocal escalation_alert
-        clean_stage = stage.strip() if stage else "human_requested"
-        if clean_stage not in enabled_stages:
-            return {"triggered": False, "reason": f"Stage '{clean_stage}' is disabled by owner."}
-        target_phone = normalize_phone(business.get("escalation_phone"))
-        if not target_phone:
-            return {"triggered": False, "reason": "No escalation phone configured."}
-        label = stage_labels.get(clean_stage, clean_stage)
-        alert_text = (
-            f"[WhatsFlow Escalation Alert]\n"
-            f"Business: {business['name']}\n"
-            f"Stage: {label}\n"
-            f"Customer: {customer_phone}\n"
-            f"Summary: {summary}\n"
-            f"Message: {incoming_text}"
-        )
-        escalation_alert = {
-            "stage": clean_stage,
-            "stage_label": label,
-            "summary": summary,
-            "target_phone": target_phone,
-            "whatsapp_phone_id": (business.get("whatsapp_phone_id") or "").strip(),
-            "message": alert_text,
-        }
-        return {"triggered": True, "stage": clean_stage, "target_phone": target_phone}
 
     def create_demo_order(customer_name: str, item_summary: str, amount_ngn: float) -> dict:
         """Simulate capturing a confirmed demo order when the visitor confirms a purchase and gives their name."""
@@ -603,7 +574,7 @@ def handle_demo_whatsapp_message(
         ) from last_err
 
     return {
-        "reply": (response.text or "").strip(),
+        "reply": (response.text or "").strip() or "Thanks for reaching out to UrbanTech Store! How can I help today?",
         "order_created": captured_order,
         "sandbox": True,
     }

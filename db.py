@@ -17,6 +17,7 @@ def _get_pool() -> ThreadedConnectionPool:
             minconn=1,
             maxconn=10,
             dsn=DB_URL,
+            connect_timeout=10,
             keepalives=1,
             keepalives_idle=30,
             keepalives_interval=10,

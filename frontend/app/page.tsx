@@ -13,8 +13,6 @@ import {
   ToastStack,
 } from "../components/AlertSystem";
 
-const API_BASE = process.env.NEXT_PUBLIC_API_URL || "http://127.0.0.1:8000";
-
 type TabId = "chat" | "orders" | "catalog" | "connect";
 
 type AiTone = "friendly_lagos" | "playful" | "informal" | "formal" | "concise" | "luxury";
@@ -222,6 +220,64 @@ const INDUSTRY_OPTIONS = [
   { value: "fintech_services", label: "Financial Services / Fintech" },
   { value: "automotive", label: "Auto & Spare Parts" },
 ];
+
+function LockedOwnerPanel({
+  badge,
+  title,
+  description,
+  features,
+  onTryDemo,
+  onUnlock,
+}: {
+  badge: string;
+  title: string;
+  description: string;
+  features: { title: string; detail: string }[];
+  onTryDemo: () => void;
+  onUnlock: () => void;
+}) {
+  return (
+    <div className="max-w-4xl mx-auto">
+      <div className="bg-white dark:bg-slate-900 rounded-3xl border border-gray-200 dark:border-slate-700/80 shadow-xs p-6 sm:p-8 space-y-6">
+        <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-4 border-b border-gray-200 dark:border-slate-800 pb-5">
+          <div>
+            <span className="inline-block text-[10px] font-extrabold uppercase tracking-wider px-2.5 py-0.5 rounded-full bg-amber-50 dark:bg-amber-500/20 text-amber-800 dark:text-amber-200 border border-amber-200 dark:border-amber-500/40">
+              {badge}
+            </span>
+            <h2 className="text-lg sm:text-xl font-black text-gray-900 dark:text-white mt-1.5">{title}</h2>
+            <p className="text-xs sm:text-sm text-gray-600 dark:text-slate-200 mt-1 leading-relaxed max-w-2xl">
+              {description}
+            </p>
+          </div>
+          <div className="flex flex-wrap items-center gap-2 shrink-0">
+            <button
+              type="button"
+              onClick={onTryDemo}
+              className="px-3.5 py-2 rounded-xl text-xs font-bold bg-gray-100 dark:bg-slate-800 hover:bg-gray-200 dark:hover:bg-slate-700 text-gray-800 dark:text-white cursor-pointer"
+            >
+              Try Demo Inbox
+            </button>
+            <button
+              type="button"
+              onClick={onUnlock}
+              className="px-3.5 py-2 rounded-xl text-xs font-extrabold bg-emerald-600 hover:bg-emerald-700 text-white shadow-xs cursor-pointer"
+            >
+              Unlock Owner Mode
+            </button>
+          </div>
+        </div>
+        <div className="grid sm:grid-cols-2 gap-3.5">
+          {features.map((feat, idx) => (
+            <div key={idx} className="rounded-2xl bg-gray-50 dark:bg-slate-800/75 border border-gray-200 dark:border-slate-700 p-4 space-y-1">
+              <div className="text-xs sm:text-sm font-extrabold text-gray-900 dark:text-white">{feat.title}</div>
+              <p className="text-xs text-gray-600 dark:text-slate-200 leading-relaxed">{feat.detail}</p>
+            </div>
+          ))}
+        </div>
+      </div>
+    </div>
+  );
+}
 
 export default function WhatsFlowDashboard() {
   const [darkMode, setDarkMode] = useState(false);
@@ -751,6 +807,12 @@ export default function WhatsFlowDashboard() {
         throw new Error(errBody.detail || "Failed to create business");
       }
       const created: Business = await res.json();
+      setOrders([]);
+      setCatalogSources([]);
+      setConversations([]);
+      setMessages([]);
+      setAnalytics(null);
+      setCustomerPhone("");
       setBusinesses((prev) => [...prev, created]);
       setSelectedBizId(created.id);
       setNewBizName("");
@@ -772,12 +834,15 @@ export default function WhatsFlowDashboard() {
     if (!chatInput.trim() || sendingChat) return;
     const text = chatInput.trim();
     const phone = customerPhone.trim();
+    if (!isDemoSandbox && !phone) return;
+    let appendedOptimisticUser = false;
     setChatInput("");
     setSendingChat(true);
 
     try {
       if (isDemoSandbox) {
         const nextHistory = [...messages, { role: "user" as const, content: text, created_at: new Date().toISOString() }];
+        appendedOptimisticUser = true;
         setMessages(nextHistory);
         const res = await apiFetch("/api/v1/demo/chat", {
           method: "POST",
@@ -820,6 +885,7 @@ export default function WhatsFlowDashboard() {
         loadConversations(selectedBizId);
         loadAnalytics(selectedBizId);
       } else {
+        appendedOptimisticUser = true;
         setMessages((prev) => [...prev, { role: "user", content: text, created_at: new Date().toISOString() }]);
         const res = await apiFetch("/api/v1/chat/simulate", {
           method: "POST",
@@ -850,8 +916,18 @@ export default function WhatsFlowDashboard() {
           loadOrders(selectedBizId);
           notify(`New Order #${data.order_created.order_id} captured!`, "Order Captured");
         }
+        if (data.escalation_alert) {
+          notify(
+            `Stage: ${data.escalation_alert.stage_label} -> ${data.escalation_alert.target_phone}`,
+            data.escalation_sent ? "WhatsApp Escalation Sent" : "Escalation Alert Triggered"
+          );
+        }
       }
     } catch (err) {
+      if (appendedOptimisticUser) {
+        setMessages((prev) => prev.slice(0, -1));
+      }
+      setChatInput(text);
       notifyError(err instanceof Error ? err.message : "Message failed", "Reply Failed");
     } finally {
       setSendingChat(false);
@@ -1119,58 +1195,6 @@ export default function WhatsFlowDashboard() {
   if (authStatus && !authStatus.authenticated && authStatus.app_mode === "private") {
     return <LockScreen onUnlocked={loadBusinesses} />;
   }
-
-  const LockedOwnerPanel = ({
-    badge,
-    title,
-    description,
-    features,
-  }: {
-    badge: string;
-    title: string;
-    description: string;
-    features: { title: string; detail: string }[];
-  }) => (
-    <div className="max-w-4xl mx-auto">
-      <div className="bg-white dark:bg-slate-900 rounded-3xl border border-gray-200 dark:border-slate-700/80 shadow-xs p-6 sm:p-8 space-y-6">
-        <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-4 border-b border-gray-200 dark:border-slate-800 pb-5">
-          <div>
-            <span className="inline-block text-[10px] font-extrabold uppercase tracking-wider px-2.5 py-0.5 rounded-full bg-amber-50 dark:bg-amber-500/20 text-amber-800 dark:text-amber-200 border border-amber-200 dark:border-amber-500/40">
-              {badge}
-            </span>
-            <h2 className="text-lg sm:text-xl font-black text-gray-900 dark:text-white mt-1.5">{title}</h2>
-            <p className="text-xs sm:text-sm text-gray-600 dark:text-slate-200 mt-1 leading-relaxed max-w-2xl">
-              {description}
-            </p>
-          </div>
-          <div className="flex flex-wrap items-center gap-2 shrink-0">
-            <button
-              type="button"
-              onClick={() => setActiveTab("chat")}
-              className="px-3.5 py-2 rounded-xl text-xs font-bold bg-gray-100 dark:bg-slate-800 hover:bg-gray-200 dark:hover:bg-slate-700 text-gray-800 dark:text-white cursor-pointer"
-            >
-              Try Demo Inbox
-            </button>
-            <button
-              type="button"
-              onClick={() => setShowUnlockModal(true)}
-              className="px-3.5 py-2 rounded-xl text-xs font-extrabold bg-emerald-600 hover:bg-emerald-700 text-white shadow-xs cursor-pointer"
-            >
-              Unlock Owner Mode
-            </button>
-          </div>
-        </div>
-        <div className="grid sm:grid-cols-2 gap-3.5">
-          {features.map((feat, idx) => (
-            <div key={idx} className="rounded-2xl bg-gray-50 dark:bg-slate-800/75 border border-gray-200 dark:border-slate-700 p-4 space-y-1">
-              <div className="text-xs sm:text-sm font-extrabold text-gray-900 dark:text-white">{feat.title}</div>
-              <p className="text-xs text-gray-600 dark:text-slate-200 leading-relaxed">{feat.detail}</p>
-            </div>
-          ))}
-        </div>
-      </div>
-    </div>
-  );
 
   return (
     <div className="min-h-screen bg-gray-50 dark:bg-slate-950 text-gray-900 dark:text-white pb-10 overflow-x-hidden">
@@ -1455,15 +1479,34 @@ export default function WhatsFlowDashboard() {
                 } md:flex md:col-span-4 min-w-0 w-full border-b md:border-b-0 md:border-r border-gray-200 dark:border-slate-700/80 bg-white dark:bg-slate-900 flex-col overflow-hidden`}
               >
                 <div className="p-3 border-b border-gray-200 dark:border-slate-700/80 bg-gray-50 dark:bg-slate-800/80 space-y-2 min-w-0">
-                  <div className="flex items-center justify-between">
-                    <h2 className="text-xs font-bold uppercase tracking-wider text-gray-700">Customer Threads</h2>
-                    <button
-                      type="button"
-                      onClick={() => setMobileShowList(false)}
-                      className="md:hidden text-xs font-semibold text-emerald-700 dark:text-emerald-300 cursor-pointer"
-                    >
-                      Back to Chat
-                    </button>
+                  <div className="flex items-center justify-between gap-2">
+                    <h2 className="text-xs font-bold uppercase tracking-wider text-gray-700 dark:text-slate-200">
+                      Customer Threads
+                    </h2>
+                    <div className="flex items-center gap-2 shrink-0">
+                      <button
+                        type="button"
+                        disabled={loadingConversations}
+                        onClick={() => {
+                          loadConversations(selectedBizId);
+                          if (customerPhone) loadMessages(selectedBizId, customerPhone);
+                        }}
+                        className="inline-flex items-center gap-1 text-[11px] font-semibold text-gray-600 dark:text-slate-200 hover:text-emerald-700 dark:hover:text-emerald-300 disabled:opacity-50 cursor-pointer"
+                        title="Refresh incoming WhatsApp threads"
+                      >
+                        {loadingConversations && (
+                          <span className="w-2.5 h-2.5 rounded-full border-2 border-emerald-600 border-t-transparent animate-spin" />
+                        )}
+                        {loadingConversations ? "Refreshing..." : "Refresh"}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setMobileShowList(false)}
+                        className="md:hidden text-xs font-semibold text-emerald-700 dark:text-emerald-300 cursor-pointer"
+                      >
+                        Back to Chat
+                      </button>
+                    </div>
                   </div>
                   <div className="relative">
                     <svg
@@ -1829,6 +1872,8 @@ export default function WhatsFlowDashboard() {
                 { title: "Paystack & Flutterwave Auto-Paid", detail: "Signed webhooks automatically verify payments, mark orders paid, and send WhatsApp receipts." },
                 { title: "10-Minute Duplicate Order Guard", detail: "Prevents accidental duplicate pending orders when customers send multiple messages." },
               ]}
+              onTryDemo={() => setActiveTab("chat")}
+              onUnlock={() => setShowUnlockModal(true)}
             />
           ) : (
           <section className="space-y-4">
@@ -2108,6 +2153,8 @@ export default function WhatsFlowDashboard() {
                 { title: "Batch PDF & Text Embeddings", detail: "Upload product PDFs or price lists once and query them in milliseconds with pgvector + tsvector." },
                 { title: "Per-Business Tenant Isolation", detail: "Each store's catalog and chat memory stays strictly isolated in PostgreSQL." },
               ]}
+              onTryDemo={() => setActiveTab("chat")}
+              onUnlock={() => setShowUnlockModal(true)}
             />
           ) : (
           <section className="space-y-5">
@@ -2321,6 +2368,8 @@ export default function WhatsFlowDashboard() {
                 { title: "Meta Cloud API & Twilio Ready", detail: "HMAC-verified webhooks for real WhatsApp messaging on your dedicated business number." },
                 { title: "Flexible Checkout Modes", detail: "Switch between Bank Transfer, Paystack, Flutterwave, Paystack + Transfer, or Pay on Delivery." },
               ]}
+              onTryDemo={() => setActiveTab("chat")}
+              onUnlock={() => setShowUnlockModal(true)}
             />
           ) : (
           <section className="space-y-5">

@@ -587,6 +587,7 @@ export default function WhatsFlowDashboard() {
   const cancelVoiceRef = useRef(false);
   const forceScrollRef = useRef(true);
   const [showScrollBottom, setShowScrollBottom] = useState(false);
+  const [expandedTranscripts, setExpandedTranscripts] = useState<Record<string, boolean>>({});
 
   // Tab 2: Orders (Search, Filter, Pagination, Detail Modal)
   const [orders, setOrders] = useState<Order[]>([]);
@@ -2410,19 +2411,67 @@ export default function WhatsFlowDashboard() {
                               : "bg-white dark:bg-[#202C33] text-gray-900 dark:text-white rounded-bl-xs border border-gray-200/70 dark:border-slate-700"
                           }`}
                         >
-                          <div className="leading-relaxed">
-                            {renderMessageWithLinks(m.content, (url) => {
-                              navigator.clipboard?.writeText(url);
-                              notify(`Copied ${url}`, "Link Copied");
-                            })}
-                          </div>
-                          {(m.has_audio || m.local_audio_url || (m.media_url && m.media_mime?.startsWith("audio/"))) && (
-                            <VoiceNotePlayer
-                              businessId={selectedBizId}
-                              messageId={m.id}
-                              localUrl={m.local_audio_url}
-                              mediaUrl={m.media_url}
-                            />
+                          {/^\[Voice Note\]:/i.test(m.content) ? (() => {
+                            const transcriptKey = String(m.id ?? `${i}-${m.created_at ?? ""}`);
+                            const isExpanded = Boolean(expandedTranscripts[transcriptKey]);
+                            const transcriptText = m.content.replace(/^\[Voice Note\]:\s*/i, "").trim();
+                            const hasPlayableAudio = Boolean(
+                              m.has_audio || m.local_audio_url || (m.media_url && m.media_mime?.startsWith("audio/"))
+                            );
+                            return (
+                              <div className="space-y-1.5">
+                                {hasPlayableAudio ? (
+                                  <VoiceNotePlayer
+                                    businessId={selectedBizId}
+                                    messageId={m.id}
+                                    localUrl={m.local_audio_url}
+                                    mediaUrl={m.media_url}
+                                  />
+                                ) : (
+                                  <div className="inline-flex items-center gap-1.5 text-xs font-semibold text-emerald-800 dark:text-emerald-200">
+                                    <span>Voice Note</span>
+                                  </div>
+                                )}
+                                {transcriptText && (
+                                  <div>
+                                    <button
+                                      type="button"
+                                      onClick={() =>
+                                        setExpandedTranscripts((prev) => ({
+                                          ...prev,
+                                          [transcriptKey]: !prev[transcriptKey],
+                                        }))
+                                      }
+                                      className="text-[11px] font-semibold text-emerald-700 dark:text-emerald-300 hover:underline cursor-pointer"
+                                    >
+                                      {isExpanded ? "Hide Transcript" : "Show Transcript"}
+                                    </button>
+                                    {isExpanded && (
+                                      <div className="mt-1 p-2 rounded-xl bg-black/5 dark:bg-white/10 text-xs leading-relaxed">
+                                        {transcriptText}
+                                      </div>
+                                    )}
+                                  </div>
+                                )}
+                              </div>
+                            );
+                          })() : (
+                            <>
+                              <div className="leading-relaxed">
+                                {renderMessageWithLinks(m.content, (url) => {
+                                  navigator.clipboard?.writeText(url);
+                                  notify(`Copied ${url}`, "Link Copied");
+                                })}
+                              </div>
+                              {(m.has_audio || m.local_audio_url || (m.media_url && m.media_mime?.startsWith("audio/"))) && (
+                                <VoiceNotePlayer
+                                  businessId={selectedBizId}
+                                  messageId={m.id}
+                                  localUrl={m.local_audio_url}
+                                  mediaUrl={m.media_url}
+                                />
+                              )}
+                            </>
                           )}
                           {m.media_url && !m.media_mime?.startsWith("audio/") && (
                             m.media_mime?.startsWith("image/") ? (

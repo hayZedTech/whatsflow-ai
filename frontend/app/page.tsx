@@ -589,6 +589,8 @@ export default function WhatsFlowDashboard() {
   const [savingRename, setSavingRename] = useState(false);
   const [chatInput, setChatInput] = useState("");
   const [sendingChat, setSendingChat] = useState(false);
+  const sendingChatRef = useRef(false);
+  sendingChatRef.current = sendingChat;
   const [chatAttachment, setChatAttachment] = useState<File | null>(null);
   const [recordingVoice, setRecordingVoice] = useState(false);
   const [recordingSeconds, setRecordingSeconds] = useState(0);
@@ -898,10 +900,11 @@ export default function WhatsFlowDashboard() {
     }
     const timer = setInterval(() => {
       if (typeof document !== "undefined" && document.hidden) return;
+      if (sendingChatRef.current) return;
       apiFetch(`/api/v1/businesses/${selectedBizId}/conversations`)
         .then((r) => (r.ok ? r.json() : null))
         .then((data) => {
-          if (Array.isArray(data)) setConversations(data);
+          if (Array.isArray(data) && !sendingChatRef.current) setConversations(data);
         })
         .catch(() => {});
       if (customerPhone.trim()) {
@@ -912,6 +915,7 @@ export default function WhatsFlowDashboard() {
           .then((data) => {
             if (Array.isArray(data)) {
               setMessages((prev) => {
+                if (sendingChatRef.current) return prev;
                 if (
                   prev.length === data.length &&
                   prev[prev.length - 1]?.id === data[data.length - 1]?.id &&
@@ -1342,7 +1346,9 @@ export default function WhatsFlowDashboard() {
     if (!isDemoSandbox && !phone) return;
     let appendedOptimisticUser = false;
     forceScrollRef.current = true;
+    sendingChatRef.current = true;
     setChatInput("");
+    if (chatInputRef.current) chatInputRef.current.style.height = "auto";
     setChatAttachment(null);
     setSendingChat(true);
 
@@ -1456,6 +1462,7 @@ export default function WhatsFlowDashboard() {
           throw new Error(errBody.detail || `HTTP ${res.status}`);
         }
         const data = await res.json();
+        forceScrollRef.current = true;
         setMessages((prev) => [
           ...prev,
           {
@@ -1485,7 +1492,8 @@ export default function WhatsFlowDashboard() {
       }
       setChatInput(text);
       notifyError(err instanceof Error ? err.message : "Message failed", "Reply Failed");
-    } finally {
+      } finally {
+      sendingChatRef.current = false;
       setSendingChat(false);
       chatInputRef.current?.focus();
     }
@@ -2464,7 +2472,7 @@ export default function WhatsFlowDashboard() {
                     const dist = c.scrollHeight - c.scrollTop - c.clientHeight;
                     setShowScrollBottom(dist > 140);
                   }}
-                  className="p-3.5 sm:p-5 h-[440px] sm:h-[520px] max-h-[600px] overflow-y-auto space-y-2.5 bg-[#EFEAE2] dark:bg-[#0B141A]"
+                  className="p-3 sm:p-5 h-[52dvh] min-h-[300px] sm:h-[520px] max-h-[600px] overflow-y-auto space-y-2.5 bg-[#EFEAE2] dark:bg-[#0B141A]"
                 >
                   {loadingMessages ? (
                     <div className="h-full flex flex-col items-center justify-center text-center px-4">
@@ -2675,27 +2683,29 @@ export default function WhatsFlowDashboard() {
                 </div>
 
                 {/* Composer Mode Toggle + Input */}
-                <div className="bg-gray-100 dark:bg-slate-900 border-t border-gray-200 dark:border-slate-700/80 p-2.5 sm:p-3 space-y-2">
+                <div className="bg-gray-100 dark:bg-slate-900 border-t border-gray-200 dark:border-slate-700/80 p-2 sm:p-3 space-y-2">
                   {!isDemoSandbox && (
-                    <div className="flex flex-wrap items-center justify-between gap-2 text-[11px]">
-                      <div className="inline-flex bg-white dark:bg-slate-800 border border-gray-200 dark:border-slate-700 rounded-lg p-0.5">
+                    <div className="flex items-center justify-between gap-2 text-[11px]">
+                      <div className="grid grid-cols-2 w-full sm:w-auto sm:inline-flex bg-white dark:bg-slate-800 border border-gray-200 dark:border-slate-700 rounded-lg p-0.5">
                         <button
                           type="button"
                           onClick={() => setComposerMode("customer_ai")}
-                          className={`px-2.5 py-1 rounded-md font-semibold cursor-pointer ${
+                          className={`px-2.5 py-1.5 sm:py-1 rounded-md font-semibold cursor-pointer truncate ${
                             composerMode === "customer_ai" ? "bg-emerald-600 text-white" : "text-gray-600 dark:text-slate-100"
                           }`}
                         >
-                          Simulate Customer (AI Replies)
+                          <span className="sm:hidden">Customer (AI)</span>
+                          <span className="hidden sm:inline">Simulate Customer (AI Replies)</span>
                         </button>
                         <button
                           type="button"
                           onClick={() => setComposerMode("human_reply")}
-                          className={`px-2.5 py-1 rounded-md font-semibold cursor-pointer ${
+                          className={`px-2.5 py-1.5 sm:py-1 rounded-md font-semibold cursor-pointer truncate ${
                             composerMode === "human_reply" ? "bg-gray-900 dark:bg-slate-700 text-white" : "text-gray-600 dark:text-slate-100"
                           }`}
                         >
-                          Human Takeover (Reply as Store)
+                          <span className="sm:hidden">Reply as Store</span>
+                          <span className="hidden sm:inline">Human Takeover (Reply as Store)</span>
                         </button>
                       </div>
                     </div>
@@ -2784,7 +2794,11 @@ export default function WhatsFlowDashboard() {
                         ref={chatInputRef}
                         rows={1}
                         value={chatInput}
-                        onChange={(e) => setChatInput(e.target.value)}
+                        onChange={(e) => {
+                          setChatInput(e.target.value);
+                          e.currentTarget.style.height = "auto";
+                          e.currentTarget.style.height = `${Math.min(e.currentTarget.scrollHeight, 112)}px`;
+                        }}
                         onKeyDown={(e) => {
                           if (e.key === "Enter" && !e.shiftKey) {
                             e.preventDefault();
@@ -2794,14 +2808,14 @@ export default function WhatsFlowDashboard() {
                         disabled={!isDemoSandbox && !customerPhone}
                         placeholder={
                           !isDemoSandbox && !customerPhone
-                            ? "Select or start a customer chat first..."
+                            ? "Select a chat first..."
                             : chatAttachment
-                            ? "Add a question or caption for this file (optional)..."
+                            ? "Add a caption (optional)..."
                             : composerMode === "human_reply"
-                            ? "Type a manual reply directly from the store..."
-                            : "Type a message (Enter to send, Shift+Enter for new line)..."
+                            ? "Reply as store..."
+                            : "Type a message..."
                         }
-                        className="flex-1 min-w-0 bg-white dark:bg-slate-800 border border-gray-300 dark:border-slate-700 text-gray-900 dark:text-white placeholder-gray-400 dark:placeholder-slate-300 rounded-xl px-3.5 py-2.5 text-xs sm:text-sm focus:outline-none focus:ring-2 focus:ring-emerald-500 disabled:opacity-50 resize-none max-h-28 overflow-y-auto"
+                        className="flex-1 min-w-0 min-h-[42px] leading-5 bg-white dark:bg-slate-800 border border-gray-300 dark:border-slate-700 text-gray-900 dark:text-white placeholder-gray-400 dark:placeholder-slate-300 rounded-2xl px-3.5 py-[10px] text-sm focus:outline-none focus:ring-2 focus:ring-emerald-500 disabled:opacity-50 resize-none max-h-28 overflow-y-auto"
                       />
                       <button
                         type="submit"

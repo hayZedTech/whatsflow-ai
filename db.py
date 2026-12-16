@@ -1,4 +1,5 @@
 import os
+import re
 import threading
 from contextlib import contextmanager
 from dotenv import load_dotenv
@@ -66,6 +67,29 @@ def normalize_phone(raw: str | None) -> str:
     """Normalize phone numbers so '234807...' and '+234 807...' resolve to '+234807...'."""
     digits = "".join(ch for ch in (raw or "") if ch.isdigit())
     return f"+{digits}" if digits else (raw or "").strip()
+
+
+def parse_escalation_phones(raw: str | None) -> list[str]:
+    """Split a comma/semicolon/newline-separated escalation phone string into unique normalized phones."""
+    if not raw:
+        return []
+    seen: set[str] = set()
+    phones: list[str] = []
+    for part in re.split(r"[,;\n]+", raw):
+        cleaned = part.strip()
+        if not cleaned:
+            continue
+        norm = normalize_phone(cleaned)
+        if norm and norm not in seen:
+            seen.add(norm)
+            phones.append(norm)
+    return phones
+
+
+def format_escalation_phones(raw: str | None) -> str | None:
+    """Normalize one or more escalation phone numbers into a canonical comma-separated string."""
+    phones = parse_escalation_phones(raw)
+    return ", ".join(phones) if phones else None
 
 
 def _run_schema_ddl(conn) -> None:

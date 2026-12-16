@@ -1195,6 +1195,64 @@ def test_role_ai_tone_and_owner_name_awareness():
     assert "concise" in captured["prompt"]
 
 
+def test_required_owner_name_and_multiple_escalation_phones():
+    import api
+    from db import format_escalation_phones, parse_escalation_phones
+
+    assert parse_escalation_phones("08011112222, +234 802 333 4444; +2348011112222") == [
+        "+08011112222",
+        "+2348023334444",
+        "+2348011112222",
+    ]
+    assert format_escalation_phones("+2348011112222, +2348023334444") == "+2348011112222, +2348023334444"
+
+    # Creating a business without owner_name must fail validation
+    missing_res = client.post(
+        "/api/v1/businesses",
+        json={"name": "No Owner Biz", "industry": "retail"},
+    )
+    assert missing_res.status_code == 422
+
+    # Creating with owner_name and multiple escalation phones succeeds and persists both
+    created_res = client.post(
+        "/api/v1/businesses",
+        json={
+            "name": "Temp Multi Esc Biz",
+            "owner_name": "Azeez Musa",
+            "industry": "retail",
+            "escalation_phone": "+2348011112222, +2348023334444",
+        },
+    )
+    assert created_res.status_code == 200
+    created_biz = created_res.json()
+    assert created_biz["owner_name"] == "Azeez Musa"
+    assert created_biz["escalation_phone"] == "+2348011112222, +2348023334444"
+    biz_id = created_biz["id"]
+
+    try:
+        # _dispatch_escalation_whatsapp should send to every configured escalation number
+        sent_targets = []
+        with patch(
+            "api.send_whatsapp_cloud_reply",
+            side_effect=lambda pid, phone, msg: sent_targets.append((pid, phone)) or True,
+        ):
+            ok = api._dispatch_escalation_whatsapp(
+                {
+                    "escalation_alert": {
+                        "target_phone": "+2348011112222, +2348023334444",
+                        "target_phones": ["+2348011112222", "+2348023334444"],
+                        "whatsapp_phone_id": "12345",
+                        "message": "Alert test",
+                    }
+                }
+            )
+        assert ok is True
+        assert sent_targets == [("12345", "+2348011112222"), ("12345", "+2348023334444")]
+    finally:
+        client.delete(f"/api/v1/businesses/{biz_id}")
+
+
+
 
 
 

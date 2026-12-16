@@ -17,7 +17,14 @@ from pydantic import BaseModel, Field
 import auth
 from catalog_rag import ingest_catalog_pdf, ingest_catalog_text
 from cloudinary_storage import upload_to_cloudinary
-from db import DEFAULT_ROLE_PERMISSIONS, ensure_schema_updates, get_conn, normalize_phone
+from db import (
+    DEFAULT_ROLE_PERMISSIONS,
+    ensure_schema_updates,
+    format_escalation_phones,
+    get_conn,
+    normalize_phone,
+    parse_escalation_phones,
+)
 from sales_agent import (
     analyze_whatsapp_attachment,
     fetch_live_business_data,
@@ -104,7 +111,7 @@ class BusinessCreate(BaseModel):
     live_api_key: Optional[str] = None
     live_api_sources: Optional[list[LiveApiSourceItem]] = None
     developer_pin: Optional[str] = None
-    owner_name: Optional[str] = None
+    owner_name: str = Field(..., min_length=2)
 
 
 class BusinessSettingsUpdate(BaseModel):
@@ -125,7 +132,7 @@ class BusinessSettingsUpdate(BaseModel):
     live_api_key: Optional[str] = None
     live_api_sources: Optional[list[LiveApiSourceItem]] = None
     developer_pin: Optional[str] = None
-    owner_name: Optional[str] = None
+    owner_name: str = Field(..., min_length=2)
 
 
 class AiToggleRequest(BaseModel):
@@ -231,16 +238,17 @@ def mark_whatsapp_message_read(phone_number_id: str, message_id: str) -> bool:
 
 
 def _dispatch_escalation_whatsapp(result: dict, fallback_phone_id: str | None = None) -> bool:
-    """Send a proactive WhatsApp alert to the business owner's escalation phone when triggered."""
+    """Send a proactive WhatsApp alert to all configured escalation phone numbers when triggered."""
     alert = result.get("escalation_alert")
     if not alert:
         return False
-    target_phone = (alert.get("target_phone") or "").strip()
+    target_phones = alert.get("target_phones") or parse_escalation_phones(alert.get("target_phone"))
     phone_id = (alert.get("whatsapp_phone_id") or fallback_phone_id or "").strip()
-    if not target_phone or not phone_id:
+    if not target_phones or not phone_id:
         result["escalation_sent"] = False
         return False
-    sent = send_whatsapp_cloud_reply(phone_id, target_phone, alert["message"])
+    results = [send_whatsapp_cloud_reply(phone_id, phone, alert["message"]) for phone in target_phones]
+    sent = any(results)
     result["escalation_sent"] = sent
     if sent and alert.get("escalation_id"):
         try:
@@ -502,15 +510,18 @@ def list_businesses(actor: dict = Depends(auth.get_auth_actor)) -> list[dict]:
 def create_business(payload: BusinessCreate, actor: dict = Depends(auth.get_auth_actor)) -> dict:
     ensure_schema_updates()
     uid = actor.get("user_id")
+    owner_clean = payload.owner_name.strip()
+    if len(owner_clean) < 2:
+        raise HTTPException(status_code=422, detail="Business Owner Name must be at least 2 characters.")
     sources_json = (
         json.dumps([s.model_dump() for s in payload.live_api_sources])
         if payload.live_api_sources is not None
         else None
     )
     sql = """
-        INSERT INTO whatsflow_businesses (name, industry, whatsapp_phone_id, welcome_message, ai_tone, escalation_phone, payment_mode, bank_details, assistant_name, business_summary, escalation_stages, owner_user_id, live_products_url, live_sales_url, live_api_key, live_api_sources)
-        VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
-        RETURNING id, name, industry, whatsapp_phone_id, welcome_message, ai_tone, escalation_phone, payment_mode, bank_details, created_at, COALESCE(assistant_name, ''), COALESCE(business_summary, ''), COALESCE(escalation_stages, 'serious_buyer,urgent_or_complaint,human_requested'), COALESCE(auto_remind_hours, 0), COALESCE(live_products_url, ''), COALESCE(live_sales_url, ''), live_api_key, COALESCE(live_api_sources, '')
+        INSERT INTO whatsflow_businesses (name, industry, whatsapp_phone_id, welcome_message, ai_tone, escalation_phone, payment_mode, bank_details, assistant_name, business_summary, escalation_stages, owner_user_id, live_products_url, live_sales_url, live_api_key, live_api_sources, owner_name)
+        VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
+        RETURNING id, name, industry, whatsapp_phone_id, welcome_message, ai_tone, escalation_phone, payment_mode, bank_details, created_at, COALESCE(assistant_name, ''), COALESCE(business_summary, ''), COALESCE(escalation_stages, 'serious_buyer,urgent_or_complaint,human_requested'), COALESCE(auto_remind_hours, 0), COALESCE(live_products_url, ''), COALESCE(live_sales_url, ''), live_api_key, COALESCE(live_api_sources, ''), COALESCE(owner_name, '')
     """
     try:
         with get_conn() as conn, conn.cursor() as cur:
@@ -522,7 +533,7 @@ def create_business(payload: BusinessCreate, actor: dict = Depends(auth.get_auth
                     payload.whatsapp_phone_id,
                     payload.welcome_message,
                     payload.ai_tone,
-                    payload.escalation_phone,
+                    format_escalation_phones(payload.escalation_phone),
                     payload.payment_mode,
                     payload.bank_details,
                     payload.assistant_name or None,
@@ -533,6 +544,7 @@ def create_business(payload: BusinessCreate, actor: dict = Depends(auth.get_auth
                     (payload.live_sales_url or "").strip() or None,
                     (payload.live_api_key or "").strip() or None,
                     sources_json,
+                    owner_clean,
                 ),
             )
             r = cur.fetchone()
@@ -567,6 +579,7 @@ def create_business(payload: BusinessCreate, actor: dict = Depends(auth.get_auth
         "live_sales_url": r[15] or None,
         "has_live_api_key": bool(r[16]),
         "live_api_sources": resolve_live_sources(r[17], r[14], r[15]),
+        "owner_name": r[18],
     }
 
 
@@ -689,6 +702,8 @@ def _require_developer_pin_if_set(business_id: int, provided_pin: str | None) ->
 @app.patch("/api/v1/businesses/{business_id}/settings", tags=["Businesses"], dependencies=[Depends(auth.require_owner)])
 def update_business_settings(business_id: int, payload: BusinessSettingsUpdate) -> dict:
     ensure_schema_updates()
+    if payload.owner_name is not None and len(payload.owner_name.strip()) < 2:
+        raise HTTPException(status_code=422, detail="Business Owner Name must be at least 2 characters.")
     if (payload.whatsapp_phone_id or "").strip() or (payload.live_api_key or "").strip():
         _require_developer_pin_if_set(business_id, payload.developer_pin)
     sources_json = (
@@ -727,7 +742,7 @@ def update_business_settings(business_id: int, payload: BusinessSettingsUpdate) 
                     (payload.industry or "").strip(),
                     payload.ai_tone,
                     payload.welcome_message,
-                    payload.escalation_phone or None,
+                    format_escalation_phones(payload.escalation_phone),
                     (payload.whatsapp_phone_id or "").strip(),
                     payload.payment_mode,
                     payload.bank_details or None,

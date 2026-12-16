@@ -616,6 +616,7 @@ export default function WhatsFlowDashboard() {
   // New Business Modal
   const [showNewBiz, setShowNewBiz] = useState(false);
   const [newBizName, setNewBizName] = useState("");
+  const [newBizOwnerName, setNewBizOwnerName] = useState("");
   const [newBizIndustry, setNewBizIndustry] = useState("retail");
   const [industryQuery, setIndustryQuery] = useState("Retail & Supermarkets");
   const [newBizPhoneId, setNewBizPhoneId] = useState("");
@@ -682,8 +683,9 @@ export default function WhatsFlowDashboard() {
 
   // Tab 4: Per-Business AI Personality, Payments & Escalation Settings
   const [settingsTone, setSettingsTone] = useState<AiTone>("friendly_lagos");
-  const [settingsEscalationCountryCode, setSettingsEscalationCountryCode] = useState("+234");
-  const [settingsEscalationPhone, setSettingsEscalationPhone] = useState("");
+  const [settingsEscalationEntries, setSettingsEscalationEntries] = useState<
+    Array<{ dialCode: string; local: string }>
+  >([{ dialCode: "+234", local: "" }]);
   const [settingsWelcome, setSettingsWelcome] = useState("");
   const [settingsPhoneId, setSettingsPhoneId] = useState("");
   const [settingsPaymentMode, setSettingsPaymentMode] = useState<PaymentMode>("bank_transfer");
@@ -1666,9 +1668,14 @@ export default function WhatsFlowDashboard() {
     const biz = businesses.find((b) => b.id === selectedBizId);
     if (!biz) return;
     setSettingsTone(biz.ai_tone || "friendly_lagos");
-    const splitEsc = splitPhoneAndDialCode(biz.escalation_phone || "");
-    setSettingsEscalationCountryCode(splitEsc.dialCode);
-    setSettingsEscalationPhone(splitEsc.local);
+    const parsedEscalationPhones = (biz.escalation_phone || "")
+      .split(/[,;\n]+/)
+      .map((s) => s.trim())
+      .filter(Boolean)
+      .map((p) => splitPhoneAndDialCode(p));
+    setSettingsEscalationEntries(
+      parsedEscalationPhones.length > 0 ? parsedEscalationPhones : [{ dialCode: "+234", local: "" }]
+    );
     setSettingsWelcome(biz.welcome_message || "");
     setSettingsPhoneId("");
     setSettingsPaymentMode(biz.payment_mode || "bank_transfer");
@@ -1705,6 +1712,10 @@ export default function WhatsFlowDashboard() {
 
   async function handleSaveBusinessSettings(e: React.FormEvent, developerPin?: string) {
     e.preventDefault();
+    if (settingsOwnerName.trim().length < 2) {
+      notifyError("Business Owner Name is required (at least 2 characters).");
+      return;
+    }
     const active = businesses.find((b) => b.id === selectedBizId);
     if (active?.has_developer_pin && (settingsPhoneId.trim() || settingsLiveApiKey.trim()) && !developerPin) {
       setPinPromptValue("");
@@ -1719,6 +1730,13 @@ export default function WhatsFlowDashboard() {
       return;
     }
     setSavingSettings(true);
+    const formattedEscalationList = Array.from(
+      new Set(
+        settingsEscalationEntries
+          .map((entry) => formatPhoneWithDialCode(entry.local, entry.dialCode))
+          .filter(Boolean)
+      )
+    );
     try {
       const res = await apiFetch(`/api/v1/businesses/${selectedBizId}/settings`, {
         method: "PATCH",
@@ -1728,12 +1746,12 @@ export default function WhatsFlowDashboard() {
           industry: (settingsBizIndustry || settingsIndustryQuery).trim() || undefined,
           ai_tone: settingsTone,
           welcome_message: settingsWelcome.trim() || "Hello! How can I help you today?",
-          escalation_phone: formatPhoneWithDialCode(settingsEscalationPhone, settingsEscalationCountryCode) || null,
+          escalation_phone: formattedEscalationList.join(", ") || null,
           whatsapp_phone_id: settingsPhoneId.trim() || null,
           payment_mode: settingsPaymentMode,
           bank_details: settingsBankDetails.trim() || null,
           assistant_name: settingsAssistantName.trim() || null,
-          owner_name: settingsOwnerName.trim() || null,
+          owner_name: settingsOwnerName.trim(),
           business_summary: settingsBusinessSummary.trim() || null,
           escalation_stages: settingsEscalationStages.join(","),
           auto_remind_hours: settingsAutoRemindHours,
@@ -1983,6 +2001,10 @@ export default function WhatsFlowDashboard() {
   async function handleCreateBusiness(e: React.FormEvent) {
     e.preventDefault();
     if (!newBizName.trim()) return;
+    if (newBizOwnerName.trim().length < 2) {
+      notifyError("Business Owner Name is required (at least 2 characters).");
+      return;
+    }
     const matchedOpt = INDUSTRY_OPTIONS.find(
       (opt) => opt.label.toLowerCase() === industryQuery.trim().toLowerCase() || opt.value === newBizIndustry
     );
@@ -1997,6 +2019,7 @@ export default function WhatsFlowDashboard() {
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           name: newBizName.trim(),
+          owner_name: newBizOwnerName.trim(),
           industry: resolvedIndustry,
           whatsapp_phone_id: newBizPhoneId.trim() || null,
         }),
@@ -2015,6 +2038,7 @@ export default function WhatsFlowDashboard() {
       setBusinesses((prev) => [...prev, created]);
       setSelectedBizId(created.id);
       setNewBizName("");
+      setNewBizOwnerName("");
       setNewBizIndustry("retail");
       setIndustryQuery("Retail & Supermarkets");
       setNewBizPhoneId("");
@@ -5039,12 +5063,14 @@ export default function WhatsFlowDashboard() {
 
                 <div>
                   <label className="block text-xs font-semibold text-gray-700 dark:text-slate-100 mb-1">
-                    Business Owner Name (Optional)
+                    Business Owner Name *
                   </label>
                   <input
                     value={settingsOwnerName}
                     onChange={(e) => setSettingsOwnerName(e.target.value)}
                     placeholder="e.g. Azeez, Chief, Mrs. Ade"
+                    required
+                    minLength={2}
                     className="w-full bg-gray-50 dark:bg-slate-800 border border-gray-300 dark:border-slate-700 text-gray-900 dark:text-white placeholder-gray-400 dark:placeholder-slate-300 rounded-xl px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-emerald-500"
                   />
                 </div>
@@ -5066,35 +5092,72 @@ export default function WhatsFlowDashboard() {
                 </div>
 
                 <div>
-                  <label className="block text-xs font-semibold text-gray-700 dark:text-slate-100 mb-1">
-                    Human Escalation Phone / WhatsApp
-                  </label>
-                  <div className="flex items-center gap-1.5 min-w-0">
-                    <select
-                      value={settingsEscalationCountryCode}
-                      onChange={(e) => setSettingsEscalationCountryCode(e.target.value)}
-                      aria-label="Escalation country dial code"
-                      className="bg-gray-50 dark:bg-slate-800 border border-gray-300 dark:border-slate-700 text-gray-900 dark:text-white rounded-xl px-2 py-2 text-xs font-semibold focus:outline-none focus:ring-2 focus:ring-emerald-500 shrink-0"
-                    >
-                      {COUNTRY_DIAL_CODES.map((c) => (
-                        <option key={c.label} value={c.code}>
-                          {c.label}
-                        </option>
-                      ))}
-                    </select>
-                    <input
-                      value={settingsEscalationPhone}
-                      onChange={(e) => setSettingsEscalationPhone(e.target.value)}
-                      placeholder={
-                        settingsEscalationCountryCode
-                          ? "Phone number (e.g. 800 000 0000)"
-                          : "Full number (e.g. +2348000000000)"
+                  <div className="flex items-center justify-between gap-2 mb-1">
+                    <label className="block text-xs font-semibold text-gray-700 dark:text-slate-100">
+                      Human Escalation Phone / WhatsApp
+                    </label>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setSettingsEscalationEntries((prev) => [...prev, { dialCode: "+234", local: "" }])
                       }
-                      className="flex-1 min-w-0 w-full bg-gray-50 dark:bg-slate-800 border border-gray-300 dark:border-slate-700 text-gray-900 dark:text-white placeholder-gray-400 dark:placeholder-slate-300 rounded-xl px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-emerald-500"
-                    />
+                      className="text-[11px] font-bold text-emerald-700 dark:text-emerald-300 hover:underline cursor-pointer"
+                    >
+                      + Add Number
+                    </button>
+                  </div>
+                  <div className="space-y-1.5">
+                    {settingsEscalationEntries.map((entry, idx) => (
+                      <div key={idx} className="flex items-center gap-1.5 min-w-0">
+                        <select
+                          value={entry.dialCode}
+                          onChange={(e) => {
+                            const val = e.target.value;
+                            setSettingsEscalationEntries((prev) =>
+                              prev.map((row, i) => (i === idx ? { ...row, dialCode: val } : row))
+                            );
+                          }}
+                          aria-label={`Escalation country dial code ${idx + 1}`}
+                          className="bg-gray-50 dark:bg-slate-800 border border-gray-300 dark:border-slate-700 text-gray-900 dark:text-white rounded-xl px-2 py-2 text-xs font-semibold focus:outline-none focus:ring-2 focus:ring-emerald-500 shrink-0"
+                        >
+                          {COUNTRY_DIAL_CODES.map((c) => (
+                            <option key={c.label} value={c.code}>
+                              {c.label}
+                            </option>
+                          ))}
+                        </select>
+                        <input
+                          value={entry.local}
+                          onChange={(e) => {
+                            const val = e.target.value;
+                            setSettingsEscalationEntries((prev) =>
+                              prev.map((row, i) => (i === idx ? { ...row, local: val } : row))
+                            );
+                          }}
+                          placeholder={
+                            entry.dialCode
+                              ? "Phone number (e.g. 800 000 0000)"
+                              : "Full number (e.g. +2348000000000)"
+                          }
+                          className="flex-1 min-w-0 w-full bg-gray-50 dark:bg-slate-800 border border-gray-300 dark:border-slate-700 text-gray-900 dark:text-white placeholder-gray-400 dark:placeholder-slate-300 rounded-xl px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-emerald-500"
+                        />
+                        {settingsEscalationEntries.length > 1 && (
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setSettingsEscalationEntries((prev) => prev.filter((_, i) => i !== idx))
+                            }
+                            aria-label={`Remove escalation phone ${idx + 1}`}
+                            className="px-2 py-2 rounded-xl text-xs font-bold text-rose-600 dark:text-rose-400 hover:bg-rose-50 dark:hover:bg-rose-950/40 border border-rose-200 dark:border-rose-500/30 cursor-pointer shrink-0"
+                          >
+                            &times;
+                          </button>
+                        )}
+                      </div>
+                    ))}
                   </div>
                   <p className="text-[11px] text-gray-500 dark:text-slate-300 mt-1">
-                    Agent messages this WhatsApp number automatically when an enabled stage below triggers.
+                    Agent messages all listed WhatsApp numbers automatically when an enabled stage below triggers.
                   </p>
                 </div>
 
@@ -5506,13 +5569,26 @@ export default function WhatsFlowDashboard() {
             </div>
             <form onSubmit={handleCreateBusiness} className="space-y-3">
               <div>
-                <label className="block text-xs font-semibold text-gray-700 mb-1">Business Name *</label>
+                <label className="block text-xs font-semibold text-gray-700 dark:text-slate-100 mb-1">Business Name *</label>
                 <input
                   value={newBizName}
                   onChange={(e) => setNewBizName(e.target.value)}
                   placeholder="e.g. Lekki Fashion Hub"
                   className="w-full bg-gray-50 dark:bg-slate-800 border border-gray-300 dark:border-slate-700 text-gray-900 dark:text-white placeholder-gray-400 dark:placeholder-slate-300 rounded-xl px-3 py-2 text-sm"
                   required
+                />
+              </div>
+              <div>
+                <label className="block text-xs font-semibold text-gray-700 dark:text-slate-100 mb-1">
+                  Business Owner Name *
+                </label>
+                <input
+                  value={newBizOwnerName}
+                  onChange={(e) => setNewBizOwnerName(e.target.value)}
+                  placeholder="e.g. Azeez, Chief, Mrs. Ade"
+                  className="w-full bg-gray-50 dark:bg-slate-800 border border-gray-300 dark:border-slate-700 text-gray-900 dark:text-white placeholder-gray-400 dark:placeholder-slate-300 rounded-xl px-3 py-2 text-sm"
+                  required
+                  minLength={2}
                 />
               </div>
               <div>

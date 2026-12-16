@@ -11,7 +11,7 @@ import httpx
 import psycopg2
 from pypdf import PdfReader
 from catalog_rag import search_business_catalog
-from db import DEFAULT_ROLE_PERMISSIONS, ensure_schema_updates, get_conn, normalize_phone
+from db import DEFAULT_ROLE_PERMISSIONS, ensure_schema_updates, get_conn, normalize_phone, parse_escalation_phones
 from payment_providers import build_payment_options
 
 load_dotenv()
@@ -209,7 +209,7 @@ def get_chat_context(business_id: int, customer_phone: str, msg_limit: int = 8, 
                 "permissions": perms,
                 "ai_tone": role_tone,
             }
-        elif business.get("escalation_phone") and normalize_phone(business["escalation_phone"]) == customer_phone and business.get("owner_name"):
+        elif customer_phone in parse_escalation_phones(business.get("escalation_phone")) and business.get("owner_name"):
             cur.execute(
                 "SELECT permissions, COALESCE(ai_tone, 'friendly_lagos') FROM whatsflow_role_permissions WHERE business_id = %s AND role = 'owner'",
                 (business_id,),
@@ -562,7 +562,8 @@ def handle_whatsapp_message(
                 return {"triggered": False, "reason": f"Stage '{clean_stage}' is disabled by owner."}
 
         question_text = (customer_question or "").strip() or _resolve_customer_question(incoming_text, history)
-        target_phone = normalize_phone(business.get("escalation_phone"))
+        target_phones = parse_escalation_phones(business.get("escalation_phone"))
+        target_phone = ", ".join(target_phones)
         label = stage_labels.get(clean_stage, clean_stage)
         alert_text = (
             f"[WhatsFlow Escalation Alert]\n"
@@ -605,6 +606,7 @@ def handle_whatsapp_message(
             "question": question_text,
             "summary": summary,
             "target_phone": target_phone,
+            "target_phones": target_phones,
             "whatsapp_phone_id": (business.get("whatsapp_phone_id") or "").strip(),
             "message": alert_text,
         }
@@ -695,7 +697,8 @@ def handle_whatsapp_message(
     staff_perms = set(staff_member.get("permissions") or []) if staff_member else set()
     active_tone_key = (staff_member.get("ai_tone") if staff_member else None) or business["ai_tone"]
     tone_style = TONE_INSTRUCTIONS.get(active_tone_key, TONE_INSTRUCTIONS["friendly_lagos"])
-    esc_phone = normalize_phone(business.get("escalation_phone"))
+    esc_phones = parse_escalation_phones(business.get("escalation_phone"))
+    esc_phone = " or ".join(esc_phones)
     missing_info_rule = (
         "ALWAYS check BUSINESS OVERVIEW and BUSINESS CATALOG fresh for the latest information on EVERY new question. "
         "Even if RECENT CHAT HISTORY shows you previously said you didn't have an answer or already alerted your manager/superior earlier, if the answer is NOW present in BUSINESS OVERVIEW or BUSINESS CATALOG (for example a 'Customer FAQ' entry), you MUST answer directly from BUSINESS CATALOG and NOT repeat the old escalation message. "

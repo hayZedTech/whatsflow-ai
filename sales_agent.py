@@ -123,11 +123,12 @@ def fetch_live_business_data(url: str | None, api_key: str | None, params: dict 
         if res.status_code != 200:
             return {"ok": False, "configured": True, "status_code": res.status_code, "items": [], "error": f"HTTP {res.status_code}"}
         data = res.json()
+        max_items = min(max(int(clean_params.get("limit") or 20), 1), 100)
         if isinstance(data, list):
-            items = data[:15]
+            items = data[:max_items]
         elif isinstance(data, dict):
             raw_items = data.get("items") or data.get("products") or data.get("sales") or data.get("data")
-            items = raw_items[:15] if isinstance(raw_items, list) else data
+            items = raw_items[:max_items] if isinstance(raw_items, list) else data
         else:
             items = data
         return {"ok": True, "configured": True, "items": items}
@@ -752,10 +753,14 @@ def handle_whatsapp_message(
     live_api_key = (business.get("live_api_key") or "").strip()
 
     def get_store_internal_stats() -> dict:
-        """Fetch today's internal store metrics (messages, enquiries, sales, orders) permitted for this staff member's role."""
+        """Fetch today's WhatsFlow chat/message/enquiry metrics (NOT external POS/ERP sales)."""
         if not staff_member:
             return {"ok": False, "error": "Internal store statistics are restricted to registered staff."}
-        stats: dict = {"ok": True, "role": staff_member["role"]}
+        stats: dict = {
+            "ok": True,
+            "role": staff_member["role"],
+            "note": "WhatsFlow chat/order stats only. For live store POS/wholesale sales (today, yesterday, or by branch), call lookup_live_table(table_name='sales').",
+        }
         with get_conn() as conn, conn.cursor() as cur:
             if "view_inbox_stats" in staff_perms:
                 cur.execute(
@@ -796,8 +801,58 @@ def handle_whatsapp_message(
                 stats["pending_revenue_today_ngn"] = float(o_row[2] or 0) if o_row else 0.0
         return stats
 
-    def lookup_live_table(table_name: str, query: str = "", customer_phone_filter: str = "") -> dict:
-        """Query any configured live database table API for this business (e.g. products, sales, services, bookings)."""
+    def _resolve_branch_id(branch_hint: str) -> int | None:
+        hint = (branch_hint or "").strip().lower()
+        if not hint:
+            return None
+        branches_src = next((s for s in live_sources if s["name"].lower() in ("branches", "stores", "locations")), None)
+        if not branches_src:
+            return None
+        b_res = fetch_live_business_data(branches_src["url"], live_api_key, {"table": branches_src["name"], "limit": 50})
+        for b in (b_res.get("items") or []) if isinstance(b_res.get("items"), list) else []:
+            if isinstance(b, dict) and hint in str(b.get("name") or "").lower():
+                try:
+                    return int(b["id"])
+                except (KeyError, TypeError, ValueError):
+                    pass
+        return None
+
+    def _summarize_sales(items: list) -> dict:
+        by_date: dict[str, dict] = {}
+        by_branch: dict[str, dict] = {}
+        total_amount = 0.0
+        for row in items:
+            if not isinstance(row, dict):
+                continue
+            try:
+                amt = float(row.get("total_amount") if row.get("total_amount") is not None else (row.get("amount_paid") or row.get("amount") or 0))
+            except (TypeError, ValueError):
+                amt = 0.0
+            total_amount += amt
+            dt = str(row.get("created_at") or "")[:10] or "unknown"
+            d_entry = by_date.setdefault(dt, {"count": 0, "total_amount": 0.0})
+            d_entry["count"] += 1
+            d_entry["total_amount"] = round(d_entry["total_amount"] + amt, 2)
+            br = str(row.get("branch_name") or f"branch_{row.get('branch_id') or 'unknown'}").strip()
+            b_entry = by_branch.setdefault(br, {"count": 0, "total_amount": 0.0})
+            b_entry["count"] += 1
+            b_entry["total_amount"] = round(b_entry["total_amount"] + amt, 2)
+        return {
+            "total_count": len(items),
+            "total_amount": round(total_amount, 2),
+            "by_date": by_date,
+            "by_branch": by_branch,
+        }
+
+    def lookup_live_table(
+        table_name: str,
+        query: str = "",
+        customer_phone_filter: str = "",
+        branch_name: str = "",
+        branch_id: int | None = None,
+        limit: int = 50,
+    ) -> dict:
+        """Query any configured live database table API for this business (e.g. products, sales, branches, customers, deliveries)."""
         clean_table = (table_name or "").strip().lower()
         if staff_member:
             table_perm_map = {
@@ -824,6 +879,8 @@ def handle_whatsapp_message(
                 "error": f"Table '{table_name}' is not configured for this business.",
                 "available_tables": [s["name"] for s in live_sources],
             }
+        resolved_branch_id = branch_id if branch_id is not None else _resolve_branch_id(branch_name)
+        safe_limit = min(max(int(limit or 50), 1), 100)
         res = fetch_live_business_data(
             matched["url"],
             live_api_key,
@@ -831,10 +888,31 @@ def handle_whatsapp_message(
                 "table": matched["name"],
                 "search": query,
                 "q": query,
+                "branch_id": resolved_branch_id,
                 "customer_phone": customer_phone_filter if staff_member else (customer_phone_filter or customer_phone),
-                "limit": 10,
+                "limit": safe_limit,
             },
         )
+        # If search=query returned empty and no branch_id was given, check if query was actually a branch name
+        if (
+            res.get("ok")
+            and isinstance(res.get("items"), list)
+            and len(res["items"]) == 0
+            and query.strip()
+            and resolved_branch_id is None
+        ):
+            fallback_bid = _resolve_branch_id(query)
+            if fallback_bid is not None:
+                res = fetch_live_business_data(
+                    matched["url"],
+                    live_api_key,
+                    {
+                        "table": matched["name"],
+                        "branch_id": fallback_bid,
+                        "customer_phone": customer_phone_filter if staff_member else (customer_phone_filter or customer_phone),
+                        "limit": safe_limit,
+                    },
+                )
         if not staff_member and clean_table in ("products", "inventory", "stock") and res.get("ok") and isinstance(res.get("items"), list):
             # Strip exact stock counts before returning to regular customers
             sanitized = []
@@ -848,6 +926,9 @@ def handle_whatsapp_message(
                 else:
                     sanitized.append(item)
             res["items"] = sanitized
+        elif clean_table in ("sales", "orders", "invoices") and res.get("ok") and isinstance(res.get("items"), list):
+            res["summary"] = _summarize_sales(res["items"])
+            res["items"] = res["items"][:20]
         return res
 
     live_tools = []
@@ -865,9 +946,10 @@ def handle_whatsapp_message(
         live_api_rule = (
             f"MANDATORY LIVE DATABASE TABLES AVAILABLE FOR THIS BUSINESS: [{table_desc}]. "
             "Whenever the message asks about products, stock, prices, sales, receipts, customers, deliveries, branches, or any topic matching a table above, "
-            "you MUST call lookup_live_table(table_name, query, customer_phone_filter) FIRST using the exact table_name from the list above "
-            "(pass query='' when listing all items, e.g. 'what products do we have?'). "
+            "you MUST call lookup_live_table(table_name, query, customer_phone_filter, branch_name, branch_id, limit) FIRST using the exact table_name from the list above "
+            "(pass query='' when listing all items, pass branch_name='<branch>' when asking about a specific branch/store like 'Jim Marof Hose', and use table_name='sales' with limit=100 for today/yesterday store sales totals). "
             "Do NOT answer from static BUSINESS CATALOG PDF text alone when a matching live table exists; always fetch live records first and report what the live table returns. "
+            "If the live API records do not include a field being asked about (such as cashier or staff names on sales receipts), say plainly that the connected API does not expose that field yet instead of claiming the person does not exist. "
         )
 
     if staff_member:
@@ -877,7 +959,7 @@ def handle_whatsapp_message(
             f"STAFF RECOGNITION & ROLE ACCESS: You are chatting with {staff_member['first_name']} ({staff_member['full_name']}), "
             f"a registered staff member of {business['name']} with role '{staff_member['role']}' and phone number {staff_phone_display}. "
             f"{'They are the business owner. ' if staff_member['role'] == 'owner' else ''}"
-            f"Always be extra friendly, supportive, and address them naturally by their first name ({staff_member['first_name']}). "
+            f"Use their first name ({staff_member['first_name']}) sparingly and naturally (such as on an initial greeting or once every few messages), NEVER repeating their name in every consecutive reply. "
             f"You already have their profile details (full name: {staff_member['full_name']}, phone: {staff_phone_display}, role: {staff_member['role']}) right here; NEVER say 'Let me check your profile'—answer directly. "
             f"You are fully aware of their role ('{staff_member['role']}') and allowed permissions: [{perms_list}]. "
             "Use get_store_internal_stats() for today's messages, enquiries, or daily sales totals, and lookup_live_table() for live stock/sales/customers/deliveries when permitted. "

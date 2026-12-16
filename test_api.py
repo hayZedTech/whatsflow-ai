@@ -1322,9 +1322,85 @@ def test_staff_greeting_uses_first_name_not_customer_welcome():
     assert "OWNER WELCOME GREETING" not in captured["system"]
     assert "+2348099988877" in captured["system"]
     assert "INTERNAL TEAM ASSISTANT RULES" in captured["system"]
+    assert "NEVER repeating their name in every consecutive reply" in captured["system"]
     assert "create_order" not in captured["tool_names"]
     assert "escalate_to_owner" not in captured["tool_names"]
     assert "LATEST OWNER MESSAGE" in captured["contents"]
+
+
+def test_lookup_live_table_resolves_branch_name_and_summarizes_sales():
+    import sales_agent
+
+    owner_biz = {
+        "id": 3,
+        "name": "Qidvent",
+        "industry": "software_saas",
+        "welcome_message": "Hello!",
+        "ai_tone": "friendly_lagos",
+        "escalation_phone": "+2348099988877",
+        "payment_mode": "bank_transfer",
+        "bank_details": "",
+        "assistant_name": "Lina",
+        "business_summary": "",
+        "whatsapp_phone_id": "1555260094339049",
+        "escalation_stages": "human_requested",
+        "live_api_sources": [
+            {"name": "sales", "url": "https://qidvent.com/api/v1/public/sales"},
+            {"name": "branches", "url": "https://qidvent.com/api/v1/public/branches"},
+        ],
+        "live_api_key": "qid-secret",
+        "owner_name": "Azeez Musa",
+        "staff_member": {
+            "id": 1,
+            "full_name": "Azeez Musa",
+            "first_name": "Azeez",
+            "role": "owner",
+            "permissions": ["view_daily_sales", "view_stock_counts"],
+            "ai_tone": "friendly_lagos",
+        },
+    }
+
+    def fake_fetch(url, api_key, params=None):
+        p = params or {}
+        if "branches" in url:
+            return {"ok": True, "configured": True, "items": [{"id": 8, "name": "Jim Marof Hose"}]}
+        if p.get("branch_id") == 8:
+            return {
+                "ok": True,
+                "configured": True,
+                "items": [
+                    {
+                        "id": 80,
+                        "receipt_number": "REC-20261215-8075",
+                        "total_amount": "400.00",
+                        "branch_id": 8,
+                        "branch_name": "Jim Marof Hose",
+                        "created_at": "2026-12-15T16:00:59.000Z",
+                    }
+                ],
+            }
+        return {"ok": True, "configured": True, "items": []}
+
+    def owner_gen(*, model, contents, config):
+        tool_fn = next(t for t in config.tools if getattr(t, "__name__", "") == "lookup_live_table")
+        res = tool_fn(table_name="sales", query="Jim Marof Hose")
+        assert res["ok"] is True
+        assert len(res["items"]) == 1
+        assert res["items"][0]["receipt_number"] == "REC-20261215-8075"
+        assert res["summary"]["total_count"] == 1
+        assert res["summary"]["total_amount"] == 400.0
+        assert res["summary"]["by_date"]["2026-12-15"]["total_amount"] == 400.0
+        assert res["summary"]["by_branch"]["Jim Marof Hose"]["count"] == 1
+        return type("Resp", (), {"text": "Jim Marof Hose recorded 1 sale totaling NGN 400."})()
+
+    fake_client = type("FakeClient", (), {"models": type("FakeModels", (), {"generate_content": staticmethod(owner_gen)})()})()
+    with patch("sales_agent.get_chat_context", return_value=(owner_biz, [], [])), \
+         patch("sales_agent.search_business_catalog", return_value=[]), \
+         patch("sales_agent.client", fake_client), \
+         patch("sales_agent.fetch_live_business_data", side_effect=fake_fetch), \
+         patch("sales_agent.save_conversation_turn", return_value="2026-12-16T05:00:00+00:00"):
+        out = sales_agent.handle_whatsapp_message(3, "+2348099988877", "Under Jim Marof Hose, any sales?")
+    assert "400" in out["reply"]
 
 
 

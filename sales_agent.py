@@ -982,14 +982,33 @@ def handle_whatsapp_message(
                     or b_hint in str(r.get("branch_name") or r.get("store_name") or r.get("branch") or "").lower()
                 ]
         if not staff_member and clean_table in ("products", "inventory", "stock") and res.get("ok") and isinstance(res.get("items"), list):
-            # Strip exact stock counts before returning to regular customers
+            # Strip exact stock counts, thresholds, and cost prices before returning to regular customers
+            hidden_product_keys = {
+                "stock",
+                "total_stock",
+                "available_stock",
+                "quantity",
+                "qty",
+                "stock_count",
+                "reorder_level",
+                "low_stock_threshold",
+                "min_stock",
+                "cost_price",
+            }
             sanitized = []
             for item in res["items"]:
                 if isinstance(item, dict):
-                    copy_item = {k: v for k, v in item.items() if k.lower() not in ("stock", "quantity", "qty", "stock_count", "reorder_level", "cost_price")}
-                    raw_qty = item.get("stock") if item.get("stock") is not None else item.get("quantity")
-                    if isinstance(raw_qty, (int, float)):
-                        copy_item["availability"] = "In Stock" if raw_qty > 0 else "Out of Stock"
+                    copy_item = {k: v for k, v in item.items() if k.lower() not in hidden_product_keys}
+                    raw_qty = (
+                        item.get("stock")
+                        if item.get("stock") is not None
+                        else (item.get("total_stock") if item.get("total_stock") is not None else item.get("quantity"))
+                    )
+                    try:
+                        if raw_qty is not None and str(raw_qty).strip() != "":
+                            copy_item["availability"] = "In Stock" if float(raw_qty) > 0 else "Out of Stock"
+                    except (TypeError, ValueError):
+                        pass
                     sanitized.append(copy_item)
                 else:
                     sanitized.append(item)

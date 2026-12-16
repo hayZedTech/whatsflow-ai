@@ -1095,14 +1095,30 @@ def test_staff_vs_customer_privacy_and_role_permissions():
     prod_resp = type(
         "Resp",
         (),
-        {"status_code": 200, "json": lambda self: {"items": [{"name": "POS Terminal", "price": 50000, "stock": 4}]}},
+        {
+            "status_code": 200,
+            "json": lambda self: {
+                "items": [
+                    {
+                        "name": "POS Terminal",
+                        "selling_price": "50000.00",
+                        "wholesale_price": "45000.00",
+                        "total_stock": "4",
+                        "low_stock_threshold": 2,
+                    }
+                ]
+            },
+        },
     )()
 
-    # 1) Regular customer: stock count stripped, customers/sales blocked, branches sanitized
+    # 1) Regular customer: stock count & threshold stripped, selling/wholesale prices kept, customers/sales blocked, branches sanitized
     def customer_gen(*, model, contents, config):
         tool_fn = config.tools[2]
         res = tool_fn(table_name="products", query="POS")
-        assert "stock" not in res["items"][0]
+        assert "total_stock" not in res["items"][0]
+        assert "low_stock_threshold" not in res["items"][0]
+        assert res["items"][0]["selling_price"] == "50000.00"
+        assert res["items"][0]["wholesale_price"] == "45000.00"
         assert res["items"][0]["availability"] == "In Stock"
         cust_res = tool_fn(table_name="customers")
         assert cust_res["ok"] is False

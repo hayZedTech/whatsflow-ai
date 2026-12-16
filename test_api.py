@@ -1435,6 +1435,77 @@ def test_lookup_live_table_resolves_branch_name_and_summarizes_sales():
     assert "400" in out["reply"]
 
 
+def test_custom_permissions_crud_and_dynamic_live_table_gating():
+    import sales_agent
+
+    # 1) Custom permissions CRUD on /staff/permissions
+    with patch("api.ensure_schema_updates"), patch("api.get_conn") as mock_conn:
+        mock_cur = mock_conn.return_value.__enter__.return_value.cursor.return_value.__enter__.return_value
+        mock_cur.fetchone.return_value = (1, "custom_view_lab_results", "View Lab Results", "Access patient labs", None)
+        add_res = client.post(
+            "/api/v1/businesses/3/staff/permissions",
+            json={"label": "View Lab Results", "description": "Access patient labs"},
+        )
+        assert add_res.status_code == 200
+        assert add_res.json()["perm_key"] == "custom_view_lab_results"
+
+        mock_cur.fetchall.return_value = [(1, "custom_view_lab_results", "View Lab Results", "Access patient labs", None)]
+        list_res = client.get("/api/v1/businesses/3/staff/permissions")
+        assert list_res.status_code == 200
+        assert list_res.json()[0]["label"] == "View Lab Results"
+
+        mock_cur.fetchone.return_value = ("custom_view_lab_results",)
+        del_res = client.delete("/api/v1/businesses/3/staff/permissions/custom_view_lab_results")
+        assert del_res.status_code == 200
+        assert del_res.json()["deleted_perm_key"] == "custom_view_lab_results"
+
+    # 2) Dynamic live-table gating (e.g. hospital 'patients' table) & custom permission in system_instruction
+    hospital_biz = {
+        "id": 99,
+        "name": "Apex Clinic",
+        "industry": "healthcare",
+        "welcome_message": "Welcome!",
+        "ai_tone": "formal",
+        "escalation_phone": "+2348011112222",
+        "payment_mode": "bank_transfer",
+        "bank_details": "",
+        "assistant_name": "Ada",
+        "business_summary": "Hospital",
+        "whatsapp_phone_id": "",
+        "escalation_stages": "human_requested",
+        "live_api_sources": [{"name": "patients", "url": "https://clinic.example.com/api/patients"}],
+        "live_api_key": "clinic-key",
+        "custom_permissions": [{"perm_key": "custom_view_lab_results", "label": "View Lab Results"}],
+        "staff_member": {
+            "id": 2,
+            "full_name": "Nurse Bola",
+            "first_name": "Bola",
+            "role": "receptionist",
+            "permissions": ["view_inbox_stats"],
+            "ai_tone": "formal",
+        },
+    }
+    captured = {}
+
+    def nurse_gen(*, model, contents, config):
+        captured["system"] = config.system_instruction
+        tool_fn = next(t for t in config.tools if getattr(t, "__name__", "") == "lookup_live_table")
+        blocked = tool_fn(table_name="patients", query="Ada")
+        assert blocked["ok"] is False
+        assert "does not have permission" in blocked["error"]
+        return type("Resp", (), {"text": "Receptionists cannot access patient records."})()
+
+    fake_client = type("FakeClient", (), {"models": type("FakeModels", (), {"generate_content": staticmethod(nurse_gen)})()})()
+    with patch("sales_agent.get_chat_context", return_value=(hospital_biz, [], [])), \
+         patch("sales_agent.search_business_catalog", return_value=[]), \
+         patch("sales_agent.client", fake_client), \
+         patch("sales_agent.save_conversation_turn", return_value="2026-12-16T06:00:00+00:00"):
+        out = sales_agent.handle_whatsapp_message(99, "+2348033334444", "Show patient Ada")
+    assert "Receptionists" in out["reply"]
+    assert "Restricted custom capabilities" in captured["system"]
+    assert "View Lab Results" in captured["system"]
+
+
 
 
 

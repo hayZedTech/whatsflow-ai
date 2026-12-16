@@ -741,6 +741,12 @@ export default function WhatsFlowDashboard() {
   const [selectedRoleKey, setSelectedRoleKey] = useState<string>("owner");
   const [newCustomRoleName, setNewCustomRoleName] = useState<string>("");
   const [creatingCustomRole, setCreatingCustomRole] = useState<boolean>(false);
+  const [customPermissions, setCustomPermissions] = useState<
+    Array<{ id?: number; perm_key: string; label: string; description: string }>
+  >([]);
+  const [newCustomPermLabel, setNewCustomPermLabel] = useState<string>("");
+  const [newCustomPermDesc, setNewCustomPermDesc] = useState<string>("");
+  const [creatingCustomPerm, setCreatingCustomPerm] = useState<boolean>(false);
   const [pinTypeEdit, setPinTypeEdit] = useState<"staff" | "developer">("staff");
   const [currentPinInput, setCurrentPinInput] = useState("");
   const [newPinInput, setNewPinInput] = useState("");
@@ -1147,11 +1153,13 @@ export default function WhatsFlowDashboard() {
     if (!bizId) return;
     setLoadingStaff(true);
     try {
-      const [staffRes, rolesRes] = await Promise.all([
+      const [staffRes, rolesRes, customPermRes] = await Promise.all([
         apiFetch(`/api/v1/businesses/${bizId}/staff`),
         apiFetch(`/api/v1/businesses/${bizId}/staff/roles`),
+        apiFetch(`/api/v1/businesses/${bizId}/staff/permissions`),
       ]);
       if (staffRes.ok) setStaffList(await staffRes.json());
+      if (customPermRes.ok) setCustomPermissions(await customPermRes.json());
       if (rolesRes.ok) {
         const rolesData: Record<string, { permissions?: string[]; ai_tone?: AiTone } | string[]> = await rolesRes.json();
         const permsMap: Record<string, string[]> = {};
@@ -1300,6 +1308,60 @@ export default function WhatsFlowDashboard() {
       notify(`Deleted custom role "${roleKey.replace(/_/g, " ")}".`, "Role Removed");
     } catch (err) {
       notifyError(err instanceof Error ? err.message : "Failed to delete custom role");
+    }
+  }
+
+  async function handleCreateCustomPermission(e: React.FormEvent) {
+    e.preventDefault();
+    if (!selectedBizId || newCustomPermLabel.trim().length < 2) return;
+    setCreatingCustomPerm(true);
+    try {
+      const res = await apiFetch(`/api/v1/businesses/${selectedBizId}/staff/permissions`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          label: newCustomPermLabel.trim(),
+          description: newCustomPermDesc.trim(),
+        }),
+      });
+      if (!res.ok) {
+        const d = await res.json().catch(() => ({}));
+        throw new Error(d.detail || `HTTP ${res.status}`);
+      }
+      const created = await res.json();
+      setCustomPermissions((prev) => [...prev, created]);
+      setNewCustomPermLabel("");
+      setNewCustomPermDesc("");
+      notify(`Added permission "${created.label}". Toggle it on any role and click "Save Role Toggles".`, "Permission Added");
+    } catch (err) {
+      notifyError(err instanceof Error ? err.message : "Failed to create custom permission");
+    } finally {
+      setCreatingCustomPerm(false);
+    }
+  }
+
+  async function handleDeleteCustomPermission(permKey: string, label: string) {
+    if (!selectedBizId) return;
+    try {
+      const res = await apiFetch(
+        `/api/v1/businesses/${selectedBizId}/staff/permissions/${encodeURIComponent(permKey)}`,
+        { method: "DELETE" }
+      );
+      if (!res.ok) {
+        const d = await res.json().catch(() => ({}));
+        throw new Error(d.detail || `HTTP ${res.status}`);
+      }
+      setCustomPermissions((prev) => prev.filter((p) => p.perm_key !== permKey));
+      setRolePermissions((prev) => {
+        const next: Record<string, string[]> = {};
+        for (const [role, list] of Object.entries(prev)) {
+          next[role] = list.filter((k) => k !== permKey);
+        }
+        return next;
+      });
+      notify(`Removed custom permission "${label}".`, "Permission Removed");
+    } catch (err) {
+      notifyError(err instanceof Error ? err.message : "Failed to delete custom permission");
     }
   }
 
@@ -4592,33 +4654,65 @@ export default function WhatsFlowDashboard() {
                   .concat(Object.keys(rolePermissions).filter((k) => !roleOrder.includes(k)));
                 const activeRoleKey = rolePermissions[selectedRoleKey] ? selectedRoleKey : (allRoleKeys[0] || "owner");
                 const activePerms = rolePermissions[activeRoleKey] || [];
-                const permFeatures = [
+                const baseFeatures: Array<{ key: string; label: string; desc: string; isCustom?: boolean }> = [
                   {
                     key: "view_stock_counts",
-                    label: "Exact Stock Counts & Low Stock",
-                    desc: "Allow this role to ask exact remaining unit quantities and low-stock items.",
+                    label: "Inventory, Stock & Capacity",
+                    desc: "Allow this role to ask exact remaining unit quantities, capacity/slots, or low-stock alerts.",
                   },
                   {
                     key: "view_daily_sales",
-                    label: "Daily Sales, Revenue & Receipts",
-                    desc: "Allow this role to ask today's total sales, revenue, and live sales receipts.",
+                    label: "Sales, Revenue & Billing",
+                    desc: "Allow this role to ask total sales, revenue, invoices, and live payment receipts.",
                   },
                   {
                     key: "view_inbox_stats",
-                    label: "Today's Messages & Enquiry Counts",
-                    desc: "Allow this role to ask how many customer messages or open enquiries arrived today.",
+                    label: "Messages, Enquiries & Bookings",
+                    desc: "Allow this role to ask how many customer/client messages or open enquiries arrived today.",
                   },
                   {
                     key: "view_customers",
-                    label: "Customer Balances & Debts",
-                    desc: "Allow this role to look up customer balances, last purchase dates, and follow-up info.",
+                    label: "Customer / Client / Patient Records",
+                    desc: "Allow this role to look up client balances, visit or purchase history, and follow-up info.",
                   },
                   {
                     key: "view_deliveries",
-                    label: "Dispatch & Delivery Status",
-                    desc: "Allow this role to check live dispatch rider and delivery tracking updates.",
+                    label: "Deliveries, Dispatch & Fulfillment",
+                    desc: "Allow this role to check live dispatch rider, appointment, or order fulfillment updates.",
                   },
                 ];
+                const coreCoveredTables = new Set([
+                  "products",
+                  "inventory",
+                  "stock",
+                  "branches",
+                  "stores",
+                  "locations",
+                  "sales",
+                  "invoices",
+                  "orders",
+                  "customers",
+                  "deliveries",
+                ]);
+                const liveTableFeatures: Array<{ key: string; label: string; desc: string; isCustom?: boolean }> = (
+                  activeBiz?.live_api_sources || []
+                )
+                  .filter((src) => src.name && !coreCoveredTables.has(src.name.trim().toLowerCase()))
+                  .map((src) => ({
+                    key: `table:${src.name.trim().toLowerCase()}`,
+                    label: `Live Table: ${src.name.trim()}`,
+                    desc: src.description
+                      ? `Allow this role to query live '${src.name.trim()}' records (${src.description}).`
+                      : `Allow this role to query live '${src.name.trim()}' records from your connected API.`,
+                  }));
+                const customPermFeatures: Array<{ key: string; label: string; desc: string; isCustom?: boolean }> =
+                  customPermissions.map((cp) => ({
+                    key: cp.perm_key,
+                    label: cp.label,
+                    desc: cp.description || `Allow this role to access: ${cp.label}.`,
+                    isCustom: true,
+                  }));
+                const permFeatures = [...baseFeatures, ...liveTableFeatures, ...customPermFeatures];
                 return (
                   <div className="rounded-2xl border border-indigo-200/80 dark:border-indigo-500/40 bg-indigo-50/30 dark:bg-slate-800/50 p-4 sm:p-5 space-y-4">
                     <div className="flex flex-wrap items-center justify-between gap-3">
@@ -4805,6 +4899,34 @@ export default function WhatsFlowDashboard() {
                       </div>
                     </div>
 
+                    {/* Add Custom Permission for this business */}
+                    <form
+                      onSubmit={handleCreateCustomPermission}
+                      className="flex flex-wrap items-center gap-2 bg-white/80 dark:bg-slate-900/80 border border-dashed border-indigo-300 dark:border-indigo-500/40 rounded-xl px-3 py-2"
+                    >
+                      <input
+                        type="text"
+                        value={newCustomPermLabel}
+                        onChange={(e) => setNewCustomPermLabel(e.target.value)}
+                        placeholder="Add custom permission (e.g. View Lab Results, Approve Discounts)"
+                        className="flex-1 min-w-[180px] bg-gray-50 dark:bg-slate-800 border border-gray-300 dark:border-slate-700 text-gray-900 dark:text-white rounded-lg px-2.5 py-1.5 text-xs focus:outline-none focus:ring-2 focus:ring-indigo-500"
+                      />
+                      <input
+                        type="text"
+                        value={newCustomPermDesc}
+                        onChange={(e) => setNewCustomPermDesc(e.target.value)}
+                        placeholder="Short description (optional)"
+                        className="flex-1 min-w-[160px] bg-gray-50 dark:bg-slate-800 border border-gray-300 dark:border-slate-700 text-gray-900 dark:text-white rounded-lg px-2.5 py-1.5 text-xs focus:outline-none focus:ring-2 focus:ring-indigo-500"
+                      />
+                      <button
+                        type="submit"
+                        disabled={creatingCustomPerm || newCustomPermLabel.trim().length < 2}
+                        className="px-3 py-1.5 rounded-lg text-xs font-bold bg-indigo-600 hover:bg-indigo-700 text-white disabled:opacity-50 cursor-pointer shrink-0"
+                      >
+                        {creatingCustomPerm ? "Adding..." : "+ Custom Permission"}
+                      </button>
+                    </form>
+
                     {/* Granular Toggle Switches */}
                     <div className="space-y-2">
                       {permFeatures.map((feat) => {
@@ -4821,9 +4943,23 @@ export default function WhatsFlowDashboard() {
                             className="flex items-center justify-between gap-4 bg-white dark:bg-slate-900 border border-gray-200 dark:border-slate-700 rounded-xl px-4 py-3 cursor-pointer hover:border-indigo-300 transition"
                           >
                             <div className="min-w-0">
-                              <p className="text-xs sm:text-sm font-bold text-gray-900 dark:text-white">
-                                {feat.label}
-                              </p>
+                              <div className="flex items-center gap-2">
+                                <p className="text-xs sm:text-sm font-bold text-gray-900 dark:text-white">
+                                  {feat.label}
+                                </p>
+                                {feat.isCustom && (
+                                  <button
+                                    type="button"
+                                    onClick={(e) => {
+                                      e.stopPropagation();
+                                      void handleDeleteCustomPermission(feat.key, feat.label);
+                                    }}
+                                    className="text-[10px] font-bold text-rose-600 dark:text-rose-400 hover:underline cursor-pointer"
+                                  >
+                                    Delete
+                                  </button>
+                                )}
+                              </div>
                               <p className="text-[11px] text-gray-500 dark:text-slate-300 mt-0.5">{feat.desc}</p>
                             </div>
                             <button

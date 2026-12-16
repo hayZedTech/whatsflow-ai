@@ -152,6 +152,19 @@ def _run_schema_ddl(conn) -> None:
             )
             """
         )
+        cur.execute(
+            """
+            CREATE TABLE IF NOT EXISTS whatsflow_custom_permissions (
+                id SERIAL PRIMARY KEY,
+                business_id INTEGER NOT NULL,
+                perm_key TEXT NOT NULL,
+                label TEXT NOT NULL,
+                description TEXT DEFAULT '',
+                created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+                UNIQUE (business_id, perm_key)
+            )
+            """
+        )
         cur.execute("ALTER TABLE whatsflow_role_permissions ADD COLUMN IF NOT EXISTS ai_tone TEXT NOT NULL DEFAULT 'friendly_lagos'")
         cur.execute(
             """

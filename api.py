@@ -188,6 +188,11 @@ class UserLoginEmailRequest(BaseModel):
     password: str = Field(..., min_length=1)
 
 
+class CustomPermissionCreateRequest(BaseModel):
+    label: str = Field(..., min_length=2)
+    description: str = Field(default="")
+
+
 class BusinessMemberAddRequest(BaseModel):
     email: str = Field(..., min_length=4)
     role: Literal["owner", "agent"] = "agent"
@@ -692,6 +697,7 @@ def delete_business(business_id: int) -> dict:
         cur.execute("DELETE FROM whatsflow_orders WHERE business_id = %s", (business_id,))
         cur.execute("DELETE FROM whatsflow_staff WHERE business_id = %s", (business_id,))
         cur.execute("DELETE FROM whatsflow_role_permissions WHERE business_id = %s", (business_id,))
+        cur.execute("DELETE FROM whatsflow_custom_permissions WHERE business_id = %s", (business_id,))
         cur.execute("DELETE FROM whatsflow_businesses WHERE id = %s RETURNING id, name", (business_id,))
         deleted = cur.fetchone()
     if not deleted:
@@ -1021,6 +1027,76 @@ def delete_custom_role(business_id: int, role: str) -> dict:
     if not row:
         raise HTTPException(status_code=404, detail="Custom role not found.")
     return {"deleted_role": row[0]}
+
+
+@app.get("/api/v1/businesses/{business_id}/staff/permissions", tags=["Staff & Security"], dependencies=[Depends(auth.require_owner)])
+def list_custom_permissions(business_id: int) -> list[dict]:
+    """List custom business-specific permission toggles."""
+    ensure_schema_updates()
+    with get_conn() as conn, conn.cursor() as cur:
+        cur.execute(
+            "SELECT id, perm_key, label, COALESCE(description, ''), created_at FROM whatsflow_custom_permissions WHERE business_id = %s ORDER BY id ASC",
+            (business_id,),
+        )
+        rows = cur.fetchall()
+    return [
+        {
+            "id": r[0],
+            "perm_key": r[1],
+            "label": r[2],
+            "description": r[3],
+            "created_at": r[4].isoformat() if r[4] else None,
+        }
+        for r in rows
+    ]
+
+
+@app.post("/api/v1/businesses/{business_id}/staff/permissions", tags=["Staff & Security"], dependencies=[Depends(auth.require_owner)])
+def create_custom_permission(business_id: int, payload: CustomPermissionCreateRequest) -> dict:
+    """Create a custom business-specific permission toggle (e.g. 'View Lab Results')."""
+    ensure_schema_updates()
+    clean_label = payload.label.strip()
+    if len(clean_label) < 2:
+        raise HTTPException(status_code=422, detail="Permission label must be at least 2 characters.")
+    slug = re.sub(r"[^a-z0-9]+", "_", clean_label.lower()).strip("_") or "rule"
+    perm_key = f"custom_{slug}"
+    clean_desc = (payload.description or "").strip() or f"Allow this role to access or perform: {clean_label}."
+    try:
+        with get_conn() as conn, conn.cursor() as cur:
+            cur.execute(
+                """
+                INSERT INTO whatsflow_custom_permissions (business_id, perm_key, label, description)
+                VALUES (%s, %s, %s, %s)
+                RETURNING id, perm_key, label, description, created_at
+                """,
+                (business_id, perm_key, clean_label, clean_desc),
+            )
+            r = cur.fetchone()
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail="Custom permission with this name already exists.") from exc
+    return {
+        "id": r[0],
+        "perm_key": r[1],
+        "label": r[2],
+        "description": r[3],
+        "created_at": r[4].isoformat() if r[4] else None,
+    }
+
+
+@app.delete("/api/v1/businesses/{business_id}/staff/permissions/{perm_key}", tags=["Staff & Security"], dependencies=[Depends(auth.require_owner)])
+def delete_custom_permission(business_id: int, perm_key: str) -> dict:
+    """Delete a custom business-specific permission toggle."""
+    ensure_schema_updates()
+    clean_key = perm_key.strip().lower()
+    with get_conn() as conn, conn.cursor() as cur:
+        cur.execute(
+            "DELETE FROM whatsflow_custom_permissions WHERE business_id = %s AND perm_key = %s RETURNING perm_key",
+            (business_id, clean_key),
+        )
+        row = cur.fetchone()
+    if not row:
+        raise HTTPException(status_code=404, detail="Custom permission not found.")
+    return {"deleted_perm_key": row[0]}
 
 
 @app.post("/api/v1/businesses/{business_id}/pins/verify", tags=["Staff & Security"], dependencies=[Depends(auth.require_owner)])

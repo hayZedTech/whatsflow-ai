@@ -232,6 +232,11 @@ def get_chat_context(business_id: int, customer_phone: str, msg_limit: int = 8, 
                 "ai_tone": own_tone,
             }
         business["staff_member"] = staff_member
+        cur.execute(
+            "SELECT perm_key, label FROM whatsflow_custom_permissions WHERE business_id = %s ORDER BY id ASC",
+            (business_id,),
+        )
+        business["custom_permissions"] = [{"perm_key": r[0], "label": r[1]} for r in cur.fetchall()]
 
         cur.execute(
             """
@@ -878,12 +883,21 @@ def handle_whatsapp_message(
                 "customers": "view_customers",
                 "deliveries": "view_deliveries",
             }
+            open_tables = {"products", "inventory", "stock", "branches", "stores", "locations"}
             req_perm = table_perm_map.get(clean_table)
-            if req_perm and req_perm not in staff_perms:
-                return {
-                    "ok": False,
-                    "error": f"Your staff role ({staff_member['role']}) does not have permission to access '{table_name}'.",
-                }
+            table_perm = f"table:{clean_table}"
+            if req_perm:
+                if req_perm not in staff_perms and table_perm not in staff_perms:
+                    return {
+                        "ok": False,
+                        "error": f"Your staff role ({staff_member['role']}) does not have permission to access '{table_name}'.",
+                    }
+            elif clean_table not in open_tables and staff_member.get("role") != "owner":
+                if table_perm not in staff_perms:
+                    return {
+                        "ok": False,
+                        "error": f"Your staff role ({staff_member['role']}) does not have permission to access '{table_name}'.",
+                    }
         else:
             if clean_table in ("sales", "customers", "invoices") and not (customer_phone_filter or customer_phone):
                 return {"ok": False, "error": "Access restricted to your own order records."}
@@ -993,6 +1007,14 @@ def handle_whatsapp_message(
 
     if staff_member:
         perms_list = ", ".join(sorted(staff_perms)) or "none"
+        custom_perms_meta = business.get("custom_permissions") or []
+        custom_allowed = [c["label"] for c in custom_perms_meta if c["perm_key"] in staff_perms]
+        custom_blocked = [c["label"] for c in custom_perms_meta if c["perm_key"] not in staff_perms]
+        custom_rule_note = ""
+        if custom_allowed:
+            custom_rule_note += f" Allowed custom capabilities: [{', '.join(custom_allowed)}]."
+        if custom_blocked:
+            custom_rule_note += f" Restricted custom capabilities (DO NOT share or perform): [{', '.join(custom_blocked)}]."
         staff_phone_display = staff_member.get("phone") or customer_phone
         role_access_rule = (
             f"STAFF RECOGNITION & ROLE ACCESS: You are chatting with {staff_member['first_name']} ({staff_member['full_name']}), "
@@ -1000,7 +1022,7 @@ def handle_whatsapp_message(
             f"{'They are the business owner. ' if staff_member['role'] == 'owner' else ''}"
             f"Use their first name ({staff_member['first_name']}) sparingly and naturally (such as on an initial greeting or once every few messages), NEVER repeating their name in every consecutive reply. "
             f"You already have their profile details (full name: {staff_member['full_name']}, phone: {staff_phone_display}, role: {staff_member['role']}) right here; NEVER say 'Let me check your profile'—answer directly. "
-            f"You are fully aware of their role ('{staff_member['role']}') and allowed permissions: [{perms_list}]. "
+            f"You are fully aware of their role ('{staff_member['role']}') and allowed permissions: [{perms_list}].{custom_rule_note} "
             "Use get_store_internal_stats() for today's messages, enquiries, or daily sales totals, and lookup_live_table() for live stock/sales/customers/deliveries when permitted. "
             "If they ask for sensitive metrics NOT in their allowed permissions, politely let them know their current role does not have access to that report."
         )

@@ -1085,6 +1085,8 @@ def test_staff_vs_customer_privacy_and_role_permissions():
         "live_api_sources": [
             {"name": "products", "url": "https://qidvent.com/api/v1/public/products"},
             {"name": "sales", "url": "https://qidvent.com/api/v1/public/sales"},
+            {"name": "customers", "url": "https://qidvent.com/api/v1/public/customers"},
+            {"name": "branches", "url": "https://qidvent.com/api/v1/public/branches"},
         ],
         "live_api_key": "qid-secret",
         "staff_member": None,
@@ -1096,12 +1098,36 @@ def test_staff_vs_customer_privacy_and_role_permissions():
         {"status_code": 200, "json": lambda self: {"items": [{"name": "POS Terminal", "price": 50000, "stock": 4}]}},
     )()
 
-    # 1) Regular customer: stock count stripped, only availability returned
+    # 1) Regular customer: stock count stripped, customers/sales blocked, branches sanitized
     def customer_gen(*, model, contents, config):
         tool_fn = config.tools[2]
         res = tool_fn(table_name="products", query="POS")
         assert "stock" not in res["items"][0]
         assert res["items"][0]["availability"] == "In Stock"
+        cust_res = tool_fn(table_name="customers")
+        assert cust_res["ok"] is False
+        assert "Access restricted" in cust_res["error"]
+        sales_res = tool_fn(table_name="sales")
+        assert sales_res["ok"] is False
+        with patch(
+            "sales_agent.fetch_live_business_data",
+            return_value={
+                "ok": True,
+                "configured": True,
+                "items": [
+                    {
+                        "id": 8,
+                        "name": "Jim Marof Hose",
+                        "location": "74 Idiroko Road",
+                        "phone": "08107341203",
+                        "type": "store",
+                        "is_main": 0,
+                    }
+                ],
+            },
+        ):
+            branch_res = tool_fn(table_name="branches")
+        assert branch_res["items"][0] == {"name": "Jim Marof Hose", "location": "74 Idiroko Road"}
         return type("Resp", (), {"text": "POS Terminal is NGN 50,000 and currently in stock."})()
 
     fake_client = type("FakeClient", (), {"models": type("FakeModels", (), {"generate_content": staticmethod(customer_gen)})()})()

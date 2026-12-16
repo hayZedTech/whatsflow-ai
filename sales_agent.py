@@ -899,8 +899,24 @@ def handle_whatsapp_message(
                         "error": f"Your staff role ({staff_member['role']}) does not have permission to access '{table_name}'.",
                     }
         else:
-            if clean_table in ("sales", "customers", "invoices") and not (customer_phone_filter or customer_phone):
-                return {"ok": False, "error": "Access restricted to your own order records."}
+            customer_blocked_tables = {
+                "sales",
+                "customers",
+                "invoices",
+                "orders",
+                "deliveries",
+                "staff",
+                "users",
+                "patients",
+                "payments",
+                "transactions",
+                "receipts",
+            }
+            if clean_table in customer_blocked_tables:
+                return {
+                    "ok": False,
+                    "error": "Access restricted. Customers cannot view internal store records, sales reports, or other customers' information.",
+                }
 
         matched = next((s for s in live_sources if s["name"].lower() == clean_table), None)
         if not matched:
@@ -978,6 +994,15 @@ def handle_whatsapp_message(
                 else:
                     sanitized.append(item)
             res["items"] = sanitized
+        elif not staff_member and clean_table in ("branches", "stores", "locations") and res.get("ok") and isinstance(res.get("items"), list):
+            # Only expose branch name, location/address, territory, and opening hours to regular customers
+            public_branch_keys = ("name", "location", "address", "territory", "opening_hours", "hours")
+            res["items"] = [
+                {k: v for k, v in item.items() if k.lower() in public_branch_keys}
+                if isinstance(item, dict)
+                else item
+                for item in res["items"]
+            ]
         elif clean_table in ("sales", "orders", "invoices") and res.get("ok") and isinstance(res.get("items"), list):
             res["summary"] = _summarize_sales(res["items"])
             res["items"] = res["items"][:20]
@@ -990,10 +1015,15 @@ def handle_whatsapp_message(
         live_tools.append(get_store_internal_stats)
 
     live_api_rule = ""
-    if live_sources:
+    visible_sources = (
+        live_sources
+        if staff_member
+        else [s for s in live_sources if s["name"].lower() in ("products", "inventory", "stock", "branches", "stores", "locations", "services", "catalog")]
+    )
+    if visible_sources:
         table_desc = ", ".join(
             f"{s['name']} ({s['description']})" if s.get("description") else s["name"]
-            for s in live_sources
+            for s in visible_sources
         )
         live_api_rule = (
             f"MANDATORY LIVE DATABASE TABLES AVAILABLE FOR THIS BUSINESS: [{table_desc}]. "
@@ -1039,9 +1069,10 @@ def handle_whatsapp_message(
     else:
         role_access_rule = (
             "CUSTOMER PRIVACY GUARDRAIL: This sender is a regular customer, NOT a staff member. "
-            "They may ONLY ask about product names, prices, general availability ('available' or 'out of stock'), store locations, and their own order/delivery. "
-            "NEVER reveal exact stock unit quantities (e.g. 'we have 5 left'), low-stock alerts, daily sales totals, total message counts, or enquiry counts. "
-            "If a customer asks how many units are left in stock or asks for internal store metrics, politely confirm whether the item is available or offer to connect them to a manager."
+            "They may ONLY ask about product names, prices, general availability ('available' or 'out of stock'), store locations/opening hours, and their own order. "
+            "NEVER reveal exact stock unit quantities (e.g. 'we have 5 left'), low-stock alerts, daily sales totals, total message counts, enquiry counts, or ANY customer list/directory or other customers' names/balances. "
+            "For branches, ONLY share how many branches exist, their names, locations/addresses, and opening hours; NEVER share branch phone numbers, IDs, or internal warehouse details. "
+            "If a customer asks for customer lists, sales reports, or how many units are left in stock, politely decline and offer to help with products, prices, or store locations."
         )
 
     if staff_member:

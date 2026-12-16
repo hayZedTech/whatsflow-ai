@@ -692,6 +692,7 @@ export default function WhatsFlowDashboard() {
   const [settingsPhoneId, setSettingsPhoneId] = useState("");
   const [settingsPaymentMode, setSettingsPaymentMode] = useState<PaymentMode>("bank_transfer");
   const [settingsBankDetails, setSettingsBankDetails] = useState("");
+  const [bankInputUnlocked, setBankInputUnlocked] = useState(false);
   const [settingsAssistantName, setSettingsAssistantName] = useState("");
   const [settingsOwnerName, setSettingsOwnerName] = useState("");
   const [settingsBusinessSummary, setSettingsBusinessSummary] = useState("");
@@ -5443,6 +5444,7 @@ export default function WhatsFlowDashboard() {
                       </label>
                       <input
                         type="password"
+                        autoComplete="new-password"
                         value={currentPinInput}
                         onChange={(e) => setCurrentPinInput(e.target.value)}
                         placeholder="Current PIN..."
@@ -5455,6 +5457,7 @@ export default function WhatsFlowDashboard() {
                       </label>
                       <input
                         type="password"
+                        autoComplete="new-password"
                         value={newPinInput}
                         onChange={(e) => setNewPinInput(e.target.value)}
                         placeholder="New PIN..."
@@ -5746,9 +5749,11 @@ export default function WhatsFlowDashboard() {
                   <input
                     type="text"
                     name="bank_transfer_account_details"
-                    autoComplete="off"
+                    autoComplete="one-time-code"
                     data-lpignore="true"
                     data-form-type="other"
+                    readOnly={!bankInputUnlocked}
+                    onFocus={() => setBankInputUnlocked(true)}
                     value={settingsBankDetails}
                     onChange={(e) => setSettingsBankDetails(e.target.value)}
                     placeholder="e.g. Sample Bank | 0123456789 | Business Name Ltd"
@@ -5984,7 +5989,7 @@ export default function WhatsFlowDashboard() {
                       type="password"
                       value={settingsLiveApiKey}
                       onChange={(e) => setSettingsLiveApiKey(e.target.value)}
-                      autoComplete="off"
+                      autoComplete="new-password"
                       placeholder={
                         activeBiz?.has_live_api_key
                           ? "Saved securely (leave blank to keep current key)"
@@ -6075,6 +6080,7 @@ export default function WhatsFlowDashboard() {
                     />
                     <input
                       type="password"
+                      autoComplete="new-password"
                       value={newMemberPassword}
                       onChange={(e) => setNewMemberPassword(e.target.value)}
                       placeholder="Initial password (if new user)"

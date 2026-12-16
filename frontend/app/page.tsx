@@ -718,13 +718,15 @@ export default function WhatsFlowDashboard() {
   const [staffRoleInput, setStaffRoleInput] = useState("cashier");
   const [savingStaff, setSavingStaff] = useState(false);
   const [rolePermissions, setRolePermissions] = useState<Record<string, string[]>>({
-    cashier: ["view_stock_counts", "view_deliveries"],
-    inventory_manager: ["view_stock_counts", "view_deliveries"],
-    manager: ["view_stock_counts", "view_daily_sales", "view_inbox_stats", "view_customers", "view_deliveries"],
     owner: ["view_stock_counts", "view_daily_sales", "view_inbox_stats", "view_customers", "view_deliveries"],
+    manager: ["view_stock_counts", "view_daily_sales", "view_inbox_stats", "view_customers", "view_deliveries"],
+    inventory_manager: ["view_stock_counts", "view_deliveries"],
+    cashier: ["view_stock_counts", "view_deliveries"],
   });
+  const [roleOrder, setRoleOrder] = useState<string[]>(["owner", "manager", "inventory_manager", "cashier"]);
+  const [draggedRoleKey, setDraggedRoleKey] = useState<string | null>(null);
   const [savingRolePerm, setSavingRolePerm] = useState<string | null>(null);
-  const [selectedRoleKey, setSelectedRoleKey] = useState<string>("cashier");
+  const [selectedRoleKey, setSelectedRoleKey] = useState<string>("owner");
   const [newCustomRoleName, setNewCustomRoleName] = useState<string>("");
   const [creatingCustomRole, setCreatingCustomRole] = useState<boolean>(false);
   const [pinTypeEdit, setPinTypeEdit] = useState<"staff" | "developer">("staff");
@@ -1137,7 +1139,17 @@ export default function WhatsFlowDashboard() {
         apiFetch(`/api/v1/businesses/${bizId}/staff/roles`),
       ]);
       if (staffRes.ok) setStaffList(await staffRes.json());
-      if (rolesRes.ok) setRolePermissions(await rolesRes.json());
+      if (rolesRes.ok) {
+        const rolesData: Record<string, string[]> = await rolesRes.json();
+        setRolePermissions(rolesData);
+        const hierarchy = ["owner", "manager", "inventory_manager", "cashier"];
+        const keys = Object.keys(rolesData);
+        const ordered = [
+          ...hierarchy.filter((k) => keys.includes(k)),
+          ...keys.filter((k) => !hierarchy.includes(k)),
+        ];
+        setRoleOrder(ordered);
+      }
     } catch {
       // handled silently
     } finally {
@@ -1232,6 +1244,7 @@ export default function WhatsFlowDashboard() {
     setCreatingCustomRole(true);
     try {
       await handleSaveRolePermissions(slug, ["view_stock_counts"]);
+      setRoleOrder((prev) => (prev.includes(slug) ? prev : [...prev, slug]));
       setSelectedRoleKey(slug);
       setNewCustomRoleName("");
     } finally {
@@ -1255,7 +1268,8 @@ export default function WhatsFlowDashboard() {
         delete next[roleKey];
         return next;
       });
-      if (selectedRoleKey === roleKey) setSelectedRoleKey("cashier");
+      setRoleOrder((prev) => prev.filter((k) => k !== roleKey));
+      if (selectedRoleKey === roleKey) setSelectedRoleKey("owner");
       notify(`Deleted custom role "${roleKey.replace(/_/g, " ")}".`, "Role Removed");
     } catch (err) {
       notifyError(err instanceof Error ? err.message : "Failed to delete custom role");
@@ -4484,11 +4498,14 @@ export default function WhatsFlowDashboard() {
                         onChange={(e) => setStaffRoleInput(e.target.value)}
                         className="w-full bg-white dark:bg-slate-900 border border-gray-300 dark:border-slate-700 text-gray-900 dark:text-white rounded-xl px-3 py-2 text-xs sm:text-sm font-semibold capitalize"
                       >
-                        {Object.keys(rolePermissions).map((rKey) => (
-                          <option key={rKey} value={rKey}>
-                            {rKey.replace(/_/g, " ")}
-                          </option>
-                        ))}
+                        {roleOrder
+                          .filter((k) => k in rolePermissions)
+                          .concat(Object.keys(rolePermissions).filter((k) => !roleOrder.includes(k)))
+                          .map((rKey) => (
+                            <option key={rKey} value={rKey}>
+                              {rKey.replace(/_/g, " ")}
+                            </option>
+                          ))}
                       </select>
                     </div>
                   </div>
@@ -4515,9 +4532,11 @@ export default function WhatsFlowDashboard() {
               )}
 
               {staffPanelMode === "roles" && (() => {
-                const defaultRoles = new Set(["cashier", "inventory_manager", "manager", "owner"]);
-                const allRoleKeys = Object.keys(rolePermissions);
-                const activeRoleKey = rolePermissions[selectedRoleKey] ? selectedRoleKey : (allRoleKeys[0] || "cashier");
+                const defaultRoles = new Set(["owner", "manager", "inventory_manager", "cashier"]);
+                const allRoleKeys = roleOrder
+                  .filter((k) => k in rolePermissions)
+                  .concat(Object.keys(rolePermissions).filter((k) => !roleOrder.includes(k)));
+                const activeRoleKey = rolePermissions[selectedRoleKey] ? selectedRoleKey : (allRoleKeys[0] || "owner");
                 const activePerms = rolePermissions[activeRoleKey] || [];
                 const permFeatures = [
                   {
@@ -4575,9 +4594,9 @@ export default function WhatsFlowDashboard() {
                       </form>
                     </div>
 
-                    {/* Role Selector Cards */}
+                    {/* Role Selector Cards (Hierarchy + Drag to Rearrange) */}
                     <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 gap-2.5">
-                      {allRoleKeys.map((rKey) => {
+                      {allRoleKeys.map((rKey, idx) => {
                         const isSelected = activeRoleKey === rKey;
                         const permsCount = (rolePermissions[rKey] || []).length;
                         const staffCount = staffList.filter((s) => s.role.toLowerCase() === rKey.toLowerCase()).length;
@@ -4585,16 +4604,42 @@ export default function WhatsFlowDashboard() {
                         return (
                           <div
                             key={rKey}
+                            draggable
+                            onDragStart={() => setDraggedRoleKey(rKey)}
+                            onDragOver={(e) => e.preventDefault()}
+                            onDrop={() => {
+                              if (!draggedRoleKey || draggedRoleKey === rKey) return;
+                              setRoleOrder((prev) => {
+                                const list = prev.filter((k) => k in rolePermissions);
+                                for (const k of Object.keys(rolePermissions)) {
+                                  if (!list.includes(k)) list.push(k);
+                                }
+                                const fromIdx = list.indexOf(draggedRoleKey);
+                                const toIdx = list.indexOf(rKey);
+                                if (fromIdx < 0 || toIdx < 0) return list;
+                                const next = [...list];
+                                const [moved] = next.splice(fromIdx, 1);
+                                next.splice(toIdx, 0, moved);
+                                return next;
+                              });
+                              setDraggedRoleKey(null);
+                            }}
+                            onDragEnd={() => setDraggedRoleKey(null)}
                             onClick={() => setSelectedRoleKey(rKey)}
-                            className={`p-3 rounded-xl border text-left transition-all cursor-pointer relative ${
+                            className={`p-3 rounded-xl border text-left transition-all cursor-grab active:cursor-grabbing relative ${
+                              draggedRoleKey === rKey ? "opacity-50 scale-[0.98]" : ""
+                            } ${
                               isSelected
                                 ? "border-indigo-600 bg-white dark:bg-slate-900 ring-2 ring-indigo-500/20 shadow-xs"
                                 : "border-gray-200 dark:border-slate-700 bg-white/70 dark:bg-slate-900/60 hover:border-gray-300"
                             }`}
                           >
                             <div className="flex items-center justify-between gap-1 mb-1.5">
-                              <span className="text-xs font-extrabold capitalize text-gray-900 dark:text-white truncate">
-                                {rKey.replace(/_/g, " ")}
+                              <span className="text-xs font-extrabold capitalize text-gray-900 dark:text-white truncate flex items-center gap-1">
+                                <span className="text-[10px] text-gray-400 select-none" title="Drag to rearrange">
+                                  #{idx + 1}
+                                </span>
+                                <span className="truncate">{rKey.replace(/_/g, " ")}</span>
                               </span>
                               <span
                                 className={`text-[10px] font-bold px-2 py-0.5 rounded-full shrink-0 ${

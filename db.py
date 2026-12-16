@@ -1,4 +1,5 @@
 import os
+import threading
 from contextlib import contextmanager
 from dotenv import load_dotenv
 from psycopg2.pool import ThreadedConnectionPool
@@ -8,10 +9,10 @@ load_dotenv()
 DB_URL = os.environ["DATABASE_URL"]
 
 DEFAULT_ROLE_PERMISSIONS: dict[str, list[str]] = {
-    "cashier": ["view_stock_counts", "view_deliveries"],
-    "inventory_manager": ["view_stock_counts", "view_deliveries"],
-    "manager": ["view_stock_counts", "view_daily_sales", "view_inbox_stats", "view_customers", "view_deliveries"],
     "owner": ["view_stock_counts", "view_daily_sales", "view_inbox_stats", "view_customers", "view_deliveries"],
+    "manager": ["view_stock_counts", "view_daily_sales", "view_inbox_stats", "view_customers", "view_deliveries"],
+    "inventory_manager": ["view_stock_counts", "view_deliveries"],
+    "cashier": ["view_stock_counts", "view_deliveries"],
 }
 
 _pool: ThreadedConnectionPool | None = None
@@ -58,6 +59,7 @@ def get_conn():
 
 
 _schema_updated = False
+_schema_lock = threading.Lock()
 
 
 def normalize_phone(raw: str | None) -> str:
@@ -66,12 +68,8 @@ def normalize_phone(raw: str | None) -> str:
     return f"+{digits}" if digits else (raw or "").strip()
 
 
-def ensure_schema_updates() -> None:
-    """Run idempotent schema migration once per server process."""
-    global _schema_updated
-    if _schema_updated:
-        return
-    with get_conn() as conn, conn.cursor() as cur:
+def _run_schema_ddl(conn) -> None:
+    with conn.cursor() as cur:
         cur.execute("ALTER TABLE whatsflow_businesses ADD COLUMN IF NOT EXISTS assistant_name TEXT")
         cur.execute("ALTER TABLE whatsflow_businesses ADD COLUMN IF NOT EXISTS business_summary TEXT")
         cur.execute(
@@ -184,4 +182,21 @@ def ensure_schema_updates() -> None:
         cur.execute(
             "UPDATE whatsflow_orders SET customer_phone = '+' || customer_phone WHERE customer_phone ~ '^[0-9]{7,}$'"
         )
-    _schema_updated = True
+
+
+def ensure_schema_updates() -> None:
+    """Run idempotent schema migration once per server process."""
+    global _schema_updated
+    if _schema_updated:
+        return
+    with _schema_lock:
+        if _schema_updated:
+            return
+        with get_conn() as conn:
+            prev_autocommit = conn.autocommit
+            conn.autocommit = True
+            try:
+                _run_schema_ddl(conn)
+            finally:
+                conn.autocommit = prev_autocommit
+        _schema_updated = True

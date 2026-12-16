@@ -850,10 +850,14 @@ export default function WhatsFlowDashboard() {
         return;
       }
       const targetBizId = !data.some((b) => b.id === selectedBizId) ? data[0].id : selectedBizId;
+      setLoadingAnalytics(true);
+      setLoadingConversations(true);
+      setLoadingOrders(true);
+      setLoadingCatalog(true);
+      setLoadingStaff(true);
       if (targetBizId !== selectedBizId) {
         setSelectedBizId(targetBizId);
       }
-      void refreshBusinessData(targetBizId);
     } catch {
       notifyError(
         "Could not connect to WhatsFlow API. Make sure FastAPI is running.",
@@ -1149,8 +1153,11 @@ export default function WhatsFlowDashboard() {
     notify(`Added ${parsed.length} table endpoint(s). Click "Save Live Tables" to persist.`, "Bulk Import");
   }
 
+  const staffReqEpochRef = useRef(0);
+
   async function loadStaffAndRoles(bizId: number) {
     if (!bizId) return;
+    const myEpoch = ++staffReqEpochRef.current;
     setLoadingStaff(true);
     try {
       const [staffRes, rolesRes, customPermRes] = await Promise.all([
@@ -1158,6 +1165,7 @@ export default function WhatsFlowDashboard() {
         apiFetch(`/api/v1/businesses/${bizId}/staff/roles`),
         apiFetch(`/api/v1/businesses/${bizId}/staff/permissions`),
       ]);
+      if (myEpoch !== staffReqEpochRef.current) return;
       if (staffRes.ok) setStaffList(await staffRes.json());
       if (customPermRes.ok) setCustomPermissions(await customPermRes.json());
       if (rolesRes.ok) {
@@ -1186,7 +1194,9 @@ export default function WhatsFlowDashboard() {
     } catch {
       // handled silently
     } finally {
-      setLoadingStaff(false);
+      if (myEpoch === staffReqEpochRef.current) {
+        setLoadingStaff(false);
+      }
     }
   }
 
@@ -1594,7 +1604,7 @@ export default function WhatsFlowDashboard() {
   }, [pushToast]);
 
   useEffect(() => {
-    if (!authChecked || !authStatus?.authenticated) return;
+    if (!authChecked || !authStatus?.authenticated || !selectedBizId) return;
     setOrderPage(1);
     setStaffTabUnlocked(false);
     setStaffPanelMode("list");

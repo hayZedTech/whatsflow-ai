@@ -4896,6 +4896,111 @@ export default function WhatsFlowDashboard() {
                       })}
                     </div>
 
+                    {activeRoleKey !== "customer" &&
+                      configuredTables.some((t) => coreCoveredTables.has(t.lower) && t.fields.length > 0) && (
+                        <div className="pt-2 space-y-2">
+                          <p className="text-[11px] font-extrabold uppercase tracking-wider text-gray-600 dark:text-slate-300">
+                            Field-Level Controls for Live Store Tables
+                          </p>
+                          {configuredTables
+                            .filter((t) => coreCoveredTables.has(t.lower) && t.fields.length > 0)
+                            .map((t) => (
+                              <div
+                                key={`staff-fields-${t.lower}`}
+                                className="bg-white dark:bg-slate-900 border border-gray-200 dark:border-slate-700 rounded-xl px-4 py-3 space-y-2"
+                              >
+                                <div className="flex flex-wrap items-center justify-between gap-2">
+                                  <div>
+                                    <p className="text-xs font-bold text-gray-900 dark:text-white">
+                                      Table Fields: {t.name}
+                                    </p>
+                                    <p className="text-[10px] text-gray-500 dark:text-slate-400">
+                                      Leave all unselected to allow all fields when this role has access.
+                                    </p>
+                                  </div>
+                                  <div className="flex items-center gap-1.5">
+                                    <button
+                                      type="button"
+                                      onClick={() => {
+                                        const allKeys = t.fields.map(
+                                          (fld) => `field:${t.lower}:${fld.toLowerCase()}`
+                                        );
+                                        confirmAction({
+                                          title: `Mark All Fields for ${t.name}?`,
+                                          message: `Allow all ${t.fields.length} fields of '${t.name}' for ${activeRoleKey.replace(/_/g, " ")}?`,
+                                          confirmLabel: "Yes, Mark All",
+                                          cancelLabel: "Cancel",
+                                          variant: "emerald",
+                                          onConfirm: () => {
+                                            setRolePermissions((prev) => ({
+                                              ...prev,
+                                              [activeRoleKey]: Array.from(
+                                                new Set([...(prev[activeRoleKey] || []), ...allKeys])
+                                              ),
+                                            }));
+                                          },
+                                        });
+                                      }}
+                                      className="px-2 py-0.5 rounded text-[10px] font-bold bg-emerald-50 dark:bg-emerald-950/50 text-emerald-700 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-500/30 cursor-pointer"
+                                    >
+                                      Mark All
+                                    </button>
+                                    <button
+                                      type="button"
+                                      onClick={() => {
+                                        confirmAction({
+                                          title: `Disable All Field Pills for ${t.name}?`,
+                                          message: `Clear all selected field pills for '${t.name}' on ${activeRoleKey.replace(/_/g, " ")}?`,
+                                          confirmLabel: "Yes, Disable All",
+                                          cancelLabel: "Cancel",
+                                          variant: "warning",
+                                          onConfirm: () => {
+                                            const prefix = `field:${t.lower}:`;
+                                            setRolePermissions((prev) => ({
+                                              ...prev,
+                                              [activeRoleKey]: (prev[activeRoleKey] || []).filter(
+                                                (p) => !p.toLowerCase().startsWith(prefix)
+                                              ),
+                                            }));
+                                          },
+                                        });
+                                      }}
+                                      className="px-2 py-0.5 rounded text-[10px] font-bold bg-amber-50 dark:bg-amber-950/50 text-amber-800 dark:text-amber-300 border border-amber-200 dark:border-amber-500/30 cursor-pointer"
+                                    >
+                                      Disable All
+                                    </button>
+                                  </div>
+                                </div>
+                                <div className="flex flex-wrap gap-1.5">
+                                  {t.fields.map((fld) => {
+                                    const fKey = `field:${t.lower}:${fld.toLowerCase()}`;
+                                    const fEnabled = activePerms.includes(fKey);
+                                    return (
+                                      <button
+                                        key={fKey}
+                                        type="button"
+                                        onClick={() => {
+                                          const next = fEnabled
+                                            ? activePerms.filter((p) => p !== fKey)
+                                            : [...activePerms, fKey];
+                                          setRolePermissions((prev) => ({ ...prev, [activeRoleKey]: next }));
+                                        }}
+                                        className={`px-2 py-0.5 rounded-md text-[11px] font-mono font-semibold border cursor-pointer transition ${
+                                          fEnabled
+                                            ? "bg-emerald-600 text-white border-emerald-600"
+                                            : "bg-gray-50 dark:bg-slate-800 text-gray-700 dark:text-slate-300 border-gray-200 dark:border-slate-700 hover:border-indigo-400"
+                                        }`}
+                                      >
+                                        {fld}
+                                      </button>
+                                    );
+                                  })}
+                                </div>
+                              </div>
+                            ))}
+                        </div>
+                      )}
+
                     {/* Selected Role Action Bar & Role AI Tone */}
                     <div className="flex flex-wrap items-center justify-between gap-2.5 bg-white dark:bg-slate-900 rounded-xl border border-gray-200 dark:border-slate-700 px-3.5 py-2.5">
                       <div className="flex flex-wrap items-center gap-2.5">
@@ -5003,21 +5108,21 @@ export default function WhatsFlowDashboard() {
                     </form>
 
                     {/* Granular Toggle Switches */}
-                    {activeRoleKey === "customer" && (
-                      <div className="rounded-xl border border-emerald-200 dark:border-emerald-500/40 bg-emerald-50/70 dark:bg-emerald-950/30 px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-2">
-                        <p className="text-[11px] font-semibold text-emerald-900 dark:text-emerald-200">
-                          Customer Chat Permissions: Control which live tables and exact fields the AI can discuss with regular WhatsApp customers.
-                        </p>
-                        <button
-                          type="button"
-                          onClick={() => selectedBizId && void loadLiveTableSchemas(selectedBizId)}
-                          disabled={loadingLiveSchemas}
-                          className="text-[11px] font-bold text-emerald-700 dark:text-emerald-300 hover:underline cursor-pointer shrink-0"
-                        >
-                          {loadingLiveSchemas ? "Scanning fields..." : "Refresh Table Fields"}
-                        </button>
-                      </div>
-                    )}
+                    <div className="rounded-xl border border-emerald-200 dark:border-emerald-500/40 bg-emerald-50/70 dark:bg-emerald-950/30 px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-2">
+                      <p className="text-[11px] font-semibold text-emerald-900 dark:text-emerald-200">
+                        {activeRoleKey === "customer"
+                          ? "Customer Chat Permissions: Control which live tables and exact fields the AI can discuss with regular WhatsApp customers."
+                          : "Staff Role & Table Field Permissions: Toggle broad capabilities and individual live database fields for this role."}
+                      </p>
+                      <button
+                        type="button"
+                        onClick={() => selectedBizId && void loadLiveTableSchemas(selectedBizId)}
+                        disabled={loadingLiveSchemas}
+                        className="text-[11px] font-bold text-emerald-700 dark:text-emerald-300 hover:underline cursor-pointer shrink-0"
+                      >
+                        {loadingLiveSchemas ? "Scanning fields..." : "Refresh Table Fields"}
+                      </button>
+                    </div>
                     <div className="space-y-2">
                       {permFeatures.map((feat) => {
                         const enabled = activePerms.includes(feat.key);
@@ -5081,9 +5186,63 @@ export default function WhatsFlowDashboard() {
                                 onClick={(e) => e.stopPropagation()}
                                 className="pt-2 border-t border-gray-100 dark:border-slate-800"
                               >
-                                <p className="text-[10px] font-bold uppercase tracking-wider text-gray-500 dark:text-slate-400 mb-1.5">
-                                  Allowed Fields (auto-discovered from endpoint — leave all unselected for smart defaults):
-                                </p>
+                                <div className="flex flex-wrap items-center justify-between gap-2 mb-1.5">
+                                  <p className="text-[10px] font-bold uppercase tracking-wider text-gray-500 dark:text-slate-400">
+                                    Allowed Fields (leave all unselected for smart defaults):
+                                  </p>
+                                  <div className="flex items-center gap-1.5">
+                                    <button
+                                      type="button"
+                                      onClick={() => {
+                                        const allKeys = tableFields.map(
+                                          (fld) => `field:${feat.tableLower}:${fld.toLowerCase()}`
+                                        );
+                                        confirmAction({
+                                          title: `Mark All Fields for ${feat.label}?`,
+                                          message: `Allow all ${tableFields.length} fields of '${feat.tableLower}' for ${activeRoleKey.replace(/_/g, " ")}?`,
+                                          confirmLabel: "Yes, Mark All",
+                                          cancelLabel: "Cancel",
+                                          variant: "emerald",
+                                          onConfirm: () => {
+                                            setRolePermissions((prev) => ({
+                                              ...prev,
+                                              [activeRoleKey]: Array.from(
+                                                new Set([...(prev[activeRoleKey] || []), ...allKeys])
+                                              ),
+                                            }));
+                                          },
+                                        });
+                                      }}
+                                      className="px-2 py-0.5 rounded text-[10px] font-bold bg-emerald-50 dark:bg-emerald-950/50 text-emerald-700 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-500/30 cursor-pointer"
+                                    >
+                                      Mark All
+                                    </button>
+                                    <button
+                                      type="button"
+                                      onClick={() => {
+                                        confirmAction({
+                                          title: `Clear All Fields for ${feat.label}?`,
+                                          message: `Clear all selected field pills for '${feat.tableLower}' on ${activeRoleKey.replace(/_/g, " ")} (reverts to smart defaults)?`,
+                                          confirmLabel: "Yes, Clear All",
+                                          cancelLabel: "Cancel",
+                                          variant: "warning",
+                                          onConfirm: () => {
+                                            const prefix = `field:${feat.tableLower}:`;
+                                            setRolePermissions((prev) => ({
+                                              ...prev,
+                                              [activeRoleKey]: (prev[activeRoleKey] || []).filter(
+                                                (p) => !p.toLowerCase().startsWith(prefix)
+                                              ),
+                                            }));
+                                          },
+                                        });
+                                      }}
+                                      className="px-2 py-0.5 rounded text-[10px] font-bold bg-amber-50 dark:bg-amber-950/50 text-amber-800 dark:text-amber-300 border border-amber-200 dark:border-amber-500/30 cursor-pointer"
+                                    >
+                                      Disable All
+                                    </button>
+                                  </div>
+                                </div>
                                 <div className="flex flex-wrap gap-1.5">
                                   {tableFields.map((fld) => {
                                     const fKey = `field:${feat.tableLower}:${fld.toLowerCase()}`;
@@ -5115,6 +5274,111 @@ export default function WhatsFlowDashboard() {
                         );
                       })}
                     </div>
+
+                    {activeRoleKey !== "customer" &&
+                      configuredTables.some((t) => coreCoveredTables.has(t.lower) && t.fields.length > 0) && (
+                        <div className="pt-2 space-y-2">
+                          <p className="text-[11px] font-extrabold uppercase tracking-wider text-gray-600 dark:text-slate-300">
+                            Field-Level Controls for Live Store Tables
+                          </p>
+                          {configuredTables
+                            .filter((t) => coreCoveredTables.has(t.lower) && t.fields.length > 0)
+                            .map((t) => (
+                              <div
+                                key={`staff-fields-${t.lower}`}
+                                className="bg-white dark:bg-slate-900 border border-gray-200 dark:border-slate-700 rounded-xl px-4 py-3 space-y-2"
+                              >
+                                <div className="flex flex-wrap items-center justify-between gap-2">
+                                  <div>
+                                    <p className="text-xs font-bold text-gray-900 dark:text-white">
+                                      Table Fields: {t.name}
+                                    </p>
+                                    <p className="text-[10px] text-gray-500 dark:text-slate-400">
+                                      Leave all unselected to allow all fields when this role has access.
+                                    </p>
+                                  </div>
+                                  <div className="flex items-center gap-1.5">
+                                    <button
+                                      type="button"
+                                      onClick={() => {
+                                        const allKeys = t.fields.map(
+                                          (fld) => `field:${t.lower}:${fld.toLowerCase()}`
+                                        );
+                                        confirmAction({
+                                          title: `Mark All Fields for ${t.name}?`,
+                                          message: `Allow all ${t.fields.length} fields of '${t.name}' for ${activeRoleKey.replace(/_/g, " ")}?`,
+                                          confirmLabel: "Yes, Mark All",
+                                          cancelLabel: "Cancel",
+                                          variant: "emerald",
+                                          onConfirm: () => {
+                                            setRolePermissions((prev) => ({
+                                              ...prev,
+                                              [activeRoleKey]: Array.from(
+                                                new Set([...(prev[activeRoleKey] || []), ...allKeys])
+                                              ),
+                                            }));
+                                          },
+                                        });
+                                      }}
+                                      className="px-2 py-0.5 rounded text-[10px] font-bold bg-emerald-50 dark:bg-emerald-950/50 text-emerald-700 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-500/30 cursor-pointer"
+                                    >
+                                      Mark All
+                                    </button>
+                                    <button
+                                      type="button"
+                                      onClick={() => {
+                                        confirmAction({
+                                          title: `Disable All Field Pills for ${t.name}?`,
+                                          message: `Clear all selected field pills for '${t.name}' on ${activeRoleKey.replace(/_/g, " ")}?`,
+                                          confirmLabel: "Yes, Disable All",
+                                          cancelLabel: "Cancel",
+                                          variant: "warning",
+                                          onConfirm: () => {
+                                            const prefix = `field:${t.lower}:`;
+                                            setRolePermissions((prev) => ({
+                                              ...prev,
+                                              [activeRoleKey]: (prev[activeRoleKey] || []).filter(
+                                                (p) => !p.toLowerCase().startsWith(prefix)
+                                              ),
+                                            }));
+                                          },
+                                        });
+                                      }}
+                                      className="px-2 py-0.5 rounded text-[10px] font-bold bg-amber-50 dark:bg-amber-950/50 text-amber-800 dark:text-amber-300 border border-amber-200 dark:border-amber-500/30 cursor-pointer"
+                                    >
+                                      Disable All
+                                    </button>
+                                  </div>
+                                </div>
+                                <div className="flex flex-wrap gap-1.5">
+                                  {t.fields.map((fld) => {
+                                    const fKey = `field:${t.lower}:${fld.toLowerCase()}`;
+                                    const fEnabled = activePerms.includes(fKey);
+                                    return (
+                                      <button
+                                        key={fKey}
+                                        type="button"
+                                        onClick={() => {
+                                          const next = fEnabled
+                                            ? activePerms.filter((p) => p !== fKey)
+                                            : [...activePerms, fKey];
+                                          setRolePermissions((prev) => ({ ...prev, [activeRoleKey]: next }));
+                                        }}
+                                        className={`px-2 py-0.5 rounded-md text-[11px] font-mono font-semibold border cursor-pointer transition ${
+                                          fEnabled
+                                            ? "bg-emerald-600 text-white border-emerald-600"
+                                            : "bg-gray-50 dark:bg-slate-800 text-gray-700 dark:text-slate-300 border-gray-200 dark:border-slate-700 hover:border-indigo-400"
+                                        }`}
+                                      >
+                                        {fld}
+                                      </button>
+                                    );
+                                  })}
+                                </div>
+                              </div>
+                            ))}
+                        </div>
+                      )}
                   </div>
                 );
               })()}
@@ -5744,12 +6008,12 @@ export default function WhatsFlowDashboard() {
                 </div>
               </details>
 
-              {/* Team & Staff Access */}
+              {/* Dashboard Login Accounts */}
               <details className="rounded-xl border border-gray-200 dark:border-slate-700/80 bg-gray-50/70 dark:bg-slate-800/50 p-3.5">
                 <summary className="cursor-pointer text-xs font-bold text-gray-700 dark:text-slate-200 flex items-center justify-between">
-                  <span>Team &amp; Staff Access ({teamMembers.length})</span>
+                  <span>Dashboard Login Accounts ({teamMembers.length})</span>
                   <span className="text-[11px] font-normal text-gray-500 dark:text-slate-300">
-                    Invite staff to reply &amp; manage this store
+                    Invite team members by email &amp; password to log into this web dashboard
                   </span>
                 </summary>
                 <div className="mt-3 space-y-3">

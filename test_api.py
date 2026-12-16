@@ -1213,12 +1213,13 @@ def test_required_owner_name_and_multiple_escalation_phones():
     )
     assert missing_res.status_code == 422
 
-    # Creating with owner_name and multiple escalation phones succeeds and persists both
+    # Creating with owner_name, optional owner_phone, and multiple escalation phones succeeds and auto-seeds owner staff
     created_res = client.post(
         "/api/v1/businesses",
         json={
             "name": "Temp Multi Esc Biz",
             "owner_name": "Azeez Musa",
+            "owner_phone": "+2348099988877",
             "industry": "retail",
             "escalation_phone": "+2348011112222, +2348023334444",
         },
@@ -1230,6 +1231,14 @@ def test_required_owner_name_and_multiple_escalation_phones():
     biz_id = created_biz["id"]
 
     try:
+        staff_res = client.get(f"/api/v1/businesses/{biz_id}/staff")
+        assert staff_res.status_code == 200
+        staff_rows = staff_res.json()
+        assert len(staff_rows) == 1
+        assert staff_rows[0]["full_name"] == "Azeez Musa"
+        assert staff_rows[0]["phone"] == "+2348099988877"
+        assert staff_rows[0]["role"] == "owner"
+
         # _dispatch_escalation_whatsapp should send to every configured escalation number
         sent_targets = []
         with patch(

@@ -112,6 +112,7 @@ class BusinessCreate(BaseModel):
     live_api_sources: Optional[list[LiveApiSourceItem]] = None
     developer_pin: Optional[str] = None
     owner_name: str = Field(..., min_length=2)
+    owner_phone: Optional[str] = None
 
 
 class BusinessSettingsUpdate(BaseModel):
@@ -133,6 +134,7 @@ class BusinessSettingsUpdate(BaseModel):
     live_api_sources: Optional[list[LiveApiSourceItem]] = None
     developer_pin: Optional[str] = None
     owner_name: str = Field(..., min_length=2)
+    owner_phone: Optional[str] = None
 
 
 class AiToggleRequest(BaseModel):
@@ -556,6 +558,16 @@ def create_business(payload: BusinessCreate, actor: dict = Depends(auth.get_auth
                     ON CONFLICT (business_id, user_id) DO NOTHING
                     """,
                     (r[0], uid),
+                )
+            if r:
+                owner_phone_clean = normalize_phone(payload.owner_phone) if (payload.owner_phone or "").strip() else ""
+                cur.execute(
+                    """
+                    INSERT INTO whatsflow_staff (business_id, full_name, phone, role)
+                    VALUES (%s, %s, %s, 'owner')
+                    ON CONFLICT (business_id, phone) DO NOTHING
+                    """,
+                    (r[0], owner_clean, owner_phone_clean),
                 )
     except Exception as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc

@@ -1423,7 +1423,7 @@ def test_lookup_live_table_resolves_branch_name_and_summarizes_sales():
         assert cashier_res["ok"] is True
         assert len(cashier_res["items"]) == 1
         assert cashier_res["items"][0]["cashier_name"] == "Iya Hose"
-        return type("Resp", (), {"text": "Jim Marof Hose recorded 1 sale totaling NGN 400."})()
+        return type("Resp", (), {"text": "Jim Marof Hose recorded 1 walk-in sale—totaling NGN 400."})()
 
     fake_client = type("FakeClient", (), {"models": type("FakeModels", (), {"generate_content": staticmethod(owner_gen)})()})()
     with patch("sales_agent.get_chat_context", return_value=(owner_biz, [], [])), \
@@ -1433,6 +1433,8 @@ def test_lookup_live_table_resolves_branch_name_and_summarizes_sales():
          patch("sales_agent.save_conversation_turn", return_value="2026-12-16T05:00:00+00:00"):
         out = sales_agent.handle_whatsapp_message(3, "+2348099988877", "Under Jim Marof Hose, any sales?")
     assert "400" in out["reply"]
+    assert "—" not in out["reply"]
+    assert "walk-in" in out["reply"]
 
 
 def test_custom_permissions_crud_and_dynamic_live_table_gating():

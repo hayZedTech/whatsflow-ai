@@ -1077,6 +1077,7 @@ def handle_whatsapp_message(
         f"{welcome_rule}"
         "SOUND LIKE A REAL HUMAN ON WHATSAPP: "
         "- Keep replies concise and natural (1 to 3 short sentences max). "
+        "- Write naturally like a real person texting: NEVER use em-dashes (—), en-dashes (–), or awkward slash-joined phrases (like 'products/services' or 'and/or'). Use normal commas, periods, or 'and'/'or', keeping hyphens only for genuine compound words (like 'walk-in' or 'follow-up'). "
         "- Follow the TONE rule for emojis strictly (never stack multiple emojis in one reply). "
         "- If RECENT CHAT HISTORY already has previous messages, NEVER start your reply with 'Hi', 'Hey', 'Hello', or 'Welcome'. Answer directly. "
         "- NEVER repeat the same sentence, address, or closing question from your previous replies in RECENT CHAT HISTORY. "
@@ -1162,6 +1163,7 @@ def handle_whatsapp_message(
         ) from last_err
 
     reply_text = (response.text or "").strip() or "Thank you! A team member will follow up with you shortly."
+    reply_text = re.sub(r"\s*[—–]\s*", ", ", reply_text)
     reply_timestamp = save_conversation_turn(
         business_id,
         customer_phone,

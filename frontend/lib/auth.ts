@@ -42,7 +42,7 @@ export async function apiFetch(path: string, init: RequestInit = {}): Promise<Re
   }
   const url = path.startsWith("http") ? path : `${API_BASE}${path}`;
   const res = await fetch(url, { ...init, headers });
-  if (res.status === 401 && token && !path.includes("/api/v1/auth/login")) {
+  if (res.status === 401 && token && !path.includes("/api/v1/auth/login") && !path.includes("/pins")) {
     clearOwnerToken();
     if (typeof window !== "undefined") {
       window.dispatchEvent(new CustomEvent("whatsflow:session-expired"));

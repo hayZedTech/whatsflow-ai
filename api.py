@@ -970,7 +970,7 @@ def verify_business_pin(business_id: int, payload: PinVerifyRequest) -> dict:
     if not row[0]:
         return {"verified": True, "pin_configured": False}
     if not auth.verify_password(payload.pin.strip(), row[0]):
-        raise HTTPException(status_code=401, detail=f"Incorrect {payload.pin_type} PIN.")
+        raise HTTPException(status_code=403, detail=f"Incorrect {payload.pin_type} PIN.")
     return {"verified": True, "pin_configured": True}
 
 
@@ -984,7 +984,7 @@ def update_business_pin(business_id: int, payload: PinUpdateRequest) -> dict:
         if not row:
             raise HTTPException(status_code=404, detail="Business not found.")
         if row[0] and not auth.verify_password((payload.current_pin or "").strip(), row[0]):
-            raise HTTPException(status_code=401, detail=f"Current {payload.pin_type} PIN is incorrect.")
+            raise HTTPException(status_code=403, detail=f"Current {payload.pin_type} PIN is incorrect.")
         new_clean = payload.new_pin.strip()
         if new_clean and len(new_clean) < 4:
             raise HTTPException(status_code=400, detail="PIN must be at least 4 characters (or leave empty to clear).")

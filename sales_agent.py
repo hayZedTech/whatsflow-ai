@@ -817,6 +817,22 @@ def handle_whatsapp_message(
                     pass
         return None
 
+    def _filter_items_by_name(items: list, needle: str) -> list:
+        """Case-insensitive name/text match across all fields of each record when remote ?search= misses a field."""
+        q = (needle or "").strip().lower()
+        if not q:
+            return items
+        tokens = [t for t in q.split() if t]
+        matched_rows = []
+        for row in items:
+            if isinstance(row, dict):
+                haystack = " ".join(str(v).lower() for v in row.values() if v is not None)
+            else:
+                haystack = str(row).lower()
+            if q in haystack or (len(tokens) > 1 and all(tok in haystack for tok in tokens)):
+                matched_rows.append(row)
+        return matched_rows
+
     def _summarize_sales(items: list) -> dict:
         by_date: dict[str, dict] = {}
         by_branch: dict[str, dict] = {}
@@ -893,16 +909,15 @@ def handle_whatsapp_message(
                 "limit": safe_limit,
             },
         )
-        # If search=query returned empty and no branch_id was given, check if query was actually a branch name
+        # If search=query returned empty, resolve branch_name or fall back to fetching up to 100 rows and filtering by name across all fields
         if (
             res.get("ok")
             and isinstance(res.get("items"), list)
             and len(res["items"]) == 0
             and query.strip()
-            and resolved_branch_id is None
         ):
-            fallback_bid = _resolve_branch_id(query)
-            if fallback_bid is not None:
+            fallback_bid = _resolve_branch_id(query) if resolved_branch_id is None else resolved_branch_id
+            if fallback_bid is not None and resolved_branch_id is None:
                 res = fetch_live_business_data(
                     matched["url"],
                     live_api_key,
@@ -913,6 +928,29 @@ def handle_whatsapp_message(
                         "limit": safe_limit,
                     },
                 )
+            else:
+                broad_res = fetch_live_business_data(
+                    matched["url"],
+                    live_api_key,
+                    {
+                        "table": matched["name"],
+                        "branch_id": resolved_branch_id,
+                        "customer_phone": customer_phone_filter if staff_member else (customer_phone_filter or customer_phone),
+                        "limit": 100,
+                    },
+                )
+                if broad_res.get("ok") and isinstance(broad_res.get("items"), list):
+                    broad_res["items"] = _filter_items_by_name(broad_res["items"], query)
+                    res = broad_res
+        if branch_name.strip() and res.get("ok") and isinstance(res.get("items"), list) and res["items"]:
+            b_hint = branch_name.strip().lower()
+            has_branch_field = any(isinstance(r, dict) and any(k in r for k in ("branch_name", "store_name", "branch")) for r in res["items"])
+            if has_branch_field:
+                res["items"] = [
+                    r for r in res["items"]
+                    if not isinstance(r, dict)
+                    or b_hint in str(r.get("branch_name") or r.get("store_name") or r.get("branch") or "").lower()
+                ]
         if not staff_member and clean_table in ("products", "inventory", "stock") and res.get("ok") and isinstance(res.get("items"), list):
             # Strip exact stock counts before returning to regular customers
             sanitized = []
@@ -946,8 +984,9 @@ def handle_whatsapp_message(
         live_api_rule = (
             f"MANDATORY LIVE DATABASE TABLES AVAILABLE FOR THIS BUSINESS: [{table_desc}]. "
             "Whenever the message asks about products, stock, prices, sales, receipts, customers, deliveries, branches, or any topic matching a table above, "
-            "you MUST call lookup_live_table(table_name, query, customer_phone_filter, branch_name, branch_id, limit) FIRST using the exact table_name from the list above "
-            "(pass query='' when listing all items, pass branch_name='<branch>' when asking about a specific branch/store like 'Jim Marof Hose', and use table_name='sales' with limit=100 for today/yesterday store sales totals). "
+            "you MUST call lookup_live_table(table_name, query, customer_phone_filter, branch_name, branch_id, limit) FIRST using the exact table_name from the list above. "
+            "ALWAYS search and filter using human-readable NAMES (store/branch name, product name, customer name, cashier/sales rep name, rider/delivery name)—NEVER ask the user for numeric IDs. "
+            "(Pass query='' when listing all items, pass branch_name='<store/branch name>' for a specific branch, and use table_name='sales' with limit=100 for today/yesterday store sales totals). "
             "Do NOT answer from static BUSINESS CATALOG PDF text alone when a matching live table exists; always fetch live records first and report what the live table returns. "
             "If the live API records do not include a field being asked about (such as cashier or staff names on sales receipts), say plainly that the connected API does not expose that field yet instead of claiming the person does not exist. "
         )

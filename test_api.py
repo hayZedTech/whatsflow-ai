@@ -1375,8 +1375,34 @@ def test_lookup_live_table_resolves_branch_name_and_summarizes_sales():
                         "total_amount": "400.00",
                         "branch_id": 8,
                         "branch_name": "Jim Marof Hose",
+                        "cashier_name": "Iya Hose",
                         "created_at": "2026-12-15T16:00:59.000Z",
                     }
+                ],
+            }
+        if not p.get("search"):
+            return {
+                "ok": True,
+                "configured": True,
+                "items": [
+                    {
+                        "id": 80,
+                        "receipt_number": "REC-20261215-8075",
+                        "total_amount": "400.00",
+                        "branch_id": 8,
+                        "branch_name": "Jim Marof Hose",
+                        "cashier_name": "Iya Hose",
+                        "created_at": "2026-12-15T16:00:59.000Z",
+                    },
+                    {
+                        "id": 81,
+                        "receipt_number": "REC-20261215-9999",
+                        "total_amount": "500.00",
+                        "branch_id": 17,
+                        "branch_name": "Jim Marof Ventures",
+                        "cashier_name": "Other Cashier",
+                        "created_at": "2026-12-15T16:10:00.000Z",
+                    },
                 ],
             }
         return {"ok": True, "configured": True, "items": []}
@@ -1391,6 +1417,12 @@ def test_lookup_live_table_resolves_branch_name_and_summarizes_sales():
         assert res["summary"]["total_amount"] == 400.0
         assert res["summary"]["by_date"]["2026-12-15"]["total_amount"] == 400.0
         assert res["summary"]["by_branch"]["Jim Marof Hose"]["count"] == 1
+
+        # Universal name-filter fallback when remote ?search= returns []
+        cashier_res = tool_fn(table_name="sales", query="Iya Hose")
+        assert cashier_res["ok"] is True
+        assert len(cashier_res["items"]) == 1
+        assert cashier_res["items"][0]["cashier_name"] == "Iya Hose"
         return type("Resp", (), {"text": "Jim Marof Hose recorded 1 sale totaling NGN 400."})()
 
     fake_client = type("FakeClient", (), {"models": type("FakeModels", (), {"generate_content": staticmethod(owner_gen)})()})()

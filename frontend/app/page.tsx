@@ -5160,6 +5160,7 @@ export default function WhatsFlowDashboard() {
             {/* Per-Business AI Personality & Escalation Settings */}
             <form
               onSubmit={handleSaveBusinessSettings}
+              autoComplete="off"
               className="bg-white dark:bg-slate-900 rounded-2xl border border-gray-200 dark:border-slate-700/80 p-4 sm:p-5 shadow-2xs space-y-4"
             >
               <div className="flex flex-wrap items-center justify-between gap-2">
@@ -5344,6 +5345,11 @@ export default function WhatsFlowDashboard() {
                     Bank Transfer Account Details (Shown to Customers on Transfer Orders)
                   </label>
                   <input
+                    type="text"
+                    name="bank_transfer_account_details"
+                    autoComplete="off"
+                    data-lpignore="true"
+                    data-form-type="other"
                     value={settingsBankDetails}
                     onChange={(e) => setSettingsBankDetails(e.target.value)}
                     placeholder="e.g. Sample Bank | 0123456789 | Business Name Ltd"

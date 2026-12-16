@@ -724,12 +724,20 @@ def handle_whatsapp_message(
     owner_name_clean = (business.get("owner_name") or "").strip()
     owner_context = f"The business owner's name is {owner_name_clean}. " if owner_name_clean else ""
     persona_name = (business.get("assistant_name") or "").strip()
-    persona_rule = (
-        f"Your name is {persona_name}, and you work on the sales & support team at {business['name']}. {owner_context}"
-        f"If the customer asks your name, introduce yourself naturally as {persona_name}. "
-        if persona_name
-        else f"You are a sales representative on the team at {business['name']}. {owner_context}If asked your name, say you are on the {business['name']} sales team. "
-    )
+    if staff_member:
+        persona_rule = (
+            f"You are {persona_name or 'the internal operations assistant'} at {business['name']}. "
+            f"You are speaking internally with {staff_member['first_name']} ({staff_member['full_name']}), "
+            f"whose role is '{staff_member['role']}'. {owner_context}"
+            "Speak to them as a helpful internal teammate/assistant, NEVER as if they are an external customer or buyer. "
+        )
+    else:
+        persona_rule = (
+            f"Your name is {persona_name}, and you work on the sales & support team at {business['name']}. {owner_context}"
+            f"If the customer asks your name, introduce yourself naturally as {persona_name}. "
+            if persona_name
+            else f"You are a sales representative on the team at {business['name']}. {owner_context}If asked your name, say you are on the {business['name']} sales team. "
+        )
     summary_block = (
         f"BUSINESS OVERVIEW & SERVICES:\n{business['business_summary'].strip()}\n\n"
         if (business.get("business_summary") or "").strip()
@@ -823,7 +831,7 @@ def handle_whatsapp_message(
                 "table": matched["name"],
                 "search": query,
                 "q": query,
-                "customer_phone": customer_phone_filter or customer_phone,
+                "customer_phone": customer_phone_filter if staff_member else (customer_phone_filter or customer_phone),
                 "limit": 10,
             },
         )
@@ -855,9 +863,11 @@ def handle_whatsapp_message(
             for s in live_sources
         )
         live_api_rule = (
-            f"LIVE DATABASE TABLES AVAILABLE FOR THIS BUSINESS: [{table_desc}]. "
-            "Whenever relevant, call lookup_live_table(table_name, query, customer_phone_filter) "
-            "using the exact table_name from the list above to fetch live data from this store's database. "
+            f"MANDATORY LIVE DATABASE TABLES AVAILABLE FOR THIS BUSINESS: [{table_desc}]. "
+            "Whenever the message asks about products, stock, prices, sales, receipts, customers, deliveries, branches, or any topic matching a table above, "
+            "you MUST call lookup_live_table(table_name, query, customer_phone_filter) FIRST using the exact table_name from the list above "
+            "(pass query='' when listing all items, e.g. 'what products do we have?'). "
+            "Do NOT answer from static BUSINESS CATALOG PDF text alone when a matching live table exists; always fetch live records first and report what the live table returns. "
         )
 
     if staff_member:
@@ -894,6 +904,30 @@ def handle_whatsapp_message(
             else ""
         )
 
+    if staff_member:
+        active_tools = live_tools
+        prompt_audience = "staff member"
+        tail_rules = (
+            f"INTERNAL TEAM ASSISTANT RULES: Address {staff_member['first_name']} directly as an internal colleague/owner. "
+            f"NEVER pitch {business['name']} products or services to {staff_member['first_name']} as if they are a customer, "
+            "NEVER say 'explore our features anytime you are ready', and NEVER offer to escalate them to a superior or manager. "
+            "If live database tables are configured, ALWAYS call lookup_live_table() or get_store_internal_stats() first so your answer uses live store data rather than only static PDF text. "
+            "If information is not in the live database or catalog, state that plainly."
+        )
+    else:
+        active_tools = [create_order, escalate_to_owner, *live_tools]
+        prompt_audience = "customer"
+        tail_rules = (
+            f"- {missing_info_rule} "
+            "Always check EXISTING CUSTOMER ORDERS before acting. "
+            f"{escalation_rule} "
+            "STRICT ORDER & PAYMENT RULES: "
+            "1) NEVER call create_order when the customer is just saying 'thanks', 'alright', 'ok', 'noted', 'goodbye', or asking about an order that already exists. "
+            "2) Only call create_order when the customer is explicitly confirming a NEW purchase and has provided their name. "
+            "3) If an order is already in EXISTING CUSTOMER ORDERS, simply refer to that existing order ID and do not log it again unless they clearly ask to buy an extra separate item. "
+            "4) After create_order succeeds, ALWAYS include the exact payment_instructions returned by create_order (bank account details, Paystack/Flutterwave link, or Pay on Delivery instructions) clearly in your reply."
+        )
+
     system_instruction = (
         f"{persona_rule}"
         f"Industry: {business['industry']}. TONE: {tone_style} "
@@ -904,22 +938,15 @@ def handle_whatsapp_message(
         "- If RECENT CHAT HISTORY already has previous messages, NEVER start your reply with 'Hi', 'Hey', 'Hello', or 'Welcome'. Answer directly. "
         "- NEVER repeat the same sentence, address, or closing question from your previous replies in RECENT CHAT HISTORY. "
         "- Avoid robotic or e-commerce filler phrases like 'add to cart', 'hook you up', 'power up your tech', 'gear up with a new device', 'fantastic gadget', or 'friendly sales assistant'. "
-        "- If the customer just says 'thanks', 'ok', or 'noted', give a brief warm 1-sentence reply without pushing a sale again. "
-        "- Always reply in the SAME language as the LATEST CUSTOMER MESSAGE (e.g., if the latest message is in English, reply in clear English even if earlier history was in Yoruba or Pidgin). "
+        "- If the sender just says 'thanks', 'ok', or 'noted', give a brief warm 1-sentence reply. "
+        "- Always reply in the SAME language as the LATEST MESSAGE (e.g., if the latest message is in English, reply in clear English even if earlier history was in Yoruba or Pidgin). "
         "- Keep wording natural, clear, and dignified (never echo garbled slang like 'Wala o' or nonsensical transcription words). "
-        "- ONLY quote prices, products, services, delivery fees, and policies found in BUSINESS OVERVIEW or BUSINESS CATALOG below. Never invent items or services. "
+        "- ONLY quote prices, products, services, delivery fees, and policies found in live database tools, BUSINESS OVERVIEW, or BUSINESS CATALOG below. Never invent items or services. "
         "- Base your wording, metaphors, and emojis strictly on what the business actually sells in BUSINESS OVERVIEW and BUSINESS CATALOG (never force unrelated themes like cars, garages, or fleets unless the catalog itself is about them). "
         "- NEVER share bare relative URL paths like '/landing' or '/dashboard' on WhatsApp; only share a full https:// link if present in BUSINESS OVERVIEW or CATALOG, otherwise say you don't have the direct link handy. "
-        f"- {missing_info_rule} "
-        "Always check EXISTING CUSTOMER ORDERS before acting. "
         f"{role_access_rule} "
-        f"{live_api_rule}"
-        f"{escalation_rule} "
-        "STRICT ORDER & PAYMENT RULES: "
-        "1) NEVER call create_order when the customer is just saying 'thanks', 'alright', 'ok', 'noted', 'goodbye', or asking about an order that already exists. "
-        "2) Only call create_order when the customer is explicitly confirming a NEW purchase and has provided their name. "
-        "3) If an order is already in EXISTING CUSTOMER ORDERS, simply refer to that existing order ID and do not log it again unless they clearly ask to buy an extra separate item. "
-        "4) After create_order succeeds, ALWAYS include the exact payment_instructions returned by create_order (bank account details, Paystack/Flutterwave link, or Pay on Delivery instructions) clearly in your reply."
+        f"{live_api_rule} "
+        f"{tail_rules}"
     )
 
     clean_for_lang = re.sub(r"^\[Voice Note\]:\s*", "", incoming_text or "", flags=re.IGNORECASE).strip()
@@ -938,18 +965,21 @@ def handle_whatsapp_message(
         detected_lang = "English"
 
     language_override = (
-        f"CRITICAL LANGUAGE & TONE OVERRIDE: The customer's LATEST message is in {detected_lang}. "
+        f"CRITICAL LANGUAGE & TONE OVERRIDE: The {prompt_audience}'s LATEST message is in {detected_lang}. "
         f"You MUST reply in {detected_lang} ONLY (do NOT copy a different language from older chat history) "
         f"while strictly following your configured TONE ({active_tone_key}: {tone_style}).\n\n"
     )
 
+    orders_section = "" if staff_member else f"EXISTING CUSTOMER ORDERS:\n{orders_text}\n\n"
+    msg_header = f"LATEST {staff_member['role'].upper()} MESSAGE" if staff_member else "LATEST CUSTOMER MESSAGE"
+
     prompt = (
         f"{summary_block}"
         f"BUSINESS CATALOG:\n{catalog_context}\n\n"
-        f"EXISTING CUSTOMER ORDERS:\n{orders_text}\n\n"
+        f"{orders_section}"
         f"RECENT CHAT HISTORY:\n{history_text}\n\n"
         f"{language_override}"
-        f"LATEST CUSTOMER MESSAGE:\n{incoming_text}"
+        f"{msg_header}:\n{incoming_text}"
     )
 
     candidate_models: list[str] = []
@@ -967,7 +997,7 @@ def handle_whatsapp_message(
                     contents=prompt,
                     config=types.GenerateContentConfig(
                         system_instruction=system_instruction,
-                        tools=[create_order, escalate_to_owner, *live_tools],
+                        tools=active_tools,
                         temperature=0.1,
                     ),
                 )

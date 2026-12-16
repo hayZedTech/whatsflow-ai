@@ -1124,7 +1124,7 @@ def test_staff_vs_customer_privacy_and_role_permissions():
     }
 
     def cashier_gen(*, model, contents, config):
-        tool_fn = config.tools[2]
+        tool_fn = next(t for t in config.tools if getattr(t, "__name__", "") == "lookup_live_table")
         sales_res = tool_fn(table_name="sales", query="today")
         assert sales_res["ok"] is False
         assert "does not have permission" in sales_res["error"]
@@ -1307,6 +1307,8 @@ def test_staff_greeting_uses_first_name_not_customer_welcome():
 
     def _fake_generate(model, contents, config):
         captured["system"] = config.system_instruction
+        captured["contents"] = contents
+        captured["tool_names"] = [getattr(t, "__name__", str(t)) for t in (config.tools or [])]
         return _FakeResp()
 
     with patch("sales_agent.get_chat_context", return_value=(biz, [{"role": "user", "content": "hi"}], [])), \
@@ -1319,6 +1321,10 @@ def test_staff_greeting_uses_first_name_not_customer_welcome():
     assert "STAFF GREETING RULE" in captured["system"]
     assert "OWNER WELCOME GREETING" not in captured["system"]
     assert "+2348099988877" in captured["system"]
+    assert "INTERNAL TEAM ASSISTANT RULES" in captured["system"]
+    assert "create_order" not in captured["tool_names"]
+    assert "escalate_to_owner" not in captured["tool_names"]
+    assert "LATEST OWNER MESSAGE" in captured["contents"]
 
 
 

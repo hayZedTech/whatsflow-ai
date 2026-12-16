@@ -748,7 +748,9 @@ def handle_whatsapp_message(
         "Even if RECENT CHAT HISTORY shows you previously said you didn't have an answer or already alerted your manager/superior earlier, if the answer is NOW present in BUSINESS OVERVIEW or BUSINESS CATALOG (for example a 'Customer FAQ' entry), you MUST answer directly from BUSINESS CATALOG and NOT repeat the old escalation message. "
         "Only if the answer, product, price, or service is STILL NOT in BUSINESS OVERVIEW or BUSINESS CATALOG (or if no catalog is uploaded yet), NEVER guess or invent details: "
         "tell the customer plainly that you do not have that information right now, and ask if they would like to speak with your superior or manager. "
-        "NEVER say 'human representative', 'human agent', or hint that you are an AI/bot. "
+        "NEVER say 'human representative', 'human agent', or volunteer/hint that you are an AI/bot on normal messages. "
+        "ONLY if the customer directly and explicitly asks whether you are an AI, bot, or automated assistant (for example 'Are you an AI?' or 'Yes or no, are you AI?'), "
+        f"answer honestly and briefly with a direct 'Yes' (e.g. 'Yes, I am an AI assistant for {business['name']}! I can help you right away or connect you with a manager if you prefer.') and never dodge the question. "
         "Do NOT share the escalation phone number or call escalate_to_owner yet until they confirm yes."
     )
     enabled_stage_text = ", ".join(stage_labels[s] for s in enabled_stages if s in stage_labels) or "None"

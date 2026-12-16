@@ -1655,6 +1655,7 @@ def test_live_api_schema_discovery_and_customer_field_filtering():
         sales_agent.handle_whatsapp_message(3, "+2348099998888", "What is the owner's name?")
     assert "Quadri Olamilekan" not in captured_owner["system"]
     assert "NEVER reveal the business owner's personal name" in captured_owner["system"]
+    assert "ONLY if the customer directly and explicitly asks whether you are an AI" in captured_owner["system"]
 
 
 

@@ -690,6 +690,8 @@ def delete_business(business_id: int) -> dict:
         cur.execute("DELETE FROM whatsflow_chat_states WHERE business_id = %s", (business_id,))
         cur.execute("DELETE FROM whatsflow_messages WHERE business_id = %s", (business_id,))
         cur.execute("DELETE FROM whatsflow_orders WHERE business_id = %s", (business_id,))
+        cur.execute("DELETE FROM whatsflow_staff WHERE business_id = %s", (business_id,))
+        cur.execute("DELETE FROM whatsflow_role_permissions WHERE business_id = %s", (business_id,))
         cur.execute("DELETE FROM whatsflow_businesses WHERE id = %s RETURNING id, name", (business_id,))
         deleted = cur.fetchone()
     if not deleted:
@@ -771,6 +773,20 @@ def update_business_settings(business_id: int, payload: BusinessSettingsUpdate) 
                 ),
             )
             r = cur.fetchone()
+            owner_clean = (payload.owner_name or "").strip()
+            if r and len(owner_clean) >= 2:
+                cur.execute(
+                    """
+                    INSERT INTO whatsflow_staff (business_id, full_name, phone, role)
+                    SELECT %s, %s, '', 'owner'
+                    WHERE NOT EXISTS (
+                        SELECT 1 FROM whatsflow_staff
+                        WHERE business_id = %s AND LOWER(TRIM(full_name)) = LOWER(%s)
+                    )
+                    ON CONFLICT (business_id, phone) DO NOTHING
+                    """,
+                    (business_id, owner_clean, business_id, owner_clean),
+                )
     except Exception as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     if not r:

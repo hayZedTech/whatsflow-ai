@@ -155,6 +155,21 @@ def _run_schema_ddl(conn) -> None:
         cur.execute("ALTER TABLE whatsflow_role_permissions ADD COLUMN IF NOT EXISTS ai_tone TEXT NOT NULL DEFAULT 'friendly_lagos'")
         cur.execute(
             """
+            INSERT INTO whatsflow_staff (business_id, full_name, phone, role)
+            SELECT b.id, TRIM(b.owner_name), '', 'owner'
+            FROM whatsflow_businesses b
+            WHERE b.owner_name IS NOT NULL
+              AND TRIM(b.owner_name) <> ''
+              AND NOT EXISTS (
+                  SELECT 1 FROM whatsflow_staff s
+                  WHERE s.business_id = b.id
+                    AND LOWER(TRIM(s.full_name)) = LOWER(TRIM(b.owner_name))
+              )
+            ON CONFLICT (business_id, phone) DO NOTHING
+            """
+        )
+        cur.execute(
+            """
             CREATE TABLE IF NOT EXISTS whatsflow_users (
                 id SERIAL PRIMARY KEY,
                 email TEXT UNIQUE NOT NULL,

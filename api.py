@@ -941,6 +941,23 @@ def save_role_permissions(business_id: int, payload: RolePermissionsUpdateReques
     return {"role": clean_role, "permissions": [p for p in clean_perms.split(",") if p]}
 
 
+@app.delete("/api/v1/businesses/{business_id}/staff/roles/{role}", tags=["Staff & Security"], dependencies=[Depends(auth.require_owner)])
+def delete_custom_role(business_id: int, role: str) -> dict:
+    ensure_schema_updates()
+    clean_role = role.strip().lower()
+    if clean_role in DEFAULT_ROLE_PERMISSIONS:
+        raise HTTPException(status_code=400, detail="Default system roles cannot be deleted.")
+    with get_conn() as conn, conn.cursor() as cur:
+        cur.execute(
+            "DELETE FROM whatsflow_role_permissions WHERE business_id = %s AND role = %s RETURNING role",
+            (business_id, clean_role),
+        )
+        row = cur.fetchone()
+    if not row:
+        raise HTTPException(status_code=404, detail="Custom role not found.")
+    return {"deleted_role": row[0]}
+
+
 @app.post("/api/v1/businesses/{business_id}/pins/verify", tags=["Staff & Security"], dependencies=[Depends(auth.require_owner)])
 def verify_business_pin(business_id: int, payload: PinVerifyRequest) -> dict:
     ensure_schema_updates()

@@ -724,6 +724,9 @@ export default function WhatsFlowDashboard() {
     owner: ["view_stock_counts", "view_daily_sales", "view_inbox_stats", "view_customers", "view_deliveries"],
   });
   const [savingRolePerm, setSavingRolePerm] = useState<string | null>(null);
+  const [selectedRoleKey, setSelectedRoleKey] = useState<string>("cashier");
+  const [newCustomRoleName, setNewCustomRoleName] = useState<string>("");
+  const [creatingCustomRole, setCreatingCustomRole] = useState<boolean>(false);
   const [pinTypeEdit, setPinTypeEdit] = useState<"staff" | "developer">("staff");
   const [currentPinInput, setCurrentPinInput] = useState("");
   const [newPinInput, setNewPinInput] = useState("");
@@ -1209,12 +1212,53 @@ export default function WhatsFlowDashboard() {
         body: JSON.stringify({ role: roleKey, permissions: nextPerms }),
       });
       if (!res.ok) throw new Error(`HTTP ${res.status}`);
-      notify(`Updated permissions for ${roleKey}.`, "Role Updated");
+      notify(`Updated permissions for ${roleKey.replace(/_/g, " ")}.`, "Role Saved");
     } catch {
       notifyError("Failed to save role permissions.");
       void loadStaffAndRoles(selectedBizId);
     } finally {
       setSavingRolePerm(null);
+    }
+  }
+
+  async function handleCreateCustomRole(e: React.FormEvent) {
+    e.preventDefault();
+    const slug = newCustomRoleName
+      .trim()
+      .toLowerCase()
+      .replace(/[^a-z0-9]+/g, "_")
+      .replace(/^_+|_+$/g, "");
+    if (!slug || !selectedBizId) return;
+    setCreatingCustomRole(true);
+    try {
+      await handleSaveRolePermissions(slug, ["view_stock_counts"]);
+      setSelectedRoleKey(slug);
+      setNewCustomRoleName("");
+    } finally {
+      setCreatingCustomRole(false);
+    }
+  }
+
+  async function handleDeleteCustomRole(roleKey: string) {
+    if (!selectedBizId) return;
+    try {
+      const res = await apiFetch(
+        `/api/v1/businesses/${selectedBizId}/staff/roles/${encodeURIComponent(roleKey)}`,
+        { method: "DELETE" }
+      );
+      if (!res.ok) {
+        const d = await res.json().catch(() => ({}));
+        throw new Error(d.detail || `HTTP ${res.status}`);
+      }
+      setRolePermissions((prev) => {
+        const next = { ...prev };
+        delete next[roleKey];
+        return next;
+      });
+      if (selectedRoleKey === roleKey) setSelectedRoleKey("cashier");
+      notify(`Deleted custom role "${roleKey.replace(/_/g, " ")}".`, "Role Removed");
+    } catch (err) {
+      notifyError(err instanceof Error ? err.message : "Failed to delete custom role");
     }
   }
 
@@ -4438,12 +4482,13 @@ export default function WhatsFlowDashboard() {
                       <select
                         value={staffRoleInput}
                         onChange={(e) => setStaffRoleInput(e.target.value)}
-                        className="w-full bg-white dark:bg-slate-900 border border-gray-300 dark:border-slate-700 text-gray-900 dark:text-white rounded-xl px-3 py-2 text-xs sm:text-sm font-semibold"
+                        className="w-full bg-white dark:bg-slate-900 border border-gray-300 dark:border-slate-700 text-gray-900 dark:text-white rounded-xl px-3 py-2 text-xs sm:text-sm font-semibold capitalize"
                       >
-                        <option value="cashier">Cashier</option>
-                        <option value="inventory_manager">Inventory Manager</option>
-                        <option value="manager">Manager</option>
-                        <option value="owner">Owner</option>
+                        {Object.keys(rolePermissions).map((rKey) => (
+                          <option key={rKey} value={rKey}>
+                            {rKey.replace(/_/g, " ")}
+                          </option>
+                        ))}
                       </select>
                     </div>
                   </div>
@@ -4469,66 +4514,210 @@ export default function WhatsFlowDashboard() {
                 </form>
               )}
 
-              {staffPanelMode === "roles" && (
-                <div className="rounded-2xl border border-sky-200 dark:border-sky-500/40 bg-sky-50/40 dark:bg-sky-950/20 p-4 space-y-3">
-                  <div>
-                    <h3 className="text-sm font-bold text-gray-900 dark:text-white">
-                      Configure Role Permissions
-                    </h3>
-                    <p className="text-[11px] text-gray-500 dark:text-slate-300">
-                      Choose what sensitive store data each staff role can ask the AI for on WhatsApp.
-                    </p>
-                  </div>
-                  <div className="grid sm:grid-cols-2 gap-3">
-                    {["cashier", "inventory_manager", "manager", "owner"].map((roleKey) => {
-                      const perms = rolePermissions[roleKey] || [];
-                      const allOpts = [
-                        { key: "view_stock_counts", label: "Exact Stock Counts & Low Stock" },
-                        { key: "view_daily_sales", label: "Daily Sales, Revenue & Receipts" },
-                        { key: "view_inbox_stats", label: "Today's Messages & Enquiry Counts" },
-                        { key: "view_customers", label: "Customer Balances & Debts" },
-                        { key: "view_deliveries", label: "Dispatch & Delivery Status" },
-                      ];
-                      return (
-                        <div
-                          key={roleKey}
-                          className="rounded-xl bg-white dark:bg-slate-900 border border-gray-200 dark:border-slate-700 p-3 space-y-2"
+              {staffPanelMode === "roles" && (() => {
+                const defaultRoles = new Set(["cashier", "inventory_manager", "manager", "owner"]);
+                const allRoleKeys = Object.keys(rolePermissions);
+                const activeRoleKey = rolePermissions[selectedRoleKey] ? selectedRoleKey : (allRoleKeys[0] || "cashier");
+                const activePerms = rolePermissions[activeRoleKey] || [];
+                const permFeatures = [
+                  {
+                    key: "view_stock_counts",
+                    label: "Exact Stock Counts & Low Stock",
+                    desc: "Allow this role to ask exact remaining unit quantities and low-stock items.",
+                  },
+                  {
+                    key: "view_daily_sales",
+                    label: "Daily Sales, Revenue & Receipts",
+                    desc: "Allow this role to ask today's total sales, revenue, and live sales receipts.",
+                  },
+                  {
+                    key: "view_inbox_stats",
+                    label: "Today's Messages & Enquiry Counts",
+                    desc: "Allow this role to ask how many customer messages or open enquiries arrived today.",
+                  },
+                  {
+                    key: "view_customers",
+                    label: "Customer Balances & Debts",
+                    desc: "Allow this role to look up customer balances, last purchase dates, and follow-up info.",
+                  },
+                  {
+                    key: "view_deliveries",
+                    label: "Dispatch & Delivery Status",
+                    desc: "Allow this role to check live dispatch rider and delivery tracking updates.",
+                  },
+                ];
+                return (
+                  <div className="rounded-2xl border border-indigo-200/80 dark:border-indigo-500/40 bg-indigo-50/30 dark:bg-slate-800/50 p-4 sm:p-5 space-y-4">
+                    <div className="flex flex-wrap items-center justify-between gap-3">
+                      <div>
+                        <h3 className="text-sm font-extrabold text-gray-900 dark:text-white">
+                          Role Feature Toggles &amp; Custom Roles
+                        </h3>
+                        <p className="text-[11px] text-gray-500 dark:text-slate-300">
+                          Select a role below or create a custom role, then flip toggles to control what the AI shares with them.
+                        </p>
+                      </div>
+                      <form onSubmit={handleCreateCustomRole} className="flex items-center gap-2">
+                        <input
+                          type="text"
+                          value={newCustomRoleName}
+                          onChange={(e) => setNewCustomRoleName(e.target.value)}
+                          placeholder="New custom role (e.g. Accountant)"
+                          className="bg-white dark:bg-slate-900 border border-gray-300 dark:border-slate-700 text-gray-900 dark:text-white rounded-xl px-3 py-1.5 text-xs focus:outline-none focus:ring-2 focus:ring-indigo-500"
+                        />
+                        <button
+                          type="submit"
+                          disabled={creatingCustomRole || !newCustomRoleName.trim()}
+                          className="px-3 py-1.5 rounded-xl text-xs font-bold bg-indigo-600 hover:bg-indigo-700 text-white disabled:opacity-50 cursor-pointer shrink-0"
                         >
-                          <div className="flex items-center justify-between">
-                            <span className="text-xs font-extrabold uppercase tracking-wide text-gray-900 dark:text-white">
-                              {roleKey.replace("_", " ")}
-                            </span>
-                            {savingRolePerm === roleKey && (
-                              <span className="text-[10px] font-semibold text-sky-600">Saving...</span>
-                            )}
+                          {creatingCustomRole ? "Adding..." : "+ Custom Role"}
+                        </button>
+                      </form>
+                    </div>
+
+                    {/* Role Selector Cards */}
+                    <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 gap-2.5">
+                      {allRoleKeys.map((rKey) => {
+                        const isSelected = activeRoleKey === rKey;
+                        const permsCount = (rolePermissions[rKey] || []).length;
+                        const staffCount = staffList.filter((s) => s.role.toLowerCase() === rKey.toLowerCase()).length;
+                        const isCustom = !defaultRoles.has(rKey);
+                        return (
+                          <div
+                            key={rKey}
+                            onClick={() => setSelectedRoleKey(rKey)}
+                            className={`p-3 rounded-xl border text-left transition-all cursor-pointer relative ${
+                              isSelected
+                                ? "border-indigo-600 bg-white dark:bg-slate-900 ring-2 ring-indigo-500/20 shadow-xs"
+                                : "border-gray-200 dark:border-slate-700 bg-white/70 dark:bg-slate-900/60 hover:border-gray-300"
+                            }`}
+                          >
+                            <div className="flex items-center justify-between gap-1 mb-1.5">
+                              <span className="text-xs font-extrabold capitalize text-gray-900 dark:text-white truncate">
+                                {rKey.replace(/_/g, " ")}
+                              </span>
+                              <span
+                                className={`text-[10px] font-bold px-2 py-0.5 rounded-full shrink-0 ${
+                                  isSelected
+                                    ? "bg-indigo-600 text-white"
+                                    : "bg-gray-200 dark:bg-slate-700 text-gray-700 dark:text-slate-200"
+                                }`}
+                              >
+                                {staffCount} staff
+                              </span>
+                            </div>
+                            <div className="flex items-center justify-between gap-2 text-[11px] text-gray-500 dark:text-slate-300">
+                              <span>
+                                {permsCount}/{permFeatures.length} enabled
+                              </span>
+                              {isCustom && (
+                                <button
+                                  type="button"
+                                  onClick={(e) => {
+                                    e.stopPropagation();
+                                    void handleDeleteCustomRole(rKey);
+                                  }}
+                                  className="text-rose-600 dark:text-rose-400 hover:underline font-semibold cursor-pointer"
+                                >
+                                  Delete
+                                </button>
+                              )}
+                            </div>
                           </div>
-                          <div className="space-y-1.5">
-                            {allOpts.map((opt) => {
-                              const checked = perms.includes(opt.key);
-                              return (
-                                <label key={opt.key} className="flex items-center gap-2 text-xs text-gray-700 dark:text-slate-200 cursor-pointer">
-                                  <input
-                                    type="checkbox"
-                                    checked={checked}
-                                    onChange={(e) => {
-                                      const next = e.target.checked
-                                        ? [...perms, opt.key]
-                                        : perms.filter((p) => p !== opt.key);
-                                      void handleSaveRolePermissions(roleKey, next);
-                                    }}
-                                    className="accent-sky-600 rounded cursor-pointer"
-                                  />
-                                  <span>{opt.label}</span>
-                                </label>
-                              );
-                            })}
+                        );
+                      })}
+                    </div>
+
+                    {/* Selected Role Action Bar */}
+                    <div className="flex flex-wrap items-center justify-between gap-2 bg-white dark:bg-slate-900 rounded-xl border border-gray-200 dark:border-slate-700 px-3.5 py-2.5">
+                      <span className="text-xs font-bold text-gray-800 dark:text-white capitalize">
+                        Configuring: <span className="text-indigo-600 dark:text-indigo-400">{activeRoleKey.replace(/_/g, " ")}</span>
+                      </span>
+                      <div className="flex flex-wrap items-center gap-2">
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setRolePermissions((prev) => ({
+                              ...prev,
+                              [activeRoleKey]: permFeatures.map((f) => f.key),
+                            }))
+                          }
+                          className="px-2.5 py-1 rounded-lg text-[11px] font-bold bg-emerald-50 dark:bg-emerald-950/50 text-emerald-700 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-500/30 cursor-pointer"
+                        >
+                          Enable All
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setRolePermissions((prev) => ({
+                              ...prev,
+                              [activeRoleKey]: [],
+                            }))
+                          }
+                          className="px-2.5 py-1 rounded-lg text-[11px] font-bold bg-rose-50 dark:bg-rose-950/50 text-rose-700 dark:text-rose-300 border border-rose-200 dark:border-rose-500/30 cursor-pointer"
+                        >
+                          Disable All
+                        </button>
+                        <button
+                          type="button"
+                          disabled={savingRolePerm === activeRoleKey}
+                          onClick={() => void handleSaveRolePermissions(activeRoleKey, activePerms)}
+                          className="px-3.5 py-1 rounded-lg text-[11px] font-extrabold bg-emerald-600 hover:bg-emerald-700 text-white disabled:opacity-50 cursor-pointer"
+                        >
+                          {savingRolePerm === activeRoleKey ? "Saving..." : "Save Role Toggles"}
+                        </button>
+                      </div>
+                    </div>
+
+                    {/* Granular Toggle Switches */}
+                    <div className="space-y-2">
+                      {permFeatures.map((feat) => {
+                        const enabled = activePerms.includes(feat.key);
+                        return (
+                          <div
+                            key={feat.key}
+                            onClick={() => {
+                              const next = enabled
+                                ? activePerms.filter((p) => p !== feat.key)
+                                : [...activePerms, feat.key];
+                              setRolePermissions((prev) => ({ ...prev, [activeRoleKey]: next }));
+                            }}
+                            className="flex items-center justify-between gap-4 bg-white dark:bg-slate-900 border border-gray-200 dark:border-slate-700 rounded-xl px-4 py-3 cursor-pointer hover:border-indigo-300 transition"
+                          >
+                            <div className="min-w-0">
+                              <p className="text-xs sm:text-sm font-bold text-gray-900 dark:text-white">
+                                {feat.label}
+                              </p>
+                              <p className="text-[11px] text-gray-500 dark:text-slate-300 mt-0.5">{feat.desc}</p>
+                            </div>
+                            <button
+                              type="button"
+                              role="switch"
+                              aria-checked={enabled}
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                const next = enabled
+                                  ? activePerms.filter((p) => p !== feat.key)
+                                  : [...activePerms, feat.key];
+                                setRolePermissions((prev) => ({ ...prev, [activeRoleKey]: next }));
+                              }}
+                              className={`relative inline-flex h-6 w-11 shrink-0 items-center rounded-full transition-colors cursor-pointer ${
+                                enabled ? "bg-emerald-600" : "bg-gray-300 dark:bg-slate-600"
+                              }`}
+                            >
+                              <span
+                                className={`inline-block h-4 w-4 transform rounded-full bg-white transition-transform ${
+                                  enabled ? "translate-x-6" : "translate-x-1"
+                                }`}
+                              />
+                            </button>
                           </div>
-                        </div>
-                      );
-                    })}
+                        );
+                      })}
+                    </div>
                   </div>
-                </div>
-              )}
+                );
+              })()}
 
               {staffPanelMode === "pins" && (
                 <form

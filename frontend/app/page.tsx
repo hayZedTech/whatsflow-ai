@@ -45,6 +45,7 @@ interface Business {
   live_api_sources?: LiveApiSource[];
   has_staff_pin?: boolean;
   has_developer_pin?: boolean;
+  owner_name?: string | null;
 }
 
 interface StaffMember {
@@ -688,6 +689,7 @@ export default function WhatsFlowDashboard() {
   const [settingsPaymentMode, setSettingsPaymentMode] = useState<PaymentMode>("bank_transfer");
   const [settingsBankDetails, setSettingsBankDetails] = useState("");
   const [settingsAssistantName, setSettingsAssistantName] = useState("");
+  const [settingsOwnerName, setSettingsOwnerName] = useState("");
   const [settingsBusinessSummary, setSettingsBusinessSummary] = useState("");
   const [settingsBizName, setSettingsBizName] = useState("");
   const [settingsBizIndustry, setSettingsBizIndustry] = useState("retail");
@@ -724,6 +726,12 @@ export default function WhatsFlowDashboard() {
     cashier: ["view_stock_counts", "view_deliveries"],
   });
   const [roleOrder, setRoleOrder] = useState<string[]>(["owner", "manager", "inventory_manager", "cashier"]);
+  const [roleTones, setRoleTones] = useState<Record<string, AiTone>>({
+    owner: "friendly_lagos",
+    manager: "friendly_lagos",
+    inventory_manager: "friendly_lagos",
+    cashier: "friendly_lagos",
+  });
   const [draggedRoleKey, setDraggedRoleKey] = useState<string | null>(null);
   const [savingRolePerm, setSavingRolePerm] = useState<string | null>(null);
   const [selectedRoleKey, setSelectedRoleKey] = useState<string>("owner");
@@ -1141,10 +1149,22 @@ export default function WhatsFlowDashboard() {
       ]);
       if (staffRes.ok) setStaffList(await staffRes.json());
       if (rolesRes.ok) {
-        const rolesData: Record<string, string[]> = await rolesRes.json();
-        setRolePermissions(rolesData);
+        const rolesData: Record<string, { permissions?: string[]; ai_tone?: AiTone } | string[]> = await rolesRes.json();
+        const permsMap: Record<string, string[]> = {};
+        const tonesMap: Record<string, AiTone> = {};
+        for (const [k, v] of Object.entries(rolesData)) {
+          if (Array.isArray(v)) {
+            permsMap[k] = v;
+            tonesMap[k] = "friendly_lagos";
+          } else {
+            permsMap[k] = Array.isArray(v?.permissions) ? v.permissions : [];
+            tonesMap[k] = (v?.ai_tone as AiTone) || "friendly_lagos";
+          }
+        }
+        setRolePermissions(permsMap);
+        setRoleTones(tonesMap);
         const hierarchy = ["owner", "manager", "inventory_manager", "cashier"];
-        const keys = Object.keys(rolesData);
+        const keys = Object.keys(permsMap);
         const ordered = [
           ...hierarchy.filter((k) => keys.includes(k)),
           ...keys.filter((k) => !hierarchy.includes(k)),
@@ -1214,18 +1234,20 @@ export default function WhatsFlowDashboard() {
     });
   }
 
-  async function handleSaveRolePermissions(roleKey: string, nextPerms: string[]) {
+  async function handleSaveRolePermissions(roleKey: string, nextPerms: string[], nextTone?: AiTone) {
     if (!selectedBizId) return;
+    const toneToSave = nextTone || roleTones[roleKey] || "friendly_lagos";
     setRolePermissions((prev) => ({ ...prev, [roleKey]: nextPerms }));
+    setRoleTones((prev) => ({ ...prev, [roleKey]: toneToSave }));
     setSavingRolePerm(roleKey);
     try {
       const res = await apiFetch(`/api/v1/businesses/${selectedBizId}/staff/roles`, {
         method: "PUT",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ role: roleKey, permissions: nextPerms }),
+        body: JSON.stringify({ role: roleKey, permissions: nextPerms, ai_tone: toneToSave }),
       });
       if (!res.ok) throw new Error(`HTTP ${res.status}`);
-      notify(`Updated permissions for ${roleKey.replace(/_/g, " ")}.`, "Role Saved");
+      notify(`Saved permissions & AI tone for ${roleKey.replace(/_/g, " ")}.`, "Role Saved");
     } catch {
       notifyError("Failed to save role permissions.");
       void loadStaffAndRoles(selectedBizId);
@@ -1652,6 +1674,7 @@ export default function WhatsFlowDashboard() {
     setSettingsPaymentMode(biz.payment_mode || "bank_transfer");
     setSettingsBankDetails(biz.bank_details || "");
     setSettingsAssistantName(biz.assistant_name || "");
+    setSettingsOwnerName(biz.owner_name || "");
     setSettingsBusinessSummary(biz.business_summary || "");
     setSettingsBizName(biz.name || "");
     const rawInd = (biz.industry || "retail").trim();
@@ -1710,6 +1733,7 @@ export default function WhatsFlowDashboard() {
           payment_mode: settingsPaymentMode,
           bank_details: settingsBankDetails.trim() || null,
           assistant_name: settingsAssistantName.trim() || null,
+          owner_name: settingsOwnerName.trim() || null,
           business_summary: settingsBusinessSummary.trim() || null,
           escalation_stages: settingsEscalationStages.join(","),
           auto_remind_hours: settingsAutoRemindHours,
@@ -4674,11 +4698,28 @@ export default function WhatsFlowDashboard() {
                       })}
                     </div>
 
-                    {/* Selected Role Action Bar */}
-                    <div className="flex flex-wrap items-center justify-between gap-2 bg-white dark:bg-slate-900 rounded-xl border border-gray-200 dark:border-slate-700 px-3.5 py-2.5">
-                      <span className="text-xs font-bold text-gray-800 dark:text-white capitalize">
-                        Configuring: <span className="text-indigo-600 dark:text-indigo-400">{activeRoleKey.replace(/_/g, " ")}</span>
-                      </span>
+                    {/* Selected Role Action Bar & Role AI Tone */}
+                    <div className="flex flex-wrap items-center justify-between gap-2.5 bg-white dark:bg-slate-900 rounded-xl border border-gray-200 dark:border-slate-700 px-3.5 py-2.5">
+                      <div className="flex flex-wrap items-center gap-2.5">
+                        <span className="text-xs font-bold text-gray-800 dark:text-white capitalize">
+                          Configuring: <span className="text-indigo-600 dark:text-indigo-400">{activeRoleKey.replace(/_/g, " ")}</span>
+                        </span>
+                        <select
+                          aria-label="AI Tone for this role"
+                          value={roleTones[activeRoleKey] || "friendly_lagos"}
+                          onChange={(e) =>
+                            setRoleTones((prev) => ({ ...prev, [activeRoleKey]: e.target.value as AiTone }))
+                          }
+                          className="bg-gray-50 dark:bg-slate-800 border border-gray-300 dark:border-slate-700 text-gray-900 dark:text-white rounded-lg px-2.5 py-1 text-[11px] font-semibold focus:outline-none focus:ring-2 focus:ring-indigo-500"
+                        >
+                          <option value="playful">Tone: Funny &amp; Playful</option>
+                          <option value="informal">Tone: Casual &amp; Informal</option>
+                          <option value="friendly_lagos">Tone: Warm &amp; Friendly (Default)</option>
+                          <option value="concise">Tone: Short &amp; Concise</option>
+                          <option value="luxury">Tone: Luxury Concierge</option>
+                          <option value="formal">Tone: Formal / Corporate</option>
+                        </select>
+                      </div>
                       <div className="flex flex-wrap items-center gap-2">
                         <button
                           type="button"
@@ -4992,6 +5033,18 @@ export default function WhatsFlowDashboard() {
                     value={settingsAssistantName}
                     onChange={(e) => setSettingsAssistantName(e.target.value)}
                     placeholder="e.g. Alex, Maya, Sam"
+                    className="w-full bg-gray-50 dark:bg-slate-800 border border-gray-300 dark:border-slate-700 text-gray-900 dark:text-white placeholder-gray-400 dark:placeholder-slate-300 rounded-xl px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-emerald-500"
+                  />
+                </div>
+
+                <div>
+                  <label className="block text-xs font-semibold text-gray-700 dark:text-slate-100 mb-1">
+                    Business Owner Name (Optional)
+                  </label>
+                  <input
+                    value={settingsOwnerName}
+                    onChange={(e) => setSettingsOwnerName(e.target.value)}
+                    placeholder="e.g. Azeez, Chief, Mrs. Ade"
                     className="w-full bg-gray-50 dark:bg-slate-800 border border-gray-300 dark:border-slate-700 text-gray-900 dark:text-white placeholder-gray-400 dark:placeholder-slate-300 rounded-xl px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-emerald-500"
                   />
                 </div>

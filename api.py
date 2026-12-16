@@ -73,6 +73,7 @@ class StaffUpdateRequest(BaseModel):
 class RolePermissionsUpdateRequest(BaseModel):
     role: str = Field(..., min_length=2)
     permissions: list[str] = Field(default_factory=list)
+    ai_tone: AiTone = "friendly_lagos"
 
 
 class PinVerifyRequest(BaseModel):
@@ -103,6 +104,7 @@ class BusinessCreate(BaseModel):
     live_api_key: Optional[str] = None
     live_api_sources: Optional[list[LiveApiSourceItem]] = None
     developer_pin: Optional[str] = None
+    owner_name: Optional[str] = None
 
 
 class BusinessSettingsUpdate(BaseModel):
@@ -123,6 +125,7 @@ class BusinessSettingsUpdate(BaseModel):
     live_api_key: Optional[str] = None
     live_api_sources: Optional[list[LiveApiSourceItem]] = None
     developer_pin: Optional[str] = None
+    owner_name: Optional[str] = None
 
 
 class AiToggleRequest(BaseModel):
@@ -436,7 +439,8 @@ def list_businesses(actor: dict = Depends(auth.get_auth_actor)) -> list[dict]:
                        live_api_key,
                        COALESCE(live_api_sources, ''),
                        staff_pin_hash,
-                       developer_pin_hash
+                       developer_pin_hash,
+                       COALESCE(owner_name, '')
                 FROM whatsflow_businesses
                 WHERE owner_user_id = %s
                    OR id IN (SELECT business_id FROM whatsflow_business_members WHERE user_id = %s)
@@ -458,7 +462,8 @@ def list_businesses(actor: dict = Depends(auth.get_auth_actor)) -> list[dict]:
                        live_api_key,
                        COALESCE(live_api_sources, ''),
                        staff_pin_hash,
-                       developer_pin_hash
+                       developer_pin_hash,
+                       COALESCE(owner_name, '')
                 FROM whatsflow_businesses
                 ORDER BY id ASC
                 """
@@ -487,6 +492,7 @@ def list_businesses(actor: dict = Depends(auth.get_auth_actor)) -> list[dict]:
             "live_api_sources": resolve_live_sources(r[17], r[14], r[15]),
             "has_staff_pin": bool(r[18]),
             "has_developer_pin": bool(r[19]),
+            "owner_name": r[20],
         }
         for r in rows
     ]
@@ -707,9 +713,10 @@ def update_business_settings(business_id: int, payload: BusinessSettingsUpdate) 
             live_products_url = %s,
             live_sales_url = %s,
             live_api_key = COALESCE(NULLIF(%s, ''), live_api_key),
-            live_api_sources = COALESCE(%s, live_api_sources)
+            live_api_sources = COALESCE(%s, live_api_sources),
+            owner_name = %s
         WHERE id = %s
-        RETURNING id, name, industry, whatsapp_phone_id, welcome_message, ai_tone, escalation_phone, payment_mode, bank_details, created_at, COALESCE(assistant_name, ''), COALESCE(business_summary, ''), COALESCE(escalation_stages, 'serious_buyer,urgent_or_complaint,human_requested'), COALESCE(auto_remind_hours, 0), COALESCE(live_products_url, ''), COALESCE(live_sales_url, ''), live_api_key, COALESCE(live_api_sources, '')
+        RETURNING id, name, industry, whatsapp_phone_id, welcome_message, ai_tone, escalation_phone, payment_mode, bank_details, created_at, COALESCE(assistant_name, ''), COALESCE(business_summary, ''), COALESCE(escalation_stages, 'serious_buyer,urgent_or_complaint,human_requested'), COALESCE(auto_remind_hours, 0), COALESCE(live_products_url, ''), COALESCE(live_sales_url, ''), live_api_key, COALESCE(live_api_sources, ''), staff_pin_hash, developer_pin_hash, COALESCE(owner_name, '')
     """
     try:
         with get_conn() as conn, conn.cursor() as cur:
@@ -732,6 +739,7 @@ def update_business_settings(business_id: int, payload: BusinessSettingsUpdate) 
                     (payload.live_sales_url or "").strip() or None,
                     (payload.live_api_key or "").strip(),
                     sources_json,
+                    (payload.owner_name or "").strip() or None,
                     business_id,
                 ),
             )
@@ -762,6 +770,7 @@ def update_business_settings(business_id: int, payload: BusinessSettingsUpdate) 
         "live_api_sources": resolve_live_sources(r[17], r[14], r[15]),
         "has_staff_pin": bool(r[18]),
         "has_developer_pin": bool(r[19]),
+        "owner_name": r[20],
     }
 
 
@@ -914,14 +923,22 @@ def delete_staff(business_id: int, staff_id: int) -> dict:
 
 
 @app.get("/api/v1/businesses/{business_id}/staff/roles", tags=["Staff & Security"], dependencies=[Depends(auth.require_owner)])
-def get_role_permissions(business_id: int) -> dict[str, list[str]]:
+def get_role_permissions(business_id: int) -> dict[str, dict]:
     ensure_schema_updates()
-    perms = {k: list(v) for k, v in DEFAULT_ROLE_PERMISSIONS.items()}
+    roles_map: dict[str, dict] = {
+        k: {"permissions": list(v), "ai_tone": "friendly_lagos"} for k, v in DEFAULT_ROLE_PERMISSIONS.items()
+    }
     with get_conn() as conn, conn.cursor() as cur:
-        cur.execute("SELECT role, permissions FROM whatsflow_role_permissions WHERE business_id = %s", (business_id,))
-        for role, raw_perms in cur.fetchall():
-            perms[role] = [p.strip() for p in (raw_perms or "").split(",") if p.strip()]
-    return perms
+        cur.execute(
+            "SELECT role, permissions, COALESCE(ai_tone, 'friendly_lagos') FROM whatsflow_role_permissions WHERE business_id = %s",
+            (business_id,),
+        )
+        for role, raw_perms, tone in cur.fetchall():
+            roles_map[role] = {
+                "permissions": [p.strip() for p in (raw_perms or "").split(",") if p.strip()],
+                "ai_tone": tone or "friendly_lagos",
+            }
+    return roles_map
 
 
 @app.put("/api/v1/businesses/{business_id}/staff/roles", tags=["Staff & Security"], dependencies=[Depends(auth.require_owner)])
@@ -932,13 +949,18 @@ def save_role_permissions(business_id: int, payload: RolePermissionsUpdateReques
     with get_conn() as conn, conn.cursor() as cur:
         cur.execute(
             """
-            INSERT INTO whatsflow_role_permissions (business_id, role, permissions)
-            VALUES (%s, %s, %s)
-            ON CONFLICT (business_id, role) DO UPDATE SET permissions = EXCLUDED.permissions
+            INSERT INTO whatsflow_role_permissions (business_id, role, permissions, ai_tone)
+            VALUES (%s, %s, %s, %s)
+            ON CONFLICT (business_id, role) DO UPDATE
+            SET permissions = EXCLUDED.permissions, ai_tone = EXCLUDED.ai_tone
             """,
-            (business_id, clean_role, clean_perms),
+            (business_id, clean_role, clean_perms, payload.ai_tone),
         )
-    return {"role": clean_role, "permissions": [p for p in clean_perms.split(",") if p]}
+    return {
+        "role": clean_role,
+        "permissions": [p for p in clean_perms.split(",") if p],
+        "ai_tone": payload.ai_tone,
+    }
 
 
 @app.delete("/api/v1/businesses/{business_id}/staff/roles/{role}", tags=["Staff & Security"], dependencies=[Depends(auth.require_owner)])

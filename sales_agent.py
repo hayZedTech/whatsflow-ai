@@ -149,7 +149,8 @@ def get_chat_context(business_id: int, customer_phone: str, msg_limit: int = 8, 
                    COALESCE(live_products_url, ''),
                    COALESCE(live_sales_url, ''),
                    COALESCE(live_api_key, ''),
-                   COALESCE(live_api_sources, '')
+                   COALESCE(live_api_sources, ''),
+                   COALESCE(owner_name, '')
             FROM whatsflow_businesses
             WHERE id = %s
             """,
@@ -177,6 +178,7 @@ def get_chat_context(business_id: int, customer_phone: str, msg_limit: int = 8, 
             "live_sales_url": b_row[13],
             "live_api_key": b_row[14],
             "live_api_sources": live_sources,
+            "owner_name": b_row[16],
         }
 
         cur.execute(
@@ -188,14 +190,16 @@ def get_chat_context(business_id: int, customer_phone: str, msg_limit: int = 8, 
         if staff_row:
             s_role = (staff_row[2] or "cashier").strip().lower()
             cur.execute(
-                "SELECT permissions FROM whatsflow_role_permissions WHERE business_id = %s AND role = %s",
+                "SELECT permissions, COALESCE(ai_tone, 'friendly_lagos') FROM whatsflow_role_permissions WHERE business_id = %s AND role = %s",
                 (business_id, s_role),
             )
             perm_row = cur.fetchone()
             if perm_row and perm_row[0] is not None:
                 perms = [p.strip() for p in perm_row[0].split(",") if p.strip()]
+                role_tone = perm_row[1] or "friendly_lagos"
             else:
                 perms = list(DEFAULT_ROLE_PERMISSIONS.get(s_role, DEFAULT_ROLE_PERMISSIONS["cashier"]))
+                role_tone = "friendly_lagos"
             s_full = (staff_row[1] or "").strip()
             staff_member = {
                 "id": staff_row[0],
@@ -203,6 +207,28 @@ def get_chat_context(business_id: int, customer_phone: str, msg_limit: int = 8, 
                 "first_name": s_full.split()[0] if s_full else "Team",
                 "role": s_role,
                 "permissions": perms,
+                "ai_tone": role_tone,
+            }
+        elif business.get("escalation_phone") and normalize_phone(business["escalation_phone"]) == customer_phone and business.get("owner_name"):
+            cur.execute(
+                "SELECT permissions, COALESCE(ai_tone, 'friendly_lagos') FROM whatsflow_role_permissions WHERE business_id = %s AND role = 'owner'",
+                (business_id,),
+            )
+            own_row = cur.fetchone()
+            own_perms = (
+                [p.strip() for p in own_row[0].split(",") if p.strip()]
+                if own_row and own_row[0] is not None
+                else list(DEFAULT_ROLE_PERMISSIONS["owner"])
+            )
+            own_tone = (own_row[1] if own_row else None) or "friendly_lagos"
+            o_full = business["owner_name"].strip()
+            staff_member = {
+                "id": 0,
+                "full_name": o_full,
+                "first_name": o_full.split()[0] if o_full else "Boss",
+                "role": "owner",
+                "permissions": own_perms,
+                "ai_tone": own_tone,
             }
         business["staff_member"] = staff_member
 
@@ -665,7 +691,10 @@ def handle_whatsapp_message(
             )
         return captured_order
 
-    tone_style = TONE_INSTRUCTIONS.get(business["ai_tone"], TONE_INSTRUCTIONS["friendly_lagos"])
+    staff_member = business.get("staff_member")
+    staff_perms = set(staff_member.get("permissions") or []) if staff_member else set()
+    active_tone_key = (staff_member.get("ai_tone") if staff_member else None) or business["ai_tone"]
+    tone_style = TONE_INSTRUCTIONS.get(active_tone_key, TONE_INSTRUCTIONS["friendly_lagos"])
     esc_phone = normalize_phone(business.get("escalation_phone"))
     missing_info_rule = (
         "ALWAYS check BUSINESS OVERVIEW and BUSINESS CATALOG fresh for the latest information on EVERY new question. "
@@ -689,12 +718,14 @@ def handle_whatsapp_message(
         "2) Also call escalate_to_owner(stage, summary, customer_question) for other enabled stages ('serious_buyer' when ready to pay/bulk buy, 'urgent_or_complaint' for urgent issues/complaints)."
     )
 
+    owner_name_clean = (business.get("owner_name") or "").strip()
+    owner_context = f"The business owner's name is {owner_name_clean}. " if owner_name_clean else ""
     persona_name = (business.get("assistant_name") or "").strip()
     persona_rule = (
-        f"Your name is {persona_name}, and you work on the sales & support team at {business['name']}. "
+        f"Your name is {persona_name}, and you work on the sales & support team at {business['name']}. {owner_context}"
         f"If the customer asks your name, introduce yourself naturally as {persona_name}. "
         if persona_name
-        else f"You are a sales representative on the team at {business['name']}. If asked your name, say you are on the {business['name']} sales team. "
+        else f"You are a sales representative on the team at {business['name']}. {owner_context}If asked your name, say you are on the {business['name']} sales team. "
     )
     summary_block = (
         f"BUSINESS OVERVIEW & SERVICES:\n{business['business_summary'].strip()}\n\n"
@@ -708,9 +739,6 @@ def handle_whatsapp_message(
         business.get("live_sales_url"),
     )
     live_api_key = (business.get("live_api_key") or "").strip()
-
-    staff_member = business.get("staff_member")
-    staff_perms = set(staff_member.get("permissions") or []) if staff_member else set()
 
     def get_store_internal_stats() -> dict:
         """Fetch today's internal store metrics (messages, enquiries, sales, orders) permitted for this staff member's role."""
@@ -834,8 +862,9 @@ def handle_whatsapp_message(
         role_access_rule = (
             f"STAFF RECOGNITION & ROLE ACCESS: You are chatting with {staff_member['first_name']} ({staff_member['full_name']}), "
             f"a registered staff member of {business['name']} with role '{staff_member['role']}'. "
+            f"{'They are the business owner. ' if staff_member['role'] == 'owner' else ''}"
             f"Always be extra friendly, supportive, and address them naturally by their first name ({staff_member['first_name']}). "
-            f"Their allowed permissions are: [{perms_list}]. "
+            f"You are fully aware of their role ('{staff_member['role']}') and allowed permissions: [{perms_list}]. "
             "Use get_store_internal_stats() for today's messages, enquiries, or daily sales totals, and lookup_live_table() for live stock/sales/customers/deliveries when permitted. "
             "If they ask for sensitive metrics NOT in their allowed permissions, politely let them know their current role does not have access to that report."
         )
@@ -899,7 +928,7 @@ def handle_whatsapp_message(
     language_override = (
         f"CRITICAL LANGUAGE & TONE OVERRIDE: The customer's LATEST message is in {detected_lang}. "
         f"You MUST reply in {detected_lang} ONLY (do NOT copy a different language from older chat history) "
-        f"while strictly following your configured TONE ({business['ai_tone']}: {tone_style}).\n\n"
+        f"while strictly following your configured TONE ({active_tone_key}: {tone_style}).\n\n"
     )
 
     prompt = (

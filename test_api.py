@@ -1139,6 +1139,63 @@ def test_staff_vs_customer_privacy_and_role_permissions():
     assert "Tunde" in cashier_out["reply"]
 
 
+def test_role_ai_tone_and_owner_name_awareness():
+    import sales_agent
+
+    with patch("api.ensure_schema_updates"), patch("api.get_conn") as mock_conn:
+        mock_cur = mock_conn.return_value.__enter__.return_value.cursor.return_value.__enter__.return_value
+        save_res = client.put(
+            "/api/v1/businesses/3/staff/roles",
+            json={"role": "manager", "permissions": ["view_daily_sales"], "ai_tone": "formal"},
+        )
+        assert save_res.status_code == 200
+        assert save_res.json()["ai_tone"] == "formal"
+
+    biz = {
+        "id": 3,
+        "name": "Qidvent",
+        "industry": "software_saas",
+        "welcome_message": "Hello!",
+        "ai_tone": "playful",
+        "escalation_phone": "+2348011112222",
+        "payment_mode": "bank_transfer",
+        "bank_details": "",
+        "assistant_name": "Lina",
+        "owner_name": "Azeez Ololade",
+        "business_summary": "POS & inventory.",
+        "whatsapp_phone_id": "1555260094339049",
+        "escalation_stages": "serious_buyer,urgent_or_complaint,human_requested",
+        "live_api_sources": [],
+        "live_api_key": "",
+        "staff_member": {
+            "id": 5,
+            "full_name": "Azeez Ololade",
+            "first_name": "Azeez",
+            "role": "owner",
+            "permissions": ["view_daily_sales", "view_inbox_stats"],
+            "ai_tone": "concise",
+        },
+    }
+    captured = {}
+
+    def owner_gen(*, model, contents, config):
+        captured["system"] = config.system_instruction
+        captured["prompt"] = contents
+        return type("Resp", (), {"text": "Hi Azeez, today's revenue is NGN 120,000."})()
+
+    fake_client = type("FakeClient", (), {"models": type("FakeModels", (), {"generate_content": staticmethod(owner_gen)})()})()
+    with patch("sales_agent.get_chat_context", return_value=(biz, [], [])), \
+         patch("sales_agent.search_business_catalog", return_value=[]), \
+         patch("sales_agent.client", fake_client), \
+         patch("sales_agent.save_conversation_turn", return_value="2026-12-16T03:30:00+00:00"):
+        out = sales_agent.handle_whatsapp_message(3, "+2348011112222", "Sales summary?")
+
+    assert "Azeez" in out["reply"]
+    assert "Azeez Ololade" in captured["system"]
+    assert "concise" in captured["prompt"]
+
+
+
 
 
 

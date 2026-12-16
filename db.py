@@ -103,6 +103,7 @@ def _run_schema_ddl(conn) -> None:
         cur.execute("ALTER TABLE whatsflow_businesses ADD COLUMN IF NOT EXISTS live_api_sources TEXT DEFAULT NULL")
         cur.execute("ALTER TABLE whatsflow_businesses ADD COLUMN IF NOT EXISTS staff_pin_hash TEXT DEFAULT NULL")
         cur.execute("ALTER TABLE whatsflow_businesses ADD COLUMN IF NOT EXISTS developer_pin_hash TEXT DEFAULT NULL")
+        cur.execute("ALTER TABLE whatsflow_businesses ADD COLUMN IF NOT EXISTS owner_name TEXT DEFAULT NULL")
         cur.execute(
             """
             CREATE TABLE IF NOT EXISTS whatsflow_staff (
@@ -122,10 +123,12 @@ def _run_schema_ddl(conn) -> None:
                 business_id INTEGER NOT NULL,
                 role TEXT NOT NULL,
                 permissions TEXT NOT NULL,
+                ai_tone TEXT NOT NULL DEFAULT 'friendly_lagos',
                 PRIMARY KEY (business_id, role)
             )
             """
         )
+        cur.execute("ALTER TABLE whatsflow_role_permissions ADD COLUMN IF NOT EXISTS ai_tone TEXT NOT NULL DEFAULT 'friendly_lagos'")
         cur.execute(
             """
             CREATE TABLE IF NOT EXISTS whatsflow_users (

@@ -1535,9 +1535,11 @@ export default function WhatsFlowDashboard() {
 
   async function refreshBusinessData(bizId: number) {
     setSyncingBusiness(true);
+    setLoadingAnalytics(true);
     setLoadingConversations(true);
     setLoadingOrders(true);
     setLoadingCatalog(true);
+    setLoadingStaff(true);
     try {
       await Promise.all([
         loadAnalytics(bizId),
@@ -5065,7 +5067,7 @@ export default function WhatsFlowDashboard() {
                 <h3 className="text-xs font-bold uppercase tracking-wide text-gray-500 dark:text-slate-300">
                   Registered Staff ({staffList.length})
                 </h3>
-                {loadingStaff ? (
+                {(loadingBusinesses || loadingStaff) ? (
                   <p className="text-xs text-gray-500 dark:text-slate-300 py-4">Loading staff...</p>
                 ) : staffList.length === 0 ? (
                   <div className="rounded-xl border border-dashed border-gray-300 dark:border-slate-700 p-6 text-center text-xs text-gray-500 dark:text-slate-300">

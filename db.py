@@ -14,6 +14,7 @@ DEFAULT_ROLE_PERMISSIONS: dict[str, list[str]] = {
     "manager": ["view_stock_counts", "view_daily_sales", "view_inbox_stats", "view_customers", "view_deliveries"],
     "inventory_manager": ["view_stock_counts", "view_deliveries"],
     "cashier": ["view_stock_counts", "view_deliveries"],
+    "customer": ["table:products", "table:branches", "table:services", "table:catalog"],
 }
 
 _pool: ThreadedConnectionPool | None = None

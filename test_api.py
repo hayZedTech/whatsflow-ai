@@ -1562,6 +1562,84 @@ def test_custom_permissions_crud_and_dynamic_live_table_gating():
     assert "View Lab Results" in captured["system"]
 
 
+def test_live_api_schema_discovery_and_customer_field_filtering():
+    import sales_agent
+
+    # 1) /live-api/schema discovers fields from endpoint sample
+    fake_resp = type(
+        "Resp",
+        (),
+        {
+            "status_code": 200,
+            "json": lambda self: {"items": [{"id": 1, "name": "01 Bulb", "selling_price": "8100.00", "wholesale_price": "8050.00"}]},
+        },
+    )()
+    with patch("api.ensure_schema_updates"), \
+         patch("api.get_conn") as mock_conn, \
+         patch("sales_agent.httpx.get", return_value=fake_resp):
+        mock_cur = mock_conn.return_value.__enter__.return_value.cursor.return_value.__enter__.return_value
+        mock_cur.fetchone.return_value = (
+            "",
+            "",
+            "qid-key",
+            json.dumps([{"name": "products", "url": "https://qidvent.com/api/v1/public/products", "description": "Catalog"}]),
+        )
+        schema_res = client.get("/api/v1/businesses/3/live-api/schema")
+    assert schema_res.status_code == 200
+    tables = schema_res.json()["tables"]
+    assert len(tables) == 1
+    assert tables[0]["name"] == "products"
+    assert tables[0]["fields"] == ["id", "name", "selling_price", "wholesale_price"]
+
+    # 2) Customer role with explicit field:products:name and field:products:selling_price strips wholesale_price & total_stock
+    cust_biz = {
+        "id": 3,
+        "name": "Qidvent",
+        "industry": "retail",
+        "welcome_message": "Hello!",
+        "ai_tone": "friendly_lagos",
+        "escalation_phone": "+2348011112222",
+        "payment_mode": "bank_transfer",
+        "bank_details": "",
+        "assistant_name": "Lina",
+        "business_summary": "",
+        "whatsapp_phone_id": "",
+        "escalation_stages": "human_requested",
+        "live_api_sources": [{"name": "products", "url": "https://qidvent.com/api/v1/public/products"}],
+        "live_api_key": "qid-key",
+        "staff_member": None,
+        "customer_role": {
+            "permissions": ["table:products", "field:products:name", "field:products:selling_price"],
+            "ai_tone": "concise",
+        },
+    }
+    prod_sample = {
+        "ok": True,
+        "configured": True,
+        "items": [{"id": 1, "name": "01 Bulb", "selling_price": "8100.00", "wholesale_price": "8050.00", "total_stock": "20"}],
+    }
+
+    def cust_gen(*, model, contents, config):
+        tool_fn = next(t for t in config.tools if getattr(t, "__name__", "") == "lookup_live_table")
+        res = tool_fn(table_name="products", query="Bulb")
+        item = res["items"][0]
+        assert item["name"] == "01 Bulb"
+        assert item["selling_price"] == "8100.00"
+        assert item["availability"] == "In Stock"
+        assert "wholesale_price" not in item
+        assert "total_stock" not in item
+        return type("Resp", (), {"text": "01 Bulb is NGN 8,100 and in stock."})()
+
+    fake_client = type("FakeClient", (), {"models": type("FakeModels", (), {"generate_content": staticmethod(cust_gen)})()})()
+    with patch("sales_agent.get_chat_context", return_value=(cust_biz, [], [])), \
+         patch("sales_agent.search_business_catalog", return_value=[]), \
+         patch("sales_agent.client", fake_client), \
+         patch("sales_agent.fetch_live_business_data", return_value=prod_sample), \
+         patch("sales_agent.save_conversation_turn", return_value="2026-12-16T08:30:00+00:00"):
+        out = sales_agent.handle_whatsapp_message(3, "+2348099998888", "Price of 01 Bulb?")
+    assert "8,100" in out["reply"]
+
+
 
 
 

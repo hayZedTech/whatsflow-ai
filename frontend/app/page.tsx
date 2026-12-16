@@ -728,14 +728,20 @@ export default function WhatsFlowDashboard() {
     manager: ["view_stock_counts", "view_daily_sales", "view_inbox_stats", "view_customers", "view_deliveries"],
     inventory_manager: ["view_stock_counts", "view_deliveries"],
     cashier: ["view_stock_counts", "view_deliveries"],
+    customer: ["table:products", "table:branches", "table:services", "table:catalog"],
   });
-  const [roleOrder, setRoleOrder] = useState<string[]>(["owner", "manager", "inventory_manager", "cashier"]);
+  const [roleOrder, setRoleOrder] = useState<string[]>(["owner", "manager", "inventory_manager", "cashier", "customer"]);
   const [roleTones, setRoleTones] = useState<Record<string, AiTone>>({
     owner: "friendly_lagos",
     manager: "friendly_lagos",
     inventory_manager: "friendly_lagos",
     cashier: "friendly_lagos",
+    customer: "friendly_lagos",
   });
+  const [liveTableSchemas, setLiveTableSchemas] = useState<
+    Array<{ name: string; description: string; ok: boolean; fields: string[] }>
+  >([]);
+  const [loadingLiveSchemas, setLoadingLiveSchemas] = useState(false);
   const [draggedRoleKey, setDraggedRoleKey] = useState<string | null>(null);
   const [savingRolePerm, setSavingRolePerm] = useState<string | null>(null);
   const [selectedRoleKey, setSelectedRoleKey] = useState<string>("owner");
@@ -1155,10 +1161,27 @@ export default function WhatsFlowDashboard() {
 
   const staffReqEpochRef = useRef(0);
 
+  async function loadLiveTableSchemas(bizId: number) {
+    if (!bizId) return;
+    setLoadingLiveSchemas(true);
+    try {
+      const res = await apiFetch(`/api/v1/businesses/${bizId}/live-api/schema`);
+      if (res.ok) {
+        const data = await res.json();
+        setLiveTableSchemas(Array.isArray(data?.tables) ? data.tables : []);
+      }
+    } catch {
+      // ignore schema discovery network errors silently
+    } finally {
+      setLoadingLiveSchemas(false);
+    }
+  }
+
   async function loadStaffAndRoles(bizId: number) {
     if (!bizId) return;
     const myEpoch = ++staffReqEpochRef.current;
     setLoadingStaff(true);
+    void loadLiveTableSchemas(bizId);
     try {
       const [staffRes, rolesRes, customPermRes] = await Promise.all([
         apiFetch(`/api/v1/businesses/${bizId}/staff`),
@@ -1187,7 +1210,8 @@ export default function WhatsFlowDashboard() {
         const keys = Object.keys(permsMap);
         const ordered = [
           ...hierarchy.filter((k) => keys.includes(k)),
-          ...keys.filter((k) => !hierarchy.includes(k)),
+          ...keys.filter((k) => !hierarchy.includes(k) && k !== "customer"),
+          ...(keys.includes("customer") ? ["customer"] : []),
         ];
         setRoleOrder(ordered);
       }
@@ -4666,7 +4690,14 @@ export default function WhatsFlowDashboard() {
                   .concat(Object.keys(rolePermissions).filter((k) => !roleOrder.includes(k)));
                 const activeRoleKey = rolePermissions[selectedRoleKey] ? selectedRoleKey : (allRoleKeys[0] || "owner");
                 const activePerms = rolePermissions[activeRoleKey] || [];
-                const baseFeatures: Array<{ key: string; label: string; desc: string; isCustom?: boolean }> = [
+                const baseFeatures: Array<{
+                  key: string;
+                  label: string;
+                  desc: string;
+                  isCustom?: boolean;
+                  tableLower?: string;
+                  fields?: string[];
+                }> = [
                   {
                     key: "view_stock_counts",
                     label: "Inventory, Stock & Capacity",
@@ -4706,25 +4737,57 @@ export default function WhatsFlowDashboard() {
                   "customers",
                   "deliveries",
                 ]);
-                const liveTableFeatures: Array<{ key: string; label: string; desc: string; isCustom?: boolean }> = (
-                  activeBiz?.live_api_sources || []
-                )
-                  .filter((src) => src.name && !coreCoveredTables.has(src.name.trim().toLowerCase()))
-                  .map((src) => ({
-                    key: `table:${src.name.trim().toLowerCase()}`,
-                    label: `Live Table: ${src.name.trim()}`,
-                    desc: src.description
-                      ? `Allow this role to query live '${src.name.trim()}' records (${src.description}).`
-                      : `Allow this role to query live '${src.name.trim()}' records from your connected API.`,
+                const schemaMap = new Map(
+                  liveTableSchemas.map((t) => [t.name.trim().toLowerCase(), t])
+                );
+                const configuredTables = (activeBiz?.live_api_sources || [])
+                  .filter((src) => src.name && src.name.trim())
+                  .map((src) => {
+                    const lower = src.name.trim().toLowerCase();
+                    const schema = schemaMap.get(lower);
+                    return {
+                      name: src.name.trim(),
+                      lower,
+                      description: src.description || schema?.description || "",
+                      fields: schema?.fields || [],
+                    };
+                  });
+                const liveTableFeatures: Array<{
+                  key: string;
+                  label: string;
+                  desc: string;
+                  isCustom?: boolean;
+                  tableLower?: string;
+                  fields?: string[];
+                }> = configuredTables
+                  .filter((t) => activeRoleKey === "customer" || !coreCoveredTables.has(t.lower))
+                  .map((t) => ({
+                    key: `table:${t.lower}`,
+                    label: `Live Table: ${t.name}`,
+                    desc: t.description
+                      ? `Allow this role to query live '${t.name}' records (${t.description}).`
+                      : `Allow this role to query live '${t.name}' records from your connected API.`,
+                    tableLower: t.lower,
+                    fields: t.fields,
                   }));
-                const customPermFeatures: Array<{ key: string; label: string; desc: string; isCustom?: boolean }> =
-                  customPermissions.map((cp) => ({
-                    key: cp.perm_key,
-                    label: cp.label,
-                    desc: cp.description || `Allow this role to access: ${cp.label}.`,
-                    isCustom: true,
-                  }));
-                const permFeatures = [...baseFeatures, ...liveTableFeatures, ...customPermFeatures];
+                const customPermFeatures: Array<{
+                  key: string;
+                  label: string;
+                  desc: string;
+                  isCustom?: boolean;
+                  tableLower?: string;
+                  fields?: string[];
+                }> = customPermissions.map((cp) => ({
+                  key: cp.perm_key,
+                  label: cp.label,
+                  desc: cp.description || `Allow this role to access: ${cp.label}.`,
+                  isCustom: true,
+                }));
+                const permFeatures = [
+                  ...(activeRoleKey === "customer" ? [] : baseFeatures),
+                  ...liveTableFeatures,
+                  ...customPermFeatures,
+                ];
                 return (
                   <div className="rounded-2xl border border-indigo-200/80 dark:border-indigo-500/40 bg-indigo-50/30 dark:bg-slate-800/50 p-4 sm:p-5 space-y-4">
                     <div className="flex flex-wrap items-center justify-between gap-3">
@@ -4940,9 +5003,25 @@ export default function WhatsFlowDashboard() {
                     </form>
 
                     {/* Granular Toggle Switches */}
+                    {activeRoleKey === "customer" && (
+                      <div className="rounded-xl border border-emerald-200 dark:border-emerald-500/40 bg-emerald-50/70 dark:bg-emerald-950/30 px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-2">
+                        <p className="text-[11px] font-semibold text-emerald-900 dark:text-emerald-200">
+                          Customer Chat Permissions: Control which live tables and exact fields the AI can discuss with regular WhatsApp customers.
+                        </p>
+                        <button
+                          type="button"
+                          onClick={() => selectedBizId && void loadLiveTableSchemas(selectedBizId)}
+                          disabled={loadingLiveSchemas}
+                          className="text-[11px] font-bold text-emerald-700 dark:text-emerald-300 hover:underline cursor-pointer shrink-0"
+                        >
+                          {loadingLiveSchemas ? "Scanning fields..." : "Refresh Table Fields"}
+                        </button>
+                      </div>
+                    )}
                     <div className="space-y-2">
                       {permFeatures.map((feat) => {
                         const enabled = activePerms.includes(feat.key);
+                        const tableFields = feat.fields || [];
                         return (
                           <div
                             key={feat.key}
@@ -4952,49 +5031,86 @@ export default function WhatsFlowDashboard() {
                                 : [...activePerms, feat.key];
                               setRolePermissions((prev) => ({ ...prev, [activeRoleKey]: next }));
                             }}
-                            className="flex items-center justify-between gap-4 bg-white dark:bg-slate-900 border border-gray-200 dark:border-slate-700 rounded-xl px-4 py-3 cursor-pointer hover:border-indigo-300 transition"
+                            className="bg-white dark:bg-slate-900 border border-gray-200 dark:border-slate-700 rounded-xl px-4 py-3 cursor-pointer hover:border-indigo-300 transition space-y-2.5"
                           >
-                            <div className="min-w-0">
-                              <div className="flex items-center gap-2">
-                                <p className="text-xs sm:text-sm font-bold text-gray-900 dark:text-white">
-                                  {feat.label}
-                                </p>
-                                {feat.isCustom && (
-                                  <button
-                                    type="button"
-                                    onClick={(e) => {
-                                      e.stopPropagation();
-                                      void handleDeleteCustomPermission(feat.key, feat.label);
-                                    }}
-                                    className="text-[10px] font-bold text-rose-600 dark:text-rose-400 hover:underline cursor-pointer"
-                                  >
-                                    Delete
-                                  </button>
-                                )}
+                            <div className="flex items-center justify-between gap-4">
+                              <div className="min-w-0">
+                                <div className="flex items-center gap-2">
+                                  <p className="text-xs sm:text-sm font-bold text-gray-900 dark:text-white">
+                                    {feat.label}
+                                  </p>
+                                  {feat.isCustom && (
+                                    <button
+                                      type="button"
+                                      onClick={(e) => {
+                                        e.stopPropagation();
+                                        void handleDeleteCustomPermission(feat.key, feat.label);
+                                      }}
+                                      className="text-[10px] font-bold text-rose-600 dark:text-rose-400 hover:underline cursor-pointer"
+                                    >
+                                      Delete
+                                    </button>
+                                  )}
+                                </div>
+                                <p className="text-[11px] text-gray-500 dark:text-slate-300 mt-0.5">{feat.desc}</p>
                               </div>
-                              <p className="text-[11px] text-gray-500 dark:text-slate-300 mt-0.5">{feat.desc}</p>
-                            </div>
-                            <button
-                              type="button"
-                              role="switch"
-                              aria-checked={enabled}
-                              onClick={(e) => {
-                                e.stopPropagation();
-                                const next = enabled
-                                  ? activePerms.filter((p) => p !== feat.key)
-                                  : [...activePerms, feat.key];
-                                setRolePermissions((prev) => ({ ...prev, [activeRoleKey]: next }));
-                              }}
-                              className={`relative inline-flex h-6 w-11 shrink-0 items-center rounded-full transition-colors cursor-pointer ${
-                                enabled ? "bg-emerald-600" : "bg-gray-300 dark:bg-slate-600"
-                              }`}
-                            >
-                              <span
-                                className={`inline-block h-4 w-4 transform rounded-full bg-white transition-transform ${
-                                  enabled ? "translate-x-6" : "translate-x-1"
+                              <button
+                                type="button"
+                                role="switch"
+                                aria-checked={enabled}
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  const next = enabled
+                                    ? activePerms.filter((p) => p !== feat.key)
+                                    : [...activePerms, feat.key];
+                                  setRolePermissions((prev) => ({ ...prev, [activeRoleKey]: next }));
+                                }}
+                                className={`relative inline-flex h-6 w-11 shrink-0 items-center rounded-full transition-colors cursor-pointer ${
+                                  enabled ? "bg-emerald-600" : "bg-gray-300 dark:bg-slate-600"
                                 }`}
-                              />
-                            </button>
+                              >
+                                <span
+                                  className={`inline-block h-4 w-4 transform rounded-full bg-white transition-transform ${
+                                    enabled ? "translate-x-6" : "translate-x-1"
+                                  }`}
+                                />
+                              </button>
+                            </div>
+                            {enabled && feat.tableLower && tableFields.length > 0 && (
+                              <div
+                                onClick={(e) => e.stopPropagation()}
+                                className="pt-2 border-t border-gray-100 dark:border-slate-800"
+                              >
+                                <p className="text-[10px] font-bold uppercase tracking-wider text-gray-500 dark:text-slate-400 mb-1.5">
+                                  Allowed Fields (auto-discovered from endpoint — leave all unselected for smart defaults):
+                                </p>
+                                <div className="flex flex-wrap gap-1.5">
+                                  {tableFields.map((fld) => {
+                                    const fKey = `field:${feat.tableLower}:${fld.toLowerCase()}`;
+                                    const fEnabled = activePerms.includes(fKey);
+                                    return (
+                                      <button
+                                        key={fKey}
+                                        type="button"
+                                        onClick={() => {
+                                          const next = fEnabled
+                                            ? activePerms.filter((p) => p !== fKey)
+                                            : [...activePerms, fKey];
+                                          setRolePermissions((prev) => ({ ...prev, [activeRoleKey]: next }));
+                                        }}
+                                        className={`px-2 py-0.5 rounded-md text-[11px] font-mono font-semibold border cursor-pointer transition ${
+                                          fEnabled
+                                            ? "bg-emerald-600 text-white border-emerald-600"
+                                            : "bg-gray-50 dark:bg-slate-800 text-gray-700 dark:text-slate-300 border-gray-200 dark:border-slate-700 hover:border-indigo-400"
+                                        }`}
+                                      >
+                                        {fld}
+                                      </button>
+                                    );
+                                  })}
+                                </div>
+                              </div>
+                            )}
                           </div>
                         );
                       })}

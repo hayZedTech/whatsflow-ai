@@ -877,6 +877,41 @@ async def test_business_live_api(business_id: int) -> dict:
     return {"business_id": business_id, "results": results}
 
 
+@app.get("/api/v1/businesses/{business_id}/live-api/schema", tags=["Businesses"], dependencies=[Depends(auth.require_owner)])
+async def get_business_live_api_schema(business_id: int) -> dict:
+    """Discover field names from each configured live database table endpoint."""
+    ensure_schema_updates()
+    with get_conn() as conn, conn.cursor() as cur:
+        cur.execute(
+            "SELECT COALESCE(live_products_url, ''), COALESCE(live_sales_url, ''), COALESCE(live_api_key, ''), COALESCE(live_api_sources, '') FROM whatsflow_businesses WHERE id = %s",
+            (business_id,),
+        )
+        row = cur.fetchone()
+    if not row:
+        raise HTTPException(status_code=404, detail="Business not found.")
+    sources = resolve_live_sources(row[3], row[0], row[1])
+    if not sources:
+        return {"business_id": business_id, "tables": []}
+
+    async def _inspect(src: dict) -> dict:
+        res = await asyncio.to_thread(fetch_live_business_data, src["url"], row[2], {"table": src["name"], "limit": 1})
+        fields: list[str] = []
+        items = res.get("items")
+        if isinstance(items, list) and items and isinstance(items[0], dict):
+            fields = [str(k) for k in items[0].keys()]
+        elif isinstance(items, dict):
+            fields = [str(k) for k in items.keys()]
+        return {
+            "name": src["name"],
+            "description": src.get("description") or "",
+            "ok": bool(res.get("ok")),
+            "fields": fields,
+        }
+
+    tables = await asyncio.gather(*(_inspect(src) for src in sources))
+    return {"business_id": business_id, "tables": list(tables)}
+
+
 @app.get("/api/v1/businesses/{business_id}/staff", tags=["Staff & Security"], dependencies=[Depends(auth.require_owner)])
 def list_staff(business_id: int) -> list[dict]:
     ensure_schema_updates()

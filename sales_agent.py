@@ -233,6 +233,17 @@ def get_chat_context(business_id: int, customer_phone: str, msg_limit: int = 8, 
             }
         business["staff_member"] = staff_member
         cur.execute(
+            "SELECT permissions, ai_tone FROM whatsflow_role_permissions WHERE business_id = %s AND role = 'customer'",
+            (business_id,),
+        )
+        cust_role_row = cur.fetchone()
+        business["customer_role"] = {
+            "permissions": [p.strip() for p in cust_role_row[0].split(",") if p.strip()]
+            if cust_role_row and cust_role_row[0] is not None
+            else list(DEFAULT_ROLE_PERMISSIONS.get("customer", [])),
+            "ai_tone": cust_role_row[1] if cust_role_row and cust_role_row[1] else None,
+        }
+        cur.execute(
             "SELECT perm_key, label FROM whatsflow_custom_permissions WHERE business_id = %s ORDER BY id ASC",
             (business_id,),
         )
@@ -701,7 +712,13 @@ def handle_whatsapp_message(
 
     staff_member = business.get("staff_member")
     staff_perms = set(staff_member.get("permissions") or []) if staff_member else set()
-    active_tone_key = (staff_member.get("ai_tone") if staff_member else None) or business["ai_tone"]
+    customer_role = business.get("customer_role") or {}
+    customer_perms = set(
+        customer_role.get("permissions")
+        if customer_role.get("permissions") is not None
+        else DEFAULT_ROLE_PERMISSIONS.get("customer", [])
+    )
+    active_tone_key = (staff_member.get("ai_tone") if staff_member else customer_role.get("ai_tone")) or business["ai_tone"]
     tone_style = TONE_INSTRUCTIONS.get(active_tone_key, TONE_INSTRUCTIONS["friendly_lagos"])
     esc_phones = parse_escalation_phones(business.get("escalation_phone"))
     esc_phone = " or ".join(esc_phones)
@@ -912,10 +929,17 @@ def handle_whatsapp_message(
                 "transactions",
                 "receipts",
             }
-            if clean_table in customer_blocked_tables:
+            table_perm = f"table:{clean_table}"
+            matched_exists = any(s["name"].lower() == clean_table for s in live_sources)
+            if clean_table in customer_blocked_tables and table_perm not in customer_perms:
                 return {
                     "ok": False,
                     "error": "Access restricted. Customers cannot view internal store records, sales reports, or other customers' information.",
+                }
+            if matched_exists and table_perm not in customer_perms:
+                return {
+                    "ok": False,
+                    "error": f"Access restricted. Customer role settings do not allow access to '{table_name}'.",
                 }
 
         matched = next((s for s in live_sources if s["name"].lower() == clean_table), None)
@@ -981,7 +1005,35 @@ def handle_whatsapp_message(
                     if not isinstance(r, dict)
                     or b_hint in str(r.get("branch_name") or r.get("store_name") or r.get("branch") or "").lower()
                 ]
-        if not staff_member and clean_table in ("products", "inventory", "stock") and res.get("ok") and isinstance(res.get("items"), list):
+        active_perms = staff_perms if staff_member else customer_perms
+        allowed_fields = {
+            p.split(":", 2)[2].strip().lower()
+            for p in active_perms
+            if p.lower().startswith(f"field:{clean_table}:") and len(p.split(":", 2)) == 3
+        }
+        if allowed_fields and res.get("ok") and isinstance(res.get("items"), list):
+            filtered_items = []
+            for item in res["items"]:
+                if isinstance(item, dict):
+                    copy_item = {k: v for k, v in item.items() if k.lower() in allowed_fields}
+                    if not staff_member and clean_table in ("products", "inventory", "stock") and not (
+                        {"stock", "total_stock", "quantity"} & allowed_fields
+                    ):
+                        raw_qty = (
+                            item.get("stock")
+                            if item.get("stock") is not None
+                            else (item.get("total_stock") if item.get("total_stock") is not None else item.get("quantity"))
+                        )
+                        try:
+                            if raw_qty is not None and str(raw_qty).strip() != "":
+                                copy_item["availability"] = "In Stock" if float(raw_qty) > 0 else "Out of Stock"
+                        except (TypeError, ValueError):
+                            pass
+                    filtered_items.append(copy_item)
+                else:
+                    filtered_items.append(item)
+            res["items"] = filtered_items
+        elif not staff_member and clean_table in ("products", "inventory", "stock") and res.get("ok") and isinstance(res.get("items"), list):
             # Strip exact stock counts, thresholds, and cost prices before returning to regular customers
             hidden_product_keys = {
                 "stock",
@@ -1037,7 +1089,7 @@ def handle_whatsapp_message(
     visible_sources = (
         live_sources
         if staff_member
-        else [s for s in live_sources if s["name"].lower() in ("products", "inventory", "stock", "branches", "stores", "locations", "services", "catalog")]
+        else [s for s in live_sources if f"table:{s['name'].lower()}" in customer_perms]
     )
     if visible_sources:
         table_desc = ", ".join(

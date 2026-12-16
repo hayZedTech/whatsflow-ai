@@ -1322,10 +1322,22 @@ def test_staff_greeting_uses_first_name_not_customer_welcome():
     assert "OWNER WELCOME GREETING" not in captured["system"]
     assert "+2348099988877" in captured["system"]
     assert "INTERNAL TEAM ASSISTANT RULES" in captured["system"]
-    assert "NEVER repeating their name in every consecutive reply" in captured["system"]
+    assert "NEVER repeating their name in consecutive replies" in captured["system"]
     assert "create_order" not in captured["tool_names"]
     assert "escalate_to_owner" not in captured["tool_names"]
     assert "LATEST OWNER MESSAGE" in captured["contents"]
+
+    # 3) If previous assistant message already used Azeez, vocative ", Azeez" is stripped on follow-up
+    class _RepeatNameResp:
+        text = "You're very welcome, Azeez! Let me know if you need anything else."
+        function_calls = None
+
+    with patch("sales_agent.get_chat_context", return_value=(biz, [{"role": "assistant", "content": "Here are the sales, Azeez."}], [])), \
+         patch("sales_agent.search_business_catalog", return_value=[]), \
+         patch("sales_agent.client.models.generate_content", return_value=_RepeatNameResp()), \
+         patch("sales_agent.save_conversation_turn", return_value="2026-12-16T08:00:00+00:00"):
+        follow_up = sales_agent.handle_whatsapp_message(3, "+2348099988877", "Alright, thanks")
+    assert follow_up["reply"] == "You're very welcome! Let me know if you need anything else."
 
 
 def test_lookup_live_table_resolves_branch_name_and_summarizes_sales():

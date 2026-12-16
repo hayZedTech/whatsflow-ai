@@ -1016,11 +1016,21 @@ def handle_whatsapp_message(
         if custom_blocked:
             custom_rule_note += f" Restricted custom capabilities (DO NOT share or perform): [{', '.join(custom_blocked)}]."
         staff_phone_display = staff_member.get("phone") or customer_phone
+        recent_assistant_msgs = [m.get("content", "") for m in history if m.get("role") == "assistant"][-3:]
+        fn_clean = (staff_member.get("first_name") or "").strip()
+        name_used_recently = bool(
+            fn_clean and any(re.search(rf"\b{re.escape(fn_clean)}\b", msg, re.IGNORECASE) for msg in recent_assistant_msgs)
+        )
+        name_freq_rule = (
+            f"DO NOT use the name '{fn_clean}' in this reply because you already addressed them by name in recent messages."
+            if name_used_recently
+            else f"Use their first name ({fn_clean}) sparingly and naturally (such as on an initial greeting), NEVER repeating their name in consecutive replies."
+        )
         role_access_rule = (
             f"STAFF RECOGNITION & ROLE ACCESS: You are chatting with {staff_member['first_name']} ({staff_member['full_name']}), "
             f"a registered staff member of {business['name']} with role '{staff_member['role']}' and phone number {staff_phone_display}. "
             f"{'They are the business owner. ' if staff_member['role'] == 'owner' else ''}"
-            f"Use their first name ({staff_member['first_name']}) sparingly and naturally (such as on an initial greeting or once every few messages), NEVER repeating their name in every consecutive reply. "
+            f"{name_freq_rule} "
             f"You already have their profile details (full name: {staff_member['full_name']}, phone: {staff_phone_display}, role: {staff_member['role']}) right here; NEVER say 'Let me check your profile'—answer directly. "
             f"You are fully aware of their role ('{staff_member['role']}') and allowed permissions: [{perms_list}].{custom_rule_note} "
             "Use get_store_internal_stats() for today's messages, enquiries, or daily sales totals, and lookup_live_table() for live stock/sales/customers/deliveries when permitted. "
@@ -1164,6 +1174,11 @@ def handle_whatsapp_message(
 
     reply_text = (response.text or "").strip() or "Thank you! A team member will follow up with you shortly."
     reply_text = re.sub(r"\s*[—–]\s*", ", ", reply_text)
+    asking_own_name = bool(re.search(r"\b(my\s+name|who\s+am\s+i|full\s*name)\b", incoming_text or "", re.IGNORECASE))
+    if staff_member and name_used_recently and not asking_own_name and fn_clean:
+        fn_esc = re.escape(fn_clean)
+        reply_text = re.sub(rf",\s*{fn_esc}(?=[!.,?]|$)", "", reply_text, flags=re.IGNORECASE)
+        reply_text = re.sub(rf"^{fn_esc},\s*", "", reply_text, flags=re.IGNORECASE)
     reply_timestamp = save_conversation_turn(
         business_id,
         customer_phone,

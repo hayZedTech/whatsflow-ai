@@ -879,11 +879,18 @@ def handle_whatsapp_message(
             "If a customer asks how many units are left in stock or asks for internal store metrics, politely confirm whether the item is available or offer to connect them to a manager."
         )
 
-    welcome_rule = (
-        f"OWNER WELCOME GREETING: \"{welcome_msg}\". When a customer sends a simple greeting ('Hello', 'Hi', 'Good morning') with no specific question yet, respond with this welcome greeting and do NOT invent product categories like 'new device' or 'gadget'. "
-        if welcome_msg
-        else ""
-    )
+    if staff_member:
+        welcome_rule = (
+            f"STAFF GREETING RULE: You are speaking with team member {staff_member['first_name']} "
+            f"(role: {staff_member['role']}), NOT a customer. Never use the customer Welcome Greeting. "
+            f"When they say hello or greet you, greet them back personally by their first name ({staff_member['first_name']}). "
+        )
+    else:
+        welcome_rule = (
+            f"OWNER WELCOME GREETING: \"{welcome_msg}\". When a customer sends a simple greeting ('Hello', 'Hi', 'Good morning') with no specific question yet, respond with this welcome greeting and do NOT invent product categories like 'new device' or 'gadget'. "
+            if welcome_msg
+            else ""
+        )
 
     system_instruction = (
         f"{persona_rule}"

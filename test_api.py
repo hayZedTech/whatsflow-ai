@@ -1261,6 +1261,66 @@ def test_required_owner_name_and_multiple_escalation_phones():
         client.delete(f"/api/v1/businesses/{biz_id}")
 
 
+def test_staff_greeting_uses_first_name_not_customer_welcome():
+    import sales_agent
+
+    biz = {
+        "id": 3,
+        "name": "Qidvent",
+        "industry": "software",
+        "welcome_message": "Hello! How can I help you today?",
+        "ai_tone": "friendly_lagos",
+        "escalation_phone": "+2348099988877",
+        "payment_mode": "bank_transfer",
+        "bank_details": None,
+        "assistant_name": "Lina",
+        "business_summary": "",
+        "escalation_stages": "human_requested",
+        "live_products_url": "",
+        "live_sales_url": "",
+        "live_api_key": "",
+        "live_api_sources": "",
+        "owner_name": "Azeez Musa",
+        "staff_member": {
+            "id": 1,
+            "full_name": "Azeez Musa",
+            "first_name": "Azeez",
+            "role": "owner",
+            "permissions": ["view_daily_sales"],
+            "ai_tone": "friendly_lagos",
+        },
+    }
+
+    # 1) Fresh chat greeting from recognized staff/owner uses personalized first-name greeting
+    with patch("sales_agent.get_chat_context", return_value=(biz, [], [])), \
+         patch("sales_agent.save_conversation_turn", return_value="2026-12-16T04:30:00+00:00"):
+        fresh = sales_agent.handle_whatsapp_message(3, "+2348099988877", "Hello")
+    assert "Azeez" in fresh["reply"]
+    assert fresh["reply"] != "Hello! How can I help you today?"
+
+    # 2) Existing chat greeting from staff/owner excludes customer OWNER WELCOME GREETING from system_instruction
+    captured = {}
+
+    class _FakeResp:
+        text = "Hey Azeez! How can I help you with Qidvent?"
+        function_calls = None
+
+    def _fake_generate(model, contents, config):
+        captured["system"] = config.system_instruction
+        return _FakeResp()
+
+    with patch("sales_agent.get_chat_context", return_value=(biz, [{"role": "user", "content": "hi"}], [])), \
+         patch("sales_agent.search_business_catalog", return_value=[]), \
+         patch("sales_agent.client.models.generate_content", side_effect=_fake_generate), \
+         patch("sales_agent.save_conversation_turn", return_value="2026-12-16T04:31:00+00:00"):
+        existing = sales_agent.handle_whatsapp_message(3, "+2348099988877", "Hello")
+
+    assert "Azeez" in existing["reply"]
+    assert "STAFF GREETING RULE" in captured["system"]
+    assert "OWNER WELCOME GREETING" not in captured["system"]
+
+
+
 
 
 

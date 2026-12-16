@@ -30,7 +30,7 @@ export function ToastStack({
   if (toasts.length === 0) return null;
 
   return (
-    <div className="fixed top-4 right-4 z-[70] flex flex-col gap-2.5 w-[calc(100vw-2rem)] max-w-sm pointer-events-none">
+    <div className="fixed top-4 right-4 z-[100] flex flex-col gap-2.5 w-[calc(100vw-2rem)] max-w-sm pointer-events-none">
       {toasts.map((t) => {
         const styles =
           t.variant === "success"

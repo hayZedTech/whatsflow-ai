@@ -1639,6 +1639,23 @@ def test_live_api_schema_discovery_and_customer_field_filtering():
         out = sales_agent.handle_whatsapp_message(3, "+2348099998888", "Price of 01 Bulb?")
     assert "8,100" in out["reply"]
 
+    # 3) Owner name is hidden from customers unless 'share_owner_name' permission is granted
+    cust_biz["owner_name"] = "Quadri Olamilekan"
+    captured_owner = {}
+
+    def owner_privacy_gen(*, model, contents, config):
+        captured_owner["system"] = config.system_instruction
+        return type("Resp", (), {"text": "Our store is privately managed."})()
+
+    fake_priv_client = type("FakeClient", (), {"models": type("FakeModels", (), {"generate_content": staticmethod(owner_privacy_gen)})()})()
+    with patch("sales_agent.get_chat_context", return_value=(cust_biz, [], [])), \
+         patch("sales_agent.search_business_catalog", return_value=[]), \
+         patch("sales_agent.client", fake_priv_client), \
+         patch("sales_agent.save_conversation_turn", return_value="2026-12-16T08:31:00+00:00"):
+        sales_agent.handle_whatsapp_message(3, "+2348099998888", "What is the owner's name?")
+    assert "Quadri Olamilekan" not in captured_owner["system"]
+    assert "NEVER reveal the business owner's personal name" in captured_owner["system"]
+
 
 
 

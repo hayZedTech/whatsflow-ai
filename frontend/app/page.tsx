@@ -4723,6 +4723,11 @@ export default function WhatsFlowDashboard() {
                     label: "Deliveries, Dispatch & Fulfillment",
                     desc: "Allow this role to check live dispatch rider, appointment, or order fulfillment updates.",
                   },
+                  {
+                    key: "share_owner_name",
+                    label: "Share Business Owner's Name",
+                    desc: "Allow the AI to share the business owner's personal name when asked by someone with this role.",
+                  },
                 ];
                 const coreCoveredTables = new Set([
                   "products",
@@ -4783,8 +4788,22 @@ export default function WhatsFlowDashboard() {
                   desc: cp.description || `Allow this role to access: ${cp.label}.`,
                   isCustom: true,
                 }));
+                const customerCoreFeatures: Array<{
+                  key: string;
+                  label: string;
+                  desc: string;
+                  isCustom?: boolean;
+                  tableLower?: string;
+                  fields?: string[];
+                }> = [
+                  {
+                    key: "share_owner_name",
+                    label: "Share Business Owner's Name",
+                    desc: "Allow the AI to tell regular WhatsApp customers the business owner's personal name when asked.",
+                  },
+                ];
                 const permFeatures = [
-                  ...(activeRoleKey === "customer" ? [] : baseFeatures),
+                  ...(activeRoleKey === "customer" ? customerCoreFeatures : baseFeatures),
                   ...liveTableFeatures,
                   ...customPermFeatures,
                 ];

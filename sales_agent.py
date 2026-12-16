@@ -528,6 +528,27 @@ def handle_whatsapp_message(
             catalog_matches = cat_future.result()
         welcome_msg = (business.get("welcome_message") or "").strip()
 
+    if re.search(r"\b(link|website|url|download|app|register|sign\s*up|login|plans|pricing|page|join|agent)\b", incoming_text or "", re.IGNORECASE):
+        try:
+            with get_conn() as conn, conn.cursor() as cur:
+                cur.execute(
+                    """
+                    SELECT source_name, content
+                    FROM whatsflow_catalog_chunks
+                    WHERE business_id = %s AND content ILIKE '%%https://%%'
+                    ORDER BY id ASC
+                    LIMIT 3
+                    """,
+                    (business_id,),
+                )
+                seen_contents = {m.get("content", "") for m in catalog_matches}
+                for src_name, chunk_text in cur.fetchall():
+                    if chunk_text not in seen_contents:
+                        catalog_matches.append({"source_name": src_name, "content": chunk_text})
+                        seen_contents.add(chunk_text)
+        except Exception:
+            pass
+
     catalog_context = "\n".join(f"- {m['content']}" for m in catalog_matches) or "No catalog items uploaded yet."
     history_text = "\n".join(f"{m['role'].upper()}: {m['content']}" for m in history) or "None yet."
     orders_text = (
@@ -745,7 +766,16 @@ def handle_whatsapp_message(
     )
 
     owner_name_clean = (business.get("owner_name") or "").strip()
-    owner_context = f"The business owner's name is {owner_name_clean}. " if owner_name_clean else ""
+    can_share_owner = (
+        (staff_member is not None and (staff_member.get("role") == "owner" or "share_owner_name" in staff_perms))
+        or (staff_member is None and "share_owner_name" in customer_perms)
+    )
+    if can_share_owner and owner_name_clean:
+        owner_context = f"The business owner's name is {owner_name_clean}. "
+    elif not can_share_owner:
+        owner_context = "NEVER reveal the business owner's personal name; if asked who owns or manages the business, refer to the management team without giving a personal name. "
+    else:
+        owner_context = ""
     persona_name = (business.get("assistant_name") or "").strip()
     if staff_member:
         persona_rule = (
@@ -1200,6 +1230,8 @@ def handle_whatsapp_message(
         "- ONLY quote prices, products, services, delivery fees, and policies found in live database tools, BUSINESS OVERVIEW, or BUSINESS CATALOG below. Never invent items or services. "
         "- Base your wording, metaphors, and emojis strictly on what the business actually sells in BUSINESS OVERVIEW and BUSINESS CATALOG (never force unrelated themes like cars, garages, or fleets unless the catalog itself is about them). "
         "- NEVER share bare relative URL paths like '/landing' or '/dashboard' on WhatsApp; only share a full https:// link if present in BUSINESS OVERVIEW or CATALOG, otherwise say you don't have the direct link handy. "
+        "- NEVER tell a WhatsApp customer to 'check the sidebar on our platform' or give internal dashboard navigation instructions; share a full https:// link from BUSINESS OVERVIEW or CATALOG when available, or offer to connect them with our team. "
+        "- If a customer asks for confidential or internal info (such as cost prices, market purchase prices, product IDs, staff names, or revenue), politely decline that specific request directly instead of replying with unrelated selling prices. "
         f"{role_access_rule} "
         f"{live_api_rule} "
         f"{tail_rules}"

@@ -43,7 +43,16 @@ PAYSTACK_SECRET_KEY = os.getenv("PAYSTACK_SECRET_KEY", "").strip()
 AiTone = Literal["friendly_lagos", "playful", "informal", "formal", "concise", "luxury"]
 PaymentMode = Literal["bank_transfer", "paystack", "flutterwave", "paystack_and_transfer", "cash_on_delivery"]
 
-app = FastAPI(title="WhatsFlow AI: Multi-Tenant WhatsApp Sales API")
+_is_render = os.getenv("RENDER", "").strip().lower() == "true"
+_enable_docs_env = os.getenv("ENABLE_API_DOCS", "").strip().lower()
+_show_api_docs = (_enable_docs_env == "true") if _enable_docs_env else (not _is_render)
+
+app = FastAPI(
+    title="WhatsFlow AI: Multi-Tenant WhatsApp Sales API",
+    docs_url="/docs" if _show_api_docs else None,
+    redoc_url="/redoc" if _show_api_docs else None,
+    openapi_url="/openapi.json" if _show_api_docs else None,
+)
 
 app.add_middleware(
     CORSMiddleware,

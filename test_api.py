@@ -1658,6 +1658,26 @@ def test_live_api_schema_discovery_and_customer_field_filtering():
     assert "ONLY if the customer directly and explicitly asks whether you are an AI" in captured_owner["system"]
 
 
+def test_api_docs_disabled_on_render_by_default():
+    import importlib
+    import os
+    import api as api_mod
+
+    with patch.dict(os.environ, {"RENDER": "true"}, clear=False):
+        os.environ.pop("ENABLE_API_DOCS", None)
+        importlib.reload(api_mod)
+        assert api_mod.app.docs_url is None
+        assert api_mod.app.redoc_url is None
+        assert api_mod.app.openapi_url is None
+
+    with patch.dict(os.environ, {"RENDER": ""}, clear=False):
+        os.environ.pop("ENABLE_API_DOCS", None)
+        importlib.reload(api_mod)
+        assert api_mod.app.docs_url == "/docs"
+        assert api_mod.app.redoc_url == "/redoc"
+        assert api_mod.app.openapi_url == "/openapi.json"
+
+
 
 
 

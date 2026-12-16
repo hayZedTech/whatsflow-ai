@@ -4681,24 +4681,44 @@ export default function WhatsFlowDashboard() {
                       <div className="flex flex-wrap items-center gap-2">
                         <button
                           type="button"
-                          onClick={() =>
-                            setRolePermissions((prev) => ({
-                              ...prev,
-                              [activeRoleKey]: permFeatures.map((f) => f.key),
-                            }))
-                          }
+                          onClick={() => {
+                            const roleTitle = activeRoleKey.replace(/_/g, " ");
+                            confirmAction({
+                              title: `Enable All Permissions for ${roleTitle}?`,
+                              message: `Turn ON every permission toggle for ${roleTitle}? Click "Save Role Toggles" afterward to apply.`,
+                              confirmLabel: "Yes, Enable All",
+                              cancelLabel: "Cancel",
+                              variant: "emerald",
+                              onConfirm: () => {
+                                setRolePermissions((prev) => ({
+                                  ...prev,
+                                  [activeRoleKey]: permFeatures.map((f) => f.key),
+                                }));
+                              },
+                            });
+                          }}
                           className="px-2.5 py-1 rounded-lg text-[11px] font-bold bg-emerald-50 dark:bg-emerald-950/50 text-emerald-700 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-500/30 cursor-pointer"
                         >
                           Enable All
                         </button>
                         <button
                           type="button"
-                          onClick={() =>
-                            setRolePermissions((prev) => ({
-                              ...prev,
-                              [activeRoleKey]: [],
-                            }))
-                          }
+                          onClick={() => {
+                            const roleTitle = activeRoleKey.replace(/_/g, " ");
+                            confirmAction({
+                              title: `Disable All Permissions for ${roleTitle}?`,
+                              message: `Turn OFF all permission toggles for ${roleTitle}? Click "Save Role Toggles" afterward to apply.`,
+                              confirmLabel: "Yes, Disable All",
+                              cancelLabel: "Cancel",
+                              variant: "danger",
+                              onConfirm: () => {
+                                setRolePermissions((prev) => ({
+                                  ...prev,
+                                  [activeRoleKey]: [],
+                                }));
+                              },
+                            });
+                          }}
                           className="px-2.5 py-1 rounded-lg text-[11px] font-bold bg-rose-50 dark:bg-rose-950/50 text-rose-700 dark:text-rose-300 border border-rose-200 dark:border-rose-500/30 cursor-pointer"
                         >
                           Disable All

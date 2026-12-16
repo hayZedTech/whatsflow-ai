@@ -1318,6 +1318,7 @@ def test_staff_greeting_uses_first_name_not_customer_welcome():
     assert "Azeez" in existing["reply"]
     assert "STAFF GREETING RULE" in captured["system"]
     assert "OWNER WELCOME GREETING" not in captured["system"]
+    assert "+2348099988877" in captured["system"]
 
 
 

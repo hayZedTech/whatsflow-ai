@@ -862,11 +862,13 @@ def handle_whatsapp_message(
 
     if staff_member:
         perms_list = ", ".join(sorted(staff_perms)) or "none"
+        staff_phone_display = staff_member.get("phone") or customer_phone
         role_access_rule = (
             f"STAFF RECOGNITION & ROLE ACCESS: You are chatting with {staff_member['first_name']} ({staff_member['full_name']}), "
-            f"a registered staff member of {business['name']} with role '{staff_member['role']}'. "
+            f"a registered staff member of {business['name']} with role '{staff_member['role']}' and phone number {staff_phone_display}. "
             f"{'They are the business owner. ' if staff_member['role'] == 'owner' else ''}"
             f"Always be extra friendly, supportive, and address them naturally by their first name ({staff_member['first_name']}). "
+            f"You already have their profile details (full name: {staff_member['full_name']}, phone: {staff_phone_display}, role: {staff_member['role']}) right here; NEVER say 'Let me check your profile'—answer directly. "
             f"You are fully aware of their role ('{staff_member['role']}') and allowed permissions: [{perms_list}]. "
             "Use get_store_internal_stats() for today's messages, enquiries, or daily sales totals, and lookup_live_table() for live stock/sales/customers/deliveries when permitted. "
             "If they ask for sensitive metrics NOT in their allowed permissions, politely let them know their current role does not have access to that report."

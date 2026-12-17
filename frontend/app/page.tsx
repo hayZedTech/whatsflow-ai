@@ -4685,7 +4685,7 @@ export default function WhatsFlowDashboard() {
               )}
 
               {staffPanelMode === "roles" && (() => {
-                const defaultRoles = new Set(["owner", "manager", "inventory_manager", "cashier"]);
+                const defaultRoles = new Set(["owner", "manager", "inventory_manager", "cashier", "customer"]);
                 const allRoleKeys = roleOrder
                   .filter((k) => k in rolePermissions)
                   .concat(Object.keys(rolePermissions).filter((k) => !roleOrder.includes(k)));
@@ -4841,7 +4841,23 @@ export default function WhatsFlowDashboard() {
                     <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 gap-2.5">
                       {allRoleKeys.map((rKey, idx) => {
                         const isSelected = activeRoleKey === rKey;
-                        const permsCount = (rolePermissions[rKey] || []).length;
+                        const isCustomerCard = rKey === "customer";
+                        const cardRolePerms = rolePermissions[rKey] || [];
+                        const cardFeatureKeys = isCustomerCard
+                          ? [
+                              ...customerCoreFeatures.map((f) => f.key),
+                              ...configuredTables.map((t) => `table:${t.lower}`),
+                              ...customPermFeatures.map((f) => f.key),
+                            ]
+                          : [
+                              ...baseFeatures.map((f) => f.key),
+                              ...configuredTables
+                                .filter((t) => !coreCoveredTables.has(t.lower))
+                                .map((t) => `table:${t.lower}`),
+                              ...customPermFeatures.map((f) => f.key),
+                            ];
+                        const permsCount = cardFeatureKeys.filter((k) => cardRolePerms.includes(k)).length;
+                        const fieldPillsCount = cardRolePerms.filter((p) => p.toLowerCase().startsWith("field:")).length;
                         const staffCount = staffList.filter((s) => s.role.toLowerCase() === rKey.toLowerCase()).length;
                         const isCustom = !defaultRoles.has(rKey);
                         return (
@@ -4891,12 +4907,13 @@ export default function WhatsFlowDashboard() {
                                     : "bg-gray-200 dark:bg-slate-700 text-gray-700 dark:text-slate-200"
                                 }`}
                               >
-                                {staffCount} staff
+                                {isCustomerCard ? `${conversations.length} chats` : `${staffCount} staff`}
                               </span>
                             </div>
                             <div className="flex items-center justify-between gap-2 text-[11px] text-gray-500 dark:text-slate-300">
                               <span>
-                                {permsCount}/{permFeatures.length} enabled
+                                {permsCount}/{cardFeatureKeys.length} enabled
+                                {fieldPillsCount > 0 ? ` · ${fieldPillsCount} fields` : ""}
                               </span>
                               {isCustom && (
                                 <button

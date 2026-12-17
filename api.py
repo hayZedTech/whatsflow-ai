@@ -5,6 +5,7 @@ import hmac
 import json
 import os
 import re
+import time
 from collections import defaultdict
 from typing import Literal, Optional
 from xml.sax.saxutils import escape as xml_escape
@@ -227,11 +228,18 @@ def send_whatsapp_cloud_reply(phone_number_id: str, to_phone: str, text: str) ->
         "type": "text",
         "text": {"body": text},
     }
-    try:
-        res = httpx.post(url, json=payload, headers=headers, timeout=15)
-        return res.status_code in (200, 201)
-    except Exception:
-        return False
+    for attempt in range(2):
+        try:
+            res = httpx.post(url, json=payload, headers=headers, timeout=15)
+            if res.status_code in (200, 201):
+                return True
+            if res.status_code < 500 or attempt == 1:
+                return False
+        except Exception:
+            if attempt == 1:
+                return False
+        time.sleep(0.8)
+    return False
 
 
 def mark_whatsapp_message_read(phone_number_id: str, message_id: str) -> bool:
@@ -2258,15 +2266,28 @@ def _process_meta_webhook_message(business_id: int, phone_number_id: str, msg: d
             publish_business_event(business_id, "inbox_update", {"customer_phone": from_phone})
             return
 
-        result = handle_whatsapp_message(
-            business_id,
-            from_phone,
-            text_body,
-            media_data=None if media_url else media_data,
-            media_mime=media_mime,
-            media_url=media_url,
-            media_name=media_name,
-        )
+        try:
+            result = handle_whatsapp_message(
+                business_id,
+                from_phone,
+                text_body,
+                media_data=None if media_url else media_data,
+                media_mime=media_mime,
+                media_url=media_url,
+                media_name=media_name,
+            )
+        except Exception as first_exc:
+            print(f"[META WEBHOOK RETRY] {first_exc}")
+            time.sleep(1.2)
+            result = handle_whatsapp_message(
+                business_id,
+                from_phone,
+                text_body,
+                media_data=None if media_url else media_data,
+                media_mime=media_mime,
+                media_url=media_url,
+                media_name=media_name,
+            )
         send_whatsapp_cloud_reply(phone_number_id, from_phone, result["reply"])
         _dispatch_escalation_whatsapp(result, phone_number_id)
         publish_business_event(
@@ -2280,6 +2301,15 @@ def _process_meta_webhook_message(business_id: int, phone_number_id: str, msg: d
         )
     except Exception as exc:
         print(f"[META WEBHOOK BG ERROR] {exc}")
+        try:
+            if msg.get("from"):
+                send_whatsapp_cloud_reply(
+                    phone_number_id,
+                    normalize_phone(msg["from"]),
+                    "Sorry, I hit a brief connection delay on that message. Please send it again in a moment.",
+                )
+        except Exception:
+            pass
 
 
 # Real Meta WhatsApp Business Cloud API Incoming Message Webhook

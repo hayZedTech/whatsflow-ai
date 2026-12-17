@@ -4,6 +4,7 @@ import os
 import re
 import time
 from concurrent.futures import ThreadPoolExecutor
+from datetime import datetime, timedelta, timezone
 from dotenv import load_dotenv
 from google import genai
 from google.genai import types
@@ -232,6 +233,18 @@ def get_chat_context(business_id: int, customer_phone: str, msg_limit: int = 8, 
                 "ai_tone": own_tone,
             }
         business["staff_member"] = staff_member
+        cur.execute(
+            "SELECT full_name FROM whatsflow_staff WHERE business_id = %s AND LOWER(role) = 'owner' ORDER BY id ASC",
+            (business_id,),
+        )
+        owners_seen: set[str] = set()
+        owners_list: list[str] = []
+        for candidate in ([business.get("owner_name") or ""] + [r[0] for r in cur.fetchall()]):
+            clean_o = (candidate or "").strip()
+            if clean_o and clean_o.lower() not in owners_seen:
+                owners_seen.add(clean_o.lower())
+                owners_list.append(clean_o)
+        business["registered_owners"] = owners_list
         cur.execute(
             "SELECT permissions, ai_tone FROM whatsflow_role_permissions WHERE business_id = %s AND role = 'customer'",
             (business_id,),
@@ -773,7 +786,11 @@ def handle_whatsapp_message(
         or (staff_member is None and "share_owner_name" in customer_perms)
     )
     if can_share_owner and owner_name_clean:
-        owner_context = f"The business owner's name is {owner_name_clean}. "
+        all_owners = business.get("registered_owners") or [owner_name_clean]
+        if staff_member and len(all_owners) > 1:
+            owner_context = f"Registered business owners: {', '.join(all_owners)} (original owner: {owner_name_clean}). "
+        else:
+            owner_context = f"The business owner's name is {owner_name_clean}. "
     elif not can_share_owner:
         owner_context = "NEVER reveal the business owner's personal name; if asked who owns or manages the business, refer to the management team without giving a personal name. "
     else:
@@ -813,8 +830,9 @@ def handle_whatsapp_message(
         stats: dict = {
             "ok": True,
             "role": staff_member["role"],
-            "note": "WhatsFlow chat/order stats only. For live store POS/wholesale sales (today, yesterday, or by branch), call lookup_live_table(table_name='sales').",
+            "note": "WhatsFlow WhatsApp chat/enquiry stats only. For live store/branch POS & wholesale sales (today, yesterday, or by branch), ALWAYS call lookup_live_table(table_name='sales', limit=100).",
         }
+        wat_tz = timezone(timedelta(hours=1))
         with get_conn() as conn, conn.cursor() as cur:
             if "view_inbox_stats" in staff_perms:
                 cur.execute(
@@ -835,9 +853,84 @@ def handle_whatsapp_message(
                     (business_id,),
                 )
                 e_row = cur.fetchone()
+                cur.execute(
+                    """
+                    SELECT m.customer_phone,
+                           COALESCE(
+                               NULLIF(TRIM(cs.customer_name), ''),
+                               (SELECT o.customer_name FROM whatsflow_orders o
+                                WHERE o.business_id = %s AND o.customer_phone = m.customer_phone
+                                  AND o.deleted_at IS NULL AND o.customer_name IS NOT NULL
+                                ORDER BY o.id DESC LIMIT 1),
+                               'Unknown'
+                           ) AS display_name,
+                           COUNT(*) AS msg_count,
+                           MAX(m.created_at) AS last_at,
+                           (SELECT m2.content FROM whatsflow_messages m2
+                            WHERE m2.business_id = %s AND m2.customer_phone = m.customer_phone
+                              AND m2.deleted_at IS NULL AND m2.role = 'user'
+                            ORDER BY m2.created_at DESC, m2.id DESC LIMIT 1) AS last_user_msg
+                    FROM whatsflow_messages m
+                    LEFT JOIN whatsflow_chat_states cs
+                      ON cs.business_id = m.business_id AND cs.customer_phone = m.customer_phone
+                    WHERE m.business_id = %s AND m.deleted_at IS NULL AND m.created_at::date = CURRENT_DATE
+                    GROUP BY m.customer_phone, cs.customer_name
+                    ORDER BY last_at DESC
+                    LIMIT 20
+                    """,
+                    (business_id, business_id, business_id),
+                )
+                chatters_today = []
+                for ph, dname, cnt, last_dt, last_txt in cur.fetchall():
+                    t_str = ""
+                    if last_dt is not None:
+                        try:
+                            t_str = last_dt.astimezone(wat_tz).strftime("%I:%M %p WAT").lstrip("0")
+                        except Exception:
+                            t_str = str(last_dt)
+                    chatters_today.append({
+                        "name": dname,
+                        "phone": ph,
+                        "messages_today": int(cnt or 0),
+                        "last_time": t_str,
+                        "last_message": (last_txt or "")[:140],
+                    })
+                cur.execute(
+                    """
+                    SELECT e.customer_phone,
+                           COALESCE(NULLIF(TRIM(cs.customer_name), ''), 'Unknown') AS display_name,
+                           COALESCE(e.question, e.summary, '') AS topic,
+                           COALESCE(e.stage_label, e.stage) AS stage_label,
+                           e.created_at
+                    FROM whatsflow_escalations e
+                    LEFT JOIN whatsflow_chat_states cs
+                      ON cs.business_id = e.business_id AND cs.customer_phone = e.customer_phone
+                    WHERE e.business_id = %s AND e.resolved = FALSE
+                    ORDER BY e.created_at DESC
+                    LIMIT 15
+                    """,
+                    (business_id,),
+                )
+                open_enquiries_list = []
+                for ph, dname, topic, stg, esc_dt in cur.fetchall():
+                    t_str = ""
+                    if esc_dt is not None:
+                        try:
+                            t_str = esc_dt.astimezone(wat_tz).strftime("%Y-%m-%d %I:%M %p WAT")
+                        except Exception:
+                            t_str = str(esc_dt)
+                    open_enquiries_list.append({
+                        "name": dname,
+                        "phone": ph,
+                        "topic": topic[:160],
+                        "stage": stg,
+                        "time": t_str,
+                    })
                 stats["messages_today"] = int(m_row[0] or 0) if m_row else 0
                 stats["unique_customers_today"] = int(m_row[1] or 0) if m_row else 0
                 stats["open_enquiries"] = int(e_row[0] or 0) if e_row else 0
+                stats["today_whatsapp_chatters"] = chatters_today
+                stats["open_enquiries_list"] = open_enquiries_list
             if "view_daily_sales" in staff_perms:
                 cur.execute(
                     """
@@ -850,9 +943,9 @@ def handle_whatsapp_message(
                     (business_id,),
                 )
                 o_row = cur.fetchone()
-                stats["orders_today"] = int(o_row[0] or 0) if o_row else 0
-                stats["paid_revenue_today_ngn"] = float(o_row[1] or 0) if o_row else 0.0
-                stats["pending_revenue_today_ngn"] = float(o_row[2] or 0) if o_row else 0.0
+                stats["whatsapp_bot_orders_today"] = int(o_row[0] or 0) if o_row else 0
+                stats["whatsapp_bot_paid_revenue_today_ngn"] = float(o_row[1] or 0) if o_row else 0.0
+                stats["whatsapp_bot_pending_revenue_today_ngn"] = float(o_row[2] or 0) if o_row else 0.0
         return stats
 
     def _resolve_branch_id(branch_hint: str) -> int | None:
@@ -888,6 +981,8 @@ def handle_whatsapp_message(
         return matched_rows
 
     def _summarize_sales(items: list) -> dict:
+        wat_tz = timezone(timedelta(hours=1))
+        today_wat = datetime.now(wat_tz).strftime("%Y-%m-%d")
         by_date: dict[str, dict] = {}
         by_branch: dict[str, dict] = {}
         total_amount = 0.0
@@ -899,7 +994,13 @@ def handle_whatsapp_message(
             except (TypeError, ValueError):
                 amt = 0.0
             total_amount += amt
-            dt = str(row.get("created_at") or "")[:10] or "unknown"
+            raw_dt = str(row.get("created_at") or "").strip()
+            dt = raw_dt[:10] or "unknown"
+            if raw_dt.endswith("Z") or "+00:00" in raw_dt:
+                try:
+                    dt = datetime.fromisoformat(raw_dt.replace("Z", "+00:00")).astimezone(wat_tz).strftime("%Y-%m-%d")
+                except Exception:
+                    pass
             d_entry = by_date.setdefault(dt, {"count": 0, "total_amount": 0.0})
             d_entry["count"] += 1
             d_entry["total_amount"] = round(d_entry["total_amount"] + amt, 2)
@@ -910,6 +1011,8 @@ def handle_whatsapp_message(
         return {
             "total_count": len(items),
             "total_amount": round(total_amount, 2),
+            "today_date": today_wat,
+            "today_summary": by_date.get(today_wat, {"count": 0, "total_amount": 0.0}),
             "by_date": by_date,
             "by_branch": by_branch,
         }
@@ -1166,7 +1269,8 @@ def handle_whatsapp_message(
             f"{name_freq_rule} "
             f"You already have their profile details (full name: {staff_member['full_name']}, phone: {staff_phone_display}, role: {staff_member['role']}) right here; NEVER say 'Let me check your profile'—answer directly. "
             f"You are fully aware of their role ('{staff_member['role']}') and allowed permissions: [{perms_list}].{custom_rule_note} "
-            "Use get_store_internal_stats() for today's messages, enquiries, or daily sales totals, and lookup_live_table() for live stock/sales/customers/deliveries when permitted. "
+            "Use get_store_internal_stats() for today's WhatsApp chatters, message counts, and open enquiries, and ALWAYS use lookup_live_table(table_name='sales', limit=100) for store/branch sales today (check summary.today_summary). "
+            "NEVER invent or guess customer names, enquiry topics, or timestamps (never make up names like David or Sarah). ONLY state names, times, and topics explicitly returned by get_store_internal_stats() or lookup_live_table(). "
             "If they ask for sensitive metrics NOT in their allowed permissions, politely let them know their current role does not have access to that report."
         )
     else:
@@ -1199,6 +1303,7 @@ def handle_whatsapp_message(
             f"NEVER pitch {business['name']} products or services to {staff_member['first_name']} as if they are a customer, "
             "NEVER say 'explore our features anytime you are ready', and NEVER offer to escalate them to a superior or manager. "
             "If live database tables are configured, ALWAYS call lookup_live_table() or get_store_internal_stats() first so your answer uses live store data rather than only static PDF text. "
+            "NEVER add repetitive closing filler like 'Let me know if you would like me to pull up...' or 'Let me know what you would like to check today' on consecutive messages. Answer directly and stop cleanly. "
             "If information is not in the live database or catalog, state that plainly."
         )
     else:

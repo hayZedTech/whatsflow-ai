@@ -1678,6 +1678,69 @@ def test_api_docs_disabled_on_render_by_default():
         assert api_mod.app.openapi_url == "/openapi.json"
 
 
+def test_registered_owners_and_today_sales_summary_wat():
+    from datetime import datetime, timedelta, timezone
+    import sales_agent
+
+    wat_now = datetime.now(timezone(timedelta(hours=1)))
+    today_iso = wat_now.strftime("%Y-%m-%dT10:00:00+01:00")
+    today_date = wat_now.strftime("%Y-%m-%d")
+
+    owner_biz = {
+        "id": 3,
+        "name": "Qidvent",
+        "industry": "retail",
+        "welcome_message": "Hello!",
+        "ai_tone": "friendly_lagos",
+        "escalation_phone": "+2348072178062",
+        "payment_mode": "bank_transfer",
+        "bank_details": "",
+        "assistant_name": "Lina",
+        "business_summary": "",
+        "whatsapp_phone_id": "1555260094339049",
+        "escalation_stages": "human_requested",
+        "live_api_sources": [{"name": "sales", "url": "https://qidvent.com/api/v1/public/sales"}],
+        "live_api_key": "qid-key",
+        "owner_name": "Quadri Olamilekan",
+        "registered_owners": ["Quadri Olamilekan", "Azeez Ololade"],
+        "staff_member": {
+            "id": 1,
+            "full_name": "Azeez Ololade",
+            "first_name": "Azeez",
+            "role": "owner",
+            "permissions": ["view_daily_sales", "view_inbox_stats", "share_owner_name"],
+            "ai_tone": "friendly_lagos",
+        },
+    }
+    captured = {}
+
+    def owner_gen(*, model, contents, config):
+        captured["system"] = config.system_instruction
+        tool_fn = next(t for t in config.tools if getattr(t, "__name__", "") == "lookup_live_table")
+        with patch(
+            "sales_agent.fetch_live_business_data",
+            return_value={
+                "ok": True,
+                "configured": True,
+                "items": [{"id": 1, "total_amount": "12500.00", "branch_name": "Jim Marof Ventures", "created_at": today_iso}],
+            },
+        ):
+            s_res = tool_fn(table_name="sales", limit=100)
+        assert s_res["summary"]["today_date"] == today_date
+        assert s_res["summary"]["today_summary"] == {"count": 1, "total_amount": 12500.0}
+        return type("Resp", (), {"text": "We recorded 1 sale today totaling NGN 12,500."})()
+
+    fake_client = type("FakeClient", (), {"models": type("FakeModels", (), {"generate_content": staticmethod(owner_gen)})()})()
+    with patch("sales_agent.get_chat_context", return_value=(owner_biz, [], [])), \
+         patch("sales_agent.search_business_catalog", return_value=[]), \
+         patch("sales_agent.client", fake_client), \
+         patch("sales_agent.save_conversation_turn", return_value="2026-12-17T16:00:00+00:00"):
+        out = sales_agent.handle_whatsapp_message(3, "+2348072178062", "Any sales today?")
+    assert "12,500" in out["reply"]
+    assert "Quadri Olamilekan, Azeez Ololade" in captured["system"]
+    assert "NEVER invent or guess customer names" in captured["system"]
+
+
 
 
 

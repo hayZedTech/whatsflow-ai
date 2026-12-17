@@ -1495,46 +1495,11 @@ export default function WhatsFlowDashboard() {
     }
   }
 
-  async function handleTestLiveApi() {
+  async function runLiveApiTestOnly() {
     if (!selectedBizId) return;
-    const biz = businesses.find((b) => b.id === selectedBizId);
-    if (biz?.has_developer_pin) {
-      setPinPromptValue("");
-      setPinPrompt({
-        pinType: "developer",
-        title: "Developer PIN Required",
-        subtitle: "Enter your Developer PIN to save & test Live Database API endpoints.",
-        onVerified: async (pin) => {
-          setTestingLiveApi(true);
-          try {
-            const saved = await saveLiveApiConfig(true, pin);
-            if (!saved) return;
-            const res = await apiFetch(`/api/v1/businesses/${selectedBizId}/live-api/test`, { method: "POST" });
-            const data = await res.json();
-            if (!res.ok) throw new Error(data.detail || `HTTP ${res.status}`);
-            const results = Array.isArray(data?.results) ? data.results : [];
-            const summary = results
-              .map((r: { name: string; ok: boolean; count: number; error?: string }) =>
-                r.ok ? `${r.name}: OK (${r.count})` : `${r.name}: Err (${r.error || "failed"})`
-              )
-              .join(" | ");
-            notify(summary || "No live table endpoints saved yet.", "Live API Test");
-          } catch (err) {
-            notifyError(err instanceof Error ? err.message : "Live API test failed");
-          } finally {
-            setTestingLiveApi(false);
-          }
-        },
-      });
-      return;
-    }
     setTestingLiveApi(true);
     try {
-      const saved = await saveLiveApiConfig(true);
-      if (!saved) return;
-      const res = await apiFetch(`/api/v1/businesses/${selectedBizId}/live-api/test`, {
-        method: "POST",
-      });
+      const res = await apiFetch(`/api/v1/businesses/${selectedBizId}/live-api/test`, { method: "POST" });
       const data = await res.json();
       if (!res.ok) throw new Error(data.detail || `HTTP ${res.status}`);
       const results = Array.isArray(data?.results) ? data.results : [];
@@ -1550,6 +1515,38 @@ export default function WhatsFlowDashboard() {
       }
     } catch (err) {
       notifyError(err instanceof Error ? err.message : "Live API test failed");
+    } finally {
+      setTestingLiveApi(false);
+    }
+  }
+
+  async function handleTestLiveApi() {
+    if (!selectedBizId) return;
+    const biz = businesses.find((b) => b.id === selectedBizId);
+    if (biz?.has_developer_pin) {
+      setPinPromptValue("");
+      setPinPrompt({
+        pinType: "developer",
+        title: "Developer PIN Required",
+        subtitle: "Enter your Developer PIN to save & test Live Database API endpoints.",
+        onVerified: async (pin) => {
+          setTestingLiveApi(true);
+          try {
+            const saved = await saveLiveApiConfig(true, pin);
+            if (!saved) return;
+            await runLiveApiTestOnly();
+          } finally {
+            setTestingLiveApi(false);
+          }
+        },
+      });
+      return;
+    }
+    setTestingLiveApi(true);
+    try {
+      const saved = await saveLiveApiConfig(true);
+      if (!saved) return;
+      await runLiveApiTestOnly();
     } finally {
       setTestingLiveApi(false);
     }
@@ -5966,14 +5963,24 @@ export default function WhatsFlowDashboard() {
                       {savingLiveApi ? "Saving..." : "Save Live Tables"}
                     </button>
                     {settingsLiveSources.length > 0 && (
-                      <button
-                        type="button"
-                        disabled={testingLiveApi || savingLiveApi}
-                        onClick={() => void handleTestLiveApi()}
-                        className="px-3 py-1.5 rounded-xl text-xs font-bold bg-sky-600 hover:bg-sky-700 text-white disabled:opacity-50 cursor-pointer"
-                      >
-                        {testingLiveApi ? "Testing..." : "Save & Test Endpoints"}
-                      </button>
+                      <>
+                        <button
+                          type="button"
+                          disabled={testingLiveApi || savingLiveApi}
+                          onClick={() => void runLiveApiTestOnly()}
+                          className="px-3 py-1.5 rounded-xl text-xs font-bold bg-indigo-600 hover:bg-indigo-700 text-white disabled:opacity-50 cursor-pointer"
+                        >
+                          {testingLiveApi ? "Testing..." : "Test Endpoints"}
+                        </button>
+                        <button
+                          type="button"
+                          disabled={testingLiveApi || savingLiveApi}
+                          onClick={() => void handleTestLiveApi()}
+                          className="px-3 py-1.5 rounded-xl text-xs font-bold bg-sky-600 hover:bg-sky-700 text-white disabled:opacity-50 cursor-pointer"
+                        >
+                          {testingLiveApi ? "Testing..." : "Save & Test Endpoints"}
+                        </button>
+                      </>
                     )}
                   </div>
                   {showBulkLive && (

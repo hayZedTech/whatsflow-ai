@@ -1725,9 +1725,11 @@ def test_registered_owners_and_today_sales_summary_wat():
                 "items": [{"id": 1, "total_amount": "12500.00", "branch_name": "Jim Marof Ventures", "created_at": today_iso}],
             },
         ):
-            s_res = tool_fn(table_name="sales", limit=100)
+            s_res = tool_fn(table_name="sales", date="today", limit=100)
         assert s_res["summary"]["today_date"] == today_date
         assert s_res["summary"]["today_summary"] == {"count": 1, "total_amount": 12500.0}
+        assert s_res["summary"]["by_branch_today"]["Jim Marof Ventures"]["count"] == 1
+        assert s_res["items"][0]["time_wat"] == "10:00 AM"
         return type("Resp", (), {"text": "We recorded 1 sale today totaling NGN 12,500."})()
 
     fake_client = type("FakeClient", (), {"models": type("FakeModels", (), {"generate_content": staticmethod(owner_gen)})()})()

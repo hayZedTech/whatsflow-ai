@@ -980,11 +980,25 @@ def handle_whatsapp_message(
                 matched_rows.append(row)
         return matched_rows
 
+    def _row_wat_datetime(row: dict, wat_tz) -> tuple[str, str]:
+        raw_dt = str(row.get("created_at") or "").strip()
+        dt = raw_dt[:10] or "unknown"
+        t_str = ""
+        if raw_dt.endswith("Z") or "+00:00" in raw_dt or "+" in raw_dt[10:]:
+            try:
+                parsed = datetime.fromisoformat(raw_dt.replace("Z", "+00:00")).astimezone(wat_tz)
+                dt = parsed.strftime("%Y-%m-%d")
+                t_str = parsed.strftime("%I:%M %p").lstrip("0")
+            except Exception:
+                pass
+        return dt, t_str
+
     def _summarize_sales(items: list) -> dict:
         wat_tz = timezone(timedelta(hours=1))
         today_wat = datetime.now(wat_tz).strftime("%Y-%m-%d")
         by_date: dict[str, dict] = {}
         by_branch: dict[str, dict] = {}
+        by_branch_today: dict[str, dict] = {}
         total_amount = 0.0
         for row in items:
             if not isinstance(row, dict):
@@ -994,13 +1008,7 @@ def handle_whatsapp_message(
             except (TypeError, ValueError):
                 amt = 0.0
             total_amount += amt
-            raw_dt = str(row.get("created_at") or "").strip()
-            dt = raw_dt[:10] or "unknown"
-            if raw_dt.endswith("Z") or "+00:00" in raw_dt:
-                try:
-                    dt = datetime.fromisoformat(raw_dt.replace("Z", "+00:00")).astimezone(wat_tz).strftime("%Y-%m-%d")
-                except Exception:
-                    pass
+            dt, _ = _row_wat_datetime(row, wat_tz)
             d_entry = by_date.setdefault(dt, {"count": 0, "total_amount": 0.0})
             d_entry["count"] += 1
             d_entry["total_amount"] = round(d_entry["total_amount"] + amt, 2)
@@ -1008,11 +1016,16 @@ def handle_whatsapp_message(
             b_entry = by_branch.setdefault(br, {"count": 0, "total_amount": 0.0})
             b_entry["count"] += 1
             b_entry["total_amount"] = round(b_entry["total_amount"] + amt, 2)
+            if dt == today_wat:
+                bt_entry = by_branch_today.setdefault(br, {"count": 0, "total_amount": 0.0})
+                bt_entry["count"] += 1
+                bt_entry["total_amount"] = round(bt_entry["total_amount"] + amt, 2)
         return {
             "total_count": len(items),
             "total_amount": round(total_amount, 2),
             "today_date": today_wat,
             "today_summary": by_date.get(today_wat, {"count": 0, "total_amount": 0.0}),
+            "by_branch_today": by_branch_today,
             "by_date": by_date,
             "by_branch": by_branch,
         }
@@ -1023,6 +1036,7 @@ def handle_whatsapp_message(
         customer_phone_filter: str = "",
         branch_name: str = "",
         branch_id: int | None = None,
+        date: str = "",
         limit: int = 50,
     ) -> dict:
         """Query any configured live database table API for this business (e.g. products, sales, branches, customers, deliveries)."""
@@ -1209,9 +1223,31 @@ def handle_whatsapp_message(
                 else item
                 for item in res["items"]
             ]
-        elif clean_table in ("sales", "orders", "invoices") and res.get("ok") and isinstance(res.get("items"), list):
+        if clean_table in ("sales", "orders", "invoices") and res.get("ok") and isinstance(res.get("items"), list):
+            wat_tz = timezone(timedelta(hours=1))
+            date_clean = (date or "").strip().lower()
+            if date_clean == "today":
+                target_date = datetime.now(wat_tz).strftime("%Y-%m-%d")
+            elif date_clean == "yesterday":
+                target_date = (datetime.now(wat_tz) - timedelta(days=1)).strftime("%Y-%m-%d")
+            elif re.fullmatch(r"\d{4}-\d{2}-\d{2}", date_clean):
+                target_date = date_clean
+            else:
+                target_date = ""
+            if target_date:
+                res["items"] = [
+                    r for r in res["items"]
+                    if isinstance(r, dict) and _row_wat_datetime(r, wat_tz)[0] == target_date
+                ]
+            for r in res["items"]:
+                if isinstance(r, dict):
+                    dt_wat, tm_wat = _row_wat_datetime(r, wat_tz)
+                    if tm_wat:
+                        r["time_wat"] = tm_wat
+                    if dt_wat != "unknown":
+                        r["date_wat"] = dt_wat
             res["summary"] = _summarize_sales(res["items"])
-            res["items"] = res["items"][:20]
+            res["items"] = res["items"][:50]
         return res
 
     live_tools = []
@@ -1326,6 +1362,7 @@ def handle_whatsapp_message(
         f"{welcome_rule}"
         "SOUND LIKE A REAL HUMAN ON WHATSAPP: "
         "- Keep replies concise and natural (1 to 3 short sentences max). "
+        "- NEVER use Markdown pipe tables (| col | col |) on WhatsApp; when listing receipts or items, use clean bullet lines (e.g. '• 10:11 AM | REC-20261217-3963 | NGN 1,980'). "
         "- Write naturally like a real person texting: NEVER use em-dashes (—), en-dashes (–), or awkward slash-joined phrases (like 'products/services' or 'and/or'). Use normal commas, periods, or 'and'/'or', keeping hyphens only for genuine compound words (like 'walk-in' or 'follow-up'). "
         "- Follow the TONE rule for emojis strictly (never stack multiple emojis in one reply). "
         "- If RECENT CHAT HISTORY already has previous messages, NEVER start your reply with 'Hi', 'Hey', 'Hello', or 'Welcome'. Answer directly. "

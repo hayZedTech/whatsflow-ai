@@ -5,6 +5,7 @@ import hmac
 import json
 import os
 import re
+import threading
 import time
 from collections import defaultdict
 from typing import Literal, Optional
@@ -2266,28 +2267,45 @@ def _process_meta_webhook_message(business_id: int, phone_number_id: str, msg: d
             publish_business_event(business_id, "inbox_update", {"customer_phone": from_phone})
             return
 
+        done_event = threading.Event()
+
+        def _send_wait_notice() -> None:
+            if not done_event.is_set():
+                send_whatsapp_cloud_reply(
+                    phone_number_id,
+                    from_phone,
+                    "Checking that for you now, one moment...",
+                )
+
+        wait_timer = threading.Timer(3.5, _send_wait_notice)
+        wait_timer.daemon = True
+        wait_timer.start()
         try:
-            result = handle_whatsapp_message(
-                business_id,
-                from_phone,
-                text_body,
-                media_data=None if media_url else media_data,
-                media_mime=media_mime,
-                media_url=media_url,
-                media_name=media_name,
-            )
-        except Exception as first_exc:
-            print(f"[META WEBHOOK RETRY] {first_exc}")
-            time.sleep(1.2)
-            result = handle_whatsapp_message(
-                business_id,
-                from_phone,
-                text_body,
-                media_data=None if media_url else media_data,
-                media_mime=media_mime,
-                media_url=media_url,
-                media_name=media_name,
-            )
+            try:
+                result = handle_whatsapp_message(
+                    business_id,
+                    from_phone,
+                    text_body,
+                    media_data=None if media_url else media_data,
+                    media_mime=media_mime,
+                    media_url=media_url,
+                    media_name=media_name,
+                )
+            except Exception as first_exc:
+                print(f"[META WEBHOOK RETRY] {first_exc}")
+                time.sleep(1.2)
+                result = handle_whatsapp_message(
+                    business_id,
+                    from_phone,
+                    text_body,
+                    media_data=None if media_url else media_data,
+                    media_mime=media_mime,
+                    media_url=media_url,
+                    media_name=media_name,
+                )
+        finally:
+            done_event.set()
+            wait_timer.cancel()
         send_whatsapp_cloud_reply(phone_number_id, from_phone, result["reply"])
         _dispatch_escalation_whatsapp(result, phone_number_id)
         publish_business_event(

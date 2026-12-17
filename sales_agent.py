@@ -234,17 +234,26 @@ def get_chat_context(business_id: int, customer_phone: str, msg_limit: int = 8, 
             }
         business["staff_member"] = staff_member
         cur.execute(
-            "SELECT full_name FROM whatsflow_staff WHERE business_id = %s AND LOWER(role) = 'owner' ORDER BY id ASC",
+            "SELECT full_name, role FROM whatsflow_staff WHERE business_id = %s ORDER BY id ASC",
             (business_id,),
         )
+        all_staff_rows = cur.fetchall()
         owners_seen: set[str] = set()
         owners_list: list[str] = []
-        for candidate in ([business.get("owner_name") or ""] + [r[0] for r in cur.fetchall()]):
-            clean_o = (candidate or "").strip()
-            if clean_o and clean_o.lower() not in owners_seen:
-                owners_seen.add(clean_o.lower())
-                owners_list.append(clean_o)
+        staff_directory: list[dict[str, str]] = []
+        for s_name, s_role in all_staff_rows:
+            clean_s = (s_name or "").strip()
+            clean_r = (s_role or "cashier").strip()
+            if clean_s:
+                staff_directory.append({"full_name": clean_s, "role": clean_r})
+                if clean_r.lower() == "owner" and clean_s.lower() not in owners_seen:
+                    owners_seen.add(clean_s.lower())
+                    owners_list.append(clean_s)
+        orig_owner = (business.get("owner_name") or "").strip()
+        if orig_owner and orig_owner.lower() not in owners_seen:
+            owners_list.insert(0, orig_owner)
         business["registered_owners"] = owners_list
+        business["registered_staff"] = staff_directory
         cur.execute(
             "SELECT permissions, ai_tone FROM whatsflow_role_permissions WHERE business_id = %s AND role = 'customer'",
             (business_id,),
@@ -1298,13 +1307,16 @@ def handle_whatsapp_message(
             if name_used_recently
             else f"Use their first name ({fn_clean}) sparingly and naturally (such as on an initial greeting), NEVER repeating their name in consecutive replies."
         )
+        staff_dir = business.get("registered_staff") or []
+        staff_dir_items = ", ".join(f"{s['full_name']} ({s['role']})" for s in staff_dir)
+        staff_dir_note = f" Registered WhatsFlow team members: [{staff_dir_items}]." if staff_dir_items else ""
         role_access_rule = (
             f"STAFF RECOGNITION & ROLE ACCESS: You are chatting with {staff_member['first_name']} ({staff_member['full_name']}), "
             f"a registered staff member of {business['name']} with role '{staff_member['role']}' and phone number {staff_phone_display}. "
             f"{'They are the business owner. ' if staff_member['role'] == 'owner' else ''}"
             f"{name_freq_rule} "
             f"You already have their profile details (full name: {staff_member['full_name']}, phone: {staff_phone_display}, role: {staff_member['role']}) right here; NEVER say 'Let me check your profile'—answer directly. "
-            f"You are fully aware of their role ('{staff_member['role']}') and allowed permissions: [{perms_list}].{custom_rule_note} "
+            f"You are fully aware of their role ('{staff_member['role']}') and allowed permissions: [{perms_list}].{custom_rule_note}{staff_dir_note} "
             "Use get_store_internal_stats() for today's WhatsApp chatters, message counts, and open enquiries, and ALWAYS use lookup_live_table(table_name='sales', limit=100) for store/branch sales today (check summary.today_summary). "
             "NEVER invent or guess customer names, enquiry topics, or timestamps (never make up names like David or Sarah). ONLY state names, times, and topics explicitly returned by get_store_internal_stats() or lookup_live_table(). "
             "If they ask for sensitive metrics NOT in their allowed permissions, politely let them know their current role does not have access to that report."

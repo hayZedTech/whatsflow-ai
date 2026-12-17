@@ -1703,6 +1703,11 @@ def test_registered_owners_and_today_sales_summary_wat():
         "live_api_key": "qid-key",
         "owner_name": "Quadri Olamilekan",
         "registered_owners": ["Quadri Olamilekan", "Azeez Ololade"],
+        "registered_staff": [
+            {"full_name": "Quadri Olamilekan", "role": "owner"},
+            {"full_name": "Azeez Ololade", "role": "owner"},
+            {"full_name": "Tunde Balogun", "role": "cashier"},
+        ],
         "staff_member": {
             "id": 1,
             "full_name": "Azeez Ololade",
@@ -1740,6 +1745,7 @@ def test_registered_owners_and_today_sales_summary_wat():
         out = sales_agent.handle_whatsapp_message(3, "+2348072178062", "Any sales today?")
     assert "12,500" in out["reply"]
     assert "Quadri Olamilekan, Azeez Ololade" in captured["system"]
+    assert "Tunde Balogun (cashier)" in captured["system"]
     assert "NEVER invent or guess customer names" in captured["system"]
 
 

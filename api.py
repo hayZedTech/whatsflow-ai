@@ -2274,10 +2274,10 @@ def _process_meta_webhook_message(business_id: int, phone_number_id: str, msg: d
                 send_whatsapp_cloud_reply(
                     phone_number_id,
                     from_phone,
-                    "Checking that for you now, one moment...",
+                    "One moment...",
                 )
 
-        wait_timer = threading.Timer(3.5, _send_wait_notice)
+        wait_timer = threading.Timer(7.0, _send_wait_notice)
         wait_timer.daemon = True
         wait_timer.start()
         try:

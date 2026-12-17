@@ -1098,31 +1098,46 @@ export default function WhatsFlowDashboard() {
     }
   }
 
-  function handleBulkParseLiveSources() {
-    const raw = bulkLiveText.trim();
-    if (!raw) return;
+  function parseBulkLiveSourcesText(rawText: string): LiveApiSource[] {
+    const raw = rawText.trim();
+    if (!raw) return [];
     let parsed: LiveApiSource[] = [];
-    if (raw.startsWith("[")) {
+    if (raw.startsWith("[") || raw.startsWith("{")) {
       try {
-        const arr = JSON.parse(raw);
-        if (Array.isArray(arr)) {
+        const jsonVal = JSON.parse(raw);
+        const arr = Array.isArray(jsonVal)
+          ? jsonVal
+          : Array.isArray(jsonVal?.endpoints)
+            ? jsonVal.endpoints
+            : Array.isArray(jsonVal?.tables)
+              ? jsonVal.tables
+              : Array.isArray(jsonVal?.data)
+                ? jsonVal.data
+                : null;
+        if (arr) {
           parsed = arr
-            .filter((x) => x && typeof x.name === "string" && typeof x.url === "string")
-            .map((x) => ({
+            .filter((x: unknown): x is { name: string; url: string; description?: string } =>
+              Boolean(
+                x &&
+                  typeof x === "object" &&
+                  typeof (x as { name?: unknown }).name === "string" &&
+                  typeof (x as { url?: unknown }).url === "string"
+              )
+            )
+            .map((x: { name: string; url: string; description?: string }) => ({
               name: x.name.trim(),
               url: x.url.trim(),
               description: typeof x.description === "string" ? x.description.trim() : "",
             }));
         }
       } catch {
-        // fall through to line parser
+        // fall through to line/CSV parser
       }
     }
     if (parsed.length === 0) {
       for (const rawLine of raw.split(/\r?\n/)) {
         const line = rawLine.trim();
         if (!line) continue;
-        // Support: "name -> url (Description: desc)" or "name | url | desc" or "name, url, desc"
         const arrowMatch = line.match(/^([a-zA-Z0-9_-]+)\s*->\s*(https?:\/\/\S+)(?:\s*\((?:Description:\s*)?([^)]+)\))?/i);
         if (arrowMatch) {
           parsed.push({
@@ -1139,11 +1154,39 @@ export default function WhatsFlowDashboard() {
             url: sepParts[1].trim(),
             description: (sepParts[2] || "").trim(),
           });
+          continue;
+        }
+        // CSV line: name,url,description (with optional quotes)
+        const csvCells: string[] = [];
+        let curCell = "";
+        let inQuotes = false;
+        for (let i = 0; i < line.length; i++) {
+          const ch = line[i];
+          if (ch === '"') {
+            inQuotes = !inQuotes;
+          } else if (ch === "," && !inQuotes) {
+            csvCells.push(curCell.trim());
+            curCell = "";
+          } else {
+            curCell += ch;
+          }
+        }
+        csvCells.push(curCell.trim());
+        if (csvCells.length >= 2 && /^https?:\/\//i.test(csvCells[1])) {
+          parsed.push({
+            name: csvCells[0],
+            url: csvCells[1],
+            description: csvCells[2] || "",
+          });
         }
       }
     }
+    return parsed.filter((x) => x.name && /^https?:\/\//i.test(x.url));
+  }
+
+  function mergeBulkLiveSources(parsed: LiveApiSource[]) {
     if (parsed.length === 0) {
-      notifyError("Could not parse lines. Use format: products -> https://... (Description: ...)");
+      notifyError("Could not parse endpoints. Paste CSV, JSON, or 'name -> https://...' lines.");
       return;
     }
     setSettingsLiveSources((prev) => {
@@ -1158,6 +1201,22 @@ export default function WhatsFlowDashboard() {
     setBulkLiveText("");
     setShowBulkLive(false);
     notify(`Added ${parsed.length} table endpoint(s). Click "Save Live Tables" to persist.`, "Bulk Import");
+  }
+
+  function handleBulkParseLiveSources() {
+    mergeBulkLiveSources(parseBulkLiveSourcesText(bulkLiveText));
+  }
+
+  async function handleBulkLiveFileUpload(e: React.ChangeEvent<HTMLInputElement>) {
+    const file = e.target.files?.[0];
+    e.target.value = "";
+    if (!file) return;
+    try {
+      const text = await file.text();
+      mergeBulkLiveSources(parseBulkLiveSourcesText(text));
+    } catch {
+      notifyError("Could not read selected file.");
+    }
   }
 
   const staffReqEpochRef = useRef(0);
@@ -1485,6 +1544,7 @@ export default function WhatsFlowDashboard() {
         )
       );
       setSettingsLiveApiKey("");
+      void loadLiveTableSchemas(selectedBizId);
       if (!silent) notify(`Saved ${cleanSources.length} live table endpoint(s).`, "Live API Saved");
       return true;
     } catch (err) {
@@ -5954,6 +6014,15 @@ export default function WhatsFlowDashboard() {
                     >
                       {showBulkLive ? "Hide Bulk Paste" : "Bulk Paste Tables"}
                     </button>
+                    <label className="px-3 py-1.5 rounded-xl text-xs font-bold bg-amber-100 dark:bg-amber-900/50 hover:bg-amber-200 dark:hover:bg-amber-900/70 text-amber-900 dark:text-amber-100 border border-amber-300 dark:border-amber-500/40 cursor-pointer">
+                      Upload CSV / JSON
+                      <input
+                        type="file"
+                        accept=".csv,.json,.txt"
+                        onChange={(e) => void handleBulkLiveFileUpload(e)}
+                        className="hidden"
+                      />
+                    </label>
                     <button
                       type="button"
                       disabled={savingLiveApi}

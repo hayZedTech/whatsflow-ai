@@ -1076,6 +1076,7 @@ def handle_whatsapp_message(
         else:
             customer_blocked_tables = {
                 "sales",
+                "sale_items",
                 "customers",
                 "invoices",
                 "orders",
@@ -1086,6 +1087,11 @@ def handle_whatsapp_message(
                 "payments",
                 "transactions",
                 "receipts",
+                "expenses",
+                "stock_transfers",
+                "cashier_shifts",
+                "returns",
+                "suppliers",
             }
             table_perm = f"table:{clean_table}"
             matched_exists = any(s["name"].lower() == clean_table for s in live_sources)

@@ -1203,6 +1203,8 @@ def handle_whatsapp_message(
                 "stock",
                 "total_stock",
                 "available_stock",
+                "branch_stock_breakdown",
+                "stock_breakdown",
                 "quantity",
                 "qty",
                 "stock_count",
@@ -1210,6 +1212,8 @@ def handle_whatsapp_message(
                 "low_stock_threshold",
                 "min_stock",
                 "cost_price",
+                "unit_profit",
+                "profit",
             }
             sanitized = []
             for item in res["items"]:

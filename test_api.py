@@ -1103,6 +1103,9 @@ def test_staff_vs_customer_privacy_and_role_permissions():
                         "name": "POS Terminal",
                         "selling_price": "50000.00",
                         "wholesale_price": "45000.00",
+                        "cost_price": "35000.00",
+                        "unit_profit": "15000.00",
+                        "branch_stock_breakdown": "Main Store: 4",
                         "total_stock": "4",
                         "low_stock_threshold": 2,
                     }
@@ -1111,12 +1114,15 @@ def test_staff_vs_customer_privacy_and_role_permissions():
         },
     )()
 
-    # 1) Regular customer: stock count & threshold stripped, selling/wholesale prices kept, customers/sales blocked, branches sanitized
+    # 1) Regular customer: stock count, breakdown, cost & profit stripped; selling/wholesale prices kept
     def customer_gen(*, model, contents, config):
         tool_fn = config.tools[2]
         res = tool_fn(table_name="products", query="POS")
         assert "total_stock" not in res["items"][0]
         assert "low_stock_threshold" not in res["items"][0]
+        assert "cost_price" not in res["items"][0]
+        assert "unit_profit" not in res["items"][0]
+        assert "branch_stock_breakdown" not in res["items"][0]
         assert res["items"][0]["selling_price"] == "50000.00"
         assert res["items"][0]["wholesale_price"] == "45000.00"
         assert res["items"][0]["availability"] == "In Stock"

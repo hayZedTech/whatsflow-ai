@@ -42,7 +42,7 @@ WHATSAPP_VERIFY_TOKEN = os.getenv("WHATSAPP_VERIFY_TOKEN", "whatsflow_verify_123
 WHATSAPP_ACCESS_TOKEN = os.getenv("WHATSAPP_ACCESS_TOKEN", "").strip()
 PAYSTACK_SECRET_KEY = os.getenv("PAYSTACK_SECRET_KEY", "").strip()
 
-AiTone = Literal["friendly_lagos", "playful", "informal", "formal", "concise", "luxury"]
+AiTone = Literal["friendly_lagos", "playful", "informal", "formal", "concise", "luxury", "developer_technical"]
 PaymentMode = Literal["bank_transfer", "paystack", "flutterwave", "paystack_and_transfer", "cash_on_delivery"]
 
 _is_render = os.getenv("RENDER", "").strip().lower() == "true"
@@ -1028,7 +1028,11 @@ def delete_staff(business_id: int, staff_id: int) -> dict:
 def get_role_permissions(business_id: int) -> dict[str, dict]:
     ensure_schema_updates()
     roles_map: dict[str, dict] = {
-        k: {"permissions": list(v), "ai_tone": "friendly_lagos"} for k, v in DEFAULT_ROLE_PERMISSIONS.items()
+        k: {
+            "permissions": list(v),
+            "ai_tone": "developer_technical" if k == "developer" else "friendly_lagos",
+        }
+        for k, v in DEFAULT_ROLE_PERMISSIONS.items()
     }
     with get_conn() as conn, conn.cursor() as cur:
         cur.execute(

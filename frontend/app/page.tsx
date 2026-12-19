@@ -15,7 +15,14 @@ import {
 
 type TabId = "chat" | "orders" | "catalog" | "staff" | "connect";
 
-type AiTone = "friendly_lagos" | "playful" | "informal" | "formal" | "concise" | "luxury";
+type AiTone =
+  | "friendly_lagos"
+  | "playful"
+  | "informal"
+  | "formal"
+  | "concise"
+  | "luxury"
+  | "developer_technical";
 
 type PaymentMode =
   | "bank_transfer"
@@ -725,15 +732,17 @@ export default function WhatsFlowDashboard() {
   const [staffRoleInput, setStaffRoleInput] = useState("cashier");
   const [savingStaff, setSavingStaff] = useState(false);
   const [rolePermissions, setRolePermissions] = useState<Record<string, string[]>>({
-    owner: ["view_stock_counts", "view_daily_sales", "view_inbox_stats", "view_customers", "view_deliveries"],
+    owner: ["view_stock_counts", "view_daily_sales", "view_inbox_stats", "view_customers", "view_deliveries", "share_owner_name"],
+    developer: ["view_stock_counts", "view_daily_sales", "view_inbox_stats", "view_customers", "view_deliveries", "share_owner_name"],
     manager: ["view_stock_counts", "view_daily_sales", "view_inbox_stats", "view_customers", "view_deliveries"],
     inventory_manager: ["view_stock_counts", "view_deliveries"],
     cashier: ["view_stock_counts", "view_deliveries"],
     customer: ["table:products", "table:branches", "table:services", "table:catalog"],
   });
-  const [roleOrder, setRoleOrder] = useState<string[]>(["owner", "manager", "inventory_manager", "cashier", "customer"]);
+  const [roleOrder, setRoleOrder] = useState<string[]>(["owner", "developer", "manager", "inventory_manager", "cashier", "customer"]);
   const [roleTones, setRoleTones] = useState<Record<string, AiTone>>({
     owner: "friendly_lagos",
+    developer: "developer_technical",
     manager: "friendly_lagos",
     inventory_manager: "friendly_lagos",
     cashier: "friendly_lagos",
@@ -1258,15 +1267,17 @@ export default function WhatsFlowDashboard() {
         for (const [k, v] of Object.entries(rolesData)) {
           if (Array.isArray(v)) {
             permsMap[k] = v;
-            tonesMap[k] = "friendly_lagos";
+            tonesMap[k] = k === "developer" ? "developer_technical" : "friendly_lagos";
           } else {
             permsMap[k] = Array.isArray(v?.permissions) ? v.permissions : [];
-            tonesMap[k] = (v?.ai_tone as AiTone) || "friendly_lagos";
+            tonesMap[k] =
+              (v?.ai_tone as AiTone) ||
+              (k === "developer" ? "developer_technical" : "friendly_lagos");
           }
         }
         setRolePermissions(permsMap);
         setRoleTones(tonesMap);
-        const hierarchy = ["owner", "manager", "inventory_manager", "cashier"];
+        const hierarchy = ["owner", "developer", "manager", "inventory_manager", "cashier"];
         const keys = Object.keys(permsMap);
         const ordered = [
           ...hierarchy.filter((k) => keys.includes(k)),
@@ -4742,7 +4753,7 @@ export default function WhatsFlowDashboard() {
               )}
 
               {staffPanelMode === "roles" && (() => {
-                const defaultRoles = new Set(["owner", "manager", "inventory_manager", "cashier", "customer"]);
+                const defaultRoles = new Set(["owner", "developer", "manager", "inventory_manager", "cashier", "customer"]);
                 const allRoleKeys = roleOrder
                   .filter((k) => k in rolePermissions)
                   .concat(Object.keys(rolePermissions).filter((k) => !roleOrder.includes(k)));
@@ -4998,12 +5009,20 @@ export default function WhatsFlowDashboard() {
                         </span>
                         <select
                           aria-label="AI Tone for this role"
-                          value={roleTones[activeRoleKey] || "friendly_lagos"}
+                          value={
+                            roleTones[activeRoleKey] ||
+                            (activeRoleKey === "developer" ? "developer_technical" : "friendly_lagos")
+                          }
                           onChange={(e) =>
                             setRoleTones((prev) => ({ ...prev, [activeRoleKey]: e.target.value as AiTone }))
                           }
                           className="bg-gray-50 dark:bg-slate-800 border border-gray-300 dark:border-slate-700 text-gray-900 dark:text-white rounded-lg px-2.5 py-1 text-[11px] font-semibold focus:outline-none focus:ring-2 focus:ring-indigo-500"
                         >
+                          {activeRoleKey === "developer" && (
+                            <option value="developer_technical">
+                              Tone: Developer / Technical (API &amp; Schema)
+                            </option>
+                          )}
                           <option value="playful">Tone: Funny &amp; Playful</option>
                           <option value="informal">Tone: Casual &amp; Informal</option>
                           <option value="friendly_lagos">Tone: Warm &amp; Friendly (Default)</option>

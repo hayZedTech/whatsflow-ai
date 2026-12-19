@@ -1755,6 +1755,107 @@ def test_registered_owners_and_today_sales_summary_wat():
     assert "NEVER invent or guess customer names" in captured["system"]
 
 
+def test_developer_role_tone_and_audience_separation():
+    import api as api_mod
+    import sales_agent
+
+    with patch("api.ensure_schema_updates"), patch("api.get_conn") as mock_conn:
+        mock_cur = mock_conn.return_value.__enter__.return_value.cursor.return_value.__enter__.return_value
+        mock_cur.fetchall.return_value = []
+        roles_map = api_mod.get_role_permissions(3)
+        assert "developer" in roles_map
+        assert roles_map["developer"]["ai_tone"] == "developer_technical"
+        assert "view_daily_sales" in roles_map["developer"]["permissions"]
+
+        save_dev = client.put(
+            "/api/v1/businesses/3/staff/roles",
+            json={
+                "role": "developer",
+                "permissions": ["view_daily_sales", "view_stock_counts"],
+                "ai_tone": "developer_technical",
+            },
+        )
+        assert save_dev.status_code == 200
+        assert save_dev.json()["ai_tone"] == "developer_technical"
+
+    base_biz = {
+        "id": 3,
+        "name": "Qidvent",
+        "industry": "retail",
+        "welcome_message": "Hello!",
+        "ai_tone": "friendly_lagos",
+        "escalation_phone": "+2348072178062",
+        "payment_mode": "bank_transfer",
+        "bank_details": "",
+        "assistant_name": "Lina",
+        "business_summary": "",
+        "whatsapp_phone_id": "1555260094339049",
+        "escalation_stages": "human_requested",
+        "live_api_sources": [],
+        "live_api_key": "",
+        "owner_name": "Quadri Olamilekan",
+    }
+
+    dev_biz = {
+        **base_biz,
+        "staff_member": {
+            "id": 9,
+            "full_name": "Azeez Ololade",
+            "first_name": "Azeez",
+            "role": "developer",
+            "permissions": ["view_daily_sales", "view_stock_counts", "share_owner_name"],
+            "ai_tone": "developer_technical",
+        },
+    }
+    captured_dev = {}
+
+    def dev_gen(*, model, contents, config):
+        captured_dev["system"] = config.system_instruction
+        return type("Resp", (), {"text": "The sales endpoint omits cashier_name on walk-in receipts."})()
+
+    fake_dev_client = type("FakeClient", (), {"models": type("FakeModels", (), {"generate_content": staticmethod(dev_gen)})()})()
+    with patch("sales_agent.get_chat_context", return_value=(dev_biz, [], [])), \
+         patch("sales_agent.search_business_catalog", return_value=[]), \
+         patch("sales_agent.client", fake_dev_client), \
+         patch("sales_agent.save_conversation_turn", return_value="2026-12-20T00:00:00+00:00"):
+        dev_out = sales_agent.handle_whatsapp_message(3, "+2348011112222", "Why are cashier names missing?")
+    assert "endpoint" in dev_out["reply"]
+    assert "registered DEVELOPER" in captured_dev["system"]
+    assert "sharp, direct engineering/developer tone" in captured_dev["system"].lower()
+
+    owner_biz = {
+        **base_biz,
+        "staff_member": {
+            "id": 1,
+            "full_name": "Quadri Olamilekan",
+            "first_name": "Quadri",
+            "role": "owner",
+            "permissions": ["view_daily_sales", "view_stock_counts", "share_owner_name"],
+            "ai_tone": "friendly_lagos",
+        },
+    }
+    recent_history = [
+        {"role": "user", "content": "What's the most expensive product?"},
+        {"role": "assistant", "content": "Our 4in1 Jump starter is NGN 65,200! 😊"},
+    ]
+    captured_owner = {}
+
+    def owner_gen(*, model, contents, config):
+        captured_owner["system"] = config.system_instruction
+        return type("Resp", (), {"text": "Those sales were recorded as walk-in orders without a cashier name attached."})()
+
+    fake_owner_client = type("FakeClient", (), {"models": type("FakeModels", (), {"generate_content": staticmethod(owner_gen)})()})()
+    with patch("sales_agent.get_chat_context", return_value=(owner_biz, recent_history, [])), \
+         patch("sales_agent.search_business_catalog", return_value=[]), \
+         patch("sales_agent.client", fake_owner_client), \
+         patch("sales_agent.save_conversation_turn", return_value="2026-12-20T00:01:00+00:00"):
+        sales_agent.handle_whatsapp_message(3, "+2348072178062", "Any cashier name on those sales?")
+    assert "AUDIENCE & TERMINOLOGY" in captured_owner["system"]
+    assert "NEVER use technical jargon like 'API', 'database schema'" in captured_owner["system"]
+    assert "DO NOT use any emojis in this reply" in captured_owner["system"]
+    assert "read RECENT CHAT HISTORY carefully for follow-up context" in captured_owner["system"]
+
+
 
 
 

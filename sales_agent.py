@@ -42,6 +42,9 @@ TONE_INSTRUCTIONS = {
     "luxury": (
         "Use a refined, attentive boutique concierge tone that makes the customer feel valued and prioritized. Use at most 1 subtle emoji rarely."
     ),
+    "developer_technical": (
+        "Use a sharp, direct engineering/developer tone. You may explicitly discuss live API endpoints, database schema gaps, JSON payload fields, HTTP status codes, and exact record counts/timestamps. Do not use emojis or sales fluff."
+    ),
 }
 
 
@@ -198,10 +201,10 @@ def get_chat_context(business_id: int, customer_phone: str, msg_limit: int = 8, 
             perm_row = cur.fetchone()
             if perm_row and perm_row[0] is not None:
                 perms = [p.strip() for p in perm_row[0].split(",") if p.strip()]
-                role_tone = perm_row[1] or "friendly_lagos"
+                role_tone = perm_row[1] or ("developer_technical" if s_role == "developer" else "friendly_lagos")
             else:
                 perms = list(DEFAULT_ROLE_PERMISSIONS.get(s_role, DEFAULT_ROLE_PERMISSIONS["cashier"]))
-                role_tone = "friendly_lagos"
+                role_tone = "developer_technical" if s_role == "developer" else "friendly_lagos"
             s_full = (staff_row[1] or "").strip()
             staff_member = {
                 "id": staff_row[0],
@@ -1067,7 +1070,7 @@ def handle_whatsapp_message(
                         "ok": False,
                         "error": f"Your staff role ({staff_member['role']}) does not have permission to access '{table_name}'.",
                     }
-            elif clean_table not in open_tables and staff_member.get("role") != "owner":
+            elif clean_table not in open_tables and staff_member.get("role") not in ("owner", "developer"):
                 if table_perm not in staff_perms:
                     return {
                         "ok": False,
@@ -1293,8 +1296,28 @@ def handle_whatsapp_message(
             "ALWAYS search and filter using human-readable NAMES (store/branch name, product name, customer name, cashier/sales rep name, rider/delivery name)—NEVER ask the user for numeric IDs. "
             "(Pass query='' when listing all items, pass branch_name='<store/branch name>' for a specific branch, and use table_name='sales' with limit=100 for today/yesterday store sales totals). "
             "Do NOT answer from static BUSINESS CATALOG PDF text alone when a matching live table exists; always fetch live records first and report what the live table returns. "
-            "If the live API records do not include a field being asked about (such as cashier or staff names on sales receipts), say plainly that the connected API does not expose that field yet instead of claiming the person does not exist. "
+            + (
+                "If a live endpoint response omits a field being asked about (such as cashier or staff names on sales receipts), state which JSON field or endpoint schema omits it instead of claiming the person does not exist. "
+                if bool(staff_member and (staff_member.get("role") or "").lower() == "developer")
+                else "If a requested detail (such as a cashier or staff name on walk-in receipts) is missing from the live records, explain plainly in non-technical business words that it is not recorded on those entries yet instead of claiming the person does not exist. "
+            )
         )
+
+    recent_assistant_msgs = [m.get("content", "") for m in history if m.get("role") == "assistant"][-3:]
+    emoji_used_recently = any(
+        bool(re.search(r"[\U0001F300-\U0001FAFF\u2600-\u27BF]", msg)) for msg in recent_assistant_msgs[-2:]
+    )
+    emoji_freq_rule = (
+        "DO NOT use any emojis in this reply (emojis were already used recently)."
+        if emoji_used_recently
+        else "Keep emojis rare (at most 1 emoji only if it adds genuine warmth, zero emojis by default)."
+    )
+    is_developer_role = bool(staff_member and (staff_member.get("role") or "").lower() == "developer")
+    audience_style_rule = (
+        "AUDIENCE & TERMINOLOGY: You are chatting with a registered DEVELOPER. You may explain technical details such as API endpoints, missing JSON fields, database schemas, or system limits directly."
+        if is_developer_role
+        else "AUDIENCE & TERMINOLOGY: You are chatting with a non-technical business user/staff/customer. NEVER use technical jargon like 'API', 'database schema', 'JSON payload', 'endpoint', or 'field'; explain gaps in plain business language (e.g. say 'staff names aren't recorded on those walk-in receipts yet' instead of 'the sales API/database schema does not expose staff names')."
+    )
 
     if staff_member:
         perms_list = ", ".join(sorted(staff_perms)) or "none"
@@ -1307,7 +1330,6 @@ def handle_whatsapp_message(
         if custom_blocked:
             custom_rule_note += f" Restricted custom capabilities (DO NOT share or perform): [{', '.join(custom_blocked)}]."
         staff_phone_display = staff_member.get("phone") or customer_phone
-        recent_assistant_msgs = [m.get("content", "") for m in history if m.get("role") == "assistant"][-3:]
         fn_clean = (staff_member.get("first_name") or "").strip()
         name_used_recently = bool(
             fn_clean and any(re.search(rf"\b{re.escape(fn_clean)}\b", msg, re.IGNORECASE) for msg in recent_assistant_msgs)
@@ -1384,9 +1406,11 @@ def handle_whatsapp_message(
         f"{welcome_rule}"
         "SOUND LIKE A REAL HUMAN ON WHATSAPP: "
         "- Keep replies concise and natural (1 to 3 short sentences max). "
+        "- Always read RECENT CHAT HISTORY carefully for follow-up context (e.g. if they just asked about a specific product like Jump starters and then ask 'any cheaper/lesser type?', look up options for THAT SAME product first). "
         "- NEVER use Markdown pipe tables (| col | col |) on WhatsApp; when listing receipts or items, use clean bullet lines (e.g. '• 10:11 AM | REC-20261217-3963 | NGN 1,980'). "
         "- Write naturally like a real person texting: NEVER use em-dashes (—), en-dashes (–), or awkward slash-joined phrases (like 'products/services' or 'and/or'). Use normal commas, periods, or 'and'/'or', keeping hyphens only for genuine compound words (like 'walk-in' or 'follow-up'). "
-        "- Follow the TONE rule for emojis strictly (never stack multiple emojis in one reply). "
+        f"- {emoji_freq_rule} "
+        f"- {audience_style_rule} "
         "- If RECENT CHAT HISTORY already has previous messages, NEVER start your reply with 'Hi', 'Hey', 'Hello', or 'Welcome'. Answer directly. "
         "- NEVER repeat the same sentence, address, or closing question from your previous replies in RECENT CHAT HISTORY. "
         "- Avoid robotic or e-commerce filler phrases like 'add to cart', 'hook you up', 'power up your tech', 'gear up with a new device', 'fantastic gadget', or 'friendly sales assistant'. "

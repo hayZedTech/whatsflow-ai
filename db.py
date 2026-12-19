@@ -11,6 +11,7 @@ DB_URL = os.environ["DATABASE_URL"]
 
 DEFAULT_ROLE_PERMISSIONS: dict[str, list[str]] = {
     "owner": ["view_stock_counts", "view_daily_sales", "view_inbox_stats", "view_customers", "view_deliveries", "share_owner_name"],
+    "developer": ["view_stock_counts", "view_daily_sales", "view_inbox_stats", "view_customers", "view_deliveries", "share_owner_name"],
     "manager": ["view_stock_counts", "view_daily_sales", "view_inbox_stats", "view_customers", "view_deliveries", "share_owner_name"],
     "inventory_manager": ["view_stock_counts", "view_deliveries"],
     "cashier": ["view_stock_counts", "view_deliveries"],

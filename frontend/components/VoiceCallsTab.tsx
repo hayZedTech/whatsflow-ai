@@ -408,6 +408,7 @@ export default function VoiceCallsTab({
     let activeVadRec: MediaRecorder | null = null;
     let vadTurnStream: MediaStream | null = null;
     let vadChunks: Blob[] = [];
+    let loudStreak = 0;
     let silenceSinceMs = 0;
     let speechStartedAtMs = 0;
     let stopped = false;
@@ -416,6 +417,7 @@ export default function VoiceCallsTab({
       if (activeVadRec && activeVadRec.state !== "inactive") {
         activeVadRec.stop();
       }
+      loudStreak = 0;
       setVadHearingSpeech(false);
     };
 
@@ -426,6 +428,7 @@ export default function VoiceCallsTab({
           vadChunks = [];
           activeVadRec.stop();
         }
+        loudStreak = 0;
         setVadHearingSpeech(false);
         return;
       }
@@ -436,11 +439,14 @@ export default function VoiceCallsTab({
         sumSq += dataBuf[i] * dataBuf[i];
       }
       const rms = Math.sqrt(sumSq / dataBuf.length);
-      const isLoud = rms > 0.025;
+      const isLoud = rms > 0.032;
       const now = Date.now();
 
       if (!activeVadRec || activeVadRec.state === "inactive") {
-        if (isLoud && streamRef.current) {
+        loudStreak = isLoud ? loudStreak + 1 : 0;
+        // Require ~360ms (3 consecutive frames) of clear speech so throat clears and clicks do not trigger turns
+        if (loudStreak >= 3 && streamRef.current) {
+          loudStreak = 0;
           vadChunks = [];
           speechStartedAtMs = now;
           silenceSinceMs = 0;
@@ -453,13 +459,20 @@ export default function VoiceCallsTab({
           rec.onstop = () => {
             const finalMime = rec.mimeType || mime || "audio/webm";
             const chunksCopy = vadChunks.slice();
+            const spokenDurationMs = Date.now() - speechStartedAtMs;
             vadChunks = [];
             if (vadTurnStream) {
               vadTurnStream.getTracks().forEach((tr) => tr.stop());
               vadTurnStream = null;
             }
             const blob = new Blob(chunksCopy, { type: finalMime });
-            if (!stopped && blob.size > 1500 && activeCallIdRef.current !== null && !isAiSpeakingRef.current) {
+            if (
+              !stopped &&
+              spokenDurationMs >= 700 &&
+              blob.size > 2500 &&
+              activeCallIdRef.current !== null &&
+              !isAiSpeakingRef.current
+            ) {
               submitVoiceTurn(activeCallIdRef.current, { audioBlob: blob }, true);
             }
           };
@@ -472,7 +485,8 @@ export default function VoiceCallsTab({
           silenceSinceMs = 0;
         } else {
           if (silenceSinceMs === 0) silenceSinceMs = now;
-          if (now - silenceSinceMs >= 1250 || now - speechStartedAtMs >= 12000) {
+          // Wait 2.0s after caller finishes speaking so natural mid-sentence pauses are not cut off
+          if (now - silenceSinceMs >= 2000 || now - speechStartedAtMs >= 15000) {
             finishVadRecording();
           }
         }
@@ -809,10 +823,10 @@ export default function VoiceCallsTab({
                           : listeningMic
                             ? "Listening (Auto-VAD)"
                             : lastTtsMode === "modal_audio"
-                              ? "Modal Audio"
+                              ? "Modal Nigerian Voice"
                               : lastTtsMode === "gemini_audio"
                                 ? "Gemini Voice"
-                                : "Ready"}
+                                : "Browser Voice Fallback (TTS Quota/GPU Off)"}
                 </span>
               </div>
               <div className="flex flex-wrap items-center gap-2">

@@ -4,8 +4,10 @@ Deploy with:
     modal deploy voice_worker/modal_gpu.py
 
 Runs on Modal's Starter plan ($0/mo base + $30/mo free compute credits) using an
-NVIDIA T4 GPU that scales to zero when idle. Upgrade to an always-warm L4 GPU by
-changing `gpu="L4"` and setting `min_containers=1` when traffic grows.
+NVIDIA T4 GPU that scales to zero when idle. Supports:
+- YarnGPT (`saheedniyi/YarnGPT-local`) for Yoruba, Igbo, Hausa, Pidgin & Nigerian English
+- Chatterbox (`ChatterboxTTS`, MIT) for 5-10s zero-shot voice cloning
+- Faster-Whisper for accurate Nigerian & code-switched speech recognition
 """
 
 from __future__ import annotations
@@ -25,7 +27,8 @@ if modal is not None:
     app = modal.App("whatsflow-nigerian-voice-gpu")
     voice_image = (
         modal.Image.debian_slim(python_version="3.11")
-        .apt_install("ffmpeg", "libsndfile1", "git")
+        .apt_install("ffmpeg", "libsndfile1", "git", "wget")
+        .run_commands("git clone https://github.com/saheedniyi02/yarngpt.git /opt/yarngpt")
         .pip_install(
             "fastapi[standard]>=0.115.0",
             "torch>=2.4.0",
@@ -33,6 +36,9 @@ if modal is not None:
             "faster-whisper>=1.1.0",
             "transformers>=4.46.0",
             "chatterbox-tts>=0.1.0",
+            "outetts==0.2.3",
+            "uroman",
+            "inflect",
             "httpx>=0.27.0",
             "soundfile>=0.12.1",
         )
@@ -47,14 +53,47 @@ if modal is not None:
     class NigerianVoiceEngine:
         @modal.enter()
         def load_models(self) -> None:
+            import sys
             from faster_whisper import WhisperModel
+
             self.whisper = WhisperModel("small", device="cuda", compute_type="float16")
             self.chatterbox = None
+            self.yarngpt_model = None
+            self.yarngpt_tokenizer = None
+
             try:
                 from chatterbox.tts import ChatterboxTTS
                 self.chatterbox = ChatterboxTTS.from_pretrained(device="cuda")
             except Exception:
                 self.chatterbox = None
+
+            try:
+                sys.path.insert(0, "/opt")
+                import torch
+                import urllib.request
+                from transformers import AutoModelForCausalLM
+                from yarngpt.audiotokenizer import AudioTokenizerForLocal
+
+                cfg_path = "/tmp/wavtokenizer_config.yaml"
+                ckpt_path = "/tmp/wavtokenizer_24k.ckpt"
+                if not os.path.exists(cfg_path):
+                    urllib.request.urlretrieve(
+                        "https://huggingface.co/novateur/WavTokenizer-medium-speech-75token/resolve/main/wavtokenizer_mediumdata_frame75_3s_nq1_code4096_dim512_kmeans200_attn.yaml",
+                        cfg_path,
+                    )
+                if not os.path.exists(ckpt_path):
+                    urllib.request.urlretrieve(
+                        "https://huggingface.co/novateur/WavTokenizer-medium-speech-75token/resolve/main/wavtokenizer_large_speech_320_24k.ckpt",
+                        ckpt_path,
+                    )
+                hf_path = "saheedniyi/YarnGPT-local"
+                self.yarngpt_tokenizer = AudioTokenizerForLocal(hf_path, ckpt_path, cfg_path)
+                self.yarngpt_model = AutoModelForCausalLM.from_pretrained(
+                    hf_path, torch_dtype=torch.float16
+                ).to(self.yarngpt_tokenizer.device)
+            except Exception:
+                self.yarngpt_model = None
+                self.yarngpt_tokenizer = None
 
         @modal.fastapi_endpoint(method="POST")
         def stt(self, payload: dict) -> dict:
@@ -74,8 +113,29 @@ if modal is not None:
             import soundfile as sf
 
             text = (payload.get("text") or "").strip()
+            provider = (payload.get("provider") or "yarngpt").strip().lower()
+            language_mode = (payload.get("language_mode") or "auto").strip().lower()
             cloned_url = (payload.get("cloned_voice_url") or "").strip()
-            if not text or self.chatterbox is None:
+            if not text:
+                return {"audio_base64": None, "mime_type": "audio/wav"}
+
+            lang_map = {"yo": ("yoruba", "yoruba_female1"), "ig": ("igbo", "igbo_female1"), "ha": ("hausa", "hausa_female1")}
+            yarn_lang, yarn_speaker = lang_map.get(language_mode, ("english", "idera"))
+
+            if provider == "yarngpt" and not cloned_url and self.yarngpt_model is not None and self.yarngpt_tokenizer is not None:
+                try:
+                    prompt = self.yarngpt_tokenizer.create_prompt(text, yarn_lang, yarn_speaker)
+                    input_ids = self.yarngpt_tokenizer.tokenize_prompt(prompt)
+                    output = self.yarngpt_model.generate(input_ids=input_ids, temperature=0.1, repetition_penalty=1.1, max_length=4000)
+                    codes = self.yarngpt_tokenizer.get_codes(output)
+                    audio = self.yarngpt_tokenizer.get_audio(codes)
+                    buf = io.BytesIO()
+                    sf.write(buf, audio.squeeze().cpu().numpy(), 24000, format="WAV")
+                    return {"audio_base64": base64.b64encode(buf.getvalue()).decode("ascii"), "mime_type": "audio/wav"}
+                except Exception:
+                    pass
+
+            if self.chatterbox is None:
                 return {"audio_base64": None, "mime_type": "audio/wav"}
 
             prompt_path = None

@@ -2621,7 +2621,8 @@ async def _process_turn_request(
         mime = (audio.content_type or "audio/webm").split(";")[0].strip()
         transcript = await asyncio.to_thread(transcribe_whatsapp_audio, raw, mime)
         cleaned_tr = re.sub(r"[\[\(](?:inaudible|silence|noise|music|blank_audio)[\]\)]", "", transcript or "", flags=re.IGNORECASE).strip()
-        if not cleaned_tr:
+        bare_words = re.sub(r"[^a-zA-Z0-9\s]", "", cleaned_tr).strip().lower()
+        if not cleaned_tr or bare_words in {"um", "uh", "mh", "mhm", "hmm", "hm", "erm", "ah", "eh", "oh"}:
             raise HTTPException(status_code=422, detail="Could not hear clear speech from audio.")
         spoken_text = cleaned_tr
     if not spoken_text:

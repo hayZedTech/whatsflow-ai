@@ -409,9 +409,10 @@ def transcribe_whatsapp_audio(audio_bytes: bytes, mime_type: str = "audio/ogg") 
                 contents=[
                     part,
                     (
-                        "Listen carefully to this voice note. Detect the actual language spoken by the speaker "
-                        "(e.g. English, Nigerian Pidgin, Yoruba, Igbo, Hausa) and transcribe the exact spoken words verbatim "
-                        "without translating or inventing unrelated words. Return only the spoken words, or an empty string if silent/unclear."
+                        "Listen carefully to this voice audio from a caller in Nigeria speaking in Nigerian English, Nigerian Pidgin, Yoruba, Igbo, or Hausa. "
+                        "NEVER guess unrelated non-African languages such as Kannada or Hindi. "
+                        "Transcribe the exact spoken words cleanly without translating. "
+                        "If it is only a cough, throat clear, breath, or background noise, return an empty string."
                     ),
                 ],
                 config=types.GenerateContentConfig(temperature=0.0),
@@ -1360,8 +1361,8 @@ def handle_whatsapp_message(
         )
         live_api_rule = (
             f"MANDATORY LIVE DATABASE TABLES AVAILABLE FOR THIS BUSINESS: [{table_desc}]. "
-            "Whenever the message asks about products, stock, prices, sales, receipts, customers, deliveries, branches, or any topic matching a table above, "
-            "you MUST call lookup_live_table(table_name, query, customer_phone_filter, branch_name, branch_id, limit) FIRST using the exact table_name from the list above. "
+            "Whenever the message asks about products, stock, prices, sales, receipts, customers, deliveries, branches, or ANY item/product noun (even a short 1-2 word message like 'Get oil' or 'C6 bulb'), "
+            "you MUST call lookup_live_table(table_name, query, customer_phone_filter, branch_name, branch_id, limit) FIRST using the exact table_name from the list above before claiming the business does not carry an item. "
             "ALWAYS search and filter using human-readable NAMES (store/branch name, product name, customer name, cashier/sales rep name, rider/delivery name)—NEVER ask the user for numeric IDs. "
             "(Pass query='' when listing all items, pass branch_name='<store/branch name>' for a specific branch, and use table_name='sales' with limit=100 for today/yesterday store sales totals). "
             "Do NOT answer from static BUSINESS CATALOG PDF text alone when a matching live table exists; always fetch live records first and report what the live table returns. "
@@ -1511,7 +1512,7 @@ def handle_whatsapp_message(
     lower_lang = clean_for_lang.lower()
     has_yoruba_chars = bool(re.search(r"[ẹọṣàáèéìíòóùúÀÁÈÉÌÍÒÓÙÚẸỌṢ]", clean_for_lang))
     has_yoruba_words = bool(
-        re.search(r"\b(bawo|yoruba|se|ni|kilode|eku|aro|osan|ale|jowo|e\s+se|o\s+se|elo)\b", lower_lang)
+        re.search(r"\b(bawo|yoruba|se|ni|kilode|eku|aro|osan|ale|jowo|e\s+se|o\s+se|elo|kaabo|soro)\b", lower_lang)
     )
     has_igbo_words = bool(
         re.search(r"\b(ndewo|kedu|biko|daalu|gini|ego\s+ole|nna|nne|igbo)\b", lower_lang)
@@ -1542,10 +1543,15 @@ def handle_whatsapp_message(
     else:
         detected_lang = "English"
 
+    natural_nigerian_note = (
+        " Write authentic, natural, grammatically correct Yoruba (or Pidgin/Igbo/Hausa) as spoken in Lagos, keeping sentences short and everyday."
+        if detected_lang in ("Yoruba", "Igbo", "Hausa", "Nigerian Pidgin")
+        else ""
+    )
     language_override = (
         f"CRITICAL LANGUAGE & TONE OVERRIDE: The {prompt_audience}'s LATEST message is in {detected_lang}. "
         f"You MUST reply in {detected_lang} ONLY (do NOT copy a different language from older chat history) "
-        f"while strictly following your configured TONE ({active_tone_key}: {tone_style}).\n\n"
+        f"while strictly following your configured TONE ({active_tone_key}: {tone_style}).{natural_nigerian_note}\n\n"
     )
 
     orders_section = "" if staff_member else f"EXISTING CUSTOMER ORDERS:\n{orders_text}\n\n"
@@ -1561,7 +1567,12 @@ def handle_whatsapp_message(
     )
 
     candidate_models: list[str] = []
-    for m in [GEN_MODEL, *FALLBACK_MODELS]:
+    preferred_order = (
+        ["gemini-2.5-flash", GEN_MODEL, *FALLBACK_MODELS]
+        if (is_voice_channel or detected_lang in ("Yoruba", "Igbo", "Hausa", "Nigerian Pidgin"))
+        else [GEN_MODEL, *FALLBACK_MODELS]
+    )
+    for m in preferred_order:
         if m and m not in candidate_models:
             candidate_models.append(m)
 

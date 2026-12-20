@@ -34,6 +34,7 @@ from sales_agent import (
     handle_whatsapp_message,
     resolve_live_sources,
     save_message,
+    summarize_voice_call,
     transcribe_whatsapp_audio,
 )
 
@@ -215,6 +216,45 @@ class DemoChatRequest(BaseModel):
     message: str = Field(..., min_length=1, max_length=500)
     ai_tone: AiTone = "friendly_lagos"
     history: list[dict] = Field(default_factory=list)
+
+
+class VoiceSettingsUpdate(BaseModel):
+    voice_enabled: bool = True
+    voice_mode: Literal["pipeline", "gemini_live"] = "pipeline"
+    language_mode: Literal["auto", "en_ng", "pcm", "yo", "ig", "ha"] = "auto"
+    stt_provider: Literal["faster_whisper", "mms_naija", "gemini", "deepgram"] = "faster_whisper"
+    tts_provider: Literal["yarngpt", "chatterbox", "gemini_live", "browser", "elevenlabs"] = "yarngpt"
+    voice_id: str = "yarngpt_warm_ng"
+    cloned_voice_url: Optional[str] = None
+    spoken_greeting: str = ""
+    sip_phone_number: str = ""
+    sip_provider: Literal["africastalking", "telnyx", "custom"] = "africastalking"
+    call_recording_enabled: bool = True
+    auto_whatsapp_followup: bool = True
+    google_calendar_id: str = ""
+    webhook_url: str = ""
+    mcp_servers_json: str = "[]"
+    industry_preset: str = "auto"
+    max_call_minutes: int = Field(default=15, ge=1, le=60)
+    monthly_minutes_limit: int = Field(default=1000, ge=10, le=100000)
+
+
+class VoiceSessionRequest(BaseModel):
+    caller_phone: str = "+2348000000000"
+    caller_name: str = ""
+    channel: Literal["webrtc", "sip", "whatsapp_call"] = "webrtc"
+    direction: Literal["inbound", "outbound"] = "inbound"
+
+
+class VoiceWorkerCompleteRequest(BaseModel):
+    business_id: int
+    call_id: int
+    duration_seconds: int = 0
+    recording_url: str = ""
+    transcript: Optional[list[dict]] = None
+    summary: Optional[str] = None
+    outcome: Optional[str] = None
+    drop_reason: Optional[str] = None
 
 
 def send_whatsapp_cloud_reply(phone_number_id: str, to_phone: str, text: str) -> bool:
@@ -2005,6 +2045,798 @@ async def send_order_payment_reminder(order_id: int) -> dict:
         "message": reminder_text,
         "sent_via_whatsapp_cloud": sent_live,
     }
+
+
+def _b64url(data: bytes) -> str:
+    return base64.urlsafe_b64encode(data).rstrip(b"=").decode("ascii")
+
+
+def _create_livekit_jwt(
+    api_key: str,
+    api_secret: str,
+    room_name: str,
+    identity: str,
+    participant_name: str = "",
+    metadata: str = "",
+    ttl_seconds: int = 3600,
+) -> str:
+    now = int(time.time())
+    header = {"alg": "HS256", "typ": "JWT"}
+    payload = {
+        "iss": api_key,
+        "sub": identity,
+        "nbf": now - 5,
+        "exp": now + ttl_seconds,
+        "name": participant_name or identity,
+        "metadata": metadata,
+        "video": {
+            "room": room_name,
+            "roomJoin": True,
+            "canPublish": True,
+            "canSubscribe": True,
+            "canPublishData": True,
+        },
+    }
+    signing_input = (
+        f"{_b64url(json.dumps(header, separators=(',', ':')).encode('utf-8'))}."
+        f"{_b64url(json.dumps(payload, separators=(',', ':')).encode('utf-8'))}"
+    )
+    sig = hmac.new(api_secret.encode("utf-8"), signing_input.encode("utf-8"), hashlib.sha256).digest()
+    return f"{signing_input}.{_b64url(sig)}"
+
+
+def _require_voice_worker_auth(x_voice_worker_key: Optional[str]) -> None:
+    expected = os.getenv("VOICE_WORKER_SECRET", "").strip()
+    if expected and not hmac.compare_digest((x_voice_worker_key or "").strip(), expected):
+        raise HTTPException(status_code=403, detail="Invalid voice worker credentials.")
+
+
+def _get_voice_settings_dict(business_id: int) -> dict:
+    ensure_schema_updates()
+    with get_conn() as conn, conn.cursor() as cur:
+        cur.execute("SELECT id, name, COALESCE(assistant_name, ''), COALESCE(welcome_message, '') FROM whatsflow_businesses WHERE id = %s", (business_id,))
+        biz = cur.fetchone()
+        if not biz:
+            raise HTTPException(status_code=404, detail="Business not found.")
+        cur.execute(
+            """
+            SELECT voice_enabled, voice_mode, language_mode, stt_provider, tts_provider,
+                   COALESCE(voice_id, 'yarngpt_warm_ng'), cloned_voice_url, COALESCE(spoken_greeting, ''),
+                   COALESCE(sip_phone_number, ''), COALESCE(sip_provider, 'africastalking'),
+                   call_recording_enabled, auto_whatsapp_followup, COALESCE(google_calendar_id, ''),
+                   COALESCE(webhook_url, ''), COALESCE(mcp_servers_json, '[]'),
+                   COALESCE(industry_preset, 'auto'), max_call_minutes, monthly_minutes_limit, updated_at
+            FROM whatsflow_voice_settings
+            WHERE business_id = %s
+            """,
+            (business_id,),
+        )
+        row = cur.fetchone()
+    defaults = {
+        "business_id": business_id,
+        "business_name": biz[1],
+        "assistant_name": biz[2] or "Lina",
+        "voice_enabled": True,
+        "voice_mode": "pipeline",
+        "language_mode": "auto",
+        "stt_provider": "faster_whisper",
+        "tts_provider": "yarngpt",
+        "voice_id": "yarngpt_warm_ng",
+        "cloned_voice_url": None,
+        "spoken_greeting": biz[3] or f"Hello, thank you for calling {biz[1]}. How can I help you today?",
+        "sip_phone_number": "",
+        "sip_provider": "africastalking",
+        "call_recording_enabled": True,
+        "auto_whatsapp_followup": True,
+        "google_calendar_id": "",
+        "webhook_url": "",
+        "mcp_servers_json": "[]",
+        "industry_preset": "auto",
+        "max_call_minutes": 15,
+        "monthly_minutes_limit": 1000,
+        "updated_at": None,
+    }
+    if row:
+        defaults.update(
+            {
+                "voice_enabled": bool(row[0]),
+                "voice_mode": row[1],
+                "language_mode": row[2],
+                "stt_provider": row[3],
+                "tts_provider": row[4],
+                "voice_id": row[5],
+                "cloned_voice_url": row[6],
+                "spoken_greeting": row[7] or defaults["spoken_greeting"],
+                "sip_phone_number": row[8],
+                "sip_provider": row[9],
+                "call_recording_enabled": bool(row[10]),
+                "auto_whatsapp_followup": bool(row[11]),
+                "google_calendar_id": row[12],
+                "webhook_url": row[13],
+                "mcp_servers_json": row[14] or "[]",
+                "industry_preset": row[15],
+                "max_call_minutes": int(row[16] or 15),
+                "monthly_minutes_limit": int(row[17] or 1000),
+                "updated_at": row[18].isoformat() if row[18] else None,
+            }
+        )
+    defaults["capabilities"] = {
+        "livekit_configured": bool(
+            os.getenv("LIVEKIT_URL", "").strip()
+            and os.getenv("LIVEKIT_API_KEY", "").strip()
+            and os.getenv("LIVEKIT_API_SECRET", "").strip()
+        ),
+        "modal_gpu_configured": bool(os.getenv("MODAL_VOICE_URL", "").strip()),
+        "africastalking_configured": bool(os.getenv("AFRICASTALKING_API_KEY", "").strip()),
+        "sip_configured": bool(defaults["sip_phone_number"].strip()),
+        "browser_voice_ready": True,
+    }
+    return defaults
+
+
+def _start_voice_call_session(
+    business_id: int,
+    caller_phone: str,
+    caller_name: str = "",
+    channel: str = "webrtc",
+    direction: str = "inbound",
+) -> dict:
+    settings_dict = _get_voice_settings_dict(business_id)
+    if not settings_dict["voice_enabled"]:
+        raise HTTPException(status_code=403, detail="Voice AI is currently disabled for this business.")
+    norm_phone = normalize_phone(caller_phone) or "+2340000000000"
+    caller_role = "customer"
+    resolved_name = (caller_name or "").strip()
+    with get_conn() as conn, conn.cursor() as cur:
+        cur.execute(
+            "SELECT full_name, role FROM whatsflow_staff WHERE business_id = %s AND phone = %s LIMIT 1",
+            (business_id, norm_phone),
+        )
+        staff_row = cur.fetchone()
+        if staff_row:
+            resolved_name = staff_row[0] or resolved_name
+            caller_role = staff_row[1] or "staff"
+        room_name = f"wf-biz-{business_id}-{int(time.time() * 1000)}"
+        cur.execute(
+            """
+            INSERT INTO whatsflow_voice_calls
+                (business_id, caller_phone, caller_name, caller_role, channel, direction, room_name, status)
+            VALUES (%s, %s, %s, %s, %s, %s, %s, 'active')
+            RETURNING id, started_at
+            """,
+            (business_id, norm_phone, resolved_name, caller_role, channel, direction, room_name),
+        )
+        call_id, started_at = cur.fetchone()
+
+    lk_url = os.getenv("LIVEKIT_URL", "").strip()
+    lk_key = os.getenv("LIVEKIT_API_KEY", "").strip()
+    lk_secret = os.getenv("LIVEKIT_API_SECRET", "").strip()
+    livekit_token = None
+    mode = "browser_turn"
+    if lk_url and lk_key and lk_secret:
+        meta = json.dumps({"business_id": business_id, "call_id": call_id, "caller_phone": norm_phone})
+        livekit_token = _create_livekit_jwt(
+            lk_key,
+            lk_secret,
+            room_name,
+            identity=f"caller-{norm_phone}",
+            participant_name=resolved_name or norm_phone,
+            metadata=meta,
+        )
+        mode = "livekit"
+
+    publish_business_event(
+        business_id,
+        "voice_update",
+        {"call_id": call_id, "status": "active", "caller_phone": norm_phone},
+    )
+    return {
+        "call_id": call_id,
+        "business_id": business_id,
+        "room_name": room_name,
+        "caller_phone": norm_phone,
+        "caller_name": resolved_name,
+        "caller_role": caller_role,
+        "mode": mode,
+        "livekit_url": lk_url or None,
+        "token": livekit_token,
+        "greeting": settings_dict["spoken_greeting"],
+        "language_mode": settings_dict["language_mode"],
+        "tts_provider": settings_dict["tts_provider"],
+        "started_at": started_at.isoformat() if started_at else None,
+    }
+
+
+def _synthesize_modal_tts(text: str, settings_dict: dict) -> tuple[str | None, str | None]:
+    modal_url = os.getenv("MODAL_VOICE_URL", "").strip().rstrip("/")
+    if not modal_url or not text:
+        return None, None
+    try:
+        res = httpx.post(
+            f"{modal_url}/tts",
+            json={
+                "text": text,
+                "provider": settings_dict.get("tts_provider", "yarngpt"),
+                "voice_id": settings_dict.get("voice_id", "yarngpt_warm_ng"),
+                "cloned_voice_url": settings_dict.get("cloned_voice_url"),
+                "language_mode": settings_dict.get("language_mode", "auto"),
+            },
+            timeout=25,
+        )
+        if res.status_code == 200:
+            data = res.json()
+            return data.get("audio_base64"), data.get("mime_type", "audio/wav")
+    except Exception:
+        pass
+    return None, None
+
+
+def _handle_voice_turn_core(
+    business_id: int,
+    call_id: int,
+    caller_phone: str,
+    spoken_text: str,
+) -> dict:
+    settings_dict = _get_voice_settings_dict(business_id)
+    norm_phone = normalize_phone(caller_phone) or "+2340000000000"
+    res = handle_whatsapp_message(
+        business_id,
+        norm_phone,
+        spoken_text,
+        channel="voice",
+        voice_language=settings_dict.get("language_mode"),
+    )
+    reply_text = res["reply"]
+    detected_lang = res.get("detected_language") or "English"
+    order_id = (res.get("order_created") or {}).get("order_id") if isinstance(res.get("order_created"), dict) else None
+    esc = res.get("escalation_alert")
+    if esc:
+        _dispatch_escalation_whatsapp(esc)
+
+    audio_b64, audio_mime = _synthesize_modal_tts(reply_text, settings_dict)
+
+    with get_conn() as conn, conn.cursor() as cur:
+        cur.execute(
+            "SELECT COALESCE(transcript_json, '[]'), started_at FROM whatsflow_voice_calls WHERE id = %s AND business_id = %s",
+            (call_id, business_id),
+        )
+        row = cur.fetchone()
+        if row:
+            try:
+                turns = json.loads(row[0] or "[]")
+                if not isinstance(turns, list):
+                    turns = []
+            except Exception:
+                turns = []
+            now_iso = res.get("created_at") or ""
+            turns.append({"role": "caller", "text": spoken_text, "timestamp": now_iso, "language": detected_lang})
+            turns.append({"role": "ai", "text": reply_text, "timestamp": now_iso, "language": detected_lang})
+            cur.execute(
+                """
+                UPDATE whatsflow_voice_calls
+                SET transcript_json = %s,
+                    language_detected = %s,
+                    duration_seconds = GREATEST(duration_seconds, CAST(EXTRACT(EPOCH FROM (NOW() - started_at)) AS INTEGER)),
+                    order_id = COALESCE(%s, order_id),
+                    outcome = CASE WHEN %s IS NOT NULL THEN 'order_created' ELSE outcome END
+                WHERE id = %s AND business_id = %s
+                """,
+                (json.dumps(turns), detected_lang, order_id, order_id, call_id, business_id),
+            )
+    return {
+        "call_id": call_id,
+        "caller_text": spoken_text,
+        "reply": reply_text,
+        "detected_language": detected_lang,
+        "tts_mode": "modal_audio" if audio_b64 else "browser_speech",
+        "audio_base64": audio_b64,
+        "audio_mime": audio_mime,
+        "order_created": res.get("order_created"),
+        "escalation_alert": esc,
+    }
+
+
+def _finalize_voice_call(
+    business_id: int,
+    call_id: int,
+    duration_seconds: int = 0,
+    summary: Optional[str] = None,
+    outcome: Optional[str] = None,
+    drop_reason: Optional[str] = None,
+    recording_url: str = "",
+    transcript_override: Optional[list[dict]] = None,
+) -> dict:
+    settings_dict = _get_voice_settings_dict(business_id)
+    with get_conn() as conn, conn.cursor() as cur:
+        cur.execute(
+            """
+            SELECT caller_phone, COALESCE(transcript_json, '[]'), COALESCE(recording_url, ''),
+                   order_id, escalation_id, COALESCE(language_detected, 'English')
+            FROM whatsflow_voice_calls
+            WHERE id = %s AND business_id = %s
+            """,
+            (call_id, business_id),
+        )
+        row = cur.fetchone()
+    if not row:
+        raise HTTPException(status_code=404, detail="Voice call record not found.")
+
+    caller_phone, raw_transcript, existing_rec_url, order_id, escalation_id, lang_detected = row
+    if transcript_override is not None:
+        turns = transcript_override
+    else:
+        try:
+            turns = json.loads(raw_transcript or "[]")
+            if not isinstance(turns, list):
+                turns = []
+        except Exception:
+            turns = []
+
+    if summary and outcome:
+        sum_data = {"summary": summary, "outcome": outcome, "drop_reason": drop_reason or ""}
+    else:
+        sum_data = summarize_voice_call(turns, settings_dict["business_name"])
+        if order_id:
+            sum_data["outcome"] = "order_created"
+        elif escalation_id:
+            sum_data["outcome"] = "escalated"
+
+    final_rec = recording_url or existing_rec_url
+    with get_conn() as conn, conn.cursor() as cur:
+        cur.execute(
+            """
+            UPDATE whatsflow_voice_calls
+            SET status = 'completed',
+                ended_at = NOW(),
+                duration_seconds = CASE WHEN %s > 0 THEN %s ELSE GREATEST(duration_seconds, CAST(EXTRACT(EPOCH FROM (NOW() - started_at)) AS INTEGER)) END,
+                recording_url = COALESCE(NULLIF(%s, ''), recording_url),
+                transcript_json = %s,
+                summary = %s,
+                outcome = %s,
+                drop_reason = %s
+            WHERE id = %s AND business_id = %s
+            RETURNING duration_seconds, ended_at
+            """,
+            (
+                int(duration_seconds or 0),
+                int(duration_seconds or 0),
+                final_rec,
+                json.dumps(turns),
+                sum_data["summary"],
+                sum_data["outcome"],
+                sum_data["drop_reason"],
+                call_id,
+                business_id,
+            ),
+        )
+        final_dur, ended_at = cur.fetchone()
+
+    if settings_dict["auto_whatsapp_followup"] and caller_phone and len(turns) > 0:
+        followup_msg = (
+            f"Thank you for calling {settings_dict['business_name']}. "
+            f"Call summary: {sum_data['summary']}"
+        )
+        save_message(business_id, caller_phone, "assistant", followup_msg)
+        with get_conn() as conn, conn.cursor() as cur:
+            cur.execute("SELECT whatsapp_phone_id FROM whatsflow_businesses WHERE id = %s", (business_id,))
+            biz_row = cur.fetchone()
+        if biz_row and biz_row[0]:
+            send_whatsapp_cloud_reply(biz_row[0], caller_phone, followup_msg)
+
+    webhook_url = (settings_dict.get("webhook_url") or "").strip()
+    if webhook_url.startswith("http"):
+        try:
+            httpx.post(
+                webhook_url,
+                json={
+                    "event": "voice.call.completed",
+                    "business_id": business_id,
+                    "call_id": call_id,
+                    "caller_phone": caller_phone,
+                    "duration_seconds": int(final_dur or 0),
+                    "language": lang_detected,
+                    "outcome": sum_data["outcome"],
+                    "summary": sum_data["summary"],
+                    "recording_url": final_rec or None,
+                },
+                timeout=8,
+            )
+        except Exception:
+            pass
+
+    publish_business_event(
+        business_id,
+        "voice_update",
+        {"call_id": call_id, "status": "completed", "outcome": sum_data["outcome"]},
+    )
+    return {
+        "call_id": call_id,
+        "status": "completed",
+        "duration_seconds": int(final_dur or 0),
+        "ended_at": ended_at.isoformat() if ended_at else None,
+        "recording_url": final_rec or None,
+        "summary": sum_data["summary"],
+        "outcome": sum_data["outcome"],
+        "drop_reason": sum_data["drop_reason"],
+        "transcript": turns,
+    }
+
+
+@app.get("/api/v1/businesses/{business_id}/voice/settings", tags=["Voice AI"], dependencies=[Depends(auth.require_owner)])
+def get_business_voice_settings(business_id: int) -> dict:
+    return _get_voice_settings_dict(business_id)
+
+
+@app.patch("/api/v1/businesses/{business_id}/voice/settings", tags=["Voice AI"], dependencies=[Depends(auth.require_owner)])
+def update_business_voice_settings(business_id: int, payload: VoiceSettingsUpdate) -> dict:
+    ensure_schema_updates()
+    with get_conn() as conn, conn.cursor() as cur:
+        cur.execute("SELECT id FROM whatsflow_businesses WHERE id = %s", (business_id,))
+        if not cur.fetchone():
+            raise HTTPException(status_code=404, detail="Business not found.")
+        cur.execute(
+            """
+            INSERT INTO whatsflow_voice_settings (
+                business_id, voice_enabled, voice_mode, language_mode, stt_provider, tts_provider,
+                voice_id, cloned_voice_url, spoken_greeting, sip_phone_number, sip_provider,
+                call_recording_enabled, auto_whatsapp_followup, google_calendar_id, webhook_url,
+                mcp_servers_json, industry_preset, max_call_minutes, monthly_minutes_limit, updated_at
+            )
+            VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, NOW())
+            ON CONFLICT (business_id) DO UPDATE SET
+                voice_enabled = EXCLUDED.voice_enabled,
+                voice_mode = EXCLUDED.voice_mode,
+                language_mode = EXCLUDED.language_mode,
+                stt_provider = EXCLUDED.stt_provider,
+                tts_provider = EXCLUDED.tts_provider,
+                voice_id = EXCLUDED.voice_id,
+                cloned_voice_url = COALESCE(EXCLUDED.cloned_voice_url, whatsflow_voice_settings.cloned_voice_url),
+                spoken_greeting = EXCLUDED.spoken_greeting,
+                sip_phone_number = EXCLUDED.sip_phone_number,
+                sip_provider = EXCLUDED.sip_provider,
+                call_recording_enabled = EXCLUDED.call_recording_enabled,
+                auto_whatsapp_followup = EXCLUDED.auto_whatsapp_followup,
+                google_calendar_id = EXCLUDED.google_calendar_id,
+                webhook_url = EXCLUDED.webhook_url,
+                mcp_servers_json = EXCLUDED.mcp_servers_json,
+                industry_preset = EXCLUDED.industry_preset,
+                max_call_minutes = EXCLUDED.max_call_minutes,
+                monthly_minutes_limit = EXCLUDED.monthly_minutes_limit,
+                updated_at = NOW()
+            """,
+            (
+                business_id,
+                payload.voice_enabled,
+                payload.voice_mode,
+                payload.language_mode,
+                payload.stt_provider,
+                payload.tts_provider,
+                payload.voice_id,
+                payload.cloned_voice_url,
+                payload.spoken_greeting,
+                payload.sip_phone_number.strip(),
+                payload.sip_provider,
+                payload.call_recording_enabled,
+                payload.auto_whatsapp_followup,
+                payload.google_calendar_id.strip(),
+                payload.webhook_url.strip(),
+                payload.mcp_servers_json.strip() or "[]",
+                payload.industry_preset,
+                payload.max_call_minutes,
+                payload.monthly_minutes_limit,
+            ),
+        )
+    return _get_voice_settings_dict(business_id)
+
+
+@app.post("/api/v1/businesses/{business_id}/voice/clone-sample", tags=["Voice AI"], dependencies=[Depends(auth.require_owner)])
+async def upload_voice_clone_sample(business_id: int, audio: UploadFile = File(...)) -> dict:
+    raw = await audio.read()
+    if not raw:
+        raise HTTPException(status_code=400, detail="Voice clone audio sample is empty.")
+    if len(raw) > 10 * 1024 * 1024:
+        raise HTTPException(status_code=400, detail="Voice clone audio sample must be 10 MB or smaller.")
+    uploaded_url = await asyncio.to_thread(
+        upload_to_cloudinary,
+        raw,
+        audio.filename or f"voice_clone_{business_id}.wav",
+        "voice_clones",
+        "video",
+    )
+    if not uploaded_url:
+        raise HTTPException(
+            status_code=503,
+            detail="Cloudinary media storage is not configured; add CLOUDINARY_URL or credentials to store voice clone samples.",
+        )
+    ensure_schema_updates()
+    with get_conn() as conn, conn.cursor() as cur:
+        cur.execute(
+            """
+            INSERT INTO whatsflow_voice_settings (business_id, cloned_voice_url, tts_provider, updated_at)
+            VALUES (%s, %s, 'chatterbox', NOW())
+            ON CONFLICT (business_id) DO UPDATE SET
+                cloned_voice_url = EXCLUDED.cloned_voice_url,
+                tts_provider = 'chatterbox',
+                updated_at = NOW()
+            """,
+            (business_id, uploaded_url),
+        )
+    return {"business_id": business_id, "cloned_voice_url": uploaded_url, "tts_provider": "chatterbox"}
+
+
+@app.post("/api/v1/businesses/{business_id}/voice/token", tags=["Voice AI"], dependencies=[Depends(auth.require_owner)])
+def create_voice_session_token(business_id: int, payload: VoiceSessionRequest) -> dict:
+    return _start_voice_call_session(
+        business_id,
+        payload.caller_phone,
+        payload.caller_name,
+        payload.channel,
+        payload.direction,
+    )
+
+
+@app.post("/api/v1/public/voice/{business_id}/token", tags=["Voice AI Public"])
+def create_public_voice_session_token(business_id: int, payload: VoiceSessionRequest, request: Request) -> dict:
+    client_ip = request.client.host if request.client else "unknown"
+    auth.check_demo_rate_limit(client_ip)
+    return _start_voice_call_session(
+        business_id,
+        payload.caller_phone,
+        payload.caller_name,
+        "webrtc",
+        "inbound",
+    )
+
+
+async def _process_turn_request(
+    business_id: int,
+    call_id: int,
+    caller_phone: str,
+    text: Optional[str],
+    audio: Optional[UploadFile],
+) -> dict:
+    spoken_text = (text or "").strip()
+    if audio is not None:
+        raw = await audio.read()
+        if not raw:
+            raise HTTPException(status_code=400, detail="Spoken audio payload is empty.")
+        mime = (audio.content_type or "audio/webm").split(";")[0].strip()
+        transcript = await asyncio.to_thread(transcribe_whatsapp_audio, raw, mime)
+        if not transcript:
+            raise HTTPException(status_code=422, detail="Could not hear clear speech from audio.")
+        spoken_text = transcript
+    if not spoken_text:
+        raise HTTPException(status_code=422, detail="Provide either spoken text or audio.")
+    try:
+        return await asyncio.to_thread(_handle_voice_turn_core, business_id, call_id, caller_phone, spoken_text)
+    except ValueError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except Exception as exc:
+        raise HTTPException(status_code=502, detail=f"Voice AI turn failed: {exc}") from exc
+
+
+@app.post("/api/v1/businesses/{business_id}/voice/turn", tags=["Voice AI"], dependencies=[Depends(auth.require_owner)])
+async def voice_browser_turn(
+    business_id: int,
+    call_id: int = Form(...),
+    caller_phone: str = Form("+2348000000000"),
+    text: Optional[str] = Form(default=None),
+    audio: Optional[UploadFile] = File(default=None),
+) -> dict:
+    return await _process_turn_request(business_id, call_id, caller_phone, text, audio)
+
+
+@app.post("/api/v1/public/voice/{business_id}/turn", tags=["Voice AI Public"])
+async def public_voice_browser_turn(
+    business_id: int,
+    request: Request,
+    call_id: int = Form(...),
+    caller_phone: str = Form("+2348000000000"),
+    text: Optional[str] = Form(default=None),
+    audio: Optional[UploadFile] = File(default=None),
+) -> dict:
+    client_ip = request.client.host if request.client else "unknown"
+    auth.check_demo_rate_limit(client_ip)
+    return await _process_turn_request(business_id, call_id, caller_phone, text, audio)
+
+
+async def _end_call_request(
+    business_id: int,
+    call_id: int,
+    duration_seconds: int,
+    recording: Optional[UploadFile],
+) -> dict:
+    rec_url = ""
+    if recording is not None:
+        raw = await recording.read()
+        if raw and len(raw) <= 20 * 1024 * 1024:
+            rec_url = (
+                await asyncio.to_thread(
+                    upload_to_cloudinary,
+                    raw,
+                    recording.filename or f"call_{call_id}.webm",
+                    "voice_recordings",
+                    "video",
+                )
+                or ""
+            )
+    return await asyncio.to_thread(_finalize_voice_call, business_id, call_id, duration_seconds, None, None, None, rec_url, None)
+
+
+@app.post("/api/v1/businesses/{business_id}/voice/calls/{call_id}/end", tags=["Voice AI"], dependencies=[Depends(auth.require_owner)])
+async def end_voice_call(
+    business_id: int,
+    call_id: int,
+    duration_seconds: int = Form(0),
+    recording: Optional[UploadFile] = File(default=None),
+) -> dict:
+    return await _end_call_request(business_id, call_id, duration_seconds, recording)
+
+
+@app.post("/api/v1/public/voice/{business_id}/calls/{call_id}/end", tags=["Voice AI Public"])
+async def end_public_voice_call(
+    business_id: int,
+    call_id: int,
+    request: Request,
+    duration_seconds: int = Form(0),
+    recording: Optional[UploadFile] = File(default=None),
+) -> dict:
+    client_ip = request.client.host if request.client else "unknown"
+    auth.check_demo_rate_limit(client_ip)
+    return await _end_call_request(business_id, call_id, duration_seconds, recording)
+
+
+@app.get("/api/v1/businesses/{business_id}/voice/calls", tags=["Voice AI"], dependencies=[Depends(auth.require_owner)])
+def list_voice_calls(business_id: int, limit: int = Query(50, ge=1, le=200)) -> dict:
+    ensure_schema_updates()
+    with get_conn() as conn, conn.cursor() as cur:
+        cur.execute(
+            """
+            SELECT id, caller_phone, COALESCE(caller_name, ''), COALESCE(caller_role, 'customer'),
+                   COALESCE(channel, 'webrtc'), COALESCE(direction, 'inbound'), COALESCE(room_name, ''),
+                   COALESCE(status, 'completed'), started_at, ended_at, duration_seconds,
+                   COALESCE(language_detected, 'English'), COALESCE(recording_url, ''),
+                   COALESCE(summary, ''), COALESCE(outcome, 'resolved'), COALESCE(drop_reason, ''),
+                   escalation_id, order_id
+            FROM whatsflow_voice_calls
+            WHERE business_id = %s
+            ORDER BY started_at DESC
+            LIMIT %s
+            """,
+            (business_id, limit),
+        )
+        rows = cur.fetchall()
+
+    calls = []
+    outcomes: dict[str, int] = defaultdict(int)
+    langs: dict[str, int] = defaultdict(int)
+    total_dur = 0
+    for r in rows:
+        out_val = r[14] or "resolved"
+        lang_val = r[11] or "English"
+        outcomes[out_val] += 1
+        langs[lang_val] += 1
+        total_dur += int(r[10] or 0)
+        calls.append(
+            {
+                "id": r[0],
+                "caller_phone": r[1],
+                "caller_name": r[2],
+                "caller_role": r[3],
+                "channel": r[4],
+                "direction": r[5],
+                "room_name": r[6],
+                "status": r[7],
+                "started_at": r[8].isoformat() if r[8] else None,
+                "ended_at": r[9].isoformat() if r[9] else None,
+                "duration_seconds": int(r[10] or 0),
+                "language_detected": lang_val,
+                "recording_url": r[12] or None,
+                "summary": r[13],
+                "outcome": out_val,
+                "drop_reason": r[15],
+                "escalation_id": r[16],
+                "order_id": r[17],
+            }
+        )
+    total_count = len(calls)
+    dropped = outcomes.get("dropped", 0)
+    resolved_count = total_count - dropped
+    top_language = max(langs.items(), key=lambda x: x[1])[0] if langs else "English"
+    return {
+        "business_id": business_id,
+        "summary": {
+            "total_calls": total_count,
+            "avg_duration_seconds": round(total_dur / total_count) if total_count else 0,
+            "resolution_rate": round((resolved_count / total_count) * 100) if total_count else 0,
+            "drop_off_rate": round((dropped / total_count) * 100) if total_count else 0,
+            "top_language": top_language,
+            "outcome_counts": dict(outcomes),
+            "language_counts": dict(langs),
+        },
+        "calls": calls,
+    }
+
+
+@app.get("/api/v1/businesses/{business_id}/voice/calls/{call_id}", tags=["Voice AI"], dependencies=[Depends(auth.require_owner)])
+def get_voice_call_detail(business_id: int, call_id: int) -> dict:
+    ensure_schema_updates()
+    with get_conn() as conn, conn.cursor() as cur:
+        cur.execute(
+            """
+            SELECT id, caller_phone, COALESCE(caller_name, ''), COALESCE(caller_role, 'customer'),
+                   COALESCE(channel, 'webrtc'), COALESCE(direction, 'inbound'), COALESCE(room_name, ''),
+                   COALESCE(status, 'completed'), started_at, ended_at, duration_seconds,
+                   COALESCE(language_detected, 'English'), COALESCE(recording_url, ''),
+                   COALESCE(transcript_json, '[]'), COALESCE(summary, ''),
+                   COALESCE(outcome, 'resolved'), COALESCE(drop_reason, ''), escalation_id, order_id
+            FROM whatsflow_voice_calls
+            WHERE id = %s AND business_id = %s
+            """,
+            (call_id, business_id),
+        )
+        r = cur.fetchone()
+    if not r:
+        raise HTTPException(status_code=404, detail="Voice call not found.")
+    try:
+        transcript = json.loads(r[13] or "[]")
+        if not isinstance(transcript, list):
+            transcript = []
+    except Exception:
+        transcript = []
+    return {
+        "id": r[0],
+        "business_id": business_id,
+        "caller_phone": r[1],
+        "caller_name": r[2],
+        "caller_role": r[3],
+        "channel": r[4],
+        "direction": r[5],
+        "room_name": r[6],
+        "status": r[7],
+        "started_at": r[8].isoformat() if r[8] else None,
+        "ended_at": r[9].isoformat() if r[9] else None,
+        "duration_seconds": int(r[10] or 0),
+        "language_detected": r[11],
+        "recording_url": r[12] or None,
+        "transcript": transcript,
+        "summary": r[14],
+        "outcome": r[15],
+        "drop_reason": r[16],
+        "escalation_id": r[17],
+        "order_id": r[18],
+    }
+
+
+@app.post("/api/v1/voice/worker/turn", tags=["Voice AI Worker"])
+async def voice_worker_turn(
+    business_id: int = Form(...),
+    call_id: int = Form(...),
+    caller_phone: str = Form("+2348000000000"),
+    text: str = Form(...),
+    x_voice_worker_key: Optional[str] = Header(default=None),
+) -> dict:
+    _require_voice_worker_auth(x_voice_worker_key)
+    return await asyncio.to_thread(_handle_voice_turn_core, business_id, call_id, caller_phone, text.strip())
+
+
+@app.post("/api/v1/voice/worker/call-complete", tags=["Voice AI Worker"])
+async def voice_worker_call_complete(
+    payload: VoiceWorkerCompleteRequest,
+    x_voice_worker_key: Optional[str] = Header(default=None),
+) -> dict:
+    _require_voice_worker_auth(x_voice_worker_key)
+    return await asyncio.to_thread(
+        _finalize_voice_call,
+        payload.business_id,
+        payload.call_id,
+        payload.duration_seconds,
+        payload.summary,
+        payload.outcome,
+        payload.drop_reason,
+        payload.recording_url,
+        payload.transcript,
+    )
 
 
 # Real Paystack Auto-Verification Webhook (HMAC-SHA512 verified)

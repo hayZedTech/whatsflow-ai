@@ -4,6 +4,7 @@ import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useSta
 import ResponsiveMobileCard, { MobileCardBadge } from "../components/ResponsiveMobileCard";
 import Pagination from "../components/Pagination";
 import LockScreen from "../components/LockScreen";
+import VoiceCallsTab from "../components/VoiceCallsTab";
 import { AuthStatus, apiFetch, clearOwnerToken } from "../lib/auth";
 import {
   AlertVariant,
@@ -13,7 +14,7 @@ import {
   ToastStack,
 } from "../components/AlertSystem";
 
-type TabId = "chat" | "orders" | "catalog" | "staff" | "connect";
+type TabId = "chat" | "voice" | "orders" | "catalog" | "staff" | "connect";
 
 type AiTone =
   | "friendly_lagos"
@@ -608,6 +609,7 @@ function LockedOwnerPanel({
 export default function WhatsFlowDashboard() {
   const [darkMode, setDarkMode] = useState(false);
   const [activeTab, setActiveTab] = useState<TabId>("chat");
+  const [voiceCallCount, setVoiceCallCount] = useState<number>(0);
   const [businesses, setBusinesses] = useState<Business[]>([]);
   const [selectedBizId, setSelectedBizId] = useState<number>(1);
   const [analytics, setAnalytics] = useState<Analytics | null>(null);
@@ -2954,6 +2956,14 @@ export default function WhatsFlowDashboard() {
                 count: conversations.length,
                 loading: !isDemoSandbox && (loadingBusinesses || loadingConversations),
                 hasCount: true,
+              },
+              {
+                id: "voice" as TabId,
+                mobileLabel: "Voice AI",
+                label: "Voice AI & Calls",
+                count: voiceCallCount,
+                loading: false,
+                hasCount: voiceCallCount > 0,
               },
               {
                 id: "orders" as TabId,
@@ -6136,6 +6146,35 @@ export default function WhatsFlowDashboard() {
               </div>
             </form>
           </section>
+          ))}
+
+        {/* TAB 6: VOICE AI & CALLS */}
+        {activeTab === "voice" &&
+          (isDemoSandbox ? (
+            <LockedOwnerPanel
+              badge="Owner Protected"
+              title="Nigerian Voice AI, Cloning & Call Analytics"
+              description="Live voice calls, Nigerian language settings, voice cloning samples, and call transcripts are protected in Public Demo Mode. Unlock Owner Mode to test and configure Voice AI."
+              features={[
+                { title: "Nigerian Languages & Voice Cloning", detail: "Supports Nigerian English, Pidgin, Yoruba, Igbo, and Hausa plus 5-10s custom voice cloning." },
+                { title: "Live Store Integration", detail: "Answers calls from live tables, logs orders, records calls, and triggers WhatsApp follow-ups." },
+              ]}
+              onTryDemo={() => setActiveTab("chat")}
+              onUnlock={() => setShowUnlockModal(true)}
+            />
+          ) : (
+            <VoiceCallsTab
+              businessId={selectedBizId}
+              businessName={activeBiz?.name || "Store"}
+              isDemoSandbox={isDemoSandbox}
+              onToast={pushToast}
+              onTryDemo={() => setActiveTab("chat")}
+              onVoiceCountChange={setVoiceCallCount}
+              onOpenChatThread={(phone) => {
+                handleSelectConversation(phone);
+                setActiveTab("chat");
+              }}
+            />
           ))}
         </>
         )}

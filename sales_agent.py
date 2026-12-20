@@ -491,7 +491,10 @@ def handle_whatsapp_message(
     media_mime: str | None = None,
     media_url: str | None = None,
     media_name: str | None = None,
+    channel: str = "whatsapp",
+    voice_language: str | None = None,
 ) -> dict:
+    is_voice_channel = (channel or "whatsapp").strip().lower() == "voice"
     customer_phone = normalize_phone(customer_phone)
     if _SIMPLE_GREETING_RE.fullmatch(incoming_text or ""):
         business, history, recent_orders = get_chat_context(business_id, customer_phone, 8, 5)
@@ -521,6 +524,7 @@ def handle_whatsapp_message(
                 "created_at": reply_timestamp,
                 "order_created": None,
                 "escalation_alert": None,
+                "detected_language": "English",
             }
         if not history and welcome_msg:
             reply_timestamp = save_conversation_turn(
@@ -1400,10 +1404,20 @@ def handle_whatsapp_message(
             "4) After create_order succeeds, ALWAYS include the exact payment_instructions returned by create_order (bank account details, Paystack/Flutterwave link, or Pay on Delivery instructions) clearly in your reply."
         )
 
+    voice_channel_rule = (
+        "VOICE CALL SPOKEN RULE: You are speaking LIVE on a voice call (NOT texting). "
+        "Keep every reply to 1 to 2 natural, conversational spoken sentences. "
+        "NEVER output emojis, bullet lists, asterisks, markdown, or pipe tables. "
+        "NEVER read long URLs or 10-digit bank account numbers aloud; instead say clearly that you have sent the payment link or account details to their WhatsApp right away. "
+        if is_voice_channel
+        else ""
+    )
+
     system_instruction = (
         f"{persona_rule}"
         f"Industry: {business['industry']}. TONE: {tone_style} "
         f"{welcome_rule}"
+        f"{voice_channel_rule}"
         "SOUND LIKE A REAL HUMAN ON WHATSAPP: "
         "- Keep replies concise and natural (1 to 3 short sentences max). "
         "- Always read RECENT CHAT HISTORY carefully for follow-up context (e.g. if they just asked about a specific product like Jump starters and then ask 'any cheaper/lesser type?', look up options for THAT SAME product first). "
@@ -1428,17 +1442,37 @@ def handle_whatsapp_message(
     )
 
     clean_for_lang = re.sub(r"^\[Voice Note\]:\s*", "", incoming_text or "", flags=re.IGNORECASE).strip()
+    lower_lang = clean_for_lang.lower()
     has_yoruba_chars = bool(re.search(r"[ẹọṣàáèéìíòóùúÀÁÈÉÌÍÒÓÙÚẸỌṢ]", clean_for_lang))
     has_yoruba_words = bool(
-        re.search(r"\b(bawo|yoruba|se|ni|kilode|eku|aro|osan|ale|jowo|e\s+se|o\s+se)\b", clean_for_lang.lower())
+        re.search(r"\b(bawo|yoruba|se|ni|kilode|eku|aro|osan|ale|jowo|e\s+se|o\s+se|elo)\b", lower_lang)
+    )
+    has_igbo_words = bool(
+        re.search(r"\b(ndewo|kedu|biko|daalu|gini|ego\s+ole|nna|nne|igbo)\b", lower_lang)
+    )
+    has_hausa_words = bool(
+        re.search(r"\b(sannu|ina\s+kwana|na\s+gode|lafiya|nawa|yaya|don\s+allah|hausa)\b", lower_lang)
     )
     has_pidgin_words = bool(
-        re.search(r"\b(dey|wetin|sabi|abeg|yarn|wahala|omo|gidigba|shebi|pidgin|una|abi|na\s+so)\b", clean_for_lang.lower())
+        re.search(r"\b(dey|wetin|sabi|abeg|yarn|wahala|omo|gidigba|shebi|pidgin|una|abi|na\s+so|how\s+far)\b", lower_lang)
     )
+    voice_lang_map = {
+        "yo": "Yoruba",
+        "ig": "Igbo",
+        "ha": "Hausa",
+        "pcm": "Nigerian Pidgin",
+        "en_ng": "Nigerian English",
+    }
     if has_yoruba_chars or has_yoruba_words:
         detected_lang = "Yoruba"
+    elif has_igbo_words:
+        detected_lang = "Igbo"
+    elif has_hausa_words:
+        detected_lang = "Hausa"
     elif has_pidgin_words:
         detected_lang = "Nigerian Pidgin"
+    elif voice_language and voice_language in voice_lang_map:
+        detected_lang = voice_lang_map[voice_language]
     else:
         detected_lang = "English"
 
@@ -1498,6 +1532,9 @@ def handle_whatsapp_message(
 
     reply_text = (response.text or "").strip() or "Thank you! A team member will follow up with you shortly."
     reply_text = re.sub(r"\s*[—–]\s*", ", ", reply_text)
+    if is_voice_channel:
+        reply_text = re.sub(r"[\U0001F300-\U0001FAFF\u2600-\u27BF]+", "", reply_text)
+        reply_text = re.sub(r"[*_`#]+", "", reply_text).strip()
     asking_own_name = bool(re.search(r"\b(my\s+name|who\s+am\s+i|full\s*name)\b", incoming_text or "", re.IGNORECASE))
     if staff_member and name_used_recently and not asking_own_name and fn_clean:
         fn_esc = re.escape(fn_clean)
@@ -1521,7 +1558,61 @@ def handle_whatsapp_message(
         "created_at": reply_timestamp,
         "order_created": captured_order,
         "escalation_alert": escalation_alert,
+        "detected_language": detected_lang,
     }
+
+
+def summarize_voice_call(transcript: list[dict], business_name: str = "") -> dict:
+    """Summarize a finished voice call into summary, outcome, and optional drop_reason."""
+    if not transcript:
+        return {
+            "summary": "Caller disconnected before speaking.",
+            "outcome": "dropped",
+            "drop_reason": "No spoken turns captured before hangup.",
+        }
+    lines = [
+        f"{str(t.get('role', 'caller')).upper()}: {str(t.get('text', '')).strip()}"
+        for t in transcript
+        if str(t.get("text", "")).strip()
+    ]
+    if not lines:
+        return {
+            "summary": "No spoken turns recorded on this call.",
+            "outcome": "dropped",
+            "drop_reason": "Silent call or mic muted.",
+        }
+    joined = "\n".join(lines[-20:])
+    caller_turns = [t for t in transcript if str(t.get("role", "")).lower() in ("caller", "user")]
+    if len(caller_turns) == 1 and len(str(caller_turns[0].get("text", "")).split()) <= 3:
+        fallback_outcome = "dropped"
+        fallback_drop = "Caller ended after brief initial check-in."
+    else:
+        fallback_outcome = "resolved"
+        fallback_drop = ""
+    fallback_summary = f"{len(caller_turns)} caller turn(s) handled for {business_name or 'business'}. Last topic: {lines[-1][:140]}"
+    try:
+        resp = client.models.generate_content(
+            model=GEN_MODEL,
+            contents=(
+                f"Summarize this voice call transcript for {business_name or 'the business'} as strict JSON with keys "
+                'summary (1-2 plain sentences), outcome (one of "order_created", "booked", "resolved", "escalated", "dropped"), '
+                'and drop_reason (empty string unless outcome is "dropped").\n\nTRANSCRIPT:\n' + joined
+            ),
+            config=types.GenerateContentConfig(temperature=0.0, response_mime_type="application/json"),
+        )
+        parsed = json.loads((resp.text or "{}").strip())
+        if isinstance(parsed, dict) and parsed.get("summary"):
+            outcome = parsed.get("outcome", fallback_outcome)
+            if outcome not in {"order_created", "booked", "resolved", "escalated", "dropped"}:
+                outcome = fallback_outcome
+            return {
+                "summary": str(parsed.get("summary") or fallback_summary).strip(),
+                "outcome": outcome,
+                "drop_reason": str(parsed.get("drop_reason") or "").strip(),
+            }
+    except Exception:
+        pass
+    return {"summary": fallback_summary, "outcome": fallback_outcome, "drop_reason": fallback_drop}
 
 
 DEMO_STORE_CATALOG = """Sample Demo Store (UrbanTech Store):

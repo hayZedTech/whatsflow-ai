@@ -232,6 +232,58 @@ def _run_schema_ddl(conn) -> None:
             )
             """
         )
+        cur.execute(
+            """
+            CREATE TABLE IF NOT EXISTS whatsflow_voice_settings (
+                business_id INTEGER PRIMARY KEY,
+                voice_enabled BOOLEAN NOT NULL DEFAULT TRUE,
+                voice_mode TEXT NOT NULL DEFAULT 'pipeline',
+                language_mode TEXT NOT NULL DEFAULT 'auto',
+                stt_provider TEXT NOT NULL DEFAULT 'faster_whisper',
+                tts_provider TEXT NOT NULL DEFAULT 'yarngpt',
+                voice_id TEXT DEFAULT 'yarngpt_warm_ng',
+                cloned_voice_url TEXT DEFAULT NULL,
+                spoken_greeting TEXT DEFAULT '',
+                sip_phone_number TEXT DEFAULT '',
+                sip_provider TEXT NOT NULL DEFAULT 'africastalking',
+                call_recording_enabled BOOLEAN NOT NULL DEFAULT TRUE,
+                auto_whatsapp_followup BOOLEAN NOT NULL DEFAULT TRUE,
+                google_calendar_id TEXT DEFAULT '',
+                webhook_url TEXT DEFAULT '',
+                mcp_servers_json TEXT DEFAULT '[]',
+                industry_preset TEXT DEFAULT 'auto',
+                max_call_minutes INTEGER NOT NULL DEFAULT 15,
+                monthly_minutes_limit INTEGER NOT NULL DEFAULT 1000,
+                updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+            )
+            """
+        )
+        cur.execute(
+            """
+            CREATE TABLE IF NOT EXISTS whatsflow_voice_calls (
+                id SERIAL PRIMARY KEY,
+                business_id INTEGER NOT NULL,
+                caller_phone TEXT NOT NULL DEFAULT '',
+                caller_name TEXT DEFAULT '',
+                caller_role TEXT NOT NULL DEFAULT 'customer',
+                channel TEXT NOT NULL DEFAULT 'webrtc',
+                direction TEXT NOT NULL DEFAULT 'inbound',
+                room_name TEXT DEFAULT '',
+                status TEXT NOT NULL DEFAULT 'active',
+                started_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+                ended_at TIMESTAMPTZ DEFAULT NULL,
+                duration_seconds INTEGER NOT NULL DEFAULT 0,
+                language_detected TEXT DEFAULT 'English',
+                recording_url TEXT DEFAULT '',
+                transcript_json TEXT DEFAULT '[]',
+                summary TEXT DEFAULT '',
+                outcome TEXT DEFAULT 'resolved',
+                drop_reason TEXT DEFAULT '',
+                escalation_id INTEGER DEFAULT NULL,
+                order_id INTEGER DEFAULT NULL
+            )
+            """
+        )
         # Merge legacy un-prefixed numeric phones (e.g. '23480...') with '+23480...'
         cur.execute(
             "UPDATE whatsflow_messages SET customer_phone = '+' || customer_phone WHERE customer_phone ~ '^[0-9]{7,}$'"

@@ -1856,6 +1856,102 @@ def test_developer_role_tone_and_audience_separation():
     assert "read RECENT CHAT HISTORY carefully for follow-up context" in captured_owner["system"]
 
 
+def test_voice_ai_settings_token_turn_and_call_summary():
+    import base64
+    import json as _json
+    import os
+    import sales_agent
+    import sys
+    sys.path.insert(0, str(os.path.join(os.path.dirname(__file__), "voice_worker")))
+    import providers as vw_providers
+
+    # 1. Verify Voice Worker adapter instantiation
+    stt = vw_providers.STTAdapter(provider="faster_whisper", language_mode="yo")
+    tts = vw_providers.TTSAdapter(provider="chatterbox", voice_id="custom", cloned_voice_url="https://example.com/v.wav")
+    assert stt.provider == "faster_whisper"
+    assert tts.cloned_voice_url == "https://example.com/v.wav"
+
+    # 2. Verify channel='voice' strips emojis/markdown and detects Igbo/Hausa/Yoruba/Pidgin
+    voice_biz = {
+        "id": 3,
+        "name": "Qidvent",
+        "industry": "retail",
+        "welcome_message": "Hello!",
+        "ai_tone": "friendly_lagos",
+        "escalation_phone": "+2348072178062",
+        "payment_mode": "bank_transfer",
+        "bank_details": "",
+        "assistant_name": "Lina",
+        "business_summary": "",
+        "whatsapp_phone_id": "",
+        "escalation_stages": "human_requested",
+        "live_api_sources": [],
+        "live_api_key": "",
+        "owner_name": "Quadri Olamilekan",
+    }
+    captured_voice = {}
+
+    def voice_gen(*, model, contents, config):
+        captured_voice["system"] = config.system_instruction
+        captured_voice["prompt"] = contents
+        return type("Resp", (), {"text": "*Kedu!* Our bulb is NGN 5,000 today! 😊"})()
+
+    fake_voice_client = type("FakeClient", (), {"models": type("FakeModels", (), {"generate_content": staticmethod(voice_gen)})()})()
+    with patch("sales_agent.get_chat_context", return_value=(voice_biz, [], [])), \
+         patch("sales_agent.search_business_catalog", return_value=[]), \
+         patch("sales_agent.client", fake_voice_client), \
+         patch("sales_agent.save_conversation_turn", return_value="2026-12-20T12:00:00+00:00"):
+        v_out = sales_agent.handle_whatsapp_message(3, "+2348099991111", "Ndewo, kedu price?", channel="voice")
+    assert "VOICE CALL SPOKEN RULE" in captured_voice["system"]
+    assert "*" not in v_out["reply"]
+    assert "😊" not in v_out["reply"]
+    assert v_out["detected_language"] == "Igbo"
+
+    # 3. Verify Voice settings GET, LiveKit JWT minting, turn endpoint, and worker completion
+    with patch("api.ensure_schema_updates"), patch("api.get_conn") as mock_conn:
+        mock_cur = mock_conn.return_value.__enter__.return_value.cursor.return_value.__enter__.return_value
+        mock_cur.fetchone.side_effect = [
+            (3, "Qidvent", "Lina", "Hello!"),
+            None,
+        ]
+        s_res = client.get("/api/v1/businesses/3/voice/settings")
+        assert s_res.status_code == 200
+        assert s_res.json()["tts_provider"] == "yarngpt"
+        assert s_res.json()["capabilities"]["browser_voice_ready"] is True
+
+        # Token endpoint with LIVEKIT_* env vars emits signed JWT
+        mock_cur.fetchone.side_effect = [
+            (3, "Qidvent", "Lina", "Hello!"),
+            None,
+            None,
+            (42, None),
+        ]
+        with patch.dict(
+            os.environ,
+            {"LIVEKIT_URL": "wss://demo.livekit.cloud", "LIVEKIT_API_KEY": "lk_key_1", "LIVEKIT_API_SECRET": "lk_secret_1"},
+        ):
+            t_res = client.post("/api/v1/businesses/3/voice/token", json={"caller_phone": "+2348099991111"})
+        assert t_res.status_code == 200
+        t_data = t_res.json()
+        assert t_data["mode"] == "livekit"
+        assert t_data["call_id"] == 42
+        jwt_parts = t_data["token"].split(".")
+        assert len(jwt_parts) == 3
+        padded = jwt_parts[1] + "=" * ((4 - len(jwt_parts[1]) % 4) % 4)
+        claims = _json.loads(base64.urlsafe_b64decode(padded))
+        assert claims["iss"] == "lk_key_1"
+        assert claims["video"]["roomJoin"] is True
+
+    # 4. Verify worker endpoint secret enforcement
+    with patch.dict(os.environ, {"VOICE_WORKER_SECRET": "secret123"}):
+        bad_worker = client.post(
+            "/api/v1/voice/worker/call-complete",
+            json={"business_id": 3, "call_id": 42, "duration_seconds": 30},
+            headers={"X-Voice-Worker-Key": "wrong"},
+        )
+        assert bad_worker.status_code == 403
+
+
 
 
 

@@ -1,0 +1,1067 @@
+"use client";
+
+import React, { useCallback, useEffect, useRef, useState } from "react";
+import { apiFetch } from "../lib/auth";
+import type { AlertVariant } from "./AlertSystem";
+
+interface VoiceCapabilities {
+  livekit_configured: boolean;
+  modal_gpu_configured: boolean;
+  africastalking_configured: boolean;
+  sip_configured: boolean;
+  browser_voice_ready: boolean;
+}
+
+interface VoiceSettings {
+  business_id: number;
+  business_name: string;
+  assistant_name: string;
+  voice_enabled: boolean;
+  voice_mode: "pipeline" | "gemini_live";
+  language_mode: "auto" | "en_ng" | "pcm" | "yo" | "ig" | "ha";
+  stt_provider: "faster_whisper" | "mms_naija" | "gemini" | "deepgram";
+  tts_provider: "yarngpt" | "chatterbox" | "gemini_live" | "browser" | "elevenlabs";
+  voice_id: string;
+  cloned_voice_url: string | null;
+  spoken_greeting: string;
+  sip_phone_number: string;
+  sip_provider: "africastalking" | "telnyx" | "custom";
+  call_recording_enabled: boolean;
+  auto_whatsapp_followup: boolean;
+  google_calendar_id: string;
+  webhook_url: string;
+  mcp_servers_json: string;
+  industry_preset: string;
+  max_call_minutes: number;
+  monthly_minutes_limit: number;
+  capabilities?: VoiceCapabilities;
+}
+
+interface VoiceCallItem {
+  id: number;
+  caller_phone: string;
+  caller_name: string;
+  caller_role: string;
+  channel: string;
+  direction: string;
+  room_name: string;
+  status: string;
+  started_at: string | null;
+  ended_at: string | null;
+  duration_seconds: number;
+  language_detected: string;
+  recording_url: string | null;
+  summary: string;
+  outcome: string;
+  drop_reason: string;
+  escalation_id: number | null;
+  order_id: number | null;
+}
+
+interface VoiceTurn {
+  role: string;
+  text: string;
+  timestamp?: string;
+  language?: string;
+}
+
+interface VoiceCallsSummary {
+  total_calls: number;
+  avg_duration_seconds: number;
+  resolution_rate: number;
+  drop_off_rate: number;
+  top_language: string;
+}
+
+interface VoiceCallsTabProps {
+  businessId: number;
+  businessName: string;
+  isDemoSandbox: boolean;
+  onToast: (variant: AlertVariant, title: string, message?: string) => void;
+  onTryDemo: () => void;
+  onVoiceCountChange?: (count: number) => void;
+  onOpenChatThread?: (phone: string) => void;
+}
+
+function formatDuration(seconds: number): string {
+  const s = Math.max(0, Math.floor(seconds || 0));
+  const mins = Math.floor(s / 60);
+  const rem = s % 60;
+  return `${String(mins).padStart(2, "0")}:${String(rem).padStart(2, "0")}`;
+}
+
+export default function VoiceCallsTab({
+  businessId,
+  businessName,
+  isDemoSandbox,
+  onToast,
+  onTryDemo,
+  onVoiceCountChange,
+  onOpenChatThread,
+}: VoiceCallsTabProps) {
+  const [settings, setSettings] = useState<VoiceSettings | null>(null);
+  const [loadingSettings, setLoadingSettings] = useState(false);
+  const [savingSettings, setSavingSettings] = useState(false);
+  const [uploadingClone, setUploadingClone] = useState(false);
+
+  const [calls, setCalls] = useState<VoiceCallItem[]>([]);
+  const [summary, setSummary] = useState<VoiceCallsSummary>({
+    total_calls: 0,
+    avg_duration_seconds: 0,
+    resolution_rate: 0,
+    drop_off_rate: 0,
+    top_language: "English",
+  });
+  const [loadingCalls, setLoadingCalls] = useState(false);
+  const [outcomeFilter, setOutcomeFilter] = useState<string>("all");
+  const [callSearch, setCallSearch] = useState("");
+  const [selectedCallDetail, setSelectedCallDetail] = useState<
+    (VoiceCallItem & { transcript: VoiceTurn[] }) | null
+  >(null);
+
+  // Live Call Session State
+  const [callerPhone, setCallerPhone] = useState("+2348099991111");
+  const [callerName, setCallerName] = useState("");
+  const [activeCallId, setActiveCallId] = useState<number | null>(null);
+  const [activeRoomMode, setActiveRoomMode] = useState<string>("browser_turn");
+  const [callSeconds, setCallSeconds] = useState(0);
+  const [liveTurns, setLiveTurns] = useState<VoiceTurn[]>([]);
+  const [spokenInput, setSpokenInput] = useState("");
+  const [sendingTurn, setSendingTurn] = useState(false);
+  const [listeningMic, setListeningMic] = useState(false);
+  const [recordingTurn, setRecordingTurn] = useState(false);
+  const [showStudio, setShowStudio] = useState(false);
+
+  const callRecorderRef = useRef<MediaRecorder | null>(null);
+  const callChunksRef = useRef<Blob[]>([]);
+  const turnRecorderRef = useRef<MediaRecorder | null>(null);
+  const turnChunksRef = useRef<Blob[]>([]);
+  const streamRef = useRef<MediaStream | null>(null);
+  const speechRecRef = useRef<{ stop: () => void } | null>(null);
+  const activeCallIdRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    activeCallIdRef.current = activeCallId;
+  }, [activeCallId]);
+
+  useEffect(() => {
+    if (activeCallId === null) {
+      setCallSeconds(0);
+      return;
+    }
+    const timer = window.setInterval(() => {
+      setCallSeconds((prev) => prev + 1);
+    }, 1000);
+    return () => window.clearInterval(timer);
+  }, [activeCallId]);
+
+  const loadVoiceData = useCallback(async () => {
+    if (isDemoSandbox || !businessId) return;
+    setLoadingSettings(true);
+    setLoadingCalls(true);
+    try {
+      const [sRes, cRes] = await Promise.all([
+        apiFetch(`/api/v1/businesses/${businessId}/voice/settings`),
+        apiFetch(`/api/v1/businesses/${businessId}/voice/calls`),
+      ]);
+      if (sRes.ok) {
+        const sData = (await sRes.json()) as VoiceSettings;
+        setSettings(sData);
+      }
+      if (cRes.ok) {
+        const cData = await cRes.json();
+        const items = Array.isArray(cData.calls) ? (cData.calls as VoiceCallItem[]) : [];
+        setCalls(items);
+        if (cData.summary) setSummary(cData.summary);
+        onVoiceCountChange?.(items.length);
+      }
+    } catch {
+      onToast("error", "Voice Load Failed", "Could not fetch Voice AI settings and calls.");
+    } finally {
+      setLoadingSettings(false);
+      setLoadingCalls(false);
+    }
+  }, [businessId, isDemoSandbox, onToast, onVoiceCountChange]);
+
+  useEffect(() => {
+    loadVoiceData();
+  }, [loadVoiceData]);
+
+  const speakAiReply = useCallback((replyText: string, audioB64?: string | null, audioMime?: string | null) => {
+    if (typeof window === "undefined") return;
+    if (audioB64) {
+      try {
+        const audio = new Audio(`data:${audioMime || "audio/wav"};base64,${audioB64}`);
+        audio.play().catch(() => {});
+        return;
+      } catch {
+        // Fallback to Web Speech synthesis below
+      }
+    }
+    if ("speechSynthesis" in window) {
+      try {
+        window.speechSynthesis.cancel();
+        const utter = new SpeechSynthesisUtterance(replyText);
+        utter.rate = 1.0;
+        utter.pitch = 1.0;
+        window.speechSynthesis.speak(utter);
+      } catch {
+        // Ignore browser TTS unavailability
+      }
+    }
+  }, []);
+
+  const submitVoiceTurn = useCallback(
+    async (callId: number, payload: { text?: string; audioBlob?: Blob }) => {
+      setSendingTurn(true);
+      try {
+        if (typeof window !== "undefined" && "speechSynthesis" in window) {
+          window.speechSynthesis.cancel();
+        }
+        const form = new FormData();
+        form.append("call_id", String(callId));
+        form.append("caller_phone", callerPhone.trim() || "+2348000000000");
+        if (payload.text) form.append("text", payload.text);
+        if (payload.audioBlob) form.append("audio", payload.audioBlob, "turn.webm");
+
+        const res = await apiFetch(`/api/v1/businesses/${businessId}/voice/turn`, {
+          method: "POST",
+          body: form,
+        });
+        const data = await res.json();
+        if (!res.ok) {
+          onToast("error", "Voice Turn Failed", data.detail || "Could not process voice turn.");
+          return;
+        }
+        const now = new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+        setLiveTurns((prev) => [
+          ...prev,
+          { role: "caller", text: data.caller_text, timestamp: now, language: data.detected_language },
+          { role: "ai", text: data.reply, timestamp: now, language: data.detected_language },
+        ]);
+        speakAiReply(data.reply, data.audio_base64, data.audio_mime);
+      } catch {
+        onToast("error", "Voice Turn Error", "Failed to communicate with the AI voice server.");
+      } finally {
+        setSendingTurn(false);
+      }
+    },
+    [businessId, callerPhone, onToast, speakAiReply]
+  );
+
+  const startLiveCall = async () => {
+    if (isDemoSandbox) {
+      onTryDemo();
+      return;
+    }
+    try {
+      const res = await apiFetch(`/api/v1/businesses/${businessId}/voice/token`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          caller_phone: callerPhone.trim() || "+2348000000000",
+          caller_name: callerName.trim(),
+          channel: "webrtc",
+          direction: "inbound",
+        }),
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        onToast("error", "Could Not Start Call", data.detail || "Voice session token request failed.");
+        return;
+      }
+      setActiveCallId(data.call_id);
+      setActiveRoomMode(data.mode || "browser_turn");
+      setLiveTurns([{ role: "ai", text: data.greeting, timestamp: "Now", language: "English" }]);
+      speakAiReply(data.greeting);
+
+      if (typeof navigator !== "undefined" && navigator.mediaDevices?.getUserMedia) {
+        try {
+          const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+          streamRef.current = stream;
+          callChunksRef.current = [];
+          const rec = new MediaRecorder(stream);
+          rec.ondataavailable = (ev) => {
+            if (ev.data && ev.data.size > 0) callChunksRef.current.push(ev.data);
+          };
+          rec.start(1000);
+          callRecorderRef.current = rec;
+        } catch {
+          onToast(
+            "info",
+            "Microphone Not Active",
+            "Mic access was skipped or denied; you can still test spoken turns using text input below."
+          );
+        }
+      }
+      onToast("success", "Voice Call Connected", `Room ${data.room_name} is live (${data.mode}).`);
+    } catch {
+      onToast("error", "Call Connection Error", "Unable to start live voice call.");
+    }
+  };
+
+  const toggleContinuousVoiceRecognition = () => {
+    if (listeningMic && speechRecRef.current) {
+      speechRecRef.current.stop();
+      speechRecRef.current = null;
+      setListeningMic(false);
+      return;
+    }
+    const w = window as unknown as {
+      SpeechRecognition?: new () => {
+        continuous: boolean;
+        interimResults: boolean;
+        lang: string;
+        onresult: ((e: { resultIndex: number; results: ArrayLike<ArrayLike<{ transcript: string }> & { isFinal: boolean }> }) => void) | null;
+        onerror: (() => void) | null;
+        onend: (() => void) | null;
+        start: () => void;
+        stop: () => void;
+      };
+      webkitSpeechRecognition?: new () => {
+        continuous: boolean;
+        interimResults: boolean;
+        lang: string;
+        onresult: ((e: { resultIndex: number; results: ArrayLike<ArrayLike<{ transcript: string }> & { isFinal: boolean }> }) => void) | null;
+        onerror: (() => void) | null;
+        onend: (() => void) | null;
+        start: () => void;
+        stop: () => void;
+      };
+    };
+    const SpeechRec = w.SpeechRecognition || w.webkitSpeechRecognition;
+    if (!SpeechRec) {
+      onToast(
+        "info",
+        "Use Hold-to-Speak Mic",
+        "This browser does not expose continuous SpeechRecognition; use Hold-to-Speak Audio or type below."
+      );
+      return;
+    }
+    const rec = new SpeechRec();
+    rec.continuous = true;
+    rec.interimResults = false;
+    rec.lang = "en-NG";
+    rec.onresult = (event) => {
+      for (let i = event.resultIndex; i < event.results.length; i += 1) {
+        const res = event.results[i];
+        if (res.isFinal && res[0]?.transcript && activeCallIdRef.current !== null) {
+          const text = res[0].transcript.trim();
+          if (text) submitVoiceTurn(activeCallIdRef.current, { text });
+        }
+      }
+    };
+    rec.onerror = () => setListeningMic(false);
+    rec.onend = () => setListeningMic(false);
+    rec.start();
+    speechRecRef.current = rec;
+    setListeningMic(true);
+  };
+
+  const toggleAudioClipTurn = async () => {
+    if (activeCallId === null) return;
+    if (recordingTurn && turnRecorderRef.current) {
+      turnRecorderRef.current.stop();
+      setRecordingTurn(false);
+      return;
+    }
+    if (!streamRef.current) {
+      onToast("error", "No Microphone Stream", "Allow microphone access first or type your spoken test line.");
+      return;
+    }
+    turnChunksRef.current = [];
+    const turnRec = new MediaRecorder(streamRef.current);
+    turnRec.ondataavailable = (ev) => {
+      if (ev.data && ev.data.size > 0) turnChunksRef.current.push(ev.data);
+    };
+    turnRec.onstop = () => {
+      const blob = new Blob(turnChunksRef.current, { type: "audio/webm" });
+      if (blob.size > 0 && activeCallIdRef.current !== null) {
+        submitVoiceTurn(activeCallIdRef.current, { audioBlob: blob });
+      }
+    };
+    turnRec.start();
+    turnRecorderRef.current = turnRec;
+    setRecordingTurn(true);
+  };
+
+  const endLiveCall = async () => {
+    if (activeCallId === null) return;
+    const closingCallId = activeCallId;
+    const elapsed = callSeconds;
+    if (speechRecRef.current) {
+      speechRecRef.current.stop();
+      speechRecRef.current = null;
+      setListeningMic(false);
+    }
+    if (typeof window !== "undefined" && "speechSynthesis" in window) {
+      window.speechSynthesis.cancel();
+    }
+
+    let recordedBlob: Blob | null = null;
+    if (callRecorderRef.current && callRecorderRef.current.state !== "inactive") {
+      await new Promise<void>((resolve) => {
+        const r = callRecorderRef.current!;
+        r.onstop = () => resolve();
+        r.stop();
+      });
+      if (callChunksRef.current.length > 0) {
+        recordedBlob = new Blob(callChunksRef.current, { type: "audio/webm" });
+      }
+    }
+    if (streamRef.current) {
+      streamRef.current.getTracks().forEach((t) => t.stop());
+      streamRef.current = null;
+    }
+    callRecorderRef.current = null;
+
+    setActiveCallId(null);
+    try {
+      const form = new FormData();
+      form.append("duration_seconds", String(elapsed));
+      if (recordedBlob) {
+        form.append("recording", recordedBlob, `call_${closingCallId}.webm`);
+      }
+      const res = await apiFetch(`/api/v1/businesses/${businessId}/voice/calls/${closingCallId}/end`, {
+        method: "POST",
+        body: form,
+      });
+      if (res.ok) {
+        onToast("success", "Call Saved & Summarized", "Recording, transcript, and analytics updated.");
+        loadVoiceData();
+      }
+    } catch {
+      onToast("error", "Save Failed", "Could not finalize call recording.");
+    }
+  };
+
+  const handleSaveSettings = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!settings) return;
+    setSavingSettings(true);
+    try {
+      const res = await apiFetch(`/api/v1/businesses/${businessId}/voice/settings`, {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(settings),
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        onToast("error", "Save Failed", data.detail || "Could not update Voice AI settings.");
+        return;
+      }
+      setSettings(data);
+      onToast("success", "Voice Settings Saved", "Language, voice cloning, and tool integrations updated.");
+    } catch {
+      onToast("error", "Network Error", "Could not save Voice AI settings.");
+    } finally {
+      setSavingSettings(false);
+    }
+  };
+
+  const handleUploadCloneSample = async (file: File) => {
+    setUploadingClone(true);
+    try {
+      const form = new FormData();
+      form.append("audio", file);
+      const res = await apiFetch(`/api/v1/businesses/${businessId}/voice/clone-sample`, {
+        method: "POST",
+        body: form,
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        onToast("error", "Voice Sample Upload Failed", data.detail || "Upload failed.");
+        return;
+      }
+      setSettings((prev) =>
+        prev ? { ...prev, cloned_voice_url: data.cloned_voice_url, tts_provider: "chatterbox" } : prev
+      );
+      onToast("success", "Voice Sample Uploaded", "Chatterbox zero-shot voice cloning enabled.");
+    } catch {
+      onToast("error", "Upload Error", "Could not upload voice clone sample.");
+    } finally {
+      setUploadingClone(false);
+    }
+  };
+
+  const openCallDetails = async (callId: number) => {
+    try {
+      const res = await apiFetch(`/api/v1/businesses/${businessId}/voice/calls/${callId}`);
+      if (res.ok) {
+        setSelectedCallDetail(await res.json());
+      }
+    } catch {
+      onToast("error", "Error", "Failed to load call transcript.");
+    }
+  };
+
+  if (isDemoSandbox) {
+    return (
+      <div className="bg-white dark:bg-slate-900 rounded-2xl border border-gray-200 dark:border-slate-800 p-8 text-center">
+        <h3 className="text-lg font-extrabold text-gray-900 dark:text-white mb-2">
+          Voice AI &amp; Calls Requires Workspace Login
+        </h3>
+        <p className="text-sm text-gray-600 dark:text-slate-300 max-w-md mx-auto mb-5">
+          Unlock or sign in to configure Nigerian languages, test live voice calls, clone voices, and inspect call transcripts.
+        </p>
+        <button
+          type="button"
+          onClick={onTryDemo}
+          className="px-4 py-2 rounded-xl text-xs font-bold bg-emerald-600 hover:bg-emerald-700 text-white cursor-pointer"
+        >
+          Back to Demo Chat
+        </button>
+      </div>
+    );
+  }
+
+  const filteredCalls = calls.filter((c) => {
+    if (outcomeFilter !== "all" && c.outcome !== outcomeFilter) return false;
+    if (callSearch.trim()) {
+      const q = callSearch.toLowerCase();
+      return (
+        c.caller_phone.toLowerCase().includes(q) ||
+        c.caller_name.toLowerCase().includes(q) ||
+        c.summary.toLowerCase().includes(q) ||
+        c.language_detected.toLowerCase().includes(q)
+      );
+    }
+    return true;
+  });
+
+  const caps = settings?.capabilities;
+
+  return (
+    <div className="space-y-5">
+      {/* Live Capabilities & Quick KPIs */}
+      <div className="grid grid-cols-2 sm:grid-cols-5 gap-3">
+        <div className="bg-white dark:bg-slate-900 rounded-2xl border border-gray-200 dark:border-slate-800 p-3.5">
+          <div className="text-[11px] font-semibold text-gray-500 dark:text-slate-400">Total Calls</div>
+          <div className="text-xl font-extrabold text-gray-900 dark:text-white mt-0.5">{summary.total_calls}</div>
+        </div>
+        <div className="bg-white dark:bg-slate-900 rounded-2xl border border-gray-200 dark:border-slate-800 p-3.5">
+          <div className="text-[11px] font-semibold text-gray-500 dark:text-slate-400">Resolution Rate</div>
+          <div className="text-xl font-extrabold text-emerald-600 dark:text-emerald-400 mt-0.5">
+            {summary.resolution_rate}%
+          </div>
+        </div>
+        <div className="bg-white dark:bg-slate-900 rounded-2xl border border-gray-200 dark:border-slate-800 p-3.5">
+          <div className="text-[11px] font-semibold text-gray-500 dark:text-slate-400">Drop-Off Rate</div>
+          <div className="text-xl font-extrabold text-amber-600 dark:text-amber-400 mt-0.5">
+            {summary.drop_off_rate}%
+          </div>
+        </div>
+        <div className="bg-white dark:bg-slate-900 rounded-2xl border border-gray-200 dark:border-slate-800 p-3.5">
+          <div className="text-[11px] font-semibold text-gray-500 dark:text-slate-400">Avg Duration</div>
+          <div className="text-xl font-extrabold text-gray-900 dark:text-white mt-0.5">
+            {formatDuration(summary.avg_duration_seconds)}
+          </div>
+        </div>
+        <div className="col-span-2 sm:col-span-1 bg-white dark:bg-slate-900 rounded-2xl border border-gray-200 dark:border-slate-800 p-3.5">
+          <div className="text-[11px] font-semibold text-gray-500 dark:text-slate-400">Top Language</div>
+          <div className="text-sm font-extrabold text-indigo-600 dark:text-indigo-400 mt-1.5 truncate">
+            {summary.top_language}
+          </div>
+        </div>
+      </div>
+
+      {/* Live "Talk to AI" Browser Call Tester */}
+      <div className="bg-white dark:bg-slate-900 rounded-2xl border border-gray-200 dark:border-slate-800 p-4 sm:p-5 space-y-4">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div>
+            <h2 className="text-base font-extrabold text-gray-900 dark:text-white">
+              Live Voice Call Tester ({businessName})
+            </h2>
+            <p className="text-xs text-gray-500 dark:text-slate-400">
+              Test live voice conversations in Nigerian English, Pidgin, Yoruba, Igbo, or Hausa using your store&apos;s live data.
+            </p>
+          </div>
+          <div className="flex flex-wrap items-center gap-1.5 text-[11px] font-semibold">
+            <span className="px-2.5 py-1 rounded-full bg-emerald-50 dark:bg-emerald-950/60 text-emerald-700 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-800">
+              Web Voice Ready
+            </span>
+            <span
+              className={`px-2.5 py-1 rounded-full border ${
+                caps?.livekit_configured
+                  ? "bg-indigo-50 dark:bg-indigo-950/60 text-indigo-700 dark:text-indigo-300 border-indigo-200 dark:border-indigo-800"
+                  : "bg-gray-50 dark:bg-slate-800 text-gray-600 dark:text-slate-300 border-gray-200 dark:border-slate-700"
+              }`}
+            >
+              {caps?.livekit_configured ? "LiveKit Connected" : "LiveKit Env Optional"}
+            </span>
+            <span
+              className={`px-2.5 py-1 rounded-full border ${
+                caps?.modal_gpu_configured
+                  ? "bg-purple-50 dark:bg-purple-950/60 text-purple-700 dark:text-purple-300 border-purple-200 dark:border-purple-800"
+                  : "bg-gray-50 dark:bg-slate-800 text-gray-600 dark:text-slate-300 border-gray-200 dark:border-slate-700"
+              }`}
+            >
+              {caps?.modal_gpu_configured ? "Modal Nigerian GPU" : "Browser Speech Fallback"}
+            </span>
+            <button
+              type="button"
+              onClick={() => setShowStudio((v) => !v)}
+              className="px-3 py-1 rounded-xl bg-gray-100 dark:bg-slate-800 text-gray-800 dark:text-white hover:bg-gray-200 dark:hover:bg-slate-700 cursor-pointer"
+            >
+              {showStudio ? "Hide Voice Studio" : "Configure Voices & Tools"}
+            </button>
+          </div>
+        </div>
+
+        {activeCallId === null ? (
+          <div className="grid grid-cols-1 sm:grid-cols-12 gap-3 items-end">
+            <div className="sm:col-span-4">
+              <label className="block text-[11px] font-semibold text-gray-600 dark:text-slate-300 mb-1">
+                Caller Phone (tests Customer vs. Staff/Owner role)
+              </label>
+              <input
+                type="text"
+                value={callerPhone}
+                onChange={(e) => setCallerPhone(e.target.value)}
+                placeholder="+2348099991111"
+                className="w-full bg-gray-50 dark:bg-slate-800 border border-gray-300 dark:border-slate-700 rounded-xl px-3 py-2 text-xs text-gray-900 dark:text-white"
+              />
+            </div>
+            <div className="sm:col-span-4">
+              <label className="block text-[11px] font-semibold text-gray-600 dark:text-slate-300 mb-1">
+                Caller Name (optional)
+              </label>
+              <input
+                type="text"
+                value={callerName}
+                onChange={(e) => setCallerName(e.target.value)}
+                placeholder="e.g. Tunde"
+                className="w-full bg-gray-50 dark:bg-slate-800 border border-gray-300 dark:border-slate-700 rounded-xl px-3 py-2 text-xs text-gray-900 dark:text-white"
+              />
+            </div>
+            <div className="sm:col-span-4 flex items-center gap-2">
+              <button
+                type="button"
+                onClick={startLiveCall}
+                disabled={loadingSettings}
+                className="flex-1 px-4 py-2 rounded-xl text-xs font-extrabold bg-emerald-600 hover:bg-emerald-700 text-white cursor-pointer disabled:opacity-50"
+              >
+                Start Live Voice Call
+              </button>
+            </div>
+          </div>
+        ) : (
+          <div className="rounded-2xl border border-emerald-200 dark:border-emerald-800 bg-emerald-50/40 dark:bg-emerald-950/20 p-4 space-y-3">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-center gap-2">
+                <span className="inline-block w-2.5 h-2.5 rounded-full bg-emerald-500 animate-pulse" />
+                <span className="text-xs font-extrabold text-gray-900 dark:text-white">
+                  Live Call #{activeCallId} ({activeRoomMode})
+                </span>
+                <span className="text-xs font-mono px-2 py-0.5 rounded-lg bg-white dark:bg-slate-900 border border-gray-200 dark:border-slate-700">
+                  {formatDuration(callSeconds)}
+                </span>
+              </div>
+              <div className="flex flex-wrap items-center gap-2">
+                <button
+                  type="button"
+                  onClick={toggleContinuousVoiceRecognition}
+                  className={`px-3 py-1.5 rounded-xl text-xs font-bold cursor-pointer ${
+                    listeningMic
+                      ? "bg-indigo-600 text-white"
+                      : "bg-white dark:bg-slate-800 text-gray-800 dark:text-white border border-gray-300 dark:border-slate-700"
+                  }`}
+                >
+                  {listeningMic ? "Live Mic On (Hands-Free)" : "Hands-Free Mic"}
+                </button>
+                <button
+                  type="button"
+                  onClick={toggleAudioClipTurn}
+                  disabled={sendingTurn}
+                  className={`px-3 py-1.5 rounded-xl text-xs font-bold cursor-pointer ${
+                    recordingTurn
+                      ? "bg-amber-600 text-white"
+                      : "bg-white dark:bg-slate-800 text-gray-800 dark:text-white border border-gray-300 dark:border-slate-700"
+                  }`}
+                >
+                  {recordingTurn ? "Stop & Send Audio" : "Record Voice Turn"}
+                </button>
+                <button
+                  type="button"
+                  onClick={endLiveCall}
+                  className="px-3.5 py-1.5 rounded-xl text-xs font-extrabold bg-rose-600 hover:bg-rose-700 text-white cursor-pointer"
+                >
+                  End Call &amp; Save
+                </button>
+              </div>
+            </div>
+
+            <div className="max-h-52 overflow-y-auto space-y-2 bg-white dark:bg-slate-900 rounded-xl p-3 border border-gray-200 dark:border-slate-800">
+              {liveTurns.map((t, idx) => (
+                <div
+                  key={idx}
+                  className={`text-xs p-2 rounded-xl ${
+                    t.role === "caller"
+                      ? "bg-indigo-50 dark:bg-indigo-950/40 text-gray-900 dark:text-white ml-6"
+                      : "bg-gray-50 dark:bg-slate-800 text-gray-800 dark:text-slate-100 mr-6"
+                  }`}
+                >
+                  <span className="font-bold uppercase text-[10px] mr-1.5">
+                    {t.role === "caller" ? "Caller" : "AI"}
+                  </span>
+                  {t.text}
+                </div>
+              ))}
+            </div>
+
+            <form
+              onSubmit={(e) => {
+                e.preventDefault();
+                if (!spokenInput.trim() || sendingTurn) return;
+                const txt = spokenInput.trim();
+                setSpokenInput("");
+                submitVoiceTurn(activeCallId, { text: txt });
+              }}
+              className="flex items-center gap-2"
+            >
+              <input
+                type="text"
+                value={spokenInput}
+                onChange={(e) => setSpokenInput(e.target.value)}
+                placeholder="Fallback text input if testing without a mic (e.g. Bawo ni, se Bulb wa?)"
+                className="flex-1 bg-white dark:bg-slate-900 border border-gray-300 dark:border-slate-700 rounded-xl px-3 py-2 text-xs text-gray-900 dark:text-white"
+              />
+              <button
+                type="submit"
+                disabled={sendingTurn || !spokenInput.trim()}
+                className="px-4 py-2 rounded-xl text-xs font-bold bg-indigo-600 hover:bg-indigo-700 text-white disabled:opacity-50 cursor-pointer"
+              >
+                {sendingTurn ? "AI Thinking..." : "Send Turn"}
+              </button>
+            </form>
+          </div>
+        )}
+      </div>
+
+      {/* Voice Studio, Cloning & Integrations Form */}
+      {showStudio && settings && (
+        <form
+          onSubmit={handleSaveSettings}
+          className="bg-white dark:bg-slate-900 rounded-2xl border border-gray-200 dark:border-slate-800 p-4 sm:p-5 space-y-4"
+        >
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <h3 className="text-sm font-extrabold text-gray-900 dark:text-white">
+                Voice Studio, Cloning &amp; Telephony Integrations
+              </h3>
+              <p className="text-xs text-gray-500 dark:text-slate-400">
+                Configure Nigerian languages, zero-shot voice cloning, Africa&apos;s Talking SIP, Google Calendar, webhooks, and MCP tools.
+              </p>
+            </div>
+            <label className="inline-flex items-center gap-2 text-xs font-bold text-gray-800 dark:text-white cursor-pointer">
+              <input
+                type="checkbox"
+                checked={settings.voice_enabled}
+                onChange={(e) => setSettings({ ...settings, voice_enabled: e.target.checked })}
+                className="rounded"
+              />
+              Voice AI Enabled
+            </label>
+          </div>
+
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+            <div>
+              <label className="block text-[11px] font-semibold text-gray-600 dark:text-slate-300 mb-1">
+                Language Mode
+              </label>
+              <select
+                value={settings.language_mode}
+                onChange={(e) =>
+                  setSettings({ ...settings, language_mode: e.target.value as VoiceSettings["language_mode"] })
+                }
+                className="w-full bg-gray-50 dark:bg-slate-800 border border-gray-300 dark:border-slate-700 rounded-xl px-3 py-2 text-xs text-gray-900 dark:text-white"
+              >
+                <option value="auto">Auto-Detect (All Nigerian Languages)</option>
+                <option value="en_ng">Nigerian English</option>
+                <option value="pcm">Nigerian Pidgin</option>
+                <option value="yo">Yoruba</option>
+                <option value="ig">Igbo</option>
+                <option value="ha">Hausa</option>
+              </select>
+            </div>
+            <div>
+              <label className="block text-[11px] font-semibold text-gray-600 dark:text-slate-300 mb-1">
+                Voice TTS Provider
+              </label>
+              <select
+                value={settings.tts_provider}
+                onChange={(e) =>
+                  setSettings({ ...settings, tts_provider: e.target.value as VoiceSettings["tts_provider"] })
+                }
+                className="w-full bg-gray-50 dark:bg-slate-800 border border-gray-300 dark:border-slate-700 rounded-xl px-3 py-2 text-xs text-gray-900 dark:text-white"
+              >
+                <option value="yarngpt">YarnGPT (Nigerian Voices)</option>
+                <option value="chatterbox">Chatterbox (MIT Voice Cloning)</option>
+                <option value="gemini_live">Gemini Live Audio</option>
+                <option value="browser">Browser Speech ($0 Fallback)</option>
+                <option value="elevenlabs">ElevenLabs</option>
+              </select>
+            </div>
+            <div>
+              <label className="block text-[11px] font-semibold text-gray-600 dark:text-slate-300 mb-1">
+                Industry Workflow Preset
+              </label>
+              <select
+                value={settings.industry_preset}
+                onChange={(e) => setSettings({ ...settings, industry_preset: e.target.value })}
+                className="w-full bg-gray-50 dark:bg-slate-800 border border-gray-300 dark:border-slate-700 rounded-xl px-3 py-2 text-xs text-gray-900 dark:text-white"
+              >
+                <option value="auto">Auto (Match Business Profile)</option>
+                <option value="ecommerce">E-commerce &amp; Retail</option>
+                <option value="healthcare">Hospitals &amp; Clinics</option>
+                <option value="real_estate">Real Estate</option>
+                <option value="insurance">Insurance</option>
+                <option value="fintech">Banks &amp; Fintechs</option>
+                <option value="logistics">Logistics</option>
+              </select>
+            </div>
+          </div>
+
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+            <div>
+              <label className="block text-[11px] font-semibold text-gray-600 dark:text-slate-300 mb-1">
+                Spoken Call Greeting
+              </label>
+              <input
+                type="text"
+                value={settings.spoken_greeting}
+                onChange={(e) => setSettings({ ...settings, spoken_greeting: e.target.value })}
+                className="w-full bg-gray-50 dark:bg-slate-800 border border-gray-300 dark:border-slate-700 rounded-xl px-3 py-2 text-xs text-gray-900 dark:text-white"
+              />
+            </div>
+            <div>
+              <label className="block text-[11px] font-semibold text-gray-600 dark:text-slate-300 mb-1">
+                Voice Clone Reference Sample (5-10s WAV/MP3)
+              </label>
+              <div className="flex items-center gap-2">
+                <input
+                  type="file"
+                  accept="audio/*"
+                  disabled={uploadingClone}
+                  onChange={(e) => {
+                    const f = e.target.files?.[0];
+                    if (f) handleUploadCloneSample(f);
+                  }}
+                  className="text-xs text-gray-600 dark:text-slate-300"
+                />
+                {settings.cloned_voice_url && (
+                  <audio controls src={settings.cloned_voice_url} className="h-8 max-w-[160px]" />
+                )}
+              </div>
+            </div>
+          </div>
+
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+            <div>
+              <label className="block text-[11px] font-semibold text-gray-600 dark:text-slate-300 mb-1">
+                Africa&apos;s Talking / SIP +234 Number
+              </label>
+              <input
+                type="text"
+                value={settings.sip_phone_number}
+                onChange={(e) => setSettings({ ...settings, sip_phone_number: e.target.value })}
+                placeholder="+234..."
+                className="w-full bg-gray-50 dark:bg-slate-800 border border-gray-300 dark:border-slate-700 rounded-xl px-3 py-2 text-xs text-gray-900 dark:text-white"
+              />
+            </div>
+            <div>
+              <label className="block text-[11px] font-semibold text-gray-600 dark:text-slate-300 mb-1">
+                Google Calendar ID (Bookings)
+              </label>
+              <input
+                type="text"
+                value={settings.google_calendar_id}
+                onChange={(e) => setSettings({ ...settings, google_calendar_id: e.target.value })}
+                placeholder="primary or calendar-id@group.calendar.google.com"
+                className="w-full bg-gray-50 dark:bg-slate-800 border border-gray-300 dark:border-slate-700 rounded-xl px-3 py-2 text-xs text-gray-900 dark:text-white"
+              />
+            </div>
+            <div>
+              <label className="block text-[11px] font-semibold text-gray-600 dark:text-slate-300 mb-1">
+                CRM / Post-Call Webhook URL
+              </label>
+              <input
+                type="text"
+                value={settings.webhook_url}
+                onChange={(e) => setSettings({ ...settings, webhook_url: e.target.value })}
+                placeholder="https://..."
+                className="w-full bg-gray-50 dark:bg-slate-800 border border-gray-300 dark:border-slate-700 rounded-xl px-3 py-2 text-xs text-gray-900 dark:text-white"
+              />
+            </div>
+          </div>
+
+          <div className="flex flex-wrap items-center justify-between gap-3 pt-1">
+            <div className="flex flex-wrap items-center gap-4 text-xs font-semibold text-gray-700 dark:text-slate-200">
+              <label className="inline-flex items-center gap-1.5 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={settings.call_recording_enabled}
+                  onChange={(e) => setSettings({ ...settings, call_recording_enabled: e.target.checked })}
+                />
+                Record Calls
+              </label>
+              <label className="inline-flex items-center gap-1.5 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={settings.auto_whatsapp_followup}
+                  onChange={(e) => setSettings({ ...settings, auto_whatsapp_followup: e.target.checked })}
+                />
+                Auto WhatsApp Follow-Up After Call
+              </label>
+            </div>
+            <button
+              type="submit"
+              disabled={savingSettings}
+              className="px-4 py-2 rounded-xl text-xs font-extrabold bg-indigo-600 hover:bg-indigo-700 text-white disabled:opacity-50 cursor-pointer"
+            >
+              {savingSettings ? "Saving..." : "Save Voice Settings"}
+            </button>
+          </div>
+        </form>
+      )}
+
+      {/* Call History, Replay & Analytics */}
+      <div className="bg-white dark:bg-slate-900 rounded-2xl border border-gray-200 dark:border-slate-800 p-4 sm:p-5 space-y-4">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <h3 className="text-sm font-extrabold text-gray-900 dark:text-white">
+            Call Recordings, Transcripts &amp; Outcomes
+          </h3>
+          <div className="flex flex-wrap items-center gap-2">
+            <input
+              type="text"
+              value={callSearch}
+              onChange={(e) => setCallSearch(e.target.value)}
+              placeholder="Search caller, summary, language..."
+              className="bg-gray-50 dark:bg-slate-800 border border-gray-300 dark:border-slate-700 rounded-xl px-3 py-1.5 text-xs text-gray-900 dark:text-white"
+            />
+            <select
+              value={outcomeFilter}
+              onChange={(e) => setOutcomeFilter(e.target.value)}
+              className="bg-gray-50 dark:bg-slate-800 border border-gray-300 dark:border-slate-700 rounded-xl px-2.5 py-1.5 text-xs text-gray-900 dark:text-white"
+            >
+              <option value="all">All Outcomes</option>
+              <option value="order_created">Order Created</option>
+              <option value="booked">Booked</option>
+              <option value="resolved">Resolved</option>
+              <option value="escalated">Escalated</option>
+              <option value="dropped">Dropped</option>
+            </select>
+            <button
+              type="button"
+              onClick={loadVoiceData}
+              disabled={loadingCalls}
+              className="px-3 py-1.5 rounded-xl text-xs font-semibold bg-gray-100 dark:bg-slate-800 text-gray-800 dark:text-white cursor-pointer"
+            >
+              {loadingCalls ? "Refreshing..." : "Refresh"}
+            </button>
+          </div>
+        </div>
+
+        {filteredCalls.length === 0 ? (
+          <div className="text-center py-8 text-xs text-gray-500 dark:text-slate-400">
+            No voice calls recorded yet for this filter. Click &quot;Start Live Voice Call&quot; above to run a live call test.
+          </div>
+        ) : (
+          <div className="space-y-2">
+            {filteredCalls.map((call) => (
+              <div
+                key={call.id}
+                onClick={() => openCallDetails(call.id)}
+                className="flex flex-wrap items-center justify-between gap-3 p-3 rounded-xl border border-gray-200 dark:border-slate-800 hover:bg-gray-50 dark:hover:bg-slate-800/60 cursor-pointer"
+              >
+                <div className="min-w-0 flex-1">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <span className="text-xs font-bold text-gray-900 dark:text-white">
+                      {call.caller_name || call.caller_phone}
+                    </span>
+                    <span className="text-[10px] font-semibold px-2 py-0.5 rounded-full bg-gray-100 dark:bg-slate-800 text-gray-700 dark:text-slate-300 capitalize">
+                      {call.caller_role}
+                    </span>
+                    <span className="text-[10px] font-semibold px-2 py-0.5 rounded-full bg-indigo-50 dark:bg-indigo-950/50 text-indigo-700 dark:text-indigo-300">
+                      {call.language_detected}
+                    </span>
+                    <span
+                      className={`text-[10px] font-bold px-2 py-0.5 rounded-full ${
+                        call.outcome === "dropped"
+                          ? "bg-rose-50 text-rose-700 dark:bg-rose-950/50 dark:text-rose-300"
+                          : "bg-emerald-50 text-emerald-700 dark:bg-emerald-950/50 dark:text-emerald-300"
+                      }`}
+                    >
+                      {call.outcome.replace(/_/g, " ")}
+                    </span>
+                  </div>
+                  <p className="text-xs text-gray-600 dark:text-slate-300 mt-1 truncate">
+                    {call.summary || "Live voice call session"}
+                  </p>
+                </div>
+                <div className="flex items-center gap-3 text-xs text-gray-500 dark:text-slate-400">
+                  <span>{formatDuration(call.duration_seconds)}</span>
+                  <span className="font-semibold text-indigo-600 dark:text-indigo-400">Inspect</span>
+                </div>
+              </div>
+            ))}
+          </div>
+        )}
+      </div>
+
+      {/* Transcript & Recording Modal */}
+      {selectedCallDetail && (
+        <div className="fixed inset-0 z-50 bg-black/50 flex items-center justify-center p-4">
+          <div className="bg-white dark:bg-slate-900 rounded-2xl border border-gray-200 dark:border-slate-700 max-w-lg w-full p-5 space-y-3 max-h-[85vh] overflow-y-auto">
+            <div className="flex items-center justify-between gap-2">
+              <h4 className="text-sm font-extrabold text-gray-900 dark:text-white">
+                Call #{selectedCallDetail.id} ({selectedCallDetail.language_detected})
+              </h4>
+              <button
+                type="button"
+                onClick={() => setSelectedCallDetail(null)}
+                className="text-xs font-bold px-2.5 py-1 rounded-lg bg-gray-100 dark:bg-slate-800 cursor-pointer"
+              >
+                Close
+              </button>
+            </div>
+            {selectedCallDetail.recording_url && (
+              <audio controls src={selectedCallDetail.recording_url} className="w-full" />
+            )}
+            <div className="text-xs text-gray-700 dark:text-slate-200 bg-gray-50 dark:bg-slate-800 rounded-xl p-3">
+              <strong>Summary:</strong> {selectedCallDetail.summary || "No summary recorded."}
+              {selectedCallDetail.drop_reason && (
+                <div className="mt-1 text-rose-600 dark:text-rose-400">
+                  <strong>Drop-Off Reason:</strong> {selectedCallDetail.drop_reason}
+                </div>
+              )}
+            </div>
+            <div className="space-y-2">
+              {(selectedCallDetail.transcript || []).map((t, idx) => (
+                <div key={idx} className="text-xs p-2 rounded-xl border border-gray-200 dark:border-slate-800">
+                  <span className="font-bold uppercase text-[10px] mr-1.5">
+                    {t.role === "caller" ? "Caller" : "AI"}:
+                  </span>
+                  {t.text}
+                </div>
+              ))}
+            </div>
+            {onOpenChatThread && selectedCallDetail.caller_phone && (
+              <button
+                type="button"
+                onClick={() => {
+                  const phone = selectedCallDetail.caller_phone;
+                  setSelectedCallDetail(null);
+                  onOpenChatThread(phone);
+                }}
+                className="w-full py-2 rounded-xl text-xs font-bold bg-emerald-600 hover:bg-emerald-700 text-white cursor-pointer"
+              >
+                Open WhatsApp Thread ({selectedCallDetail.caller_phone})
+              </button>
+            )}
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}

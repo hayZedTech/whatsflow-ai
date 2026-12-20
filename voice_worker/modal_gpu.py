@@ -84,7 +84,7 @@ if modal is not None:
                     )
                 if not os.path.exists(ckpt_path):
                     urllib.request.urlretrieve(
-                        "https://huggingface.co/novateur/WavTokenizer-medium-speech-75token/resolve/main/wavtokenizer_large_speech_320_24k.ckpt",
+                        "https://huggingface.co/novateur/WavTokenizer-large-speech-75token/resolve/main/wavtokenizer_large_speech_320_24k.ckpt",
                         ckpt_path,
                     )
                 hf_path = "saheedniyi/YarnGPT-local"

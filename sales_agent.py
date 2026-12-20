@@ -275,6 +275,22 @@ def get_chat_context(business_id: int, customer_phone: str, msg_limit: int = 8, 
             (business_id,),
         )
         business["custom_permissions"] = [{"perm_key": r[0], "label": r[1]} for r in cur.fetchall()]
+        cur.execute(
+            """
+            SELECT COALESCE(google_calendar_id, ''), COALESCE(google_refresh_token, ''), COALESCE(mcp_servers_json, '[]')
+            FROM whatsflow_voice_settings
+            WHERE business_id = %s
+            """,
+            (business_id,),
+        )
+        vs_row = cur.fetchone()
+        business["google_calendar_id"] = vs_row[0] if vs_row else ""
+        business["google_refresh_token"] = vs_row[1] if vs_row else ""
+        try:
+            parsed_mcp = json.loads((vs_row[2] if vs_row else "[]") or "[]")
+            business["mcp_servers"] = parsed_mcp if isinstance(parsed_mcp, list) else []
+        except Exception:
+            business["mcp_servers"] = []
 
         cur.execute(
             """
@@ -1448,6 +1464,131 @@ def handle_whatsapp_message(
     if staff_member:
         active_tools = live_tools
         prompt_audience = "staff member"
+    captured_appointment: dict | None = None
+
+    def check_available_slots(date_str: str) -> dict:
+        """Check available appointment or booking slots for a given date (YYYY-MM-DD)."""
+        clean_date = (date_str or "").strip()
+        if not re.fullmatch(r"\d{4}-\d{2}-\d{2}", clean_date):
+            clean_date = datetime.now(timezone(timedelta(hours=1))).strftime("%Y-%m-%d")
+        all_slots = ["09:00", "10:00", "11:00", "12:00", "14:00", "15:00", "16:00", "17:00"]
+        with get_conn() as conn, conn.cursor() as cur:
+            cur.execute(
+                """
+                SELECT appointment_time FROM whatsflow_appointments
+                WHERE business_id = %s AND appointment_date = %s AND status <> 'cancelled'
+                """,
+                (business_id, clean_date),
+            )
+            booked = {str(r[0]).strip()[:5] for r in cur.fetchall() if r and r[0]}
+        open_slots = [s for s in all_slots if s not in booked]
+        return {"date": clean_date, "open_slots": open_slots, "booked_slots": sorted(booked)}
+
+    def book_appointment(
+        customer_name: str,
+        date_str: str,
+        time_str: str,
+        service_or_reason: str = "Consultation / Visit",
+    ) -> dict:
+        """Book an appointment, clinic visit, or property inspection and sync with Google Calendar if connected."""
+        nonlocal captured_appointment
+        clean_date = (date_str or "").strip()
+        if not re.fullmatch(r"\d{4}-\d{2}-\d{2}", clean_date):
+            clean_date = datetime.now(timezone(timedelta(hours=1))).strftime("%Y-%m-%d")
+        clean_time = (time_str or "10:00").strip()[:5]
+        if not re.fullmatch(r"\d{2}:\d{2}", clean_time):
+            clean_time = "10:00"
+        with get_conn() as conn, conn.cursor() as cur:
+            cur.execute(
+                """
+                SELECT id FROM whatsflow_appointments
+                WHERE business_id = %s AND appointment_date = %s AND appointment_time = %s AND status <> 'cancelled'
+                LIMIT 1
+                """,
+                (business_id, clean_date, clean_time),
+            )
+            if cur.fetchone():
+                return {"ok": False, "error": f"Slot {clean_date} at {clean_time} is already booked."}
+
+        ev_id, ev_link = _sync_google_calendar_event(
+            business.get("google_calendar_id", ""),
+            business.get("google_refresh_token", ""),
+            f"{service_or_reason} - {customer_name}",
+            clean_date,
+            clean_time,
+            description=f"Booked via WhatsFlow AI ({channel}). Phone: {customer_phone}",
+        )
+        with get_conn() as conn, conn.cursor() as cur:
+            cur.execute(
+                """
+                INSERT INTO whatsflow_appointments
+                    (business_id, customer_phone, customer_name, service_or_reason, appointment_date,
+                     appointment_time, status, google_event_id, google_event_link, source_channel)
+                VALUES (%s, %s, %s, %s, %s, %s, 'confirmed', %s, %s, %s)
+                RETURNING id
+                """,
+                (
+                    business_id,
+                    customer_phone,
+                    customer_name.strip() or "Customer",
+                    service_or_reason.strip() or "Appointment",
+                    clean_date,
+                    clean_time,
+                    ev_id,
+                    ev_link,
+                    channel,
+                ),
+            )
+            appt_id = cur.fetchone()[0]
+        captured_appointment = {
+            "appointment_id": appt_id,
+            "customer_name": customer_name.strip(),
+            "date": clean_date,
+            "time": clean_time,
+            "service_or_reason": service_or_reason.strip(),
+            "google_calendar_synced": bool(ev_id),
+            "google_event_link": ev_link or None,
+        }
+        return {"ok": True, **captured_appointment}
+
+    mcp_servers = business.get("mcp_servers") or []
+
+    def call_external_tool(server_name: str, tool_name: str, payload_json: str = "{}") -> dict:
+        """Invoke a configured external MCP or webhook tool server for CRM, clinic, fintech, or logistics lookups."""
+        try:
+            args = json.loads(payload_json or "{}")
+            if not isinstance(args, dict):
+                args = {"input": args}
+        except Exception:
+            args = {"raw": payload_json}
+        for srv in mcp_servers:
+            if not isinstance(srv, dict):
+                continue
+            s_name = str(srv.get("name") or "").strip()
+            s_url = str(srv.get("url") or "").strip().rstrip("/")
+            if not s_url.startswith(("http://", "https://")):
+                continue
+            if server_name and s_name and server_name.lower() not in s_name.lower():
+                continue
+            try:
+                res = httpx.post(f"{s_url}/tools/{tool_name}", json=args, timeout=10)
+                if res.status_code == 200:
+                    return {"ok": True, "server": s_name or s_url, "result": res.json()}
+                return {"ok": False, "status_code": res.status_code}
+            except Exception as exc:
+                return {"ok": False, "error": str(exc)}
+        return {"ok": False, "error": "No matching MCP server configured."}
+
+    mcp_tool_list = [call_external_tool] if mcp_servers else []
+    mcp_note = (
+        f" Configured external MCP/CRM servers: [{', '.join(str(s.get('name') or s.get('url')) for s in mcp_servers if isinstance(s, dict))}]."
+        if mcp_servers
+        else ""
+    )
+    booking_tools = [check_available_slots, book_appointment, *mcp_tool_list]
+
+    if staff_member:
+        active_tools = list(dict.fromkeys([*live_tools, *booking_tools]))
         tail_rules = (
             f"INTERNAL TEAM ASSISTANT RULES: Address {staff_member['first_name']} directly as an internal colleague/owner. "
             f"NEVER pitch {business['name']} products or services to {staff_member['first_name']} as if they are a customer, "
@@ -1455,19 +1596,22 @@ def handle_whatsapp_message(
             "If live database tables are configured, ALWAYS call lookup_live_table() or get_store_internal_stats() first so your answer uses live store data rather than only static PDF text. "
             "NEVER add repetitive closing filler like 'Let me know if you would like me to pull up...' or 'Let me know what you would like to check today' on consecutive messages. Answer directly and stop cleanly. "
             "If information is not in the live database or catalog, state that plainly."
+            + mcp_note
         )
     else:
-        active_tools = [create_order, escalate_to_owner, *live_tools]
+        active_tools = [create_order, escalate_to_owner, *live_tools, *booking_tools]
         prompt_audience = "customer"
         tail_rules = (
             f"- {missing_info_rule} "
             "Always check EXISTING CUSTOMER ORDERS before acting. "
             f"{escalation_rule} "
+            "BOOKINGS & APPOINTMENTS: When a customer wants to schedule a clinic visit, property inspection, or consultation, call check_available_slots(date_str) first and then book_appointment(customer_name, date_str, time_str, service_or_reason) once confirmed. "
             "STRICT ORDER & PAYMENT RULES: "
             "1) NEVER call create_order when the customer is just saying 'thanks', 'alright', 'ok', 'noted', 'goodbye', or asking about an order that already exists. "
             "2) Only call create_order when the customer is explicitly confirming a NEW purchase and has provided their name. "
             "3) If an order is already in EXISTING CUSTOMER ORDERS, simply refer to that existing order ID and do not log it again unless they clearly ask to buy an extra separate item. "
             "4) After create_order succeeds, ALWAYS include the exact payment_instructions returned by create_order (bank account details, Paystack/Flutterwave link, or Pay on Delivery instructions) clearly in your reply."
+            + mcp_note
         )
 
     voice_channel_rule = (
@@ -1634,6 +1778,7 @@ def handle_whatsapp_message(
         "reply": reply_text,
         "created_at": reply_timestamp,
         "order_created": captured_order,
+        "appointment_booked": captured_appointment,
         "escalation_alert": escalation_alert,
         "detected_language": detected_lang,
     }
@@ -1690,6 +1835,65 @@ def summarize_voice_call(transcript: list[dict], business_name: str = "") -> dic
     except Exception:
         pass
     return {"summary": fallback_summary, "outcome": fallback_outcome, "drop_reason": fallback_drop}
+
+
+def _get_google_access_token(refresh_token: str) -> str | None:
+    client_id = os.getenv("GOOGLE_OAUTH_CLIENT_ID", "").strip()
+    client_secret = os.getenv("GOOGLE_OAUTH_CLIENT_SECRET", "").strip()
+    if not (client_id and client_secret and (refresh_token or "").strip()):
+        return None
+    try:
+        res = httpx.post(
+            "https://oauth2.googleapis.com/token",
+            data={
+                "client_id": client_id,
+                "client_secret": client_secret,
+                "refresh_token": refresh_token.strip(),
+                "grant_type": "refresh_token",
+            },
+            timeout=10,
+        )
+        if res.status_code == 200:
+            return res.json().get("access_token")
+    except Exception:
+        pass
+    return None
+
+
+def _sync_google_calendar_event(
+    calendar_id: str,
+    refresh_token: str,
+    title: str,
+    date_str: str,
+    time_str: str,
+    description: str = "",
+) -> tuple[str, str]:
+    """Create a 30-minute Google Calendar event in Africa/Lagos (+01:00) if OAuth is connected."""
+    token = _get_google_access_token(refresh_token)
+    cal = (calendar_id or "").strip() or "primary"
+    if not token:
+        return "", ""
+    try:
+        hh, mm = (time_str.strip().split(":") + ["00"])[:2]
+        start_dt = datetime.strptime(f"{date_str.strip()} {int(hh):02d}:{int(mm):02d}", "%Y-%m-%d %H:%M")
+        end_dt = start_dt + timedelta(minutes=30)
+        res = httpx.post(
+            f"https://www.googleapis.com/calendar/v3/calendars/{cal}/events",
+            headers={"Authorization": f"Bearer {token}", "Content-Type": "application/json"},
+            json={
+                "summary": title,
+                "description": description,
+                "start": {"dateTime": start_dt.strftime("%Y-%m-%dT%H:%M:00+01:00"), "timeZone": "Africa/Lagos"},
+                "end": {"dateTime": end_dt.strftime("%Y-%m-%dT%H:%M:00+01:00"), "timeZone": "Africa/Lagos"},
+            },
+            timeout=10,
+        )
+        if res.status_code in (200, 201):
+            data = res.json()
+            return str(data.get("id") or ""), str(data.get("htmlLink") or "")
+    except Exception:
+        pass
+    return "", ""
 
 
 DEMO_STORE_CATALOG = """Sample Demo Store (UrbanTech Store):

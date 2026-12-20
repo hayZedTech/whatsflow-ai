@@ -3,6 +3,7 @@
 Deploy with:
     modal deploy voice_worker/modal_gpu.py
 
+Exposes a single FastAPI ASGI base URL (`MODAL_VOICE_URL`) with `/health`, `/stt`, and `/tts`.
 Runs on Modal's Starter plan ($0/mo base + $30/mo free compute credits) using an
 NVIDIA T4 GPU that scales to zero when idle. Supports:
 - YarnGPT (`saheedniyi/YarnGPT-local`) for Yoruba, Igbo, Hausa, Pidgin & Nigerian English
@@ -95,70 +96,103 @@ if modal is not None:
                 self.yarngpt_model = None
                 self.yarngpt_tokenizer = None
 
-        @modal.fastapi_endpoint(method="POST")
-        def stt(self, payload: dict) -> dict:
-            raw = base64.b64decode(payload.get("audio_base64") or "")
-            if not raw:
-                return {"text": ""}
-            with tempfile.NamedTemporaryFile(suffix=".wav") as tmp:
-                tmp.write(raw)
-                tmp.flush()
-                segments, info = self.whisper.transcribe(tmp.name, beam_size=3)
-                text = " ".join(seg.text.strip() for seg in segments).strip()
-                return {"text": text, "language": getattr(info, "language", "en")}
-
-        @modal.fastapi_endpoint(method="POST")
-        def tts(self, payload: dict) -> dict:
+        @modal.asgi_app()
+        def serve(self):
+            from fastapi import FastAPI
             import httpx
             import soundfile as sf
 
-            text = (payload.get("text") or "").strip()
-            provider = (payload.get("provider") or "yarngpt").strip().lower()
-            language_mode = (payload.get("language_mode") or "auto").strip().lower()
-            cloned_url = (payload.get("cloned_voice_url") or "").strip()
-            if not text:
-                return {"audio_base64": None, "mime_type": "audio/wav"}
+            web_app = FastAPI(title="WhatsFlow Nigerian Voice GPU")
 
-            lang_map = {"yo": ("yoruba", "yoruba_female1"), "ig": ("igbo", "igbo_female1"), "ha": ("hausa", "hausa_female1")}
-            yarn_lang, yarn_speaker = lang_map.get(language_mode, ("english", "idera"))
-
-            if provider == "yarngpt" and not cloned_url and self.yarngpt_model is not None and self.yarngpt_tokenizer is not None:
-                try:
-                    prompt = self.yarngpt_tokenizer.create_prompt(text, yarn_lang, yarn_speaker)
-                    input_ids = self.yarngpt_tokenizer.tokenize_prompt(prompt)
-                    output = self.yarngpt_model.generate(input_ids=input_ids, temperature=0.1, repetition_penalty=1.1, max_length=4000)
-                    codes = self.yarngpt_tokenizer.get_codes(output)
-                    audio = self.yarngpt_tokenizer.get_audio(codes)
-                    buf = io.BytesIO()
-                    sf.write(buf, audio.squeeze().cpu().numpy(), 24000, format="WAV")
-                    return {"audio_base64": base64.b64encode(buf.getvalue()).decode("ascii"), "mime_type": "audio/wav"}
-                except Exception:
-                    pass
-
-            if self.chatterbox is None:
-                return {"audio_base64": None, "mime_type": "audio/wav"}
-
-            prompt_path = None
-            try:
-                if cloned_url.startswith("http"):
-                    r = httpx.get(cloned_url, timeout=15)
-                    if r.status_code == 200:
-                        tf = tempfile.NamedTemporaryFile(suffix=".wav", delete=False)
-                        tf.write(r.content)
-                        tf.close()
-                        prompt_path = tf.name
-
-                wav = (
-                    self.chatterbox.generate(text, audio_prompt_path=prompt_path)
-                    if prompt_path
-                    else self.chatterbox.generate(text)
-                )
-                buf = io.BytesIO()
-                sf.write(buf, wav.squeeze().cpu().numpy(), self.chatterbox.sr, format="WAV")
+            @web_app.get("/health")
+            def health() -> dict:
                 return {
-                    "audio_base64": base64.b64encode(buf.getvalue()).decode("ascii"),
-                    "mime_type": "audio/wav",
+                    "ok": True,
+                    "whisper_loaded": self.whisper is not None,
+                    "yarngpt_loaded": self.yarngpt_model is not None,
+                    "chatterbox_loaded": self.chatterbox is not None,
                 }
-            finally:
-                if prompt_path and os.path.exists(prompt_path):
-                    os.remove(prompt_path)
+
+            @web_app.post("/stt")
+            def stt(payload: dict) -> dict:
+                raw = base64.b64decode(payload.get("audio_base64") or "")
+                if not raw:
+                    return {"text": ""}
+                with tempfile.NamedTemporaryFile(suffix=".wav") as tmp:
+                    tmp.write(raw)
+                    tmp.flush()
+                    segments, info = self.whisper.transcribe(tmp.name, beam_size=3)
+                    text = " ".join(seg.text.strip() for seg in segments).strip()
+                    return {"text": text, "language": getattr(info, "language", "en")}
+
+            @web_app.post("/tts")
+            def tts(payload: dict) -> dict:
+                text = (payload.get("text") or "").strip()
+                provider = (payload.get("provider") or "yarngpt").strip().lower()
+                language_mode = (payload.get("language_mode") or "auto").strip().lower()
+                cloned_url = (payload.get("cloned_voice_url") or "").strip()
+                if not text:
+                    return {"audio_base64": None, "mime_type": "audio/wav"}
+
+                lang_map = {
+                    "yo": ("yoruba", "yoruba_female1"),
+                    "ig": ("igbo", "igbo_female1"),
+                    "ha": ("hausa", "hausa_female1"),
+                }
+                yarn_lang, yarn_speaker = lang_map.get(language_mode, ("english", "idera"))
+
+                if (
+                    provider == "yarngpt"
+                    and not cloned_url
+                    and self.yarngpt_model is not None
+                    and self.yarngpt_tokenizer is not None
+                ):
+                    try:
+                        prompt = self.yarngpt_tokenizer.create_prompt(text, yarn_lang, yarn_speaker)
+                        input_ids = self.yarngpt_tokenizer.tokenize_prompt(prompt)
+                        output = self.yarngpt_model.generate(
+                            input_ids=input_ids,
+                            temperature=0.1,
+                            repetition_penalty=1.1,
+                            max_length=4000,
+                        )
+                        codes = self.yarngpt_tokenizer.get_codes(output)
+                        audio = self.yarngpt_tokenizer.get_audio(codes)
+                        buf = io.BytesIO()
+                        sf.write(buf, audio.squeeze().cpu().numpy(), 24000, format="WAV")
+                        return {
+                            "audio_base64": base64.b64encode(buf.getvalue()).decode("ascii"),
+                            "mime_type": "audio/wav",
+                        }
+                    except Exception:
+                        pass
+
+                if self.chatterbox is None:
+                    return {"audio_base64": None, "mime_type": "audio/wav"}
+
+                prompt_path = None
+                try:
+                    if cloned_url.startswith("http"):
+                        r = httpx.get(cloned_url, timeout=15)
+                        if r.status_code == 200:
+                            tf = tempfile.NamedTemporaryFile(suffix=".wav", delete=False)
+                            tf.write(r.content)
+                            tf.close()
+                            prompt_path = tf.name
+
+                    wav = (
+                        self.chatterbox.generate(text, audio_prompt_path=prompt_path)
+                        if prompt_path
+                        else self.chatterbox.generate(text)
+                    )
+                    buf = io.BytesIO()
+                    sf.write(buf, wav.squeeze().cpu().numpy(), self.chatterbox.sr, format="WAV")
+                    return {
+                        "audio_base64": base64.b64encode(buf.getvalue()).decode("ascii"),
+                        "mime_type": "audio/wav",
+                    }
+                finally:
+                    if prompt_path and os.path.exists(prompt_path):
+                        os.remove(prompt_path)
+
+            return web_app

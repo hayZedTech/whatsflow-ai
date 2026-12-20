@@ -1958,6 +1958,82 @@ def test_voice_ai_settings_token_turn_and_call_summary():
         assert bad_worker.status_code == 403
 
 
+def test_phase2_appointments_mcp_and_outbound_calls():
+    import sales_agent
+
+    # 1. Test appointment booking + MCP tool exposure inside sales_agent
+    biz = {
+        "id": 3,
+        "name": "Qidvent Clinic",
+        "industry": "healthcare",
+        "welcome_message": "Hello!",
+        "ai_tone": "friendly_lagos",
+        "escalation_phone": "+2348072178062",
+        "payment_mode": "bank_transfer",
+        "bank_details": "",
+        "assistant_name": "Lina",
+        "business_summary": "",
+        "whatsapp_phone_id": "",
+        "escalation_stages": "human_requested",
+        "live_api_sources": [],
+        "live_api_key": "",
+        "owner_name": "Quadri Olamilekan",
+        "google_calendar_id": "primary",
+        "google_refresh_token": "",
+        "mcp_servers": [{"name": "clinic_emr", "url": "https://emr.example.com"}],
+    }
+    captured = {}
+
+    def booking_gen(*, model, contents, config):
+        captured["system"] = config.system_instruction
+        slot_fn = next(t for t in config.tools if getattr(t, "__name__", "") == "check_available_slots")
+        book_fn = next(t for t in config.tools if getattr(t, "__name__", "") == "book_appointment")
+        mcp_fn = next(t for t in config.tools if getattr(t, "__name__", "") == "call_external_tool")
+        with patch("sales_agent.get_conn") as mconn:
+            mcur = mconn.return_value.__enter__.return_value.cursor.return_value.__enter__.return_value
+            mcur.fetchall.return_value = [("10:00",)]
+            slots = slot_fn("2026-12-21")
+            assert "10:00" in slots["booked_slots"]
+            assert "14:00" in slots["open_slots"]
+
+            mcur.fetchone.side_effect = [None, (77,)]
+            booked = book_fn("Tunde", "2026-12-21", "14:00", "Dental checkup")
+            assert booked["ok"] is True
+            assert booked["appointment_id"] == 77
+
+        with patch("sales_agent.httpx.post") as mock_post:
+            mock_post.return_value = type("Resp", (), {"status_code": 200, "json": lambda self: {"patient_ok": True}})()
+            mcp_res = mcp_fn("clinic_emr", "verify_patient", '{"phone":"+234809"}')
+            assert mcp_res["ok"] is True
+            assert mcp_res["result"]["patient_ok"] is True
+
+        return type("Resp", (), {"text": "Booked your dental checkup for December 21 at 2 PM."})()
+
+    fake_client = type("FakeClient", (), {"models": type("FakeModels", (), {"generate_content": staticmethod(booking_gen)})()})()
+    with patch("sales_agent.get_chat_context", return_value=(biz, [], [])), \
+         patch("sales_agent.search_business_catalog", return_value=[]), \
+         patch("sales_agent.client", fake_client), \
+         patch("sales_agent.save_conversation_turn", return_value="2026-12-20T15:00:00+00:00"):
+        out = sales_agent.handle_whatsapp_message(3, "+2348099991111", "Book dental checkup tomorrow 2pm", channel="voice")
+    assert out["appointment_booked"]["appointment_id"] == 77
+    assert "clinic_emr" in captured["system"]
+
+    # 2. Test Outbound Call schedule + run + appointments listing API
+    with patch("api.ensure_schema_updates"), patch("api.get_conn") as mock_conn:
+        mock_cur = mock_conn.return_value.__enter__.return_value.cursor.return_value.__enter__.return_value
+        mock_cur.fetchone.side_effect = [(3,), (101,)]
+        ob_res = client.post(
+            "/api/v1/businesses/3/voice/outbound",
+            json={"contacts": [{"phone": "+2348099991111", "name": "Tunde", "purpose": "Reminder"}]},
+        )
+        assert ob_res.status_code == 200
+        assert ob_res.json()["scheduled_count"] == 1
+        assert ob_res.json()["items"][0]["id"] == 101
+
+        tm_res = client.post("/api/v1/businesses/3/voice/test-modal")
+        assert tm_res.status_code == 200
+
+
 
 
 

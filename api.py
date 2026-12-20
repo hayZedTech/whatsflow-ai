@@ -258,6 +258,23 @@ class VoiceWorkerCompleteRequest(BaseModel):
     drop_reason: Optional[str] = None
 
 
+class OutboundContactItem(BaseModel):
+    phone: str = Field(..., min_length=6)
+    name: str = ""
+    purpose: str = "Follow-up call"
+    script_context: str = ""
+
+
+class OutboundCallScheduleRequest(BaseModel):
+    contacts: list[OutboundContactItem] = Field(..., min_length=1, max_length=200)
+    language_mode: str = "auto"
+    scheduled_for: Optional[str] = None
+
+
+class AppointmentStatusUpdate(BaseModel):
+    status: Literal["confirmed", "completed", "cancelled"]
+
+
 def send_whatsapp_cloud_reply(phone_number_id: str, to_phone: str, text: str) -> bool:
     token = os.getenv("WHATSAPP_ACCESS_TOKEN", WHATSAPP_ACCESS_TOKEN).strip()
     if not token:
@@ -2106,7 +2123,8 @@ def _get_voice_settings_dict(business_id: int) -> dict:
                    COALESCE(sip_phone_number, ''), COALESCE(sip_provider, 'africastalking'),
                    call_recording_enabled, auto_whatsapp_followup, COALESCE(google_calendar_id, ''),
                    COALESCE(webhook_url, ''), COALESCE(mcp_servers_json, '[]'),
-                   COALESCE(industry_preset, 'auto'), max_call_minutes, monthly_minutes_limit, updated_at
+                   COALESCE(industry_preset, 'auto'), max_call_minutes, monthly_minutes_limit, updated_at,
+                   COALESCE(google_refresh_token, '')
             FROM whatsflow_voice_settings
             WHERE business_id = %s
             """,
@@ -2137,7 +2155,9 @@ def _get_voice_settings_dict(business_id: int) -> dict:
         "monthly_minutes_limit": 1000,
         "updated_at": None,
     }
+    google_connected = False
     if row:
+        google_connected = bool((row[19] or "").strip())
         defaults.update(
             {
                 "voice_enabled": bool(row[0]),
@@ -2170,6 +2190,11 @@ def _get_voice_settings_dict(business_id: int) -> dict:
         "modal_gpu_configured": bool(os.getenv("MODAL_VOICE_URL", "").strip()),
         "africastalking_configured": bool(os.getenv("AFRICASTALKING_API_KEY", "").strip()),
         "sip_configured": bool(defaults["sip_phone_number"].strip()),
+        "google_oauth_configured": bool(
+            os.getenv("GOOGLE_OAUTH_CLIENT_ID", "").strip()
+            and os.getenv("GOOGLE_OAUTH_CLIENT_SECRET", "").strip()
+        ),
+        "google_calendar_connected": google_connected,
         "browser_voice_ready": True,
     }
     return defaults
@@ -2307,6 +2332,7 @@ def _handle_voice_turn_core(
     reply_text = res["reply"]
     detected_lang = res.get("detected_language") or "English"
     order_id = (res.get("order_created") or {}).get("order_id") if isinstance(res.get("order_created"), dict) else None
+    appt = res.get("appointment_booked") if isinstance(res.get("appointment_booked"), dict) else None
     esc = res.get("escalation_alert")
     if esc:
         _dispatch_escalation_whatsapp(esc)
@@ -2329,6 +2355,7 @@ def _handle_voice_turn_core(
             now_iso = res.get("created_at") or ""
             turns.append({"role": "caller", "text": spoken_text, "timestamp": now_iso, "language": detected_lang})
             turns.append({"role": "ai", "text": reply_text, "timestamp": now_iso, "language": detected_lang})
+            new_outcome = "order_created" if order_id is not None else ("booked" if appt is not None else None)
             cur.execute(
                 """
                 UPDATE whatsflow_voice_calls
@@ -2336,10 +2363,10 @@ def _handle_voice_turn_core(
                     language_detected = %s,
                     duration_seconds = GREATEST(duration_seconds, CAST(EXTRACT(EPOCH FROM (NOW() - started_at)) AS INTEGER)),
                     order_id = COALESCE(%s, order_id),
-                    outcome = CASE WHEN %s IS NOT NULL THEN 'order_created' ELSE outcome END
+                    outcome = COALESCE(%s, outcome)
                 WHERE id = %s AND business_id = %s
                 """,
-                (json.dumps(turns), detected_lang, order_id, order_id, call_id, business_id),
+                (json.dumps(turns), detected_lang, order_id, new_outcome, call_id, business_id),
             )
     return {
         "call_id": call_id,
@@ -2350,6 +2377,7 @@ def _handle_voice_turn_core(
         "audio_base64": audio_b64,
         "audio_mime": audio_mime,
         "order_created": res.get("order_created"),
+        "appointment_booked": appt,
         "escalation_alert": esc,
     }
 
@@ -2857,6 +2885,297 @@ async def voice_worker_call_complete(
         payload.recording_url,
         payload.transcript,
     )
+
+
+@app.post("/api/v1/businesses/{business_id}/voice/test-modal", tags=["Voice AI"], dependencies=[Depends(auth.require_owner)])
+def test_modal_voice_connection(business_id: int) -> dict:
+    modal_url = os.getenv("MODAL_VOICE_URL", "").strip().rstrip("/")
+    if not modal_url:
+        return {"ok": False, "configured": False, "detail": "MODAL_VOICE_URL is not configured in environment."}
+    try:
+        r = httpx.get(f"{modal_url}/health", timeout=10)
+        if r.status_code == 200:
+            return {"ok": True, "configured": True, "status": r.json()}
+        return {"ok": False, "configured": True, "status_code": r.status_code}
+    except Exception as exc:
+        return {"ok": False, "configured": True, "detail": str(exc)}
+
+
+@app.get("/api/v1/businesses/{business_id}/appointments", tags=["Voice AI Appointments"], dependencies=[Depends(auth.require_owner)])
+def list_business_appointments(business_id: int, limit: int = Query(50, ge=1, le=200)) -> dict:
+    ensure_schema_updates()
+    with get_conn() as conn, conn.cursor() as cur:
+        cur.execute(
+            """
+            SELECT id, customer_phone, customer_name, service_or_reason, appointment_date,
+                   appointment_time, status, COALESCE(google_event_id, ''),
+                   COALESCE(google_event_link, ''), COALESCE(source_channel, 'voice'), created_at
+            FROM whatsflow_appointments
+            WHERE business_id = %s
+            ORDER BY appointment_date DESC, appointment_time DESC, id DESC
+            LIMIT %s
+            """,
+            (business_id, limit),
+        )
+        rows = cur.fetchall()
+    return {
+        "business_id": business_id,
+        "appointments": [
+            {
+                "id": r[0],
+                "customer_phone": r[1],
+                "customer_name": r[2],
+                "service_or_reason": r[3],
+                "appointment_date": r[4],
+                "appointment_time": r[5],
+                "status": r[6],
+                "google_event_id": r[7] or None,
+                "google_event_link": r[8] or None,
+                "source_channel": r[9],
+                "created_at": r[10].isoformat() if r[10] else None,
+            }
+            for r in rows
+        ],
+    }
+
+
+@app.patch("/api/v1/appointments/{appointment_id}/status", tags=["Voice AI Appointments"], dependencies=[Depends(auth.require_owner)])
+def update_appointment_status(appointment_id: int, payload: AppointmentStatusUpdate) -> dict:
+    ensure_schema_updates()
+    with get_conn() as conn, conn.cursor() as cur:
+        cur.execute(
+            "UPDATE whatsflow_appointments SET status = %s WHERE id = %s RETURNING id, business_id, status",
+            (payload.status, appointment_id),
+        )
+        r = cur.fetchone()
+    if not r:
+        raise HTTPException(status_code=404, detail="Appointment not found.")
+    return {"id": r[0], "business_id": r[1], "status": r[2]}
+
+
+@app.get("/api/v1/businesses/{business_id}/voice/outbound", tags=["Voice AI Outbound"], dependencies=[Depends(auth.require_owner)])
+def list_outbound_calls(business_id: int, limit: int = Query(50, ge=1, le=200)) -> dict:
+    ensure_schema_updates()
+    with get_conn() as conn, conn.cursor() as cur:
+        cur.execute(
+            """
+            SELECT id, target_phone, COALESCE(target_name, ''), purpose, COALESCE(script_context, ''),
+                   COALESCE(language_mode, 'auto'), scheduled_for, status, call_id, COALESCE(last_error, ''), created_at
+            FROM whatsflow_outbound_calls
+            WHERE business_id = %s
+            ORDER BY scheduled_for DESC, id DESC
+            LIMIT %s
+            """,
+            (business_id, limit),
+        )
+        rows = cur.fetchall()
+    return {
+        "business_id": business_id,
+        "outbound_calls": [
+            {
+                "id": r[0],
+                "target_phone": r[1],
+                "target_name": r[2],
+                "purpose": r[3],
+                "script_context": r[4],
+                "language_mode": r[5],
+                "scheduled_for": r[6].isoformat() if r[6] else None,
+                "status": r[7],
+                "call_id": r[8],
+                "last_error": r[9] or None,
+                "created_at": r[10].isoformat() if r[10] else None,
+            }
+            for r in rows
+        ],
+    }
+
+
+@app.post("/api/v1/businesses/{business_id}/voice/outbound", tags=["Voice AI Outbound"], dependencies=[Depends(auth.require_owner)])
+def schedule_outbound_calls(business_id: int, payload: OutboundCallScheduleRequest) -> dict:
+    ensure_schema_updates()
+    inserted = []
+    with get_conn() as conn, conn.cursor() as cur:
+        cur.execute("SELECT id FROM whatsflow_businesses WHERE id = %s", (business_id,))
+        if not cur.fetchone():
+            raise HTTPException(status_code=404, detail="Business not found.")
+        for item in payload.contacts:
+            norm_p = normalize_phone(item.phone)
+            if not norm_p:
+                continue
+            if payload.scheduled_for:
+                cur.execute(
+                    """
+                    INSERT INTO whatsflow_outbound_calls
+                        (business_id, target_phone, target_name, purpose, script_context, language_mode, scheduled_for, status)
+                    VALUES (%s, %s, %s, %s, %s, %s, %s, 'pending')
+                    RETURNING id
+                    """,
+                    (
+                        business_id,
+                        norm_p,
+                        item.name.strip(),
+                        item.purpose.strip() or "Follow-up call",
+                        item.script_context.strip(),
+                        payload.language_mode,
+                        payload.scheduled_for,
+                    ),
+                )
+            else:
+                cur.execute(
+                    """
+                    INSERT INTO whatsflow_outbound_calls
+                        (business_id, target_phone, target_name, purpose, script_context, language_mode, status)
+                    VALUES (%s, %s, %s, %s, %s, %s, 'pending')
+                    RETURNING id
+                    """,
+                    (
+                        business_id,
+                        norm_p,
+                        item.name.strip(),
+                        item.purpose.strip() or "Follow-up call",
+                        item.script_context.strip(),
+                        payload.language_mode,
+                    ),
+                )
+            inserted.append({"id": cur.fetchone()[0], "phone": norm_p, "name": item.name.strip()})
+    return {"business_id": business_id, "scheduled_count": len(inserted), "items": inserted}
+
+
+@app.post("/api/v1/businesses/{business_id}/voice/outbound/{outbound_id}/run", tags=["Voice AI Outbound"], dependencies=[Depends(auth.require_owner)])
+def run_outbound_call_now(business_id: int, outbound_id: int) -> dict:
+    """Create a voice session for an outbound call; dispatches SIP dial when SIP trunk is configured."""
+    ensure_schema_updates()
+    with get_conn() as conn, conn.cursor() as cur:
+        cur.execute(
+            """
+            SELECT id, target_phone, COALESCE(target_name, ''), purpose, COALESCE(script_context, ''), language_mode
+            FROM whatsflow_outbound_calls
+            WHERE id = %s AND business_id = %s
+            """,
+            (outbound_id, business_id),
+        )
+        row = cur.fetchone()
+    if not row:
+        raise HTTPException(status_code=404, detail="Outbound call item not found.")
+
+    session = _start_voice_call_session(
+        business_id,
+        row[1],
+        row[2],
+        channel="sip" if os.getenv("LIVEKIT_SIP_OUTBOUND_TRUNK_ID", "").strip() else "webrtc",
+        direction="outbound",
+    )
+    sip_trunk = os.getenv("LIVEKIT_SIP_OUTBOUND_TRUNK_ID", "").strip()
+    lk_url = os.getenv("LIVEKIT_URL", "").strip()
+    lk_key = os.getenv("LIVEKIT_API_KEY", "").strip()
+    lk_secret = os.getenv("LIVEKIT_API_SECRET", "").strip()
+
+    status_val = "dialing"
+    note = ""
+    if sip_trunk and lk_url and lk_key and lk_secret:
+        try:
+            admin_jwt = _create_livekit_jwt(lk_key, lk_secret, session["room_name"], identity=f"outbound-{outbound_id}")
+            http_lk = lk_url.replace("wss://", "https://").replace("ws://", "http://").rstrip("/")
+            sip_res = httpx.post(
+                f"{http_lk}/twirp/livekit.SIP/CreateSIPParticipant",
+                headers={"Authorization": f"Bearer {admin_jwt}", "Content-Type": "application/json"},
+                json={
+                    "sip_trunk_id": sip_trunk,
+                    "sip_call_to": row[1],
+                    "room_name": session["room_name"],
+                    "participant_identity": f"sip-{row[1]}",
+                    "participant_name": row[2] or row[1],
+                },
+                timeout=12,
+            )
+            if sip_res.status_code != 200:
+                status_val = "failed"
+                note = f"SIP trunk dial HTTP {sip_res.status_code}"
+        except Exception as exc:
+            status_val = "failed"
+            note = str(exc)
+    else:
+        status_val = "ready_webrtc"
+        note = "SIP trunk not configured yet; WebRTC outbound test room prepared."
+
+    with get_conn() as conn, conn.cursor() as cur:
+        cur.execute(
+            "UPDATE whatsflow_outbound_calls SET status = %s, call_id = %s, last_error = %s WHERE id = %s",
+            (status_val, session["call_id"], note, outbound_id),
+        )
+    return {"outbound_id": outbound_id, "status": status_val, "note": note, "session": session}
+
+
+@app.delete("/api/v1/businesses/{business_id}/voice/outbound/{outbound_id}", tags=["Voice AI Outbound"], dependencies=[Depends(auth.require_owner)])
+def delete_outbound_call(business_id: int, outbound_id: int) -> dict:
+    ensure_schema_updates()
+    with get_conn() as conn, conn.cursor() as cur:
+        cur.execute("DELETE FROM whatsflow_outbound_calls WHERE id = %s AND business_id = %s RETURNING id", (outbound_id, business_id))
+        r = cur.fetchone()
+    if not r:
+        raise HTTPException(status_code=404, detail="Outbound call not found.")
+    return {"deleted": True, "id": outbound_id}
+
+
+@app.get("/api/v1/businesses/{business_id}/voice/calendar/auth-url", tags=["Voice AI Appointments"], dependencies=[Depends(auth.require_owner)])
+def get_google_calendar_auth_url(business_id: int, redirect_uri: str = Query(...)) -> dict:
+    client_id = os.getenv("GOOGLE_OAUTH_CLIENT_ID", "").strip()
+    if not client_id:
+        raise HTTPException(
+            status_code=503,
+            detail="Google OAuth is not configured on the server yet; built-in WhatsFlow appointment booking is still active.",
+        )
+    from urllib.parse import urlencode
+
+    params = urlencode(
+        {
+            "client_id": client_id,
+            "redirect_uri": redirect_uri,
+            "response_type": "code",
+            "scope": "https://www.googleapis.com/auth/calendar.events",
+            "access_type": "offline",
+            "prompt": "consent",
+            "state": str(business_id),
+        }
+    )
+    return {"auth_url": f"https://accounts.google.com/o/oauth2/v2/auth?{params}"}
+
+
+@app.get("/api/v1/voice/calendar/oauth-callback", tags=["Voice AI Appointments"])
+def google_calendar_oauth_callback(code: str = Query(...), state: str = Query("1"), redirect_uri: str = Query("")) -> dict:
+    client_id = os.getenv("GOOGLE_OAUTH_CLIENT_ID", "").strip()
+    client_secret = os.getenv("GOOGLE_OAUTH_CLIENT_SECRET", "").strip()
+    if not (client_id and client_secret):
+        raise HTTPException(status_code=503, detail="Google OAuth credentials not configured.")
+    biz_id = int(state)
+    res = httpx.post(
+        "https://oauth2.googleapis.com/token",
+        data={
+            "code": code,
+            "client_id": client_id,
+            "client_secret": client_secret,
+            "redirect_uri": redirect_uri,
+            "grant_type": "authorization_code",
+        },
+        timeout=12,
+    )
+    if res.status_code != 200:
+        raise HTTPException(status_code=400, detail="Google OAuth token exchange failed.")
+    refresh_tok = res.json().get("refresh_token", "")
+    if refresh_tok:
+        ensure_schema_updates()
+        with get_conn() as conn, conn.cursor() as cur:
+            cur.execute(
+                """
+                INSERT INTO whatsflow_voice_settings (business_id, google_refresh_token, updated_at)
+                VALUES (%s, %s, NOW())
+                ON CONFLICT (business_id) DO UPDATE SET
+                    google_refresh_token = EXCLUDED.google_refresh_token,
+                    updated_at = NOW()
+                """,
+                (biz_id, refresh_tok),
+            )
+    return {"connected": bool(refresh_tok), "business_id": biz_id}
 
 
 # Real Paystack Auto-Verification Webhook (HMAC-SHA512 verified)

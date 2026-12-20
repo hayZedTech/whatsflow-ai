@@ -284,6 +284,43 @@ def _run_schema_ddl(conn) -> None:
             )
             """
         )
+        cur.execute("ALTER TABLE whatsflow_voice_settings ADD COLUMN IF NOT EXISTS google_refresh_token TEXT DEFAULT ''")
+        cur.execute(
+            """
+            CREATE TABLE IF NOT EXISTS whatsflow_appointments (
+                id SERIAL PRIMARY KEY,
+                business_id INTEGER NOT NULL,
+                customer_phone TEXT NOT NULL DEFAULT '',
+                customer_name TEXT NOT NULL DEFAULT '',
+                service_or_reason TEXT NOT NULL DEFAULT '',
+                appointment_date TEXT NOT NULL,
+                appointment_time TEXT NOT NULL,
+                status TEXT NOT NULL DEFAULT 'confirmed',
+                google_event_id TEXT DEFAULT '',
+                google_event_link TEXT DEFAULT '',
+                source_channel TEXT NOT NULL DEFAULT 'voice',
+                created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+            )
+            """
+        )
+        cur.execute(
+            """
+            CREATE TABLE IF NOT EXISTS whatsflow_outbound_calls (
+                id SERIAL PRIMARY KEY,
+                business_id INTEGER NOT NULL,
+                target_phone TEXT NOT NULL,
+                target_name TEXT DEFAULT '',
+                purpose TEXT NOT NULL DEFAULT 'Follow-up call',
+                script_context TEXT DEFAULT '',
+                language_mode TEXT DEFAULT 'auto',
+                scheduled_for TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+                status TEXT NOT NULL DEFAULT 'pending',
+                call_id INTEGER DEFAULT NULL,
+                last_error TEXT DEFAULT '',
+                created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+            )
+            """
+        )
         # Merge legacy un-prefixed numeric phones (e.g. '23480...') with '+23480...'
         cur.execute(
             "UPDATE whatsflow_messages SET customer_phone = '+' || customer_phone WHERE customer_phone ~ '^[0-9]{7,}$'"

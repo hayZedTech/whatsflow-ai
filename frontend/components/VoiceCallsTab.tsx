@@ -9,7 +9,35 @@ interface VoiceCapabilities {
   modal_gpu_configured: boolean;
   africastalking_configured: boolean;
   sip_configured: boolean;
+  google_oauth_configured?: boolean;
+  google_calendar_connected?: boolean;
   browser_voice_ready: boolean;
+}
+
+interface AppointmentItem {
+  id: number;
+  customer_phone: string;
+  customer_name: string;
+  service_or_reason: string;
+  appointment_date: string;
+  appointment_time: string;
+  status: "confirmed" | "completed" | "cancelled";
+  google_event_id: string | null;
+  google_event_link: string | null;
+  source_channel: string;
+}
+
+interface OutboundCallItem {
+  id: number;
+  target_phone: string;
+  target_name: string;
+  purpose: string;
+  script_context: string;
+  language_mode: string;
+  scheduled_for: string | null;
+  status: string;
+  call_id: number | null;
+  last_error: string | null;
 }
 
 interface VoiceSettings {
@@ -134,6 +162,13 @@ export default function VoiceCallsTab({
   const [vadHearingSpeech, setVadHearingSpeech] = useState(false);
   const [lastTtsMode, setLastTtsMode] = useState<string>("gemini_audio");
   const [showStudio, setShowStudio] = useState(false);
+  const [voiceSubTab, setVoiceSubTab] = useState<"calls" | "appointments" | "outbound">("calls");
+  const [appointments, setAppointments] = useState<AppointmentItem[]>([]);
+  const [outboundCalls, setOutboundCalls] = useState<OutboundCallItem[]>([]);
+  const [outboundBulkText, setOutboundBulkText] = useState("");
+  const [outboundPurpose, setOutboundPurpose] = useState("Order or appointment follow-up");
+  const [schedulingOutbound, setSchedulingOutbound] = useState(false);
+  const [testingModal, setTestingModal] = useState(false);
 
   const callRecorderRef = useRef<MediaRecorder | null>(null);
   const callChunksRef = useRef<Blob[]>([]);
@@ -172,9 +207,11 @@ export default function VoiceCallsTab({
     setLoadingSettings(true);
     setLoadingCalls(true);
     try {
-      const [sRes, cRes] = await Promise.all([
+      const [sRes, cRes, aRes, oRes] = await Promise.all([
         apiFetch(`/api/v1/businesses/${businessId}/voice/settings`),
         apiFetch(`/api/v1/businesses/${businessId}/voice/calls`),
+        apiFetch(`/api/v1/businesses/${businessId}/appointments`),
+        apiFetch(`/api/v1/businesses/${businessId}/voice/outbound`),
       ]);
       if (sRes.ok) {
         const sData = (await sRes.json()) as VoiceSettings;
@@ -187,6 +224,14 @@ export default function VoiceCallsTab({
         if (cData.summary) setSummary(cData.summary);
         onVoiceCountChange?.(items.length);
       }
+      if (aRes.ok) {
+        const aData = await aRes.json();
+        setAppointments(Array.isArray(aData.appointments) ? aData.appointments : []);
+      }
+      if (oRes.ok) {
+        const oData = await oRes.json();
+        setOutboundCalls(Array.isArray(oData.outbound_calls) ? oData.outbound_calls : []);
+      }
     } catch {
       onToast("error", "Voice Load Failed", "Could not fetch Voice AI settings and calls.");
     } finally {
@@ -194,6 +239,119 @@ export default function VoiceCallsTab({
       setLoadingCalls(false);
     }
   }, [businessId, isDemoSandbox, onToast, onVoiceCountChange]);
+
+  const handleTestModalConnection = async () => {
+    setTestingModal(true);
+    try {
+      const res = await apiFetch(`/api/v1/businesses/${businessId}/voice/test-modal`, { method: "POST" });
+      const data = await res.json();
+      if (res.ok && data.ok) {
+        onToast("success", "Modal Nigerian GPU Ready", `YarnGPT loaded: ${Boolean(data.status?.yarngpt_loaded)}`);
+      } else {
+        onToast(
+          "info",
+          "Modal GPU Not Connected Yet",
+          data.detail || "Deploy voice_worker/modal_gpu.py and set MODAL_VOICE_URL on Render."
+        );
+      }
+    } catch {
+      onToast("error", "Test Failed", "Could not check Modal GPU endpoint.");
+    } finally {
+      setTestingModal(false);
+    }
+  };
+
+  const handleUpdateAppointmentStatus = async (apptId: number, status: "confirmed" | "completed" | "cancelled") => {
+    try {
+      const res = await apiFetch(`/api/v1/appointments/${apptId}/status`, {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ status }),
+      });
+      if (res.ok) {
+        setAppointments((prev) => prev.map((a) => (a.id === apptId ? { ...a, status } : a)));
+        onToast("success", "Appointment Updated", `Marked as ${status}.`);
+      }
+    } catch {
+      onToast("error", "Update Failed", "Could not update appointment status.");
+    }
+  };
+
+  const handleScheduleOutboundBulk = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const lines = outboundBulkText
+      .split(/\r?\n/)
+      .map((l) => l.trim())
+      .filter(Boolean);
+    const contacts = lines
+      .map((line) => {
+        const parts = line.split(",").map((p) => p.trim());
+        return {
+          phone: parts[0] || "",
+          name: parts[1] || "",
+          purpose: parts[2] || outboundPurpose.trim() || "Follow-up call",
+        };
+      })
+      .filter((c) => c.phone.length >= 6);
+    if (contacts.length === 0) {
+      onToast("error", "No Valid Contacts", "Paste lines as: +2348012345678, Customer Name, Follow-up reason");
+      return;
+    }
+    setSchedulingOutbound(true);
+    try {
+      const res = await apiFetch(`/api/v1/businesses/${businessId}/voice/outbound`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          contacts,
+          language_mode: settings?.language_mode || "auto",
+        }),
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        onToast("error", "Schedule Failed", data.detail || "Could not schedule outbound calls.");
+        return;
+      }
+      setOutboundBulkText("");
+      onToast("success", "Outbound Queue Updated", `Scheduled ${data.scheduled_count} call(s).`);
+      loadVoiceData();
+    } catch {
+      onToast("error", "Network Error", "Failed to schedule outbound calls.");
+    } finally {
+      setSchedulingOutbound(false);
+    }
+  };
+
+  const handleRunOutboundNow = async (outboundId: number) => {
+    try {
+      const res = await apiFetch(`/api/v1/businesses/${businessId}/voice/outbound/${outboundId}/run`, {
+        method: "POST",
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        onToast("error", "Outbound Run Failed", data.detail || "Could not start outbound call.");
+        return;
+      }
+      onToast("info", `Outbound Status: ${data.status}`, data.note || "Session created.");
+      loadVoiceData();
+    } catch {
+      onToast("error", "Error", "Could not run outbound call.");
+    }
+  };
+
+  const handleDeleteOutbound = async (outboundId: number) => {
+    try {
+      const res = await apiFetch(`/api/v1/businesses/${businessId}/voice/outbound/${outboundId}`, {
+        method: "DELETE",
+      });
+      if (res.ok) {
+        setOutboundCalls((prev) => prev.filter((o) => o.id !== outboundId));
+        onToast("success", "Removed", "Outbound queue item removed.");
+      }
+    } catch {
+      onToast("error", "Delete Failed", "Could not delete outbound item.");
+    }
+  };
 
   useEffect(() => {
     loadVoiceData();
@@ -1067,6 +1225,29 @@ export default function VoiceCallsTab({
             </div>
           </div>
 
+          <div>
+            <div className="flex flex-wrap items-center justify-between gap-2 mb-1">
+              <label className="block text-[11px] font-semibold text-gray-600 dark:text-slate-300">
+                MCP / External Tool Servers (JSON Array)
+              </label>
+              <button
+                type="button"
+                onClick={handleTestModalConnection}
+                disabled={testingModal}
+                className="text-[11px] font-bold text-purple-600 dark:text-purple-400 hover:underline cursor-pointer"
+              >
+                {testingModal ? "Checking Modal..." : "Test Modal Nigerian GPU"}
+              </button>
+            </div>
+            <textarea
+              rows={2}
+              value={settings.mcp_servers_json}
+              onChange={(e) => setSettings({ ...settings, mcp_servers_json: e.target.value })}
+              placeholder='[{"name": "clinic_emr", "url": "https://api.example.com/mcp"}]'
+              className="w-full font-mono bg-gray-50 dark:bg-slate-800 border border-gray-300 dark:border-slate-700 rounded-xl px-3 py-2 text-[11px] text-gray-900 dark:text-white"
+            />
+          </div>
+
           <div className="flex flex-wrap items-center justify-between gap-3 pt-1">
             <div className="flex flex-wrap items-center gap-4 text-xs font-semibold text-gray-700 dark:text-slate-200">
               <label className="inline-flex items-center gap-1.5 cursor-pointer">
@@ -1097,7 +1278,30 @@ export default function VoiceCallsTab({
         </form>
       )}
 
+      {/* Sub-navigation: Calls vs Bookings vs Outbound */}
+      <div className="flex flex-wrap items-center gap-2">
+        {[
+          { id: "calls" as const, label: `Call Recordings & Analytics (${calls.length})` },
+          { id: "appointments" as const, label: `Appointments & Bookings (${appointments.length})` },
+          { id: "outbound" as const, label: `Outbound Follow-Ups (${outboundCalls.length})` },
+        ].map((sub) => (
+          <button
+            key={sub.id}
+            type="button"
+            onClick={() => setVoiceSubTab(sub.id)}
+            className={`px-3.5 py-1.5 rounded-xl text-xs font-bold cursor-pointer border ${
+              voiceSubTab === sub.id
+                ? "bg-indigo-600 text-white border-indigo-600"
+                : "bg-white dark:bg-slate-900 text-gray-700 dark:text-slate-200 border-gray-200 dark:border-slate-800"
+            }`}
+          >
+            {sub.label}
+          </button>
+        ))}
+      </div>
+
       {/* Call History, Replay & Analytics */}
+      {voiceSubTab === "calls" && (
       <div className="bg-white dark:bg-slate-900 rounded-2xl border border-gray-200 dark:border-slate-800 p-4 sm:p-5 space-y-4">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <h3 className="text-sm font-extrabold text-gray-900 dark:text-white">
@@ -1180,6 +1384,162 @@ export default function VoiceCallsTab({
           </div>
         )}
       </div>
+      )}
+
+      {/* Appointments & Bookings View */}
+      {voiceSubTab === "appointments" && (
+        <div className="bg-white dark:bg-slate-900 rounded-2xl border border-gray-200 dark:border-slate-800 p-4 sm:p-5 space-y-3">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <h3 className="text-sm font-extrabold text-gray-900 dark:text-white">
+                AI-Booked Appointments &amp; Site Visits
+              </h3>
+              <p className="text-xs text-gray-500 dark:text-slate-400">
+                Ask the voice or WhatsApp AI to check open slots and book an appointment (syncs to Google Calendar when connected).
+              </p>
+            </div>
+            <span className="text-[11px] font-semibold px-2.5 py-1 rounded-full bg-gray-100 dark:bg-slate-800 text-gray-700 dark:text-slate-300">
+              {caps?.google_calendar_connected ? "Google Calendar Synced" : "Built-In Calendar Ledger Active"}
+            </span>
+          </div>
+          {appointments.length === 0 ? (
+            <div className="text-center py-8 text-xs text-gray-500 dark:text-slate-400">
+              No appointments booked yet. Try saying &quot;Book an inspection or appointment for tomorrow at 2 PM&quot; during a live call.
+            </div>
+          ) : (
+            <div className="space-y-2">
+              {appointments.map((appt) => (
+                <div
+                  key={appt.id}
+                  className="flex flex-wrap items-center justify-between gap-3 p-3 rounded-xl border border-gray-200 dark:border-slate-800"
+                >
+                  <div>
+                    <div className="flex flex-wrap items-center gap-2">
+                      <span className="text-xs font-bold text-gray-900 dark:text-white">
+                        {appt.customer_name || appt.customer_phone}
+                      </span>
+                      <span className="text-[11px] font-semibold text-indigo-600 dark:text-indigo-400">
+                        {appt.appointment_date} at {appt.appointment_time}
+                      </span>
+                      <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-gray-100 dark:bg-slate-800 capitalize">
+                        {appt.status}
+                      </span>
+                    </div>
+                    <p className="text-xs text-gray-600 dark:text-slate-300 mt-0.5">
+                      {appt.service_or_reason} ({appt.customer_phone})
+                    </p>
+                  </div>
+                  <div className="flex items-center gap-1.5">
+                    {appt.status !== "completed" && (
+                      <button
+                        type="button"
+                        onClick={() => handleUpdateAppointmentStatus(appt.id, "completed")}
+                        className="px-2.5 py-1 rounded-lg text-[11px] font-bold bg-emerald-50 text-emerald-700 dark:bg-emerald-950/60 dark:text-emerald-300 cursor-pointer"
+                      >
+                        Complete
+                      </button>
+                    )}
+                    {appt.status !== "cancelled" && (
+                      <button
+                        type="button"
+                        onClick={() => handleUpdateAppointmentStatus(appt.id, "cancelled")}
+                        className="px-2.5 py-1 rounded-lg text-[11px] font-bold bg-rose-50 text-rose-700 dark:bg-rose-950/60 dark:text-rose-300 cursor-pointer"
+                      >
+                        Cancel
+                      </button>
+                    )}
+                  </div>
+                </div>
+              ))}
+            </div>
+          )}
+        </div>
+      )}
+
+      {/* Outbound Scheduled Follow-Up & Reminder Calls */}
+      {voiceSubTab === "outbound" && (
+        <div className="bg-white dark:bg-slate-900 rounded-2xl border border-gray-200 dark:border-slate-800 p-4 sm:p-5 space-y-4">
+          <div>
+            <h3 className="text-sm font-extrabold text-gray-900 dark:text-white">
+              Outbound Lead Follow-Up &amp; Reminder Calls
+            </h3>
+            <p className="text-xs text-gray-500 dark:text-slate-400">
+              Paste contacts (`+23480..., Name, Reason` one per line) to queue AI follow-up or appointment reminder calls.
+            </p>
+          </div>
+          <form onSubmit={handleScheduleOutboundBulk} className="space-y-2.5">
+            <input
+              type="text"
+              value={outboundPurpose}
+              onChange={(e) => setOutboundPurpose(e.target.value)}
+              placeholder="Default call purpose (e.g. Clinic reminder / Real estate follow-up)"
+              className="w-full bg-gray-50 dark:bg-slate-800 border border-gray-300 dark:border-slate-700 rounded-xl px-3 py-2 text-xs text-gray-900 dark:text-white"
+            />
+            <textarea
+              rows={3}
+              value={outboundBulkText}
+              onChange={(e) => setOutboundBulkText(e.target.value)}
+              placeholder={"+2348099991111, Tunde, Confirm Bulb order\n+2348022223333, Ada, Site inspection reminder"}
+              className="w-full bg-gray-50 dark:bg-slate-800 border border-gray-300 dark:border-slate-700 rounded-xl px-3 py-2 text-xs font-mono text-gray-900 dark:text-white"
+            />
+            <button
+              type="submit"
+              disabled={schedulingOutbound}
+              className="px-4 py-2 rounded-xl text-xs font-extrabold bg-emerald-600 hover:bg-emerald-700 text-white disabled:opacity-50 cursor-pointer"
+            >
+              {schedulingOutbound ? "Scheduling..." : "Schedule Outbound Calls"}
+            </button>
+          </form>
+
+          {outboundCalls.length === 0 ? (
+            <div className="text-center py-6 text-xs text-gray-500 dark:text-slate-400">
+              No outbound calls queued yet.
+            </div>
+          ) : (
+            <div className="space-y-2">
+              {outboundCalls.map((ob) => (
+                <div
+                  key={ob.id}
+                  className="flex flex-wrap items-center justify-between gap-3 p-3 rounded-xl border border-gray-200 dark:border-slate-800"
+                >
+                  <div>
+                    <div className="flex items-center gap-2">
+                      <span className="text-xs font-bold text-gray-900 dark:text-white">
+                        {ob.target_name || ob.target_phone}
+                      </span>
+                      <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-indigo-50 dark:bg-indigo-950/60 text-indigo-700 dark:text-indigo-300">
+                        {ob.status}
+                      </span>
+                    </div>
+                    <p className="text-xs text-gray-600 dark:text-slate-300 mt-0.5">
+                      {ob.target_phone} | {ob.purpose}
+                    </p>
+                    {ob.last_error && (
+                      <p className="text-[11px] text-amber-600 dark:text-amber-400 mt-0.5">{ob.last_error}</p>
+                    )}
+                  </div>
+                  <div className="flex items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={() => handleRunOutboundNow(ob.id)}
+                      className="px-3 py-1 rounded-lg text-[11px] font-bold bg-indigo-600 text-white cursor-pointer"
+                    >
+                      Trigger Now
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => handleDeleteOutbound(ob.id)}
+                      className="px-2.5 py-1 rounded-lg text-[11px] font-bold bg-rose-50 text-rose-700 dark:bg-rose-950/60 dark:text-rose-300 cursor-pointer"
+                    >
+                      Remove
+                    </button>
+                  </div>
+                </div>
+              ))}
+            </div>
+          )}
+        </div>
+      )}
 
       {/* Transcript & Recording Modal */}
       {selectedCallDetail && (

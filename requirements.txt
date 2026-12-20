@@ -8,3 +8,4 @@ pypdf
 python-multipart
 httpx
 pytest
+edge-tts>=7.0.0

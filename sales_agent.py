@@ -506,6 +506,39 @@ def synthesize_gemini_speech(text: str, voice_name: str = "Aoede") -> tuple[str 
     return None, None
 
 
+def synthesize_nigerian_edge_speech(text: str, voice_name: str = "en-NG-EzinneNeural") -> tuple[str | None, str | None]:
+    """Synthesize $0 Nigerian-accented neural speech via edge-tts (no GPU or API quota cap)."""
+    spoken_text = _format_text_for_speech(text)
+    if not spoken_text:
+        return None, None
+    try:
+        import asyncio
+        import edge_tts
+    except ImportError:
+        return None, None
+
+    async def _gen() -> bytes:
+        comm = edge_tts.Communicate(spoken_text, voice_name or "en-NG-EzinneNeural")
+        buf = bytearray()
+        async for chunk in comm.stream():
+            if chunk.get("type") == "audio" and chunk.get("data"):
+                buf.extend(chunk["data"])
+        return bytes(buf)
+
+    try:
+        try:
+            asyncio.get_running_loop()
+            with ThreadPoolExecutor(max_workers=1) as pool:
+                mp3_bytes = pool.submit(lambda: asyncio.run(_gen())).result(timeout=15)
+        except RuntimeError:
+            mp3_bytes = asyncio.run(_gen())
+        if mp3_bytes:
+            return base64.b64encode(mp3_bytes).decode("ascii"), "audio/mpeg"
+    except Exception:
+        pass
+    return None, None
+
+
 def analyze_whatsapp_attachment(
     file_bytes: bytes,
     mime_type: str = "application/octet-stream",

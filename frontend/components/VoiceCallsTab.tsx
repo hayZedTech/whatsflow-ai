@@ -48,7 +48,7 @@ interface VoiceSettings {
   voice_mode: "pipeline" | "gemini_live";
   language_mode: "auto" | "en_ng" | "pcm" | "yo" | "ig" | "ha";
   stt_provider: "faster_whisper" | "mms_naija" | "gemini" | "deepgram";
-  tts_provider: "yarngpt" | "chatterbox" | "gemini_live" | "browser" | "elevenlabs";
+  tts_provider: "yarngpt" | "chatterbox" | "edge_nigeria" | "gemini_live" | "browser" | "elevenlabs";
   voice_id: string;
   cloned_voice_url: string | null;
   spoken_greeting: string;
@@ -982,9 +982,11 @@ export default function VoiceCallsTab({
                             ? "Listening (Auto-VAD)"
                             : lastTtsMode === "modal_audio"
                               ? "Modal Nigerian Voice"
-                              : lastTtsMode === "gemini_audio"
-                                ? "Gemini Voice"
-                                : "Browser Voice Fallback (TTS Quota/GPU Off)"}
+                              : lastTtsMode === "edge_nigeria"
+                                ? "Nigerian Neural Voice ($0)"
+                                : lastTtsMode === "gemini_audio"
+                                  ? "Gemini Voice"
+                                  : "Browser Voice Fallback"}
                 </span>
               </div>
               <div className="flex flex-wrap items-center gap-2">
@@ -1125,7 +1127,8 @@ export default function VoiceCallsTab({
                 }
                 className="w-full bg-gray-50 dark:bg-slate-800 border border-gray-300 dark:border-slate-700 rounded-xl px-3 py-2 text-xs text-gray-900 dark:text-white"
               >
-                <option value="yarngpt">YarnGPT (Nigerian Voices)</option>
+                <option value="yarngpt">YarnGPT (Nigerian Voices / Modal GPU)</option>
+                <option value="edge_nigeria">Nigerian Neural Voice ($0 Unlimited)</option>
                 <option value="chatterbox">Chatterbox (MIT Voice Cloning)</option>
                 <option value="gemini_live">Gemini Live Audio</option>
                 <option value="browser">Browser Speech ($0 Fallback)</option>

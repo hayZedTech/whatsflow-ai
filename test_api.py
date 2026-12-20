@@ -1933,14 +1933,14 @@ def test_voice_ai_settings_token_turn_and_call_summary():
         with patch.dict(
             os.environ,
             {"LIVEKIT_URL": "wss://demo.livekit.cloud", "LIVEKIT_API_KEY": "lk_key_1", "LIVEKIT_API_SECRET": "lk_secret_1"},
-        ), patch("api.synthesize_gemini_speech", return_value=("UklGRg==", "audio/wav")):
+        ), patch("api.synthesize_nigerian_edge_speech", return_value=("SUQzAA==", "audio/mpeg")):
             t_res = client.post("/api/v1/businesses/3/voice/token", json={"caller_phone": "+2348099991111"})
         assert t_res.status_code == 200
         t_data = t_res.json()
         assert t_data["mode"] == "livekit"
         assert t_data["call_id"] == 42
-        assert t_data["greeting_tts_mode"] == "gemini_audio"
-        assert t_data["greeting_audio_base64"] == "UklGRg=="
+        assert t_data["greeting_tts_mode"] == "edge_nigeria"
+        assert t_data["greeting_audio_base64"] == "SUQzAA=="
         jwt_parts = t_data["token"].split(".")
         assert len(jwt_parts) == 3
         padded = jwt_parts[1] + "=" * ((4 - len(jwt_parts[1]) % 4) % 4)

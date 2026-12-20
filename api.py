@@ -36,6 +36,7 @@ from sales_agent import (
     save_message,
     summarize_voice_call,
     synthesize_gemini_speech,
+    synthesize_nigerian_edge_speech,
     transcribe_whatsapp_audio,
 )
 
@@ -224,7 +225,7 @@ class VoiceSettingsUpdate(BaseModel):
     voice_mode: Literal["pipeline", "gemini_live"] = "pipeline"
     language_mode: Literal["auto", "en_ng", "pcm", "yo", "ig", "ha"] = "auto"
     stt_provider: Literal["faster_whisper", "mms_naija", "gemini", "deepgram"] = "faster_whisper"
-    tts_provider: Literal["yarngpt", "chatterbox", "gemini_live", "browser", "elevenlabs"] = "yarngpt"
+    tts_provider: Literal["yarngpt", "chatterbox", "edge_nigeria", "gemini_live", "browser", "elevenlabs"] = "yarngpt"
     voice_id: str = "yarngpt_warm_ng"
     cloned_voice_url: Optional[str] = None
     spoken_greeting: str = ""
@@ -2303,14 +2304,29 @@ def _synthesize_modal_tts(text: str, settings_dict: dict) -> tuple[str | None, s
 
 
 def _synthesize_voice_reply(text: str, settings_dict: dict) -> tuple[str | None, str | None, str]:
-    """Synthesize warm speech audio using Modal GPU if configured, else Gemini TTS, else browser speech."""
+    """Synthesize warm speech audio using Modal GPU if configured, else $0 Nigerian Edge TTS, else Gemini TTS."""
     modal_b64, modal_mime = _synthesize_modal_tts(text, settings_dict)
     if modal_b64:
         return modal_b64, modal_mime, "modal_audio"
-    if settings_dict.get("tts_provider") != "browser":
+    provider = settings_dict.get("tts_provider", "yarngpt")
+    if provider == "browser":
+        return None, None, "browser_speech"
+
+    voice_id = str(settings_dict.get("voice_id") or "").lower()
+    edge_voice = "en-NG-AbeoNeural" if ("abeo" in voice_id or "male" in voice_id) else "en-NG-EzinneNeural"
+
+    if provider == "gemini_live":
         gem_b64, gem_mime = synthesize_gemini_speech(text, voice_name="Aoede")
         if gem_b64:
             return gem_b64, gem_mime, "gemini_audio"
+
+    edge_b64, edge_mime = synthesize_nigerian_edge_speech(text, voice_name=edge_voice)
+    if edge_b64:
+        return edge_b64, edge_mime, "edge_nigeria"
+
+    gem_b64, gem_mime = synthesize_gemini_speech(text, voice_name="Aoede")
+    if gem_b64:
+        return gem_b64, gem_mime, "gemini_audio"
     return None, None, "browser_speech"
 
 

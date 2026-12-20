@@ -1555,6 +1555,7 @@ async def send_attachment_chat(
         )
         norm_phone = normalize_phone(customer_phone)
         display_msg = f"[Attached: {filename}]" + (f" {caption.strip()}" if caption.strip() else "")
+        extra_kw = {"visual_bytes": file_bytes} if mime.startswith("image/") else {}
         result = await asyncio.to_thread(
             handle_whatsapp_message,
             business_id,
@@ -1563,6 +1564,7 @@ async def send_attachment_chat(
             media_mime=mime,
             media_url=media_url,
             media_name=filename,
+            **extra_kw,
         )
         await asyncio.to_thread(_dispatch_escalation_whatsapp, result)
         return {
@@ -3411,6 +3413,7 @@ def _process_meta_webhook_message(business_id: int, phone_number_id: str, msg: d
         if msg.get("id"):
             mark_whatsapp_message_read(phone_number_id, msg["id"])
 
+        visual_bytes: bytes | None = None
         if msg_type == "text":
             text_body = msg["text"]["body"]
         elif msg_type == "audio":
@@ -3440,7 +3443,31 @@ def _process_meta_webhook_message(business_id: int, phone_number_id: str, msg: d
             media_url = upload_to_cloudinary(
                 media[0], filename, f"whatsflow-ai/whatsapp/biz_{business_id}", "auto"
             )
-            text_body = analyze_whatsapp_attachment(media[0], media[1], filename, caption)
+            if (media_mime or "").startswith("image/"):
+                visual_bytes = media[0]
+            text_body = analyze_whatsapp_attachment(media[0], media[1], filename, caption, attachment_kind=msg_type)
+        elif msg_type == "sticker":
+            sticker_obj = msg.get("sticker") or {}
+            media_id = sticker_obj.get("id")
+            media = download_whatsapp_media(media_id)
+            if not media:
+                return
+            media_mime = media[1] or "image/webp"
+            media_name = f"whatsapp_sticker.{media_mime.split('/')[-1]}"
+            media_url = upload_to_cloudinary(
+                media[0], media_name, f"whatsflow-ai/whatsapp/biz_{business_id}", "auto"
+            )
+            if (media_mime or "").startswith("image/"):
+                visual_bytes = media[0]
+            text_body = analyze_whatsapp_attachment(
+                media[0], media_mime, media_name, "", attachment_kind="sticker"
+            )
+        elif msg_type == "reaction":
+            react_obj = msg.get("reaction") or {}
+            emoji = (react_obj.get("emoji") or "").strip()
+            if not emoji:
+                return
+            text_body = f"[Customer reacted with emoji: {emoji}]"
         else:
             return
 
@@ -3471,6 +3498,7 @@ def _process_meta_webhook_message(business_id: int, phone_number_id: str, msg: d
         wait_timer = threading.Timer(7.0, _send_wait_notice)
         wait_timer.daemon = True
         wait_timer.start()
+        extra_kw = {"visual_bytes": visual_bytes} if visual_bytes is not None else {}
         try:
             try:
                 result = handle_whatsapp_message(
@@ -3481,6 +3509,7 @@ def _process_meta_webhook_message(business_id: int, phone_number_id: str, msg: d
                     media_mime=media_mime,
                     media_url=media_url,
                     media_name=media_name,
+                    **extra_kw,
                 )
             except Exception as first_exc:
                 print(f"[META WEBHOOK RETRY] {first_exc}")
@@ -3493,6 +3522,7 @@ def _process_meta_webhook_message(business_id: int, phone_number_id: str, msg: d
                     media_mime=media_mime,
                     media_url=media_url,
                     media_name=media_name,
+                    **extra_kw,
                 )
         finally:
             done_event.set()
@@ -3540,7 +3570,7 @@ async def receive_whatsapp_webhook(
         phone_number_id = entry["metadata"]["phone_number_id"]
         msg = messages[0]
         msg_type = msg.get("type")
-        if msg_type not in ("text", "audio", "image", "document"):
+        if msg_type not in ("text", "audio", "image", "document", "sticker", "reaction"):
             return {"status": "unsupported_type_ignored", "type": msg_type}
 
         with get_conn() as conn, conn.cursor() as cur:

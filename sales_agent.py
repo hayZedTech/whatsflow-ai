@@ -1,12 +1,15 @@
 import base64
 import io
+import ipaddress
 import json
 import os
 import re
+import socket
 import time
 import wave
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta, timezone
+from urllib.parse import urljoin, urlparse
 from dotenv import load_dotenv
 from google import genai
 from google.genai import types
@@ -544,8 +547,9 @@ def analyze_whatsapp_attachment(
     mime_type: str = "application/octet-stream",
     filename: str = "attachment",
     caption: str = "",
+    attachment_kind: str = "attachment",
 ) -> str:
-    """Extract readable text or multimodal summary from a customer-uploaded image, PDF, or text file."""
+    """Extract readable text, meme/sticker meaning, or product search keywords from customer uploads."""
     lower_name = (filename or "").lower()
     clean_mime = (mime_type or "application/octet-stream").split(";")[0].strip().lower()
 
@@ -564,14 +568,27 @@ def analyze_whatsapp_attachment(
             pass
         clean_mime = "application/pdf"
 
+    is_sticker = attachment_kind == "sticker" or clean_mime == "image/webp" or "sticker" in lower_name
     if clean_mime.startswith("image/") or clean_mime == "application/pdf":
-        candidate_models = [m for m in [GEN_MODEL, *FALLBACK_MODELS] if m]
+        candidate_models = []
+        for m in ["gemini-2.5-flash", GEN_MODEL, *FALLBACK_MODELS]:
+            if m and m not in candidate_models:
+                candidate_models.append(m)
         part = types.Part.from_bytes(data=file_bytes, mime_type=clean_mime)
-        prompt_text = (
-            "Read this customer-uploaded file/image carefully and extract all key details factually "
-            "(any visible text, product details, invoice/receipt amount, sender/bank/reference, or question). "
-            "Be concise and accurate."
-        )
+        if is_sticker:
+            prompt_text = (
+                "Look at this WhatsApp sticker or meme image carefully. "
+                "Explain in 1-2 short factual sentences what reaction, emotion, gesture, meme humor, or caption text it shows "
+                "(e.g., laughing, thumbs up, confused, angry, thank you, funny reaction, or product question)."
+            )
+        else:
+            prompt_text = (
+                "Analyze this customer-uploaded image or document carefully and classify it clearly:\n"
+                "- If it shows a PRODUCT or ITEM someone might want to buy: state TYPE: PRODUCT_PHOTO, describe the exact item type, visible brand/model/part numbers, color, size/spec, and include a line 'SEARCH_KEYWORDS: <2 to 4 concise product words to search store inventory>'.\n"
+                "- If it is a MEME or REACTION image/screenshot: state TYPE: MEME_REACTION and explain the mood, humor, or message.\n"
+                "- If it is a RECEIPT, INVOICE, or TRANSFER PROOF: state TYPE: PAYMENT_RECEIPT and extract amount, sender, bank, date, and reference.\n"
+                "- Otherwise extract all visible text and key details factually."
+            )
         last_err: Exception | None = None
         for idx, model_name in enumerate(candidate_models):
             try:
@@ -581,16 +598,81 @@ def analyze_whatsapp_attachment(
                     config=types.GenerateContentConfig(temperature=0.0),
                 )
                 extracted = (resp.text or "").strip()
-                return f"[Attached {clean_mime}: {filename}]\n{extracted}" + (f"\nCustomer note: {caption}" if caption else "")
+                label = "Sticker/Meme" if is_sticker else clean_mime
+                return f"[Attached {label}: {filename}]\n{extracted}" + (f"\nCustomer note: {caption}" if caption else "")
             except Exception as exc:
                 last_err = exc
+                if is_sticker:
+                    return f"[Customer sent a WhatsApp sticker/meme: {filename}]" + (f"\nCustomer note: {caption}" if caption else "")
                 if not _is_transient_ai_error(exc):
                     raise
                 if idx == 0:
                     time.sleep(0.4)
+        if is_sticker:
+            return f"[Customer sent a WhatsApp sticker/meme: {filename}]" + (f"\nCustomer note: {caption}" if caption else "")
         raise RuntimeError(f"Attachment analysis failed: {last_err}") from last_err
 
     return f"[Attached File: {filename} ({clean_mime})]" + (f" Customer note: {caption}" if caption else "")
+
+
+def _is_safe_public_url(url: str) -> bool:
+    try:
+        parsed = urlparse((url or "").strip())
+        if parsed.scheme not in ("http", "https") or not parsed.hostname:
+            return False
+        host = parsed.hostname.strip().lower()
+        if host in ("localhost", "127.0.0.1", "0.0.0.0", "::1") or host.endswith(".local"):
+            return False
+        try:
+            ip_obj = ipaddress.ip_address(host)
+            if ip_obj.is_private or ip_obj.is_loopback or ip_obj.is_link_local or ip_obj.is_reserved:
+                return False
+        except ValueError:
+            resolved = socket.gethostbyname(host)
+            ip_obj = ipaddress.ip_address(resolved)
+            if ip_obj.is_private or ip_obj.is_loopback or ip_obj.is_link_local or ip_obj.is_reserved:
+                return False
+        return True
+    except Exception:
+        return False
+
+
+def _resolve_product_image_url(raw_url: str | None, source_api_url: str | None) -> str | None:
+    """Turn relative Namecheap/store image paths like '/uploads/a.jpg' into full URLs."""
+    val = str(raw_url or "").strip()
+    if not val:
+        return None
+    if val.startswith(("http://", "https://")):
+        return val
+    base = (source_api_url or "").strip()
+    if not base.startswith(("http://", "https://")):
+        return None
+    parsed = urlparse(base)
+    origin = f"{parsed.scheme}://{parsed.netloc}/"
+    return urljoin(origin, val.lstrip("/") if not val.startswith("/") else val)
+
+
+def _download_public_image_bytes(url: str) -> tuple[bytes, str] | None:
+    if not _is_safe_public_url(url):
+        return None
+    try:
+        res = httpx.get(url, timeout=6, follow_redirects=True)
+        if res.status_code != 200 or not res.content or len(res.content) > 5 * 1024 * 1024:
+            return None
+        ctype = (res.headers.get("content-type") or "image/jpeg").split(";")[0].strip().lower()
+        if not ctype.startswith("image/"):
+            lower_u = url.lower()
+            if lower_u.endswith(".png"):
+                ctype = "image/png"
+            elif lower_u.endswith(".webp"):
+                ctype = "image/webp"
+            elif lower_u.endswith((".jpg", ".jpeg")):
+                ctype = "image/jpeg"
+            else:
+                return None
+        return res.content, ctype
+    except Exception:
+        return None
 
 
 _SIMPLE_GREETING_RE = re.compile(
@@ -608,6 +690,7 @@ def handle_whatsapp_message(
     media_name: str | None = None,
     channel: str = "whatsapp",
     voice_language: str | None = None,
+    visual_bytes: bytes | None = None,
 ) -> dict:
     is_voice_channel = (channel or "whatsapp").strip().lower() == "voice"
     customer_phone = normalize_phone(customer_phone)
@@ -1291,6 +1374,21 @@ def handle_whatsapp_message(
                     if not isinstance(r, dict)
                     or b_hint in str(r.get("branch_name") or r.get("store_name") or r.get("branch") or "").lower()
                 ]
+        if clean_table in ("products", "inventory", "stock", "catalog") and res.get("ok") and isinstance(res.get("items"), list):
+            for prod in res["items"]:
+                if isinstance(prod, dict):
+                    raw_img = (
+                        prod.get("image_url")
+                        or prod.get("image")
+                        or prod.get("photo")
+                        or prod.get("picture")
+                        or prod.get("thumbnail")
+                        or prod.get("img_url")
+                        or prod.get("product_image")
+                    )
+                    resolved_img = _resolve_product_image_url(raw_img, matched.get("url"))
+                    if resolved_img:
+                        prod["image_url"] = resolved_img
         active_perms = staff_perms if staff_member else customer_perms
         allowed_fields = {
             p.split(":", 2)[2].strip().lower()
@@ -1302,6 +1400,8 @@ def handle_whatsapp_message(
             for item in res["items"]:
                 if isinstance(item, dict):
                     copy_item = {k: v for k, v in item.items() if k.lower() in allowed_fields}
+                    if (visual_bytes is not None or media_data is not None or (media_url and (media_mime or "").startswith("image/"))) and clean_table in ("products", "inventory", "stock", "catalog") and item.get("image_url"):
+                        copy_item["image_url"] = item["image_url"]
                     if not staff_member and clean_table in ("products", "inventory", "stock") and not (
                         {"stock", "total_stock", "quantity"} & allowed_fields
                     ):
@@ -1618,7 +1718,85 @@ def handle_whatsapp_message(
         if mcp_servers
         else ""
     )
-    booking_tools = [check_available_slots, book_appointment, *mcp_tool_list]
+    customer_img_bytes = visual_bytes or (
+        media_data if media_data and (media_mime or "").startswith("image/") else None
+    )
+    customer_img_mime = (media_mime or "image/jpeg").split(";")[0].strip().lower()
+    if not customer_img_bytes and media_url and customer_img_mime.startswith("image/"):
+        fetched_cust = _download_public_image_bytes(media_url)
+        if fetched_cust:
+            customer_img_bytes, customer_img_mime = fetched_cust
+
+    def compare_product_images(candidates_json: str) -> dict:
+        """Compare the customer's uploaded product photo side-by-side against store product image_url candidates."""
+        if not customer_img_bytes or not customer_img_mime.startswith("image/"):
+            return {"ok": False, "error": "No customer image available to compare."}
+        try:
+            raw_list = json.loads(candidates_json or "[]")
+        except Exception:
+            raw_list = [
+                {"name": f"Product {idx + 1}", "image_url": u.strip()}
+                for idx, u in enumerate(re.split(r"[,\n]+", candidates_json or ""))
+                if u.strip().startswith(("http://", "https://"))
+            ]
+        candidates: list[dict] = []
+        if isinstance(raw_list, list):
+            for entry in raw_list:
+                if isinstance(entry, dict) and entry.get("image_url"):
+                    candidates.append(
+                        {"name": str(entry.get("name") or "Product"), "image_url": str(entry["image_url"]).strip()}
+                    )
+                elif isinstance(entry, str) and entry.strip().startswith(("http://", "https://")):
+                    candidates.append({"name": f"Product {len(candidates) + 1}", "image_url": entry.strip()})
+                if len(candidates) >= 4:
+                    break
+        if not candidates:
+            return {"ok": False, "error": "No valid product image URLs provided."}
+
+        with ThreadPoolExecutor(max_workers=4) as pool:
+            downloaded = list(pool.map(lambda c: _download_public_image_bytes(c["image_url"]), candidates))
+
+        contents: list = [
+            types.Part.from_bytes(data=customer_img_bytes, mime_type=customer_img_mime),
+            "Image 0 above is the CUSTOMER UPLOADED PHOTO. Compare it visually against the store product images below:",
+        ]
+        valid_names: list[str] = []
+        for idx, (cand, dl) in enumerate(zip(candidates, downloaded), start=1):
+            if dl:
+                contents.append(types.Part.from_bytes(data=dl[0], mime_type=dl[1]))
+                contents.append(f"Candidate {idx}: {cand['name']}")
+                valid_names.append(cand["name"])
+        if not valid_names:
+            return {"ok": False, "compared_count": 0, "error": "Store product image URLs could not be downloaded."}
+
+        contents.append(
+            "Compare Image 0 to the candidate product photos and return strict JSON with keys: "
+            'matched_product_name (exact Candidate name or null if none match), '
+            'confidence ("high", "medium", "low"), and visual_notes (1-2 concise sentences comparing appearance, shape, connector/model, and packaging).'
+        )
+        for m in ["gemini-2.5-flash", GEN_MODEL, *FALLBACK_MODELS]:
+            if not m:
+                continue
+            try:
+                resp = client.models.generate_content(
+                    model=m,
+                    contents=contents,
+                    config=types.GenerateContentConfig(temperature=0.0, response_mime_type="application/json"),
+                )
+                parsed = json.loads((resp.text or "{}").strip())
+                if isinstance(parsed, dict):
+                    return {"ok": True, "compared_count": len(valid_names), "candidates": valid_names, **parsed}
+            except Exception:
+                continue
+        return {"ok": False, "compared_count": len(valid_names), "error": "Visual comparison temporarily unavailable."}
+
+    visual_tools = [compare_product_images] if customer_img_bytes and customer_img_mime.startswith("image/") else []
+    visual_rule = (
+        "MEDIA, STICKERS & PRODUCT PHOTOS: "
+        "- If the message describes a STICKER, MEME, or EMOJI REACTION, respond warmly and naturally in 1-2 short sentences matching the mood; never treat a reaction or sticker as a product order. "
+        "- If the message contains a PRODUCT PHOTO or SEARCH_KEYWORDS, call lookup_live_table(table_name='products', query=...) using the extracted product keywords first; if matching products include 'image_url', call compare_product_images(...) with their names and image_url values to confirm visually before telling the customer whether we have that exact product."
+    )
+    booking_tools = [check_available_slots, book_appointment, *mcp_tool_list, *visual_tools]
 
     if staff_member:
         active_tools = list(dict.fromkeys([*live_tools, *booking_tools]))
@@ -1682,6 +1860,7 @@ def handle_whatsapp_message(
         "- If a customer asks for confidential or internal info (such as cost prices, market purchase prices, product IDs, staff names, or revenue), politely decline that specific request directly instead of replying with unrelated selling prices. "
         f"{role_access_rule} "
         f"{live_api_rule} "
+        f"{visual_rule} "
         f"{tail_rules}"
     )
 

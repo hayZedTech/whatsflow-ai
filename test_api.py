@@ -2034,6 +2034,120 @@ def test_phase2_appointments_mcp_and_outbound_calls():
         assert tm_res.status_code == 200
 
 
+def test_whatsapp_stickers_reactions_and_visual_product_matching():
+    import api as api_mod
+    import sales_agent
+
+    # 1. Verify Namecheap/store relative image URL resolution
+    assert (
+        sales_agent._resolve_product_image_url("/uploads/products/c6.jpg", "https://qidvent.com/api/v1/public/products")
+        == "https://qidvent.com/uploads/products/c6.jpg"
+    )
+    assert (
+        sales_agent._resolve_product_image_url("https://cdn.namecheap.example/p1.png", "https://qidvent.com/api/v1/public/products")
+        == "https://cdn.namecheap.example/p1.png"
+    )
+
+    # 2. Verify sticker analysis handles webp & gracefully falls back on decode errors
+    fake_sticker_client = type(
+        "FakeClient",
+        (),
+        {
+            "models": type(
+                "FakeModels",
+                (),
+                {
+                    "generate_content": staticmethod(
+                        lambda **kw: type("Resp", (), {"text": "Laughing crying emoji sticker, cheerful mood."})()
+                    )
+                },
+            )()
+        },
+    )()
+    with patch("sales_agent.client", fake_sticker_client):
+        st_text = sales_agent.analyze_whatsapp_attachment(b"RIFFwebp", "image/webp", "sticker.webp", "", attachment_kind="sticker")
+    assert "Sticker/Meme" in st_text
+    assert "Laughing" in st_text
+
+    # 3. Verify webhook accepts sticker & reaction types cleanly
+    with patch("api._verify_meta_signature"), \
+         patch("api._claim_webhook_message_id", return_value=True), \
+         patch("api.get_conn") as mock_conn, \
+         patch("api._process_meta_webhook_message"):
+        mock_cur = mock_conn.return_value.__enter__.return_value.cursor.return_value.__enter__.return_value
+        mock_cur.fetchone.return_value = (3,)
+        for msg_type in ("sticker", "reaction"):
+            res = client.post(
+                "/webhook/whatsapp",
+                json={
+                    "entry": [
+                        {
+                            "changes": [
+                                {
+                                    "value": {
+                                        "metadata": {"phone_number_id": "1555260094339049"},
+                                        "messages": [{"id": f"wamid_{msg_type}", "from": "2348099991111", "type": msg_type}],
+                                    }
+                                }
+                            ]
+                        }
+                    ]
+                },
+            )
+            assert res.status_code == 200
+            assert res.json()["status"] == "accepted"
+
+    # 4. Verify compare_product_images matches customer photo against Namecheap store product image_url
+    biz = {
+        "id": 3,
+        "name": "Qidvent",
+        "industry": "retail",
+        "welcome_message": "Hello!",
+        "ai_tone": "friendly_lagos",
+        "escalation_phone": "+2348072178062",
+        "payment_mode": "bank_transfer",
+        "bank_details": "",
+        "assistant_name": "Lina",
+        "business_summary": "",
+        "whatsapp_phone_id": "",
+        "escalation_stages": "human_requested",
+        "live_api_sources": [{"name": "products", "url": "https://qidvent.com/api/v1/public/products"}],
+        "live_api_key": "k",
+        "owner_name": "Quadri Olamilekan",
+    }
+
+    def visual_gen(*, model, contents, config):
+        if isinstance(contents, list):
+            return type(
+                "Resp",
+                (),
+                {
+                    "text": '{"matched_product_name": "C6 Bulb H4", "confidence": "high", "visual_notes": "Both show an H4 dual-beam LED headlight bulb with red cooling base."}'
+                },
+            )()
+        cmp_tool = next(t for t in config.tools if getattr(t, "__name__", "") == "compare_product_images")
+        with patch("sales_agent._download_public_image_bytes", return_value=(b"\xff\xd8\xff\xe0", "image/jpeg")):
+            cmp_out = cmp_tool('[{"name": "C6 Bulb H4", "image_url": "https://qidvent.com/uploads/c6.jpg"}]')
+        assert cmp_out["ok"] is True
+        assert cmp_out["matched_product_name"] == "C6 Bulb H4"
+        assert cmp_out["confidence"] == "high"
+        return type("Resp", (), {"text": "Yes, that matches our C6 Bulb H4 at NGN 5,000, and it is in stock!"})()
+
+    fake_vis_client = type("FakeClient", (), {"models": type("FakeModels", (), {"generate_content": staticmethod(visual_gen)})()})()
+    with patch("sales_agent.get_chat_context", return_value=(biz, [], [])), \
+         patch("sales_agent.search_business_catalog", return_value=[]), \
+         patch("sales_agent.client", fake_vis_client), \
+         patch("sales_agent.save_conversation_turn", return_value="2026-12-20T23:35:00+00:00"):
+        vis_out = sales_agent.handle_whatsapp_message(
+            3,
+            "+2348099991111",
+            "[Attached image/jpeg: bulb.jpg]\nTYPE: PRODUCT_PHOTO\nSEARCH_KEYWORDS: H4 LED bulb",
+            media_mime="image/jpeg",
+            visual_bytes=b"\xff\xd8\xff\xe0",
+        )
+    assert "C6 Bulb H4" in vis_out["reply"]
+
+
 
 
 

@@ -1919,7 +1919,11 @@ def test_voice_ai_settings_token_turn_and_call_summary():
         assert s_res.json()["tts_provider"] == "yarngpt"
         assert s_res.json()["capabilities"]["browser_voice_ready"] is True
 
-        # Token endpoint with LIVEKIT_* env vars emits signed JWT
+        assert sales_agent._format_text_for_speech("Price is NGN 4,500 *today* 😊") == "Price is 4,500 naira today"
+        wrapped_wav = sales_agent._ensure_wav_bytes(b"\x00\x00" * 100, "audio/L16;codec=pcm;rate=24000")
+        assert wrapped_wav[:4] == b"RIFF"
+
+        # Token endpoint with LIVEKIT_* env vars emits signed JWT + Gemini TTS greeting
         mock_cur.fetchone.side_effect = [
             (3, "Qidvent", "Lina", "Hello!"),
             None,
@@ -1929,12 +1933,14 @@ def test_voice_ai_settings_token_turn_and_call_summary():
         with patch.dict(
             os.environ,
             {"LIVEKIT_URL": "wss://demo.livekit.cloud", "LIVEKIT_API_KEY": "lk_key_1", "LIVEKIT_API_SECRET": "lk_secret_1"},
-        ):
+        ), patch("api.synthesize_gemini_speech", return_value=("UklGRg==", "audio/wav")):
             t_res = client.post("/api/v1/businesses/3/voice/token", json={"caller_phone": "+2348099991111"})
         assert t_res.status_code == 200
         t_data = t_res.json()
         assert t_data["mode"] == "livekit"
         assert t_data["call_id"] == 42
+        assert t_data["greeting_tts_mode"] == "gemini_audio"
+        assert t_data["greeting_audio_base64"] == "UklGRg=="
         jwt_parts = t_data["token"].split(".")
         assert len(jwt_parts) == 3
         padded = jwt_parts[1] + "=" * ((4 - len(jwt_parts[1]) % 4) % 4)

@@ -35,6 +35,7 @@ from sales_agent import (
     resolve_live_sources,
     save_message,
     summarize_voice_call,
+    synthesize_gemini_speech,
     transcribe_whatsapp_audio,
 )
 
@@ -2225,6 +2226,8 @@ def _start_voice_call_session(
         )
         mode = "livekit"
 
+    greet_b64, greet_mime, greet_mode = _synthesize_voice_reply(settings_dict["spoken_greeting"], settings_dict)
+
     publish_business_event(
         business_id,
         "voice_update",
@@ -2241,6 +2244,9 @@ def _start_voice_call_session(
         "livekit_url": lk_url or None,
         "token": livekit_token,
         "greeting": settings_dict["spoken_greeting"],
+        "greeting_audio_base64": greet_b64,
+        "greeting_audio_mime": greet_mime,
+        "greeting_tts_mode": greet_mode,
         "language_mode": settings_dict["language_mode"],
         "tts_provider": settings_dict["tts_provider"],
         "started_at": started_at.isoformat() if started_at else None,
@@ -2271,6 +2277,18 @@ def _synthesize_modal_tts(text: str, settings_dict: dict) -> tuple[str | None, s
     return None, None
 
 
+def _synthesize_voice_reply(text: str, settings_dict: dict) -> tuple[str | None, str | None, str]:
+    """Synthesize warm speech audio using Modal GPU if configured, else Gemini TTS, else browser speech."""
+    modal_b64, modal_mime = _synthesize_modal_tts(text, settings_dict)
+    if modal_b64:
+        return modal_b64, modal_mime, "modal_audio"
+    if settings_dict.get("tts_provider") != "browser":
+        gem_b64, gem_mime = synthesize_gemini_speech(text, voice_name="Aoede")
+        if gem_b64:
+            return gem_b64, gem_mime, "gemini_audio"
+    return None, None, "browser_speech"
+
+
 def _handle_voice_turn_core(
     business_id: int,
     call_id: int,
@@ -2293,7 +2311,7 @@ def _handle_voice_turn_core(
     if esc:
         _dispatch_escalation_whatsapp(esc)
 
-    audio_b64, audio_mime = _synthesize_modal_tts(reply_text, settings_dict)
+    audio_b64, audio_mime, tts_mode = _synthesize_voice_reply(reply_text, settings_dict)
 
     with get_conn() as conn, conn.cursor() as cur:
         cur.execute(
@@ -2328,7 +2346,7 @@ def _handle_voice_turn_core(
         "caller_text": spoken_text,
         "reply": reply_text,
         "detected_language": detected_lang,
-        "tts_mode": "modal_audio" if audio_b64 else "browser_speech",
+        "tts_mode": tts_mode,
         "audio_base64": audio_b64,
         "audio_mime": audio_mime,
         "order_created": res.get("order_created"),
@@ -2602,9 +2620,10 @@ async def _process_turn_request(
             raise HTTPException(status_code=400, detail="Spoken audio payload is empty.")
         mime = (audio.content_type or "audio/webm").split(";")[0].strip()
         transcript = await asyncio.to_thread(transcribe_whatsapp_audio, raw, mime)
-        if not transcript:
+        cleaned_tr = re.sub(r"[\[\(](?:inaudible|silence|noise|music|blank_audio)[\]\)]", "", transcript or "", flags=re.IGNORECASE).strip()
+        if not cleaned_tr:
             raise HTTPException(status_code=422, detail="Could not hear clear speech from audio.")
-        spoken_text = transcript
+        spoken_text = cleaned_tr
     if not spoken_text:
         raise HTTPException(status_code=422, detail="Provide either spoken text or audio.")
     try:

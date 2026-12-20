@@ -130,19 +130,31 @@ export default function VoiceCallsTab({
   const [sendingTurn, setSendingTurn] = useState(false);
   const [listeningMic, setListeningMic] = useState(false);
   const [recordingTurn, setRecordingTurn] = useState(false);
+  const [aiSpeaking, setAiSpeaking] = useState(false);
+  const [vadHearingSpeech, setVadHearingSpeech] = useState(false);
+  const [lastTtsMode, setLastTtsMode] = useState<string>("gemini_audio");
   const [showStudio, setShowStudio] = useState(false);
 
   const callRecorderRef = useRef<MediaRecorder | null>(null);
   const callChunksRef = useRef<Blob[]>([]);
   const turnRecorderRef = useRef<MediaRecorder | null>(null);
   const turnChunksRef = useRef<Blob[]>([]);
+  const turnStreamRef = useRef<MediaStream | null>(null);
   const streamRef = useRef<MediaStream | null>(null);
-  const speechRecRef = useRef<{ stop: () => void } | null>(null);
   const activeCallIdRef = useRef<number | null>(null);
+  const sendingTurnRef = useRef<boolean>(false);
+  const isAiSpeakingRef = useRef<boolean>(false);
+  const echoCooldownUntilRef = useRef<number>(0);
+  const activeAudioRef = useRef<HTMLAudioElement | null>(null);
+  const vadCleanupRef = useRef<(() => void) | null>(null);
 
   useEffect(() => {
     activeCallIdRef.current = activeCallId;
   }, [activeCallId]);
+
+  useEffect(() => {
+    sendingTurnRef.current = sendingTurn;
+  }, [sendingTurn]);
 
   useEffect(() => {
     if (activeCallId === null) {
@@ -187,42 +199,95 @@ export default function VoiceCallsTab({
     loadVoiceData();
   }, [loadVoiceData]);
 
-  const speakAiReply = useCallback((replyText: string, audioB64?: string | null, audioMime?: string | null) => {
-    if (typeof window === "undefined") return;
-    if (audioB64) {
+  const stopActiveAiAudio = useCallback(() => {
+    if (activeAudioRef.current) {
       try {
-        const audio = new Audio(`data:${audioMime || "audio/wav"};base64,${audioB64}`);
-        audio.play().catch(() => {});
-        return;
+        activeAudioRef.current.pause();
+        activeAudioRef.current.currentTime = 0;
       } catch {
-        // Fallback to Web Speech synthesis below
+        // ignore
       }
+      activeAudioRef.current = null;
     }
-    if ("speechSynthesis" in window) {
+    if (typeof window !== "undefined" && "speechSynthesis" in window) {
       try {
         window.speechSynthesis.cancel();
-        const utter = new SpeechSynthesisUtterance(replyText);
-        utter.rate = 1.0;
-        utter.pitch = 1.0;
-        window.speechSynthesis.speak(utter);
       } catch {
-        // Ignore browser TTS unavailability
+        // ignore
       }
     }
+    isAiSpeakingRef.current = false;
+    setAiSpeaking(false);
   }, []);
 
-  const submitVoiceTurn = useCallback(
-    async (callId: number, payload: { text?: string; audioBlob?: Blob }) => {
-      setSendingTurn(true);
-      try {
-        if (typeof window !== "undefined" && "speechSynthesis" in window) {
-          window.speechSynthesis.cancel();
+  const speakAiReply = useCallback(
+    (replyText: string, audioB64?: string | null, audioMime?: string | null) => {
+      if (typeof window === "undefined") return;
+      stopActiveAiAudio();
+
+      const markSpeakingDone = () => {
+        isAiSpeakingRef.current = false;
+        echoCooldownUntilRef.current = Date.now() + 850;
+        setAiSpeaking(false);
+      };
+
+      if (audioB64) {
+        try {
+          const audio = new Audio(`data:${audioMime || "audio/wav"};base64,${audioB64}`);
+          activeAudioRef.current = audio;
+          isAiSpeakingRef.current = true;
+          setAiSpeaking(true);
+          audio.onended = markSpeakingDone;
+          audio.onerror = markSpeakingDone;
+          audio.play().catch(() => {
+            markSpeakingDone();
+          });
+          return;
+        } catch {
+          markSpeakingDone();
         }
+      }
+      if ("speechSynthesis" in window) {
+        try {
+          const utter = new SpeechSynthesisUtterance(replyText);
+          utter.rate = 1.0;
+          utter.pitch = 1.0;
+          isAiSpeakingRef.current = true;
+          setAiSpeaking(true);
+          utter.onend = markSpeakingDone;
+          utter.onerror = markSpeakingDone;
+          window.speechSynthesis.speak(utter);
+        } catch {
+          markSpeakingDone();
+        }
+      }
+    },
+    [stopActiveAiAudio]
+  );
+
+  const pickSupportedAudioMime = (): string => {
+    if (typeof MediaRecorder === "undefined") return "";
+    const candidates = ["audio/webm;codecs=opus", "audio/webm", "audio/mp4", "audio/ogg;codecs=opus"];
+    for (const c of candidates) {
+      if (MediaRecorder.isTypeSupported(c)) return c;
+    }
+    return "";
+  };
+
+  const submitVoiceTurn = useCallback(
+    async (callId: number, payload: { text?: string; audioBlob?: Blob }, silentOnUnclear = false) => {
+      setSendingTurn(true);
+      sendingTurnRef.current = true;
+      try {
+        stopActiveAiAudio();
         const form = new FormData();
         form.append("call_id", String(callId));
         form.append("caller_phone", callerPhone.trim() || "+2348000000000");
         if (payload.text) form.append("text", payload.text);
-        if (payload.audioBlob) form.append("audio", payload.audioBlob, "turn.webm");
+        if (payload.audioBlob) {
+          const ext = (payload.audioBlob.type || "").includes("mp4") ? "turn.mp4" : "turn.webm";
+          form.append("audio", payload.audioBlob, ext);
+        }
 
         const res = await apiFetch(`/api/v1/businesses/${businessId}/voice/turn`, {
           method: "POST",
@@ -230,6 +295,9 @@ export default function VoiceCallsTab({
         });
         const data = await res.json();
         if (!res.ok) {
+          if (silentOnUnclear && res.status === 422) {
+            return;
+          }
           onToast("error", "Voice Turn Failed", data.detail || "Could not process voice turn.");
           return;
         }
@@ -239,14 +307,16 @@ export default function VoiceCallsTab({
           { role: "caller", text: data.caller_text, timestamp: now, language: data.detected_language },
           { role: "ai", text: data.reply, timestamp: now, language: data.detected_language },
         ]);
+        if (data.tts_mode) setLastTtsMode(data.tts_mode);
         speakAiReply(data.reply, data.audio_base64, data.audio_mime);
       } catch {
         onToast("error", "Voice Turn Error", "Failed to communicate with the AI voice server.");
       } finally {
         setSendingTurn(false);
+        sendingTurnRef.current = false;
       }
     },
-    [businessId, callerPhone, onToast, speakAiReply]
+    [businessId, callerPhone, onToast, speakAiReply, stopActiveAiAudio]
   );
 
   const startLiveCall = async () => {
@@ -272,12 +342,15 @@ export default function VoiceCallsTab({
       }
       setActiveCallId(data.call_id);
       setActiveRoomMode(data.mode || "browser_turn");
+      if (data.greeting_tts_mode) setLastTtsMode(data.greeting_tts_mode);
       setLiveTurns([{ role: "ai", text: data.greeting, timestamp: "Now", language: "English" }]);
-      speakAiReply(data.greeting);
+      speakAiReply(data.greeting, data.greeting_audio_base64, data.greeting_audio_mime);
 
       if (typeof navigator !== "undefined" && navigator.mediaDevices?.getUserMedia) {
         try {
-          const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+          const stream = await navigator.mediaDevices.getUserMedia({
+            audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true },
+          });
           streamRef.current = stream;
           callChunksRef.current = [];
           const rec = new MediaRecorder(stream);
@@ -300,61 +373,122 @@ export default function VoiceCallsTab({
     }
   };
 
+  const stopHandsFreeVad = useCallback(() => {
+    if (vadCleanupRef.current) {
+      vadCleanupRef.current();
+      vadCleanupRef.current = null;
+    }
+    setVadHearingSpeech(false);
+    setListeningMic(false);
+  }, []);
+
   const toggleContinuousVoiceRecognition = () => {
-    if (listeningMic && speechRecRef.current) {
-      speechRecRef.current.stop();
-      speechRecRef.current = null;
-      setListeningMic(false);
+    if (listeningMic) {
+      stopHandsFreeVad();
       return;
     }
-    const w = window as unknown as {
-      SpeechRecognition?: new () => {
-        continuous: boolean;
-        interimResults: boolean;
-        lang: string;
-        onresult: ((e: { resultIndex: number; results: ArrayLike<ArrayLike<{ transcript: string }> & { isFinal: boolean }> }) => void) | null;
-        onerror: (() => void) | null;
-        onend: (() => void) | null;
-        start: () => void;
-        stop: () => void;
-      };
-      webkitSpeechRecognition?: new () => {
-        continuous: boolean;
-        interimResults: boolean;
-        lang: string;
-        onresult: ((e: { resultIndex: number; results: ArrayLike<ArrayLike<{ transcript: string }> & { isFinal: boolean }> }) => void) | null;
-        onerror: (() => void) | null;
-        onend: (() => void) | null;
-        start: () => void;
-        stop: () => void;
-      };
+    if (!streamRef.current) {
+      onToast("error", "No Microphone Stream", "Allow microphone access when starting the call.");
+      return;
+    }
+    const AudioCtx = window.AudioContext || (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
+    if (!AudioCtx) {
+      onToast("info", "Use Record Voice Turn", "Your browser does not support Web Audio VAD; use Record Voice Turn.");
+      return;
+    }
+
+    const vadStream = new MediaStream(streamRef.current.getAudioTracks().map((t) => t.clone()));
+    const ctx = new AudioCtx();
+    const src = ctx.createMediaStreamSource(vadStream);
+    const analyser = ctx.createAnalyser();
+    analyser.fftSize = 1024;
+    src.connect(analyser);
+    const dataBuf = new Float32Array(analyser.fftSize);
+
+    let activeVadRec: MediaRecorder | null = null;
+    let vadTurnStream: MediaStream | null = null;
+    let vadChunks: Blob[] = [];
+    let silenceSinceMs = 0;
+    let speechStartedAtMs = 0;
+    let stopped = false;
+
+    const finishVadRecording = () => {
+      if (activeVadRec && activeVadRec.state !== "inactive") {
+        activeVadRec.stop();
+      }
+      setVadHearingSpeech(false);
     };
-    const SpeechRec = w.SpeechRecognition || w.webkitSpeechRecognition;
-    if (!SpeechRec) {
-      onToast(
-        "info",
-        "Use Hold-to-Speak Mic",
-        "This browser does not expose continuous SpeechRecognition; use Hold-to-Speak Audio or type below."
-      );
-      return;
-    }
-    const rec = new SpeechRec();
-    rec.continuous = true;
-    rec.interimResults = false;
-    rec.lang = "en-NG";
-    rec.onresult = (event) => {
-      for (let i = event.resultIndex; i < event.results.length; i += 1) {
-        const res = event.results[i];
-        if (res.isFinal && res[0]?.transcript && activeCallIdRef.current !== null) {
-          const text = res[0].transcript.trim();
-          if (text) submitVoiceTurn(activeCallIdRef.current, { text });
+
+    const interval = window.setInterval(() => {
+      if (stopped || activeCallIdRef.current === null) return;
+      if (isAiSpeakingRef.current || Date.now() < echoCooldownUntilRef.current || sendingTurnRef.current) {
+        if (activeVadRec && activeVadRec.state !== "inactive") {
+          vadChunks = [];
+          activeVadRec.stop();
+        }
+        setVadHearingSpeech(false);
+        return;
+      }
+
+      analyser.getFloatTimeDomainData(dataBuf);
+      let sumSq = 0;
+      for (let i = 0; i < dataBuf.length; i += 1) {
+        sumSq += dataBuf[i] * dataBuf[i];
+      }
+      const rms = Math.sqrt(sumSq / dataBuf.length);
+      const isLoud = rms > 0.025;
+      const now = Date.now();
+
+      if (!activeVadRec || activeVadRec.state === "inactive") {
+        if (isLoud && streamRef.current) {
+          vadChunks = [];
+          speechStartedAtMs = now;
+          silenceSinceMs = 0;
+          vadTurnStream = new MediaStream(streamRef.current.getAudioTracks().map((t) => t.clone()));
+          const mime = pickSupportedAudioMime();
+          const rec = mime ? new MediaRecorder(vadTurnStream, { mimeType: mime }) : new MediaRecorder(vadTurnStream);
+          rec.ondataavailable = (ev) => {
+            if (ev.data && ev.data.size > 0) vadChunks.push(ev.data);
+          };
+          rec.onstop = () => {
+            const finalMime = rec.mimeType || mime || "audio/webm";
+            const chunksCopy = vadChunks.slice();
+            vadChunks = [];
+            if (vadTurnStream) {
+              vadTurnStream.getTracks().forEach((tr) => tr.stop());
+              vadTurnStream = null;
+            }
+            const blob = new Blob(chunksCopy, { type: finalMime });
+            if (!stopped && blob.size > 1500 && activeCallIdRef.current !== null && !isAiSpeakingRef.current) {
+              submitVoiceTurn(activeCallIdRef.current, { audioBlob: blob }, true);
+            }
+          };
+          rec.start(250);
+          activeVadRec = rec;
+          setVadHearingSpeech(true);
+        }
+      } else {
+        if (isLoud) {
+          silenceSinceMs = 0;
+        } else {
+          if (silenceSinceMs === 0) silenceSinceMs = now;
+          if (now - silenceSinceMs >= 1250 || now - speechStartedAtMs >= 12000) {
+            finishVadRecording();
+          }
         }
       }
+    }, 120);
+
+    vadCleanupRef.current = () => {
+      stopped = true;
+      window.clearInterval(interval);
+      if (activeVadRec && activeVadRec.state !== "inactive") {
+        vadChunks = [];
+        activeVadRec.stop();
+      }
+      vadStream.getTracks().forEach((t) => t.stop());
+      ctx.close().catch(() => {});
     };
-    rec.onerror = () => setListeningMic(false);
-    rec.onend = () => setListeningMic(false);
-    rec.start();
-    speechRecRef.current = rec;
     setListeningMic(true);
   };
 
@@ -365,22 +499,31 @@ export default function VoiceCallsTab({
       setRecordingTurn(false);
       return;
     }
+    stopActiveAiAudio();
     if (!streamRef.current) {
       onToast("error", "No Microphone Stream", "Allow microphone access first or type your spoken test line.");
       return;
     }
     turnChunksRef.current = [];
-    const turnRec = new MediaRecorder(streamRef.current);
+    const cloned = new MediaStream(streamRef.current.getAudioTracks().map((t) => t.clone()));
+    turnStreamRef.current = cloned;
+    const mime = pickSupportedAudioMime();
+    const turnRec = mime ? new MediaRecorder(cloned, { mimeType: mime }) : new MediaRecorder(cloned);
     turnRec.ondataavailable = (ev) => {
       if (ev.data && ev.data.size > 0) turnChunksRef.current.push(ev.data);
     };
     turnRec.onstop = () => {
-      const blob = new Blob(turnChunksRef.current, { type: "audio/webm" });
+      const finalMime = turnRec.mimeType || mime || "audio/webm";
+      const blob = new Blob(turnChunksRef.current, { type: finalMime });
+      if (turnStreamRef.current) {
+        turnStreamRef.current.getTracks().forEach((t) => t.stop());
+        turnStreamRef.current = null;
+      }
       if (blob.size > 0 && activeCallIdRef.current !== null) {
         submitVoiceTurn(activeCallIdRef.current, { audioBlob: blob });
       }
     };
-    turnRec.start();
+    turnRec.start(250);
     turnRecorderRef.current = turnRec;
     setRecordingTurn(true);
   };
@@ -389,14 +532,12 @@ export default function VoiceCallsTab({
     if (activeCallId === null) return;
     const closingCallId = activeCallId;
     const elapsed = callSeconds;
-    if (speechRecRef.current) {
-      speechRecRef.current.stop();
-      speechRecRef.current = null;
-      setListeningMic(false);
+    stopHandsFreeVad();
+    stopActiveAiAudio();
+    if (turnRecorderRef.current && turnRecorderRef.current.state !== "inactive") {
+      turnRecorderRef.current.stop();
     }
-    if (typeof window !== "undefined" && "speechSynthesis" in window) {
-      window.speechSynthesis.cancel();
-    }
+    setRecordingTurn(false);
 
     let recordedBlob: Blob | null = null;
     if (callRecorderRef.current && callRecorderRef.current.state !== "inactive") {
@@ -593,10 +734,10 @@ export default function VoiceCallsTab({
               className={`px-2.5 py-1 rounded-full border ${
                 caps?.modal_gpu_configured
                   ? "bg-purple-50 dark:bg-purple-950/60 text-purple-700 dark:text-purple-300 border-purple-200 dark:border-purple-800"
-                  : "bg-gray-50 dark:bg-slate-800 text-gray-600 dark:text-slate-300 border-gray-200 dark:border-slate-700"
+                  : "bg-sky-50 dark:bg-sky-950/60 text-sky-700 dark:text-sky-300 border-sky-200 dark:border-sky-800"
               }`}
             >
-              {caps?.modal_gpu_configured ? "Modal Nigerian GPU" : "Browser Speech Fallback"}
+              {caps?.modal_gpu_configured ? "Modal Nigerian GPU" : "Gemini Natural Audio"}
             </span>
             <button
               type="button"
@@ -655,6 +796,23 @@ export default function VoiceCallsTab({
                 </span>
                 <span className="text-xs font-mono px-2 py-0.5 rounded-lg bg-white dark:bg-slate-900 border border-gray-200 dark:border-slate-700">
                   {formatDuration(callSeconds)}
+                </span>
+                <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-white dark:bg-slate-900 border border-gray-200 dark:border-slate-700 text-gray-700 dark:text-slate-200">
+                  {aiSpeaking
+                    ? "AI Speaking (Echo Guard On)"
+                    : sendingTurn
+                      ? "AI Thinking..."
+                      : vadHearingSpeech
+                        ? "Hearing Speech..."
+                        : recordingTurn
+                          ? "Recording Turn..."
+                          : listeningMic
+                            ? "Listening (Auto-VAD)"
+                            : lastTtsMode === "modal_audio"
+                              ? "Modal Audio"
+                              : lastTtsMode === "gemini_audio"
+                                ? "Gemini Voice"
+                                : "Ready"}
                 </span>
               </div>
               <div className="flex flex-wrap items-center gap-2">

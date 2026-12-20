@@ -1,8 +1,10 @@
+import base64
 import io
 import json
 import os
 import re
 import time
+import wave
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta, timezone
 from dotenv import load_dotenv
@@ -422,6 +424,69 @@ def transcribe_whatsapp_audio(audio_bytes: bytes, mime_type: str = "audio/ogg") 
             if idx == 0:
                 time.sleep(0.4)
     raise RuntimeError(f"Audio transcription failed: {last_err}") from last_err
+
+
+def _format_text_for_speech(text: str) -> str:
+    """Normalize currency abbreviations and symbols so TTS pronounces Nigerian amounts naturally."""
+    cleaned = re.sub(r"[\U0001F300-\U0001FAFF\u2600-\u27BF*_`#]+", "", text or "").strip()
+    cleaned = re.sub(r"\bNGN\s*([0-9][0-9,]*(?:\.[0-9]+)?)", r"\1 naira", cleaned, flags=re.IGNORECASE)
+    cleaned = re.sub(r"₦\s*([0-9][0-9,]*(?:\.[0-9]+)?)", r"\1 naira", cleaned)
+    return cleaned.strip()
+
+
+def _ensure_wav_bytes(raw_audio: bytes, mime_type: str) -> bytes:
+    """Wrap raw 24kHz 16-bit mono PCM (audio/L16) in a standard RIFF/WAV header if needed."""
+    if not raw_audio:
+        return b""
+    lower = (mime_type or "").lower()
+    if "wav" in lower or raw_audio[:4] == b"RIFF":
+        return raw_audio
+    buf = io.BytesIO()
+    sample_rate = 24000
+    rate_m = re.search(r"rate=(\d+)", lower)
+    if rate_m:
+        sample_rate = int(rate_m.group(1))
+    with wave.open(buf, "wb") as wf:
+        wf.setnchannels(1)
+        wf.setsampwidth(2)
+        wf.setframerate(sample_rate)
+        wf.writeframes(raw_audio)
+    return buf.getvalue()
+
+
+def synthesize_gemini_speech(text: str, voice_name: str = "Aoede") -> tuple[str | None, str | None]:
+    """Synthesize warm human speech via Gemini TTS models (zero external GPU needed)."""
+    spoken_text = _format_text_for_speech(text)
+    if not spoken_text:
+        return None, None
+    try:
+        tts_client = genai.Client(http_options={"api_version": "v1beta"})
+    except Exception:
+        return None, None
+
+    tts_models = ["gemini-3.8-flash-lite-tts", "gemini-3.8-flash-tts", "gemini-2.5-flash-preview-tts"]
+    for model_name in tts_models:
+        try:
+            resp = tts_client.models.generate_content(
+                model=model_name,
+                contents=spoken_text,
+                config=types.GenerateContentConfig(
+                    response_modalities=["AUDIO"],
+                    speech_config=types.SpeechConfig(
+                        voice_config=types.VoiceConfig(
+                            prebuilt_voice_config=types.PrebuiltVoiceConfig(voice_name=voice_name or "Aoede")
+                        )
+                    ),
+                ),
+            )
+            part = next((pt for pt in (resp.parts or []) if getattr(pt, "inline_data", None)), None)
+            if part and part.inline_data and part.inline_data.data:
+                wav_bytes = _ensure_wav_bytes(part.inline_data.data, part.inline_data.mime_type or "")
+                if wav_bytes:
+                    return base64.b64encode(wav_bytes).decode("ascii"), "audio/wav"
+        except Exception:
+            continue
+    return None, None
 
 
 def analyze_whatsapp_attachment(
@@ -1407,6 +1472,7 @@ def handle_whatsapp_message(
     voice_channel_rule = (
         "VOICE CALL SPOKEN RULE: You are speaking LIVE on a voice call (NOT texting). "
         "Keep every reply to 1 to 2 natural, conversational spoken sentences. "
+        "If RECENT CHAT HISTORY already has turns and the caller says 'hello', 'hi', or 'can you hear me', NEVER say 'Hello! How can I help you today?' again; reply briskly like 'Yes, I hear you clearly, go ahead!' "
         "NEVER output emojis, bullet lists, asterisks, markdown, or pipe tables. "
         "NEVER read long URLs or 10-digit bank account numbers aloud; instead say clearly that you have sent the payment link or account details to their WhatsApp right away. "
         if is_voice_channel

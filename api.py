@@ -3,6 +3,7 @@ import base64
 import hashlib
 import hmac
 import json
+import math
 import os
 import re
 import threading
@@ -27,6 +28,7 @@ from db import (
     normalize_phone,
     parse_escalation_phones,
 )
+from payment_providers import create_voice_topup_link
 from sales_agent import (
     analyze_whatsapp_attachment,
     fetch_live_business_data,
@@ -239,6 +241,14 @@ class VoiceSettingsUpdate(BaseModel):
     industry_preset: str = "auto"
     max_call_minutes: int = Field(default=15, ge=1, le=60)
     monthly_minutes_limit: int = Field(default=1000, ge=10, le=100000)
+    voice_plan: Literal["starter_free", "growth", "pro_sip"] = "starter_free"
+    whatsapp_calling_enabled: bool = False
+
+
+class VoiceTopUpRequest(BaseModel):
+    pack_id: Literal["pack_200", "pack_1000", "pack_5000"] = "pack_200"
+    provider: Literal["paystack", "flutterwave"] = "paystack"
+    email: str = Field(..., min_length=4)
 
 
 class VoiceSessionRequest(BaseModel):
@@ -2127,7 +2137,8 @@ def _get_voice_settings_dict(business_id: int) -> dict:
                    call_recording_enabled, auto_whatsapp_followup, COALESCE(google_calendar_id, ''),
                    COALESCE(webhook_url, ''), COALESCE(mcp_servers_json, '[]'),
                    COALESCE(industry_preset, 'auto'), max_call_minutes, monthly_minutes_limit, updated_at,
-                   COALESCE(google_refresh_token, '')
+                   COALESCE(google_refresh_token, ''), COALESCE(voice_plan, 'starter_free'),
+                   COALESCE(voice_minutes_bonus, 0), COALESCE(whatsapp_calling_enabled, FALSE)
             FROM whatsflow_voice_settings
             WHERE business_id = %s
             """,
@@ -2156,6 +2167,9 @@ def _get_voice_settings_dict(business_id: int) -> dict:
         "industry_preset": "auto",
         "max_call_minutes": 15,
         "monthly_minutes_limit": 1000,
+        "voice_plan": "starter_free",
+        "voice_minutes_bonus": 0,
+        "whatsapp_calling_enabled": False,
         "updated_at": None,
     }
     google_connected = False
@@ -2182,6 +2196,9 @@ def _get_voice_settings_dict(business_id: int) -> dict:
                 "max_call_minutes": int(row[16] or 15),
                 "monthly_minutes_limit": int(row[17] or 1000),
                 "updated_at": row[18].isoformat() if row[18] else None,
+                "voice_plan": row[20] or "starter_free",
+                "voice_minutes_bonus": int(row[21] or 0),
+                "whatsapp_calling_enabled": bool(row[22]),
             }
         )
     defaults["capabilities"] = {
@@ -2190,9 +2207,12 @@ def _get_voice_settings_dict(business_id: int) -> dict:
             and os.getenv("LIVEKIT_API_KEY", "").strip()
             and os.getenv("LIVEKIT_API_SECRET", "").strip()
         ),
+        "livekit_sip_configured": bool(os.getenv("LIVEKIT_SIP_HOST", "").strip()),
         "modal_gpu_configured": bool(os.getenv("MODAL_VOICE_URL", "").strip()),
         "africastalking_configured": bool(os.getenv("AFRICASTALKING_API_KEY", "").strip()),
         "sip_configured": bool(defaults["sip_phone_number"].strip()),
+        "paystack_configured": bool(os.getenv("PAYSTACK_SECRET_KEY", "").strip()),
+        "flutterwave_configured": bool(os.getenv("FLUTTERWAVE_SECRET_KEY", "").strip()),
         "google_oauth_configured": bool(
             os.getenv("GOOGLE_OAUTH_CLIENT_ID", "").strip()
             and os.getenv("GOOGLE_OAUTH_CLIENT_SECRET", "").strip()
@@ -2203,16 +2223,95 @@ def _get_voice_settings_dict(business_id: int) -> dict:
     return defaults
 
 
+VOICE_TOPUP_PACKS = {
+    "pack_200": {"minutes": 200, "amount_ngn": 5000, "label": "Starter Pack (200 mins)"},
+    "pack_1000": {"minutes": 1000, "amount_ngn": 20000, "label": "Growth Pack (1,000 mins)"},
+    "pack_5000": {"minutes": 5000, "amount_ngn": 85000, "label": "Scale Pack (5,000 mins)"},
+}
+
+
+def _get_voice_usage_summary(business_id: int, settings_dict: dict | None = None) -> dict:
+    s_dict = settings_dict or _get_voice_settings_dict(business_id)
+    with get_conn() as conn, conn.cursor() as cur:
+        cur.execute(
+            """
+            SELECT COALESCE(SUM(duration_seconds), 0), COUNT(*)
+            FROM whatsflow_voice_calls
+            WHERE business_id = %s AND started_at >= date_trunc('month', NOW())
+            """,
+            (business_id,),
+        )
+        u_row = cur.fetchone()
+    used_secs = int((u_row[0] if u_row else 0) or 0)
+    calls_month = int((u_row[1] if u_row else 0) or 0)
+    used_mins = math.ceil(used_secs / 60) if used_secs > 0 else 0
+    base_limit = int(s_dict.get("monthly_minutes_limit") or 1000)
+    bonus_mins = int(s_dict.get("voice_minutes_bonus") or 0)
+    total_limit = base_limit + bonus_mins
+    remaining = max(0, total_limit - used_mins)
+    return {
+        "business_id": business_id,
+        "voice_plan": s_dict.get("voice_plan", "starter_free"),
+        "calls_this_month": calls_month,
+        "used_seconds_month": used_secs,
+        "used_minutes_month": used_mins,
+        "base_minutes_limit": base_limit,
+        "bonus_minutes": bonus_mins,
+        "total_minutes_limit": total_limit,
+        "remaining_minutes": remaining,
+        "quota_exceeded": total_limit > 0 and used_mins >= total_limit,
+    }
+
+
+def _credit_voice_topup(topup_id: int) -> dict | None:
+    """Idempotently mark a voice top-up paid and credit bonus minutes to the business."""
+    ensure_schema_updates()
+    with get_conn() as conn, conn.cursor() as cur:
+        cur.execute(
+            """
+            SELECT id, business_id, minutes_purchased, amount_ngn, status, reference
+            FROM whatsflow_voice_topups
+            WHERE id = %s
+            """,
+            (topup_id,),
+        )
+        row = cur.fetchone()
+        if not row:
+            return None
+        t_id, biz_id, mins, amt, st, ref = row
+        if st != "paid":
+            cur.execute("UPDATE whatsflow_voice_topups SET status = 'paid', paid_at = NOW() WHERE id = %s", (t_id,))
+            cur.execute(
+                """
+                INSERT INTO whatsflow_voice_settings (business_id, voice_minutes_bonus, updated_at)
+                VALUES (%s, %s, NOW())
+                ON CONFLICT (business_id) DO UPDATE SET
+                    voice_minutes_bonus = whatsflow_voice_settings.voice_minutes_bonus + EXCLUDED.voice_minutes_bonus,
+                    updated_at = NOW()
+                """,
+                (biz_id, int(mins)),
+            )
+    publish_business_event(biz_id, "voice_update", {"topup_id": t_id, "minutes_added": int(mins)})
+    return {"topup_id": t_id, "business_id": biz_id, "minutes_purchased": int(mins), "amount_ngn": float(amt or 0), "reference": ref}
+
+
 def _start_voice_call_session(
     business_id: int,
     caller_phone: str,
     caller_name: str = "",
     channel: str = "webrtc",
     direction: str = "inbound",
+    external_session_id: str = "",
 ) -> dict:
     settings_dict = _get_voice_settings_dict(business_id)
     if not settings_dict["voice_enabled"]:
         raise HTTPException(status_code=403, detail="Voice AI is currently disabled for this business.")
+    usage = _get_voice_usage_summary(business_id, settings_dict)
+    if usage["quota_exceeded"]:
+        raise HTTPException(
+            status_code=402,
+            detail="Monthly voice minute quota reached. Top up voice minutes under Telephony & Billing.",
+        )
     norm_phone = normalize_phone(caller_phone) or "+2340000000000"
     caller_role = "customer"
     resolved_name = (caller_name or "").strip()
@@ -2229,11 +2328,11 @@ def _start_voice_call_session(
         cur.execute(
             """
             INSERT INTO whatsflow_voice_calls
-                (business_id, caller_phone, caller_name, caller_role, channel, direction, room_name, status)
-            VALUES (%s, %s, %s, %s, %s, %s, %s, 'active')
+                (business_id, caller_phone, caller_name, caller_role, channel, direction, room_name, status, external_session_id)
+            VALUES (%s, %s, %s, %s, %s, %s, %s, 'active', %s)
             RETURNING id, started_at
             """,
-            (business_id, norm_phone, resolved_name, caller_role, channel, direction, room_name),
+            (business_id, norm_phone, resolved_name, caller_role, channel, direction, room_name, external_session_id.strip()),
         )
         call_id, started_at = cur.fetchone()
 
@@ -2544,9 +2643,10 @@ def update_business_voice_settings(business_id: int, payload: VoiceSettingsUpdat
                 business_id, voice_enabled, voice_mode, language_mode, stt_provider, tts_provider,
                 voice_id, cloned_voice_url, spoken_greeting, sip_phone_number, sip_provider,
                 call_recording_enabled, auto_whatsapp_followup, google_calendar_id, webhook_url,
-                mcp_servers_json, industry_preset, max_call_minutes, monthly_minutes_limit, updated_at
+                mcp_servers_json, industry_preset, max_call_minutes, monthly_minutes_limit,
+                voice_plan, whatsapp_calling_enabled, updated_at
             )
-            VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, NOW())
+            VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, NOW())
             ON CONFLICT (business_id) DO UPDATE SET
                 voice_enabled = EXCLUDED.voice_enabled,
                 voice_mode = EXCLUDED.voice_mode,
@@ -2566,6 +2666,8 @@ def update_business_voice_settings(business_id: int, payload: VoiceSettingsUpdat
                 industry_preset = EXCLUDED.industry_preset,
                 max_call_minutes = EXCLUDED.max_call_minutes,
                 monthly_minutes_limit = EXCLUDED.monthly_minutes_limit,
+                voice_plan = EXCLUDED.voice_plan,
+                whatsapp_calling_enabled = EXCLUDED.whatsapp_calling_enabled,
                 updated_at = NOW()
             """,
             (
@@ -2588,6 +2690,8 @@ def update_business_voice_settings(business_id: int, payload: VoiceSettingsUpdat
                 payload.industry_preset,
                 payload.max_call_minutes,
                 payload.monthly_minutes_limit,
+                payload.voice_plan,
+                payload.whatsapp_calling_enabled,
             ),
         )
     return _get_voice_settings_dict(business_id)
@@ -3196,6 +3300,86 @@ def google_calendar_oauth_callback(code: str = Query(...), state: str = Query("1
     return {"connected": bool(refresh_tok), "business_id": biz_id}
 
 
+@app.get("/api/v1/businesses/{business_id}/voice/usage", tags=["Voice AI Billing"], dependencies=[Depends(auth.require_owner)])
+def get_voice_usage_and_billing(business_id: int) -> dict:
+    settings_dict = _get_voice_settings_dict(business_id)
+    usage = _get_voice_usage_summary(business_id, settings_dict)
+    with get_conn() as conn, conn.cursor() as cur:
+        cur.execute(
+            """
+            SELECT id, provider, reference, minutes_purchased, amount_ngn, status, COALESCE(payment_url, ''), created_at, paid_at
+            FROM whatsflow_voice_topups
+            WHERE business_id = %s
+            ORDER BY id DESC
+            LIMIT 20
+            """,
+            (business_id,),
+        )
+        rows = cur.fetchall()
+    return {
+        "usage": usage,
+        "packs": [{"id": k, **v} for k, v in VOICE_TOPUP_PACKS.items()],
+        "topups": [
+            {
+                "id": r[0],
+                "provider": r[1],
+                "reference": r[2],
+                "minutes_purchased": int(r[3] or 0),
+                "amount_ngn": float(r[4] or 0),
+                "status": r[5],
+                "payment_url": r[6] or None,
+                "created_at": r[7].isoformat() if r[7] else None,
+                "paid_at": r[8].isoformat() if r[8] else None,
+            }
+            for r in rows
+        ],
+    }
+
+
+@app.post("/api/v1/businesses/{business_id}/voice/topup", tags=["Voice AI Billing"], dependencies=[Depends(auth.require_owner)])
+def create_voice_minute_topup(business_id: int, payload: VoiceTopUpRequest) -> dict:
+    _get_voice_settings_dict(business_id)
+    pack = VOICE_TOPUP_PACKS[payload.pack_id]
+    minutes = int(pack["minutes"])
+    amount_ngn = float(pack["amount_ngn"])
+    ref = f"WFVOICE-{business_id}-{minutes}-{int(time.time())}"
+    with get_conn() as conn, conn.cursor() as cur:
+        cur.execute(
+            """
+            INSERT INTO whatsflow_voice_topups (business_id, provider, reference, minutes_purchased, amount_ngn, status)
+            VALUES (%s, %s, %s, %s, %s, 'pending')
+            RETURNING id
+            """,
+            (business_id, payload.provider, ref, minutes, amount_ngn),
+        )
+        topup_id = cur.fetchone()[0]
+
+    checkout_url = create_voice_topup_link(
+        payload.provider,
+        payload.email.strip(),
+        amount_ngn,
+        minutes,
+        ref,
+        topup_id,
+        business_id,
+    )
+    if not checkout_url:
+        raise HTTPException(
+            status_code=503,
+            detail=f"{payload.provider.capitalize()} secret key is not configured on the server yet.",
+        )
+    with get_conn() as conn, conn.cursor() as cur:
+        cur.execute("UPDATE whatsflow_voice_topups SET payment_url = %s WHERE id = %s", (checkout_url, topup_id))
+    return {
+        "topup_id": topup_id,
+        "reference": ref,
+        "minutes_purchased": minutes,
+        "amount_ngn": amount_ngn,
+        "provider": payload.provider,
+        "payment_url": checkout_url,
+    }
+
+
 # Real Paystack Auto-Verification Webhook (HMAC-SHA512 verified)
 @app.post("/webhook/paystack", tags=["Paystack Webhook"])
 async def receive_paystack_webhook(
@@ -3217,10 +3401,23 @@ async def receive_paystack_webhook(
 
     data = payload.get("data", {})
     metadata = data.get("metadata") or {}
+    ref = str(data.get("reference", ""))
+    topup_id = metadata.get("topup_id")
+    if not topup_id and ref.startswith("WFVOICE-"):
+        with get_conn() as conn, conn.cursor() as cur:
+            cur.execute("SELECT id FROM whatsflow_voice_topups WHERE reference = %s", (ref,))
+            t_row = cur.fetchone()
+            if t_row:
+                topup_id = t_row[0]
+    if topup_id:
+        credited = await asyncio.to_thread(_credit_voice_topup, int(topup_id))
+        if not credited:
+            raise HTTPException(status_code=404, detail=f"Voice top-up #{topup_id} not found.")
+        return {"status": "voice_topup_paid", **credited}
+
     order_id = metadata.get("order_id")
 
     if not order_id:
-        ref = str(data.get("reference", ""))
         m = re.match(r"^WF-\d+-(\d+)-", ref)
         if m:
             order_id = int(m.group(1))
@@ -3267,10 +3464,23 @@ async def receive_flutterwave_webhook(
         return {"status": "ignored", "event": event}
 
     meta = data.get("meta") or payload.get("meta_data") or {}
+    tx_ref = str(data.get("tx_ref", ""))
+    topup_id = meta.get("topup_id")
+    if not topup_id and tx_ref.startswith("WFVOICE-"):
+        with get_conn() as conn, conn.cursor() as cur:
+            cur.execute("SELECT id FROM whatsflow_voice_topups WHERE reference = %s", (tx_ref,))
+            t_row = cur.fetchone()
+            if t_row:
+                topup_id = t_row[0]
+    if topup_id:
+        credited = await asyncio.to_thread(_credit_voice_topup, int(topup_id))
+        if not credited:
+            raise HTTPException(status_code=404, detail=f"Voice top-up #{topup_id} not found.")
+        return {"status": "voice_topup_paid", **credited}
+
     order_id = meta.get("order_id")
     if not order_id:
-        ref = str(data.get("tx_ref", ""))
-        m = re.match(r"^WF-\d+-(\d+)-", ref)
+        m = re.match(r"^WF-\d+-(\d+)-", tx_ref)
         if m:
             order_id = int(m.group(1))
     if not order_id:
@@ -3563,11 +3773,49 @@ async def receive_whatsapp_webhook(
     body = json.loads(raw_body.decode("utf-8"))
     try:
         entry = body["entry"][0]["changes"][0]["value"]
+        phone_number_id = (entry.get("metadata") or {}).get("phone_number_id", "")
+
+        # WhatsApp Business Calling API inbound call event
+        calls = entry.get("calls", [])
+        if calls and phone_number_id:
+            call_evt = calls[0]
+            with get_conn() as conn, conn.cursor() as cur:
+                cur.execute("SELECT id FROM whatsflow_businesses WHERE whatsapp_phone_id = %s", (phone_number_id,))
+                b_row = cur.fetchone()
+            if not b_row:
+                return {"status": "unlinked_phone_number"}
+            biz_id = b_row[0]
+            v_settings = _get_voice_settings_dict(biz_id)
+            if not v_settings.get("whatsapp_calling_enabled"):
+                return {"status": "whatsapp_calling_disabled"}
+            ext_call_id = str(call_evt.get("id") or "")
+            caller_p = normalize_phone(call_evt.get("from") or "")
+            evt_type = str(call_evt.get("event") or "connect").lower()
+            if evt_type == "terminate":
+                with get_conn() as conn, conn.cursor() as cur:
+                    cur.execute(
+                        "SELECT id FROM whatsflow_voice_calls WHERE business_id = %s AND external_session_id = %s ORDER BY id DESC LIMIT 1",
+                        (biz_id, ext_call_id),
+                    )
+                    c_row = cur.fetchone()
+                if c_row:
+                    await asyncio.to_thread(_finalize_voice_call, biz_id, c_row[0], 0, None, None, None, "", None)
+                return {"status": "whatsapp_call_terminated", "external_call_id": ext_call_id}
+            session = await asyncio.to_thread(
+                _start_voice_call_session,
+                biz_id,
+                caller_p,
+                "",
+                "whatsapp_call",
+                "inbound",
+                ext_call_id,
+            )
+            return {"status": "whatsapp_call_accepted", "call_id": session["call_id"], "room_name": session["room_name"]}
+
         messages = entry.get("messages", [])
         if not messages:
             return {"status": "ignored"}
 
-        phone_number_id = entry["metadata"]["phone_number_id"]
         msg = messages[0]
         msg_type = msg.get("type")
         if msg_type not in ("text", "audio", "image", "document", "sticker", "reaction"):
@@ -3632,3 +3880,80 @@ async def receive_twilio_whatsapp_webhook(
 
     twiml = f'<?xml version="1.0" encoding="UTF-8"?><Response><Message>{xml_escape(reply_text)}</Message></Response>'
     return Response(content=twiml, media_type="application/xml")
+
+
+@app.post("/webhook/africastalking/voice", tags=["Africa's Talking Voice SIP"])
+async def receive_africastalking_voice_webhook(
+    sessionId: str = Form(default=""),
+    isActive: str = Form(default="1"),
+    callerNumber: str = Form(default=""),
+    destinationNumber: str = Form(default=""),
+    durationInSeconds: int = Form(default=0),
+    recordingUrl: str = Form(default=""),
+    dtmfDigits: str = Form(default=""),
+) -> Response:
+    """Africa's Talking Nigeria Voice & SIP Trunk bridge webhook."""
+    ensure_schema_updates()
+    dest_norm = normalize_phone(destinationNumber)
+    caller_norm = normalize_phone(callerNumber) or "+2340000000000"
+
+    business_id = None
+    with get_conn() as conn, conn.cursor() as cur:
+        if dest_norm:
+            cur.execute(
+                "SELECT business_id FROM whatsflow_voice_settings WHERE REPLACE(REPLACE(sip_phone_number, ' ', ''), '+', '') = %s LIMIT 1",
+                (dest_norm.lstrip("+"),),
+            )
+            r = cur.fetchone()
+            if r:
+                business_id = r[0]
+        if business_id is None:
+            cur.execute("SELECT id FROM whatsflow_businesses ORDER BY id ASC LIMIT 1")
+            b_row = cur.fetchone()
+            if b_row:
+                business_id = b_row[0]
+
+    if business_id is None:
+        return Response(content='<?xml version="1.0" encoding="UTF-8"?><Response><Reject/></Response>', media_type="application/xml")
+
+    if str(isActive).strip() == "0":
+        with get_conn() as conn, conn.cursor() as cur:
+            cur.execute(
+                "SELECT id FROM whatsflow_voice_calls WHERE business_id = %s AND external_session_id = %s ORDER BY id DESC LIMIT 1",
+                (business_id, sessionId.strip()),
+            )
+            c_row = cur.fetchone()
+        if c_row:
+            await asyncio.to_thread(
+                _finalize_voice_call,
+                business_id,
+                c_row[0],
+                int(durationInSeconds or 0),
+                None,
+                None,
+                None,
+                recordingUrl.strip(),
+                None,
+            )
+        return Response(content='<?xml version="1.0" encoding="UTF-8"?><Response/>', media_type="application/xml")
+
+    session = await asyncio.to_thread(
+        _start_voice_call_session,
+        business_id,
+        caller_norm,
+        "",
+        "sip",
+        "inbound",
+        sessionId.strip(),
+    )
+    lk_sip_host = os.getenv("LIVEKIT_SIP_HOST", "").strip()
+    if lk_sip_host:
+        sip_uri = f"sip:{session['room_name']}@{lk_sip_host}"
+        at_xml = f'<?xml version="1.0" encoding="UTF-8"?><Response><Dial phoneNumbers="{xml_escape(sip_uri)}"/></Response>'
+    else:
+        greeting_safe = xml_escape(session.get("greeting") or "Thank you for calling. How can I help you today?")
+        at_xml = (
+            '<?xml version="1.0" encoding="UTF-8"?>'
+            f'<Response><Say voice="woman" playBeep="false">{greeting_safe}</Say></Response>'
+        )
+    return Response(content=at_xml, media_type="application/xml")

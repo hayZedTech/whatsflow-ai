@@ -1927,6 +1927,7 @@ def test_voice_ai_settings_token_turn_and_call_summary():
         mock_cur.fetchone.side_effect = [
             (3, "Qidvent", "Lina", "Hello!"),
             None,
+            (0, 0),
             None,
             (42, None),
         ]
@@ -2146,6 +2147,117 @@ def test_whatsapp_stickers_reactions_and_visual_product_matching():
             visual_bytes=b"\xff\xd8\xff\xe0",
         )
     assert "C6 Bulb H4" in vis_out["reply"]
+
+
+def test_phase3_telephony_sip_quota_and_voice_billing(monkeypatch):
+    import api as api_mod
+    from fastapi import HTTPException
+
+    # 1. Quota exceeded raises HTTP 402
+    with patch("api._get_voice_settings_dict", return_value={"voice_enabled": True, "monthly_minutes_limit": 50, "voice_minutes_bonus": 0}), \
+         patch("api._get_voice_usage_summary", return_value={"quota_exceeded": True, "used_minutes_month": 50, "total_minutes_limit": 50}):
+        with pytest.raises(HTTPException) as exc_info:
+            api_mod._start_voice_call_session(3, "+2348099991111")
+        assert exc_info.value.status_code == 402
+
+    # 2. Voice usage summary + top-up checkout + Paystack webhook auto-credit
+    with patch("api._get_voice_settings_dict", return_value={
+             "voice_enabled": True, "voice_plan": "starter_free", "monthly_minutes_limit": 1000, "voice_minutes_bonus": 200
+         }), \
+         patch("api.get_conn") as mock_conn, \
+         patch("api.ensure_schema_updates"):
+        mock_cur = mock_conn.return_value.__enter__.return_value.cursor.return_value.__enter__.return_value
+        mock_cur.fetchone.return_value = (150, 2)  # 150s => 3 mins used
+        mock_cur.fetchall.return_value = []
+        usage_res = client.get("/api/v1/businesses/3/voice/usage")
+        assert usage_res.status_code == 200
+        u_data = usage_res.json()
+        assert u_data["usage"]["used_minutes_month"] == 3
+        assert u_data["usage"]["total_minutes_limit"] == 1200
+        assert u_data["usage"]["remaining_minutes"] == 1197
+        assert len(u_data["packs"]) == 3
+
+        mock_cur.fetchone.return_value = (88,)
+        with patch("api.create_voice_topup_link", return_value="https://checkout.paystack.com/voice88"):
+            topup_res = client.post(
+                "/api/v1/businesses/3/voice/topup",
+                json={"pack_id": "pack_200", "provider": "paystack", "email": "owner@qidvent.com"},
+            )
+        assert topup_res.status_code == 200
+        assert topup_res.json()["topup_id"] == 88
+        assert topup_res.json()["minutes_purchased"] == 200
+        assert topup_res.json()["payment_url"] == "https://checkout.paystack.com/voice88"
+
+    monkeypatch.setenv("PAYSTACK_SECRET_KEY", "test_paystack_secret")
+    paystack_body = json.dumps({
+        "event": "charge.success",
+        "data": {
+            "reference": "WFVOICE-3-200-1797723314",
+            "metadata": {"topup_id": 88, "business_id": 3, "minutes": 200},
+        },
+    }).encode("utf-8")
+    sig = hmac.new(b"test_paystack_secret", paystack_body, hashlib.sha512).hexdigest()
+    with patch("api._credit_voice_topup", return_value={
+        "topup_id": 88, "business_id": 3, "minutes_purchased": 200, "amount_ngn": 5000.0, "reference": "WFVOICE-3-200-1797723314"
+    }) as mock_credit:
+        wh_res = client.post("/webhook/paystack", content=paystack_body, headers={"x-paystack-signature": sig})
+    assert wh_res.status_code == 200
+    assert wh_res.json()["status"] == "voice_topup_paid"
+    mock_credit.assert_called_once_with(88)
+
+    # 3. Africa's Talking Nigeria Voice SIP bridge + hangup finalization
+    monkeypatch.setenv("LIVEKIT_SIP_HOST", "sip.livekit.cloud")
+    with patch("api.ensure_schema_updates"), \
+         patch("api.get_conn") as mock_conn, \
+         patch("api._start_voice_call_session", return_value={
+             "call_id": 501, "room_name": "wf-3-501", "greeting": "Welcome to Qidvent"
+         }):
+        mock_cur = mock_conn.return_value.__enter__.return_value.cursor.return_value.__enter__.return_value
+        mock_cur.fetchone.return_value = (3,)
+        at_in = client.post(
+            "/webhook/africastalking/voice",
+            data={"sessionId": "ATQ_123", "isActive": "1", "callerNumber": "+2348099991111", "destinationNumber": "+23417000000"},
+        )
+        assert at_in.status_code == 200
+        assert "<Dial phoneNumbers=\"sip:wf-3-501@sip.livekit.cloud\"/>" in at_in.text
+
+        mock_cur.fetchone.side_effect = [(3,), (501,)]
+        with patch("api._finalize_voice_call") as mock_fin:
+            at_end = client.post(
+                "/webhook/africastalking/voice",
+                data={"sessionId": "ATQ_123", "isActive": "0", "durationInSeconds": "95", "recordingUrl": "https://at.ng/rec.mp3"},
+            )
+        assert at_end.status_code == 200
+        mock_fin.assert_called_once_with(3, 501, 95, None, None, None, "https://at.ng/rec.mp3", None)
+
+    # 4. WhatsApp Business Calling API inbound call event
+    monkeypatch.setenv("WHATSAPP_APP_SECRET", "test_wa_secret")
+    wa_call_body = json.dumps({
+        "entry": [{
+            "changes": [{
+                "value": {
+                    "metadata": {"phone_number_id": "100200300"},
+                    "calls": [{"id": "wacall_99", "from": "2348099991111", "event": "connect"}],
+                }
+            }]
+        }]
+    }).encode("utf-8")
+    wa_sig = "sha256=" + hmac.new(b"test_wa_secret", wa_call_body, hashlib.sha256).hexdigest()
+    with patch("api.get_conn") as mock_conn, \
+         patch("api._get_voice_settings_dict", return_value={"whatsapp_calling_enabled": True}), \
+         patch("api._start_voice_call_session", return_value={"call_id": 502, "room_name": "wf-3-502"}) as mock_start_wa:
+        mock_cur = mock_conn.return_value.__enter__.return_value.cursor.return_value.__enter__.return_value
+        mock_cur.fetchone.return_value = (3,)
+        wa_call_res = client.post(
+            "/webhook/whatsapp",
+            content=wa_call_body,
+            headers={"X-Hub-Signature-256": wa_sig},
+        )
+    assert wa_call_res.status_code == 200
+    assert wa_call_res.json()["status"] == "whatsapp_call_accepted"
+    assert wa_call_res.json()["call_id"] == 502
+    mock_start_wa.assert_called_once_with(3, "+2348099991111", "", "whatsapp_call", "inbound", "wacall_99")
+
 
 
 

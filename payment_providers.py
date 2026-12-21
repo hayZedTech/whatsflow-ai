@@ -154,3 +154,68 @@ def build_payment_options(
         "payment_url": None,
         "instructions": "Order logged! A team member will send our bank transfer account details shortly.",
     }
+
+
+def create_voice_topup_link(
+    provider: str,
+    email: str,
+    amount_ngn: float,
+    minutes: int,
+    reference: str,
+    topup_id: int,
+    business_id: int,
+) -> str | None:
+    """Initialize a Paystack or Flutterwave checkout session for Voice AI minute top-ups."""
+    clean_provider = (provider or "paystack").strip().lower()
+    if clean_provider == "flutterwave":
+        secret = os.getenv("FLUTTERWAVE_SECRET_KEY", "").strip()
+        if not secret or amount_ngn <= 0:
+            return None
+        redirect_url = os.getenv("PAYMENT_REDIRECT_URL", "https://whatsflow-ai-auto.vercel.app")
+        payload = {
+            "tx_ref": reference,
+            "amount": float(amount_ngn),
+            "currency": "NGN",
+            "redirect_url": redirect_url,
+            "customer": {"email": email, "name": f"WhatsFlow Business #{business_id}"},
+            "meta": {"topup_id": topup_id, "business_id": business_id, "minutes": minutes},
+            "customizations": {
+                "title": "WhatsFlow Voice AI Minutes Top-Up",
+                "description": f"{minutes} Voice AI Minutes Pack",
+            },
+        }
+        headers = {"Authorization": f"Bearer {secret}", "Content-Type": "application/json"}
+        try:
+            res = httpx.post("https://api.flutterwave.com/v3/payments", json=payload, headers=headers, timeout=15)
+            data = res.json()
+            if res.status_code == 200 and data.get("status") == "success":
+                return data["data"]["link"]
+        except Exception:
+            return None
+        return None
+
+    secret = os.getenv("PAYSTACK_SECRET_KEY", "").strip()
+    if not secret or amount_ngn <= 0:
+        return None
+    payload = {
+        "email": email,
+        "amount": int(round(amount_ngn * 100)),
+        "reference": reference,
+        "metadata": {
+            "topup_id": topup_id,
+            "business_id": business_id,
+            "minutes": minutes,
+            "custom_fields": [
+                {"display_name": "Voice Pack", "variable_name": "voice_pack", "value": f"{minutes} mins"}
+            ],
+        },
+    }
+    headers = {"Authorization": f"Bearer {secret}", "Content-Type": "application/json"}
+    try:
+        res = httpx.post("https://api.paystack.co/transaction/initialize", json=payload, headers=headers, timeout=15)
+        data = res.json()
+        if res.status_code == 200 and data.get("status"):
+            return data["data"]["authorization_url"]
+    except Exception:
+        return None
+    return None

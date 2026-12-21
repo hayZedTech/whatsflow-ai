@@ -321,6 +321,26 @@ def _run_schema_ddl(conn) -> None:
             )
             """
         )
+        cur.execute("ALTER TABLE whatsflow_voice_settings ADD COLUMN IF NOT EXISTS voice_plan TEXT NOT NULL DEFAULT 'starter_free'")
+        cur.execute("ALTER TABLE whatsflow_voice_settings ADD COLUMN IF NOT EXISTS voice_minutes_bonus INTEGER NOT NULL DEFAULT 0")
+        cur.execute("ALTER TABLE whatsflow_voice_settings ADD COLUMN IF NOT EXISTS whatsapp_calling_enabled BOOLEAN NOT NULL DEFAULT FALSE")
+        cur.execute("ALTER TABLE whatsflow_voice_calls ADD COLUMN IF NOT EXISTS external_session_id TEXT DEFAULT ''")
+        cur.execute(
+            """
+            CREATE TABLE IF NOT EXISTS whatsflow_voice_topups (
+                id SERIAL PRIMARY KEY,
+                business_id INTEGER NOT NULL,
+                provider TEXT NOT NULL DEFAULT 'paystack',
+                reference TEXT UNIQUE NOT NULL,
+                minutes_purchased INTEGER NOT NULL,
+                amount_ngn NUMERIC(12, 2) NOT NULL,
+                status TEXT NOT NULL DEFAULT 'pending',
+                payment_url TEXT DEFAULT '',
+                created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+                paid_at TIMESTAMPTZ DEFAULT NULL
+            )
+            """
+        )
         # Merge legacy un-prefixed numeric phones (e.g. '23480...') with '+23480...'
         cur.execute(
             "UPDATE whatsflow_messages SET customer_phone = '+' || customer_phone WHERE customer_phone ~ '^[0-9]{7,}$'"

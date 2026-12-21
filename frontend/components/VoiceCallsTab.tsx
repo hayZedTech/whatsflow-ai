@@ -1,17 +1,50 @@
 "use client";
 
 import React, { useCallback, useEffect, useRef, useState } from "react";
-import { apiFetch } from "../lib/auth";
+import { API_BASE, apiFetch } from "../lib/auth";
 import type { AlertVariant } from "./AlertSystem";
 
 interface VoiceCapabilities {
   livekit_configured: boolean;
+  livekit_sip_configured?: boolean;
   modal_gpu_configured: boolean;
   africastalking_configured: boolean;
   sip_configured: boolean;
+  paystack_configured?: boolean;
+  flutterwave_configured?: boolean;
   google_oauth_configured?: boolean;
   google_calendar_connected?: boolean;
   browser_voice_ready: boolean;
+}
+
+interface VoiceUsageSummary {
+  voice_plan: string;
+  calls_this_month: number;
+  used_seconds_month: number;
+  used_minutes_month: number;
+  base_minutes_limit: number;
+  bonus_minutes: number;
+  total_minutes_limit: number;
+  remaining_minutes: number;
+  quota_exceeded: boolean;
+}
+
+interface VoicePackItem {
+  id: string;
+  minutes: number;
+  amount_ngn: number;
+  label: string;
+}
+
+interface VoiceTopUpItem {
+  id: number;
+  provider: string;
+  reference: string;
+  minutes_purchased: number;
+  amount_ngn: number;
+  status: string;
+  payment_url: string | null;
+  created_at: string | null;
 }
 
 interface AppointmentItem {
@@ -62,6 +95,9 @@ interface VoiceSettings {
   industry_preset: string;
   max_call_minutes: number;
   monthly_minutes_limit: number;
+  voice_plan?: "starter_free" | "growth" | "pro_sip";
+  voice_minutes_bonus?: number;
+  whatsapp_calling_enabled?: boolean;
   capabilities?: VoiceCapabilities;
 }
 
@@ -162,13 +198,20 @@ export default function VoiceCallsTab({
   const [vadHearingSpeech, setVadHearingSpeech] = useState(false);
   const [lastTtsMode, setLastTtsMode] = useState<string>("gemini_audio");
   const [showStudio, setShowStudio] = useState(false);
-  const [voiceSubTab, setVoiceSubTab] = useState<"calls" | "appointments" | "outbound">("calls");
+  const [voiceSubTab, setVoiceSubTab] = useState<"calls" | "appointments" | "outbound" | "billing">("calls");
   const [appointments, setAppointments] = useState<AppointmentItem[]>([]);
   const [outboundCalls, setOutboundCalls] = useState<OutboundCallItem[]>([]);
   const [outboundBulkText, setOutboundBulkText] = useState("");
   const [outboundPurpose, setOutboundPurpose] = useState("Order or appointment follow-up");
   const [schedulingOutbound, setSchedulingOutbound] = useState(false);
   const [testingModal, setTestingModal] = useState(false);
+  const [usage, setUsage] = useState<VoiceUsageSummary | null>(null);
+  const [topupPacks, setTopupPacks] = useState<VoicePackItem[]>([]);
+  const [topups, setTopups] = useState<VoiceTopUpItem[]>([]);
+  const [selectedPackId, setSelectedPackId] = useState("pack_200");
+  const [topupProvider, setTopupProvider] = useState<"paystack" | "flutterwave">("paystack");
+  const [topupEmail, setTopupEmail] = useState("");
+  const [startingTopup, setStartingTopup] = useState(false);
 
   const callRecorderRef = useRef<MediaRecorder | null>(null);
   const callChunksRef = useRef<Blob[]>([]);
@@ -207,11 +250,12 @@ export default function VoiceCallsTab({
     setLoadingSettings(true);
     setLoadingCalls(true);
     try {
-      const [sRes, cRes, aRes, oRes] = await Promise.all([
+      const [sRes, cRes, aRes, oRes, uRes] = await Promise.all([
         apiFetch(`/api/v1/businesses/${businessId}/voice/settings`),
         apiFetch(`/api/v1/businesses/${businessId}/voice/calls`),
         apiFetch(`/api/v1/businesses/${businessId}/appointments`),
         apiFetch(`/api/v1/businesses/${businessId}/voice/outbound`),
+        apiFetch(`/api/v1/businesses/${businessId}/voice/usage`),
       ]);
       if (sRes.ok) {
         const sData = (await sRes.json()) as VoiceSettings;
@@ -231,6 +275,12 @@ export default function VoiceCallsTab({
       if (oRes.ok) {
         const oData = await oRes.json();
         setOutboundCalls(Array.isArray(oData.outbound_calls) ? oData.outbound_calls : []);
+      }
+      if (uRes.ok) {
+        const uData = await uRes.json();
+        if (uData.usage) setUsage(uData.usage);
+        if (Array.isArray(uData.packs)) setTopupPacks(uData.packs);
+        if (Array.isArray(uData.topups)) setTopups(uData.topups);
       }
     } catch {
       onToast("error", "Voice Load Failed", "Could not fetch Voice AI settings and calls.");
@@ -350,6 +400,40 @@ export default function VoiceCallsTab({
       }
     } catch {
       onToast("error", "Delete Failed", "Could not delete outbound item.");
+    }
+  };
+
+  const handleStartVoiceTopup = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!topupEmail.trim() || !topupEmail.includes("@")) {
+      onToast("error", "Valid Email Required", "Enter a billing email for Paystack/Flutterwave receipt.");
+      return;
+    }
+    setStartingTopup(true);
+    try {
+      const res = await apiFetch(`/api/v1/businesses/${businessId}/voice/topup`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          pack_id: selectedPackId,
+          provider: topupProvider,
+          email: topupEmail.trim(),
+        }),
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        onToast("error", "Top-Up Unavailable", data.detail || "Could not initialize top-up.");
+        return;
+      }
+      onToast("success", "Checkout Link Ready", `${data.minutes_purchased} minutes pack initialized.`);
+      if (data.payment_url && typeof window !== "undefined") {
+        window.open(data.payment_url, "_blank", "noopener,noreferrer");
+      }
+      loadVoiceData();
+    } catch {
+      onToast("error", "Network Error", "Could not create voice top-up payment link.");
+    } finally {
+      setStartingTopup(false);
     }
   };
 
@@ -1269,6 +1353,14 @@ export default function VoiceCallsTab({
                 />
                 Auto WhatsApp Follow-Up After Call
               </label>
+              <label className="inline-flex items-center gap-1.5 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={Boolean(settings.whatsapp_calling_enabled)}
+                  onChange={(e) => setSettings({ ...settings, whatsapp_calling_enabled: e.target.checked })}
+                />
+                WhatsApp Calling API (Inbound Calls)
+              </label>
             </div>
             <button
               type="submit"
@@ -1281,12 +1373,13 @@ export default function VoiceCallsTab({
         </form>
       )}
 
-      {/* Sub-navigation: Calls vs Bookings vs Outbound */}
+      {/* Sub-navigation: Calls vs Bookings vs Outbound vs Billing */}
       <div className="flex flex-wrap items-center gap-2">
         {[
           { id: "calls" as const, label: `Call Recordings & Analytics (${calls.length})` },
           { id: "appointments" as const, label: `Appointments & Bookings (${appointments.length})` },
           { id: "outbound" as const, label: `Outbound Follow-Ups (${outboundCalls.length})` },
+          { id: "billing" as const, label: "Telephony, SIP & Billing" },
         ].map((sub) => (
           <button
             key={sub.id}
@@ -1541,6 +1634,167 @@ export default function VoiceCallsTab({
               ))}
             </div>
           )}
+        </div>
+      )}
+
+      {/* Telephony, SIP & Billing View */}
+      {voiceSubTab === "billing" && (
+        <div className="space-y-4">
+          <div className="bg-white dark:bg-slate-900 rounded-2xl border border-gray-200 dark:border-slate-800 p-4 sm:p-5 space-y-3">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div>
+                <h3 className="text-sm font-extrabold text-gray-900 dark:text-white">
+                  Monthly Voice Usage &amp; Quota Metering
+                </h3>
+                <p className="text-xs text-gray-500 dark:text-slate-400">
+                  Tracks live call minutes consumed this month across WebRTC, +234 SIP, and WhatsApp calls.
+                </p>
+              </div>
+              <span className="text-[11px] font-bold px-2.5 py-1 rounded-full bg-indigo-50 dark:bg-indigo-950/60 text-indigo-700 dark:text-indigo-300 uppercase">
+                {(usage?.voice_plan || "starter_free").replace(/_/g, " ")}
+              </span>
+            </div>
+            {usage && (
+              <div className="space-y-1.5">
+                <div className="flex items-center justify-between text-xs font-semibold text-gray-700 dark:text-slate-200">
+                  <span>
+                    Used: {usage.used_minutes_month} / {usage.total_minutes_limit} mins (Bonus: +{usage.bonus_minutes})
+                  </span>
+                  <span>{usage.remaining_minutes} mins remaining</span>
+                </div>
+                <div className="w-full h-2.5 rounded-full bg-gray-100 dark:bg-slate-800 overflow-hidden">
+                  <div
+                    className={`h-full rounded-full ${
+                      usage.quota_exceeded ? "bg-rose-600" : "bg-emerald-600"
+                    }`}
+                    style={{
+                      width: `${Math.min(
+                        100,
+                        usage.total_minutes_limit > 0
+                          ? Math.round((usage.used_minutes_month / usage.total_minutes_limit) * 100)
+                          : 0
+                      )}%`,
+                    }}
+                  />
+                </div>
+              </div>
+            )}
+          </div>
+
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+            <form
+              onSubmit={handleStartVoiceTopup}
+              className="bg-white dark:bg-slate-900 rounded-2xl border border-gray-200 dark:border-slate-800 p-4 sm:p-5 space-y-3"
+            >
+              <h3 className="text-sm font-extrabold text-gray-900 dark:text-white">
+                Top Up Voice Minutes (Paystack / Flutterwave)
+              </h3>
+              <div>
+                <label className="block text-[11px] font-semibold text-gray-600 dark:text-slate-300 mb-1">
+                  Minute Pack
+                </label>
+                <select
+                  value={selectedPackId}
+                  onChange={(e) => setSelectedPackId(e.target.value)}
+                  className="w-full bg-gray-50 dark:bg-slate-800 border border-gray-300 dark:border-slate-700 rounded-xl px-3 py-2 text-xs text-gray-900 dark:text-white"
+                >
+                  {(topupPacks.length > 0
+                    ? topupPacks
+                    : [
+                        { id: "pack_200", minutes: 200, amount_ngn: 5000, label: "Starter Pack (200 mins)" },
+                        { id: "pack_1000", minutes: 1000, amount_ngn: 20000, label: "Growth Pack (1,000 mins)" },
+                        { id: "pack_5000", minutes: 5000, amount_ngn: 85000, label: "Scale Pack (5,000 mins)" },
+                      ]
+                  ).map((pk) => (
+                    <option key={pk.id} value={pk.id}>
+                      {pk.label} - NGN {pk.amount_ngn.toLocaleString()}
+                    </option>
+                  ))}
+                </select>
+              </div>
+              <div className="grid grid-cols-2 gap-2">
+                <div>
+                  <label className="block text-[11px] font-semibold text-gray-600 dark:text-slate-300 mb-1">
+                    Gateway
+                  </label>
+                  <select
+                    value={topupProvider}
+                    onChange={(e) => setTopupProvider(e.target.value as "paystack" | "flutterwave")}
+                    className="w-full bg-gray-50 dark:bg-slate-800 border border-gray-300 dark:border-slate-700 rounded-xl px-3 py-2 text-xs text-gray-900 dark:text-white"
+                  >
+                    <option value="paystack">Paystack (NGN/USSD/Transfer)</option>
+                    <option value="flutterwave">Flutterwave</option>
+                  </select>
+                </div>
+                <div>
+                  <label className="block text-[11px] font-semibold text-gray-600 dark:text-slate-300 mb-1">
+                    Billing Email
+                  </label>
+                  <input
+                    type="email"
+                    value={topupEmail}
+                    onChange={(e) => setTopupEmail(e.target.value)}
+                    placeholder="owner@business.com"
+                    className="w-full bg-gray-50 dark:bg-slate-800 border border-gray-300 dark:border-slate-700 rounded-xl px-3 py-2 text-xs text-gray-900 dark:text-white"
+                  />
+                </div>
+              </div>
+              <button
+                type="submit"
+                disabled={startingTopup}
+                className="w-full py-2 rounded-xl text-xs font-extrabold bg-emerald-600 hover:bg-emerald-700 text-white disabled:opacity-50 cursor-pointer"
+              >
+                {startingTopup ? "Generating Payment Link..." : "Pay & Add Voice Minutes"}
+              </button>
+            </form>
+
+            <div className="bg-white dark:bg-slate-900 rounded-2xl border border-gray-200 dark:border-slate-800 p-4 sm:p-5 space-y-3">
+              <h3 className="text-sm font-extrabold text-gray-900 dark:text-white">
+                +234 Telephony &amp; WhatsApp Calling Webhooks
+              </h3>
+              <div className="space-y-2 text-xs text-gray-600 dark:text-slate-300">
+                <div>
+                  <span className="font-bold text-gray-800 dark:text-white block">
+                    Africa&apos;s Talking Nigeria Voice / SIP Callback:
+                  </span>
+                  <code className="block mt-1 p-2 rounded-lg bg-gray-50 dark:bg-slate-800 text-[11px] break-all">
+                    {`${API_BASE}/webhook/africastalking/voice`}
+                  </code>
+                </div>
+                <div>
+                  <span className="font-bold text-gray-800 dark:text-white block">
+                    WhatsApp Business Calling API (Tier 2 Numbers):
+                  </span>
+                  <code className="block mt-1 p-2 rounded-lg bg-gray-50 dark:bg-slate-800 text-[11px] break-all">
+                    {`${API_BASE}/webhook/whatsapp`}
+                  </code>
+                </div>
+                <p className="text-[11px] text-gray-500 dark:text-slate-400">
+                  LiveKit SIP Status:{" "}
+                  <strong>{caps?.livekit_sip_configured ? "Connected" : "Add LIVEKIT_SIP_HOST on server"}</strong>
+                </p>
+              </div>
+              {topups.length > 0 && (
+                <div className="pt-2 border-t border-gray-100 dark:border-slate-800 space-y-1.5">
+                  <div className="text-[11px] font-bold text-gray-700 dark:text-slate-200">Recent Top-Ups</div>
+                  {topups.slice(0, 4).map((tp) => (
+                    <div key={tp.id} className="flex items-center justify-between text-[11px]">
+                      <span>
+                        {tp.minutes_purchased} mins ({tp.provider})
+                      </span>
+                      <span
+                        className={`font-bold uppercase ${
+                          tp.status === "paid" ? "text-emerald-600" : "text-amber-600"
+                        }`}
+                      >
+                        {tp.status}
+                      </span>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+          </div>
         </div>
       )}
 

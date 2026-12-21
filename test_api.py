@@ -2259,6 +2259,31 @@ def test_phase3_telephony_sip_quota_and_voice_billing(monkeypatch):
     mock_start_wa.assert_called_once_with(3, "+2348099991111", "", "whatsapp_call", "inbound", "wacall_99")
 
 
+def test_list_messages_fetches_latest_slice_and_returns_chronological():
+    from datetime import datetime, timezone
+
+    t_new = datetime(2026, 12, 21, 23, 49, tzinfo=timezone.utc)
+    t_prev = datetime(2026, 12, 21, 23, 48, tzinfo=timezone.utc)
+    # DB returns newest first (ORDER BY created_at DESC, id DESC LIMIT 200)
+    desc_rows = [
+        (260, "+2347014739690", "assistant", "Latest reply at 11:49 PM", t_new, None, None, None),
+        (259, "+2347014739690", "user", "Latest question at 11:48 PM", t_prev, None, None, None),
+    ]
+    with patch("api.ensure_schema_updates"), patch("api.get_conn") as mock_conn:
+        mock_cur = mock_conn.return_value.__enter__.return_value.cursor.return_value.__enter__.return_value
+        mock_cur.fetchall.return_value = desc_rows
+        res = client.get("/api/v1/businesses/3/messages?customer_phone=%2B2347014739690")
+
+    assert res.status_code == 200
+    sql_executed, params = mock_cur.execute.call_args[0]
+    assert "ORDER BY created_at DESC, id DESC LIMIT %s" in sql_executed
+    assert params == (3, "+2347014739690", 200)
+    data = res.json()
+    # Reversed in response so oldest-of-latest comes first and newest sits at bottom of chatroom
+    assert [m["id"] for m in data] == [259, 260]
+    assert data[-1]["content"] == "Latest reply at 11:49 PM"
+
+
 
 
 

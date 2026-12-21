@@ -1617,8 +1617,9 @@ async def send_manual_reply(business_id: int, payload: ManualReplyRequest) -> di
 
 
 @app.get("/api/v1/businesses/{business_id}/messages", tags=["WhatsApp Chat"], dependencies=[Depends(auth.require_owner)])
-def list_messages(business_id: int, customer_phone: Optional[str] = None, limit: int = 80) -> list[dict]:
+def list_messages(business_id: int, customer_phone: Optional[str] = None, limit: int = 200) -> list[dict]:
     ensure_schema_updates()
+    safe_limit = max(1, min(int(limit or 200), 1000))
     if customer_phone:
         norm_phone = normalize_phone(customer_phone)
         with get_conn() as conn, conn.cursor() as cur:
@@ -1627,11 +1628,11 @@ def list_messages(business_id: int, customer_phone: Optional[str] = None, limit:
                 SELECT id, customer_phone, role, content, created_at, media_mime, media_url, media_name
                 FROM whatsflow_messages
                 WHERE business_id = %s AND customer_phone = %s AND deleted_at IS NULL
-                ORDER BY created_at ASC, id ASC LIMIT %s
+                ORDER BY created_at DESC, id DESC LIMIT %s
                 """,
-                (business_id, norm_phone, limit),
+                (business_id, norm_phone, safe_limit),
             )
-            rows = cur.fetchall()
+            rows = list(reversed(cur.fetchall()))
     else:
         with get_conn() as conn, conn.cursor() as cur:
             cur.execute(
@@ -1641,7 +1642,7 @@ def list_messages(business_id: int, customer_phone: Optional[str] = None, limit:
                 WHERE business_id = %s AND deleted_at IS NULL
                 ORDER BY created_at DESC, id DESC LIMIT %s
                 """,
-                (business_id, limit),
+                (business_id, safe_limit),
             )
             rows = cur.fetchall()
     return [

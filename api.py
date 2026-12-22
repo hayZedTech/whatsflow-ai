@@ -2486,26 +2486,60 @@ def create_admin_partner(payload: PartnerConnectorCreateRequest, request: Reques
         bot_code = _normalize_store_code(clean_slug.upper()[:16], clean_name)
         cur.execute(
             """
-            INSERT INTO whatsflow_businesses (
-                name, industry, welcome_message, ai_tone, assistant_name, business_summary,
-                owner_name, is_platform_bot, store_code, partner_slug, plan_tier, ai_enabled,
-                status, monthly_message_limit, whatsapp_display_number
-            )
-            VALUES (%s, 'software_saas', %s, 'formal', %s, %s, %s, TRUE, %s, %s, 'enterprise', TRUE, 'active', 50000, %s)
-            RETURNING id
+            SELECT id FROM whatsflow_businesses
+            WHERE COALESCE(is_platform_bot, FALSE) = TRUE
+              AND (
+                  LOWER(COALESCE(partner_slug, '')) = %s
+                  OR LOWER(COALESCE(store_code, '')) = LOWER(%s)
+                  OR LOWER(name) = LOWER(%s)
+              )
+            ORDER BY id ASC
+            LIMIT 1
             """,
-            (
-                f"{clean_name} Platform AI",
-                f"Hello! Welcome to {clean_name}. How can I help you today?",
-                asst_name,
-                f"Official onboarding and software assistant for {clean_name}. Answer general plan, setup, and public merchant directory questions cleanly.",
-                f"{clean_name} Admin",
-                bot_code,
-                clean_slug,
-                clean_wa,
-            ),
+            (clean_slug, bot_code, f"{clean_name} Platform AI"),
         )
-        plat_biz_id = int(cur.fetchone()[0])
+        existing_bot = cur.fetchone()
+        if existing_bot:
+            plat_biz_id = int(existing_bot[0])
+            cur.execute(
+                """
+                UPDATE whatsflow_businesses
+                SET partner_slug = %s,
+                    whatsapp_display_number = COALESCE(NULLIF(%s, ''), whatsapp_display_number)
+                WHERE id = %s
+                """,
+                (clean_slug, clean_wa, plat_biz_id),
+            )
+        else:
+            candidate_code = bot_code
+            cur.execute(
+                "SELECT 1 FROM whatsflow_businesses WHERE LOWER(COALESCE(store_code, '')) = LOWER(%s) LIMIT 1",
+                (candidate_code,),
+            )
+            if cur.fetchone():
+                candidate_code = f"{bot_code[:12]}AI{secrets.token_hex(2).upper()}"
+            cur.execute(
+                """
+                INSERT INTO whatsflow_businesses (
+                    name, industry, welcome_message, ai_tone, assistant_name, business_summary,
+                    owner_name, is_platform_bot, store_code, partner_slug, plan_tier, ai_enabled,
+                    status, monthly_message_limit, whatsapp_display_number
+                )
+                VALUES (%s, 'software_saas', %s, 'formal', %s, %s, %s, TRUE, %s, %s, 'enterprise', TRUE, 'active', 50000, %s)
+                RETURNING id
+                """,
+                (
+                    f"{clean_name} Platform AI",
+                    f"Hello! Welcome to {clean_name}. How can I help you today?",
+                    asst_name,
+                    f"Official onboarding and software assistant for {clean_name}. Answer general plan, setup, and public merchant directory questions cleanly.",
+                    f"{clean_name} Admin",
+                    candidate_code,
+                    clean_slug,
+                    clean_wa,
+                ),
+            )
+            plat_biz_id = int(cur.fetchone()[0])
 
         cur.execute(
             """

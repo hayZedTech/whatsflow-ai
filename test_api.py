@@ -2890,6 +2890,8 @@ def test_multi_partner_saas_connectors_no_env_isolation(monkeypatch):
         mock_cur = mock_conn.return_value.__enter__.return_value.cursor.return_value.__enter__.return_value
         mock_cur.fetchone.side_effect = [
             None,   # slug does not exist yet
+            None,   # no existing platform bot row to reuse
+            None,   # store_code is available
             (70,),  # INSERT INTO whatsflow_businesses (Platform AI bot for Acme POS) RETURNING id
             (5, "acmepos", "Acme POS", "https://acmepos.io", "", "", 70, "+447700900999", "active", None),
         ]
@@ -3035,6 +3037,24 @@ def test_multi_partner_saas_connectors_no_env_isolation(monkeypatch):
         )
     assert qid_db_chat.status_code == 200
     assert qid_db_chat.json()["store_code"] == "JIMMAROF"
+
+    # 7. Creating partner 'qidvent' reuses existing legacy Qidvent Platform Bot row (no UniqueViolation on store_code='QIDVENT')
+    with patch("api.ensure_schema_updates"), patch("api.get_conn") as mock_conn:
+        mock_cur = mock_conn.return_value.__enter__.return_value.cursor.return_value.__enter__.return_value
+        mock_cur.fetchone.side_effect = [
+            None,   # slug 'qidvent' not yet in whatsflow_partner_platforms
+            (26,),  # existing Platform AI bot row #26 matched cleanly
+            (7, "qidvent", "Qidvent", "https://qidvent.com", "", "", 26, "+2349031610338", "active", None),
+        ]
+        reuse_res = client.post(
+            "/api/v1/admin/partners",
+            json={"name": "Qidvent", "slug": "qidvent", "api_base_url": "https://qidvent.com", "whatsapp_number": "+2349031610338"},
+            headers={"Authorization": f"Bearer {admin_tok}"},
+        )
+    assert reuse_res.status_code == 200
+    assert reuse_res.json()["platform_business_id"] == 26
+    assert reuse_res.json()["sync_secret"].startswith("wf_part_")
+
 
 
 

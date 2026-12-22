@@ -75,7 +75,7 @@ export default function SuperAdminPage() {
   const [bootstrapRole, setBootstrapRole] = useState<"super_admin" | "developer">("super_admin");
   const [passcodeInput, setPasscodeInput] = useState("");
 
-  const [activeTab, setActiveTab] = useState<"platform" | "owners" | "tenants">("tenants");
+  const [activeTab, setActiveTab] = useState<"platform" | "owners" | "tenants">("platform");
   const [notice, setNotice] = useState("");
   const [errorMsg, setErrorMsg] = useState("");
 
@@ -98,25 +98,14 @@ export default function SuperAdminPage() {
   const [faqText, setFaqText] = useState("");
   const [savingFaq, setSavingFaq] = useState(false);
 
-  // Provision Store Owner form
+  // Add Admin / Developer Login form
   const [newOwnerEmail, setNewOwnerEmail] = useState("");
   const [newOwnerName, setNewOwnerName] = useState("");
   const [newOwnerPassword, setNewOwnerPassword] = useState("");
-  const [newOwnerRole, setNewOwnerRole] = useState<"store_owner" | "developer" | "super_admin">("store_owner");
-  const [newOwnerLimit, setNewOwnerLimit] = useState(1);
-  const [newOwnerStoreName, setNewOwnerStoreName] = useState("");
-  const [newOwnerPlan, setNewOwnerPlan] = useState<"starter" | "growth" | "professional" | "enterprise">("growth");
+  const [newOwnerRole, setNewOwnerRole] = useState<"super_admin" | "developer" | "store_owner">("developer");
   const [creatingUser, setCreatingUser] = useState(false);
 
-  // Add Tenant Store form
-  const [tenantName, setTenantName] = useState("");
-  const [tenantOwnerId, setTenantOwnerId] = useState<string>("");
-  const [tenantPlan, setTenantPlan] = useState<"starter" | "growth" | "professional" | "enterprise">("growth");
-  const [tenantCode, setTenantCode] = useState("");
-  const [tenantExtId, setTenantExtId] = useState("");
-  const [creatingTenant, setCreatingTenant] = useState(false);
-
-  // Inline Tenant Edit modal/row
+  // Inline Legacy Store Link / Code Edit modal
   const [editingTenant, setEditingTenant] = useState<TenantStore | null>(null);
 
   const loadAdminData = useCallback(async () => {
@@ -285,9 +274,6 @@ export default function SuperAdminPage() {
           full_name: newOwnerName.trim(),
           password: newOwnerPassword,
           role: newOwnerRole,
-          allowed_store_limit: Number(newOwnerLimit) || 1,
-          store_name: newOwnerStoreName.trim() || null,
-          plan_tier: newOwnerPlan,
         }),
       });
       const data = await res.json();
@@ -295,44 +281,12 @@ export default function SuperAdminPage() {
       setNewOwnerEmail("");
       setNewOwnerName("");
       setNewOwnerPassword("");
-      setNewOwnerStoreName("");
-      setNotice(`Provisioned ${data.user.email} (${data.user.role}).`);
+      setNotice(`Added ${data.user.email} (${data.user.role}).`);
       await loadAdminData();
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : "Create failed");
     } finally {
       setCreatingUser(false);
-    }
-  }
-
-  async function handleCreateTenant(e: React.FormEvent) {
-    e.preventDefault();
-    setCreatingTenant(true);
-    setNotice("");
-    setErrorMsg("");
-    try {
-      const res = await apiFetch("/api/v1/admin/tenants", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          name: tenantName.trim(),
-          owner_user_id: tenantOwnerId ? Number(tenantOwnerId) : null,
-          plan_tier: tenantPlan,
-          store_code: tenantCode.trim() || null,
-          external_store_id: tenantExtId.trim() || null,
-        }),
-      });
-      const data = await res.json();
-      if (!res.ok) throw new Error(data.detail || "Failed creating tenant store");
-      setTenantName("");
-      setTenantCode("");
-      setTenantExtId("");
-      setNotice(`Registered store "${data.name}" (#${data.store_code}).`);
-      await loadAdminData();
-    } catch (err) {
-      setErrorMsg(err instanceof Error ? err.message : "Create tenant failed");
-    } finally {
-      setCreatingTenant(false);
     }
   }
 
@@ -605,9 +559,9 @@ export default function SuperAdminPage() {
 
         <div className="flex flex-wrap gap-2">
           {[
-            { id: "tenants" as const, label: `Tenant Stores & Plans (${tenants.length})` },
-            { id: "owners" as const, label: `Store Owners & Logins (${users.length})` },
             { id: "platform" as const, label: "Qidvent Platform AI (General)" },
+            { id: "tenants" as const, label: `Synced Qidvent Stores (${tenants.length})` },
+            { id: "owners" as const, label: `Admin & Synced Users (${users.length})` },
           ].map((t) => (
             <button
               key={t.id}
@@ -624,74 +578,21 @@ export default function SuperAdminPage() {
           ))}
         </div>
 
-        {/* TAB 1: TENANT STORES & PLANS */}
+        {/* TAB 2: SYNCED QIDVENT STORES (Read-Only Plan Status from Qidvent) */}
         {activeTab === "tenants" && (
           <div className="space-y-4">
-            <form
-              onSubmit={handleCreateTenant}
-              className="bg-white dark:bg-slate-900 rounded-2xl border border-gray-200 dark:border-slate-800 p-4 sm:p-5 space-y-3"
-            >
-              <h2 className="text-sm font-extrabold">Register New Store Under Qidvent</h2>
-              <div className="grid grid-cols-1 sm:grid-cols-5 gap-2.5">
-                <input
-                  required
-                  value={tenantName}
-                  onChange={(e) => setTenantName(e.target.value)}
-                  placeholder="Store Name *"
-                  className="bg-gray-50 dark:bg-slate-800 border border-gray-300 dark:border-slate-700 rounded-xl px-3 py-2 text-xs"
-                />
-                <select
-                  value={tenantOwnerId}
-                  onChange={(e) => setTenantOwnerId(e.target.value)}
-                  className="bg-gray-50 dark:bg-slate-800 border border-gray-300 dark:border-slate-700 rounded-xl px-3 py-2 text-xs"
-                >
-                  <option value="">Select Store Owner...</option>
-                  {users.map((u) => (
-                    <option key={u.id} value={u.id}>
-                      {u.full_name || u.email} ({u.email})
-                    </option>
-                  ))}
-                </select>
-                <select
-                  value={tenantPlan}
-                  onChange={(e) => setTenantPlan(e.target.value as "starter" | "growth" | "professional" | "enterprise")}
-                  className="bg-gray-50 dark:bg-slate-800 border border-gray-300 dark:border-slate-700 rounded-xl px-3 py-2 text-xs"
-                >
-                  <option value="starter">Starter (AI Locked)</option>
-                  <option value="growth">Growth (AI Enabled)</option>
-                  <option value="professional">Professional (AI Enabled)</option>
-                  <option value="enterprise">Enterprise (AI Enabled)</option>
-                </select>
-                <input
-                  value={tenantCode}
-                  onChange={(e) => setTenantCode(e.target.value.toUpperCase())}
-                  placeholder="Code (e.g. JIMMAROF)"
-                  className="bg-gray-50 dark:bg-slate-800 border border-gray-300 dark:border-slate-700 rounded-xl px-3 py-2 text-xs font-mono"
-                />
-                <button
-                  type="submit"
-                  disabled={creatingTenant}
-                  className="bg-indigo-600 hover:bg-indigo-700 text-white rounded-xl px-4 py-2 text-xs font-extrabold cursor-pointer disabled:opacity-50"
-                >
-                  {creatingTenant ? "Creating..." : "+ Add Store"}
-                </button>
-              </div>
-              <input
-                value={tenantExtId}
-                onChange={(e) => setTenantExtId(e.target.value)}
-                placeholder="Optional Qidvent Store ID (for future billing sync)"
-                className="w-full sm:w-80 bg-gray-50 dark:bg-slate-800 border border-gray-300 dark:border-slate-700 rounded-xl px-3 py-1.5 text-xs"
-              />
-            </form>
+            <div className="bg-indigo-50 dark:bg-indigo-950/40 rounded-2xl border border-indigo-200 dark:border-indigo-500/30 p-4 text-xs text-indigo-900 dark:text-indigo-200">
+              <strong>Managed by Qidvent:</strong> Stores, subscription plans (Starter / Growth / Professional / Enterprise), and AI feature access are registered and controlled inside <strong>Qidvent Admin</strong> (`qidvent.com/admin`). Stores appear here automatically once enabled on Qidvent. Use <strong>Edit / Link Owner</strong> below only to assign a legacy store or update its `#StoreCode`.
+            </div>
 
             <div className="bg-white dark:bg-slate-900 rounded-2xl border border-gray-200 dark:border-slate-800 overflow-x-auto">
               <table className="w-full text-left text-xs">
                 <thead className="bg-gray-50 dark:bg-slate-800/70 text-[11px] uppercase text-gray-500 dark:text-slate-300">
                   <tr>
-                    <th className="p-3">Store &amp; Code</th>
-                    <th className="p-3">Assigned Owner</th>
-                    <th className="p-3">Plan Tier</th>
-                    <th className="p-3">AI Access</th>
+                    <th className="p-3">Store &amp; #Code</th>
+                    <th className="p-3">Owner</th>
+                    <th className="p-3">Qidvent Plan (Synced)</th>
+                    <th className="p-3">AI Status</th>
                     <th className="p-3">Usage (Mo)</th>
                     <th className="p-3">Actions</th>
                   </tr>
@@ -704,46 +605,32 @@ export default function SuperAdminPage() {
                           #{t.id} {t.name}
                         </div>
                         <div className="text-[11px] text-gray-500 font-mono">
-                          Code: #{t.store_code} {t.external_store_id ? `| Qidvent ID: ${t.external_store_id}` : ""}
+                          Code: #{t.store_code} {t.external_store_id ? `| Qidvent Store #${t.external_store_id}` : "| Legacy"}
                         </div>
                       </td>
                       <td className="p-3">
                         <div>{t.owner_name || "Unclaimed"}</div>
-                        <div className="text-[11px] text-gray-500">{t.owner_email || "Assign an owner"}</div>
+                        <div className="text-[11px] text-gray-500">{t.owner_email || "Not linked yet"}</div>
                       </td>
                       <td className="p-3">
-                        <select
-                          value={t.plan_tier}
-                          onChange={(e) =>
-                            void handleQuickTenantPatch(t.id, {
-                              plan_tier: e.target.value,
-                              ai_enabled: e.target.value !== "starter",
-                            })
-                          }
-                          className="bg-gray-50 dark:bg-slate-800 border border-gray-300 dark:border-slate-700 rounded-lg px-2 py-1 text-xs"
-                        >
-                          <option value="starter">starter</option>
-                          <option value="growth">growth</option>
-                          <option value="professional">professional</option>
-                          <option value="enterprise">enterprise</option>
-                        </select>
+                        <span className="px-2.5 py-1 rounded-full bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-200 uppercase text-[11px] font-bold">
+                          {t.plan_tier}
+                        </span>
                       </td>
                       <td className="p-3">
-                        <button
-                          type="button"
-                          onClick={() => void handleQuickTenantPatch(t.id, { ai_enabled: !t.ai_enabled })}
-                          className={`px-2.5 py-1 rounded-full text-[11px] font-bold cursor-pointer ${
-                            t.ai_enabled
+                        <span
+                          className={`px-2.5 py-1 rounded-full text-[11px] font-bold ${
+                            t.ai_enabled && t.status === "active"
                               ? "bg-emerald-100 text-emerald-800 dark:bg-emerald-950/60 dark:text-emerald-200"
                               : "bg-rose-100 text-rose-800 dark:bg-rose-950/60 dark:text-rose-200"
                           }`}
                         >
-                          {t.ai_enabled ? "AI Enabled" : "AI Locked"}
-                        </button>
+                          {t.status !== "active" ? "Suspended" : t.ai_enabled ? "AI Active" : "Locked on Qidvent"}
+                        </span>
                       </td>
                       <td className="p-3">
                         <div>
-                          {t.messages_this_month} / {t.monthly_message_limit} msgs
+                          {t.messages_this_month} msgs
                         </div>
                         <div className="text-[11px] text-gray-500">{t.staff_count} staff</div>
                       </td>
@@ -754,7 +641,7 @@ export default function SuperAdminPage() {
                             onClick={() => setEditingTenant(t)}
                             className="px-2.5 py-1 rounded-lg bg-indigo-50 dark:bg-indigo-950/50 text-indigo-700 dark:text-indigo-200 font-bold cursor-pointer"
                           >
-                            Edit / Assign
+                            Link Owner / #Code
                           </button>
                           <button
                             type="button"
@@ -765,7 +652,7 @@ export default function SuperAdminPage() {
                             }
                             className="px-2.5 py-1 rounded-lg bg-gray-100 dark:bg-slate-800 font-bold cursor-pointer"
                           >
-                            {t.status === "active" ? "Suspend" : "Activate"}
+                            {t.status === "active" ? "Pause" : "Resume"}
                           </button>
                         </div>
                       </td>
@@ -777,15 +664,20 @@ export default function SuperAdminPage() {
           </div>
         )}
 
-        {/* TAB 2: STORE OWNERS & LOGINS */}
+        {/* TAB 3: PLATFORM ADMINS & SYNCED USERS */}
         {activeTab === "owners" && (
           <div className="space-y-4">
             <form
               onSubmit={handleCreateUser}
               className="bg-white dark:bg-slate-900 rounded-2xl border border-gray-200 dark:border-slate-800 p-4 sm:p-5 space-y-3"
             >
-              <h2 className="text-sm font-extrabold">Provision Approved Store Owner or Team Admin</h2>
-              <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+              <div>
+                <h2 className="text-sm font-extrabold">Add Super Admin or Developer Login</h2>
+                <p className="text-xs text-gray-500 dark:text-slate-400">
+                  Store Owners sync automatically from Qidvent when their store is enabled. Use this form only to add platform team logins (Developer / Super Admin).
+                </p>
+              </div>
+              <div className="grid grid-cols-1 sm:grid-cols-5 gap-2.5">
                 <input
                   type="email"
                   required
@@ -807,52 +699,24 @@ export default function SuperAdminPage() {
                   minLength={6}
                   value={newOwnerPassword}
                   onChange={(e) => setNewOwnerPassword(e.target.value)}
-                  placeholder="Temporary Password (min 6) *"
+                  placeholder="Password (min 6) *"
                   className="bg-gray-50 dark:bg-slate-800 border border-gray-300 dark:border-slate-700 rounded-xl px-3 py-2 text-xs"
                 />
-              </div>
-              <div className="grid grid-cols-1 sm:grid-cols-5 gap-2.5">
                 <select
                   value={newOwnerRole}
-                  onChange={(e) => setNewOwnerRole(e.target.value as "store_owner" | "developer" | "super_admin")}
+                  onChange={(e) => setNewOwnerRole(e.target.value as "super_admin" | "developer" | "store_owner")}
                   className="bg-gray-50 dark:bg-slate-800 border border-gray-300 dark:border-slate-700 rounded-xl px-3 py-2 text-xs"
                 >
-                  <option value="store_owner">Store Owner</option>
                   <option value="developer">Developer</option>
                   <option value="super_admin">Super Admin</option>
-                </select>
-                <input
-                  type="number"
-                  min={1}
-                  max={50}
-                  value={newOwnerLimit}
-                  onChange={(e) => setNewOwnerLimit(Number(e.target.value) || 1)}
-                  placeholder="Store Slots"
-                  title="Max stores this login can register"
-                  className="bg-gray-50 dark:bg-slate-800 border border-gray-300 dark:border-slate-700 rounded-xl px-3 py-2 text-xs"
-                />
-                <input
-                  value={newOwnerStoreName}
-                  onChange={(e) => setNewOwnerStoreName(e.target.value)}
-                  placeholder="Initial Store Name (optional)"
-                  className="bg-gray-50 dark:bg-slate-800 border border-gray-300 dark:border-slate-700 rounded-xl px-3 py-2 text-xs"
-                />
-                <select
-                  value={newOwnerPlan}
-                  onChange={(e) => setNewOwnerPlan(e.target.value as "starter" | "growth" | "professional" | "enterprise")}
-                  className="bg-gray-50 dark:bg-slate-800 border border-gray-300 dark:border-slate-700 rounded-xl px-3 py-2 text-xs"
-                >
-                  <option value="growth">Growth Plan</option>
-                  <option value="professional">Professional Plan</option>
-                  <option value="enterprise">Enterprise Plan</option>
-                  <option value="starter">Starter (AI Locked)</option>
+                  <option value="store_owner">Legacy Store Owner</option>
                 </select>
                 <button
                   type="submit"
                   disabled={creatingUser}
                   className="bg-indigo-600 hover:bg-indigo-700 text-white rounded-xl px-4 py-2 text-xs font-extrabold cursor-pointer disabled:opacity-50"
                 >
-                  {creatingUser ? "Saving..." : "+ Register User"}
+                  {creatingUser ? "Saving..." : "+ Add User"}
                 </button>
               </div>
             </form>
@@ -863,7 +727,7 @@ export default function SuperAdminPage() {
                   <tr>
                     <th className="p-3">User</th>
                     <th className="p-3">Role</th>
-                    <th className="p-3">Paid Store Slots</th>
+                    <th className="p-3">Linked Stores</th>
                     <th className="p-3">Status</th>
                     <th className="p-3">Actions</th>
                   </tr>
@@ -877,7 +741,7 @@ export default function SuperAdminPage() {
                       </td>
                       <td className="p-3 uppercase font-bold text-[11px]">{u.role}</td>
                       <td className="p-3">
-                        {u.owned_store_count} / {u.allowed_store_limit} stores
+                        {u.owned_store_count} store(s)
                       </td>
                       <td className="p-3">
                         <span
@@ -891,15 +755,6 @@ export default function SuperAdminPage() {
                         </span>
                       </td>
                       <td className="p-3 flex gap-1.5">
-                        <button
-                          type="button"
-                          onClick={() =>
-                            void handleUpdateUserPatch(u.id, { allowed_store_limit: u.allowed_store_limit + 1 })
-                          }
-                          className="px-2.5 py-1 rounded-lg bg-indigo-50 dark:bg-indigo-950/50 text-indigo-700 dark:text-indigo-200 font-bold cursor-pointer"
-                        >
-                          +1 Store Slot
-                        </button>
                         <button
                           type="button"
                           onClick={() =>

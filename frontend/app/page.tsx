@@ -2956,7 +2956,7 @@ export default function WhatsFlowDashboard() {
                     Admin Console
                   </a>
                 )}
-                {(authStatus?.is_super_admin || authStatus?.user?.can_create_store !== false) && (
+                {(authStatus?.is_super_admin) && (
                   <button
                     type="button"
                     onClick={() => setShowNewBiz(true)}

@@ -5727,17 +5727,21 @@ export default function WhatsFlowDashboard() {
                 <div>
                   <div className="flex items-center justify-between gap-2 mb-1">
                     <label className="block text-xs font-semibold text-gray-700 dark:text-slate-100">
-                      Human Escalation Phone / WhatsApp
+                      Human Escalation Phone / WhatsApp ({settingsEscalationEntries.length}/5 max)
                     </label>
-                    <button
-                      type="button"
-                      onClick={() =>
-                        setSettingsEscalationEntries((prev) => [...prev, { dialCode: "+234", local: "" }])
-                      }
-                      className="text-[11px] font-bold text-emerald-700 dark:text-emerald-300 hover:underline cursor-pointer"
-                    >
-                      + Add Number
-                    </button>
+                    {settingsEscalationEntries.length < 5 && (
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setSettingsEscalationEntries((prev) =>
+                            prev.length >= 5 ? prev : [...prev, { dialCode: "+234", local: "" }]
+                          )
+                        }
+                        className="text-[11px] font-bold text-emerald-700 dark:text-emerald-300 hover:underline cursor-pointer"
+                      >
+                        + Add Number
+                      </button>
+                    )}
                   </div>
                   <div className="space-y-1.5">
                     {settingsEscalationEntries.map((entry, idx) => (

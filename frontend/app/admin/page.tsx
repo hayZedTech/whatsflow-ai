@@ -41,6 +41,7 @@ interface PlatformBot {
   owner_name: string | null;
   store_code: string | null;
   has_whatsapp_phone?: boolean;
+  whatsapp_display_number?: string | null;
 }
 
 interface MyStoreShortcut {
@@ -90,8 +91,9 @@ export default function SuperAdminPage() {
   const [botOwnerName, setBotOwnerName] = useState("Quadri Olamilekan");
   const [botWelcome, setBotWelcome] = useState("");
   const [botSummary, setBotSummary] = useState("");
-  const [botEscalation, setBotEscalation] = useState("");
+  const [botEscalations, setBotEscalations] = useState<string[]>([""]);
   const [botSharedPhoneId, setBotSharedPhoneId] = useState("");
+  const [botDisplayNumber, setBotDisplayNumber] = useState("");
   const [savingBot, setSavingBot] = useState(false);
   const [faqText, setFaqText] = useState("");
   const [savingFaq, setSavingFaq] = useState(false);
@@ -140,7 +142,13 @@ export default function SuperAdminPage() {
         setBotOwnerName(bot.owner_name || "Quadri Olamilekan");
         setBotWelcome(bot.welcome_message || "");
         setBotSummary(bot.business_summary || "");
-        setBotEscalation(bot.escalation_phone || "");
+        const parsedEsc = (bot.escalation_phone || "")
+          .split(",")
+          .map((s) => s.trim())
+          .filter(Boolean)
+          .slice(0, 5);
+        setBotEscalations(parsedEsc.length > 0 ? parsedEsc : [""]);
+        setBotDisplayNumber(bot.whatsapp_display_number || "");
       }
       const [uRes, tRes] = await Promise.all([
         apiFetch("/api/v1/admin/users"),
@@ -219,8 +227,9 @@ export default function SuperAdminPage() {
           industry: "software_saas",
           ai_tone: "formal",
           welcome_message: botWelcome.trim() || "Hello! Welcome to Qidvent. How can we help your business today?",
-          escalation_phone: botEscalation.trim() || null,
+          escalation_phone: botEscalations.map((s) => s.trim()).filter(Boolean).slice(0, 5).join(", ") || null,
           whatsapp_phone_id: botSharedPhoneId.trim() || null,
+          whatsapp_display_number: botDisplayNumber.trim() || "",
           payment_mode: "paystack",
           assistant_name: botAssistant.trim() || "Lina",
           owner_name: botOwnerName.trim() || "Quadri Olamilekan",
@@ -942,7 +951,7 @@ export default function SuperAdminPage() {
                   />
                 </div>
               </div>
-              <div className="grid grid-cols-2 gap-2.5">
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
                 <div>
                   <label className="block text-[11px] font-semibold mb-1">App Owner Name</label>
                   <input
@@ -952,13 +961,46 @@ export default function SuperAdminPage() {
                   />
                 </div>
                 <div>
-                  <label className="block text-[11px] font-semibold mb-1">Sales Escalation Phone</label>
-                  <input
-                    value={botEscalation}
-                    onChange={(e) => setBotEscalation(e.target.value)}
-                    placeholder="+23480..."
-                    className="w-full bg-gray-50 dark:bg-slate-800 border border-gray-300 dark:border-slate-700 rounded-xl px-3 py-2 text-xs"
-                  />
+                  <div className="flex items-center justify-between mb-1">
+                    <label className="block text-[11px] font-semibold">
+                      Escalation Phones ({botEscalations.length}/5 max)
+                    </label>
+                    {botEscalations.length < 5 && (
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setBotEscalations((prev) => (prev.length >= 5 ? prev : [...prev, ""]))
+                        }
+                        className="text-[11px] font-bold text-indigo-600 dark:text-indigo-300 hover:underline cursor-pointer"
+                      >
+                        + Add Number
+                      </button>
+                    )}
+                  </div>
+                  <div className="space-y-1.5">
+                    {botEscalations.map((num, idx) => (
+                      <div key={idx} className="flex items-center gap-1.5">
+                        <input
+                          value={num}
+                          onChange={(e) => {
+                            const val = e.target.value;
+                            setBotEscalations((prev) => prev.map((v, i) => (i === idx ? val : v)));
+                          }}
+                          placeholder="+23480..."
+                          className="flex-1 bg-gray-50 dark:bg-slate-800 border border-gray-300 dark:border-slate-700 rounded-xl px-3 py-1.5 text-xs"
+                        />
+                        {botEscalations.length > 1 && (
+                          <button
+                            type="button"
+                            onClick={() => setBotEscalations((prev) => prev.filter((_, i) => i !== idx))}
+                            className="px-2 py-1.5 rounded-xl text-xs font-bold text-rose-500 border border-rose-300/40 cursor-pointer"
+                          >
+                            &times;
+                          </button>
+                        )}
+                      </div>
+                    ))}
+                  </div>
                 </div>
               </div>
               <div>
@@ -980,16 +1022,29 @@ export default function SuperAdminPage() {
                   className="w-full bg-gray-50 dark:bg-slate-800 border border-gray-300 dark:border-slate-700 rounded-xl px-3 py-2 text-xs"
                 />
               </div>
-              <div>
-                <label className="block text-[11px] font-semibold mb-1">
-                  Shared Meta WhatsApp Phone Number ID ({platformBot.has_whatsapp_phone ? "Connected" : "Optional"})
-                </label>
-                <input
-                  value={botSharedPhoneId}
-                  onChange={(e) => setBotSharedPhoneId(e.target.value)}
-                  placeholder="Paste Meta Phone Number ID to use as shared gateway"
-                  className="w-full bg-gray-50 dark:bg-slate-800 border border-gray-300 dark:border-slate-700 rounded-xl px-3 py-2 text-xs"
-                />
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                <div>
+                  <label className="block text-[11px] font-semibold mb-1">
+                    Shared Meta WhatsApp Phone Number ID ({platformBot.has_whatsapp_phone ? "Connected" : "Optional"})
+                  </label>
+                  <input
+                    value={botSharedPhoneId}
+                    onChange={(e) => setBotSharedPhoneId(e.target.value)}
+                    placeholder="Paste Meta Phone Number ID"
+                    className="w-full bg-gray-50 dark:bg-slate-800 border border-gray-300 dark:border-slate-700 rounded-xl px-3 py-2 text-xs"
+                  />
+                </div>
+                <div>
+                  <label className="block text-[11px] font-semibold mb-1">
+                    Shared AI Display Number (For &quot;Continue on WhatsApp&quot;)
+                  </label>
+                  <input
+                    value={botDisplayNumber}
+                    onChange={(e) => setBotDisplayNumber(e.target.value)}
+                    placeholder="e.g. +23480..."
+                    className="w-full bg-gray-50 dark:bg-slate-800 border border-gray-300 dark:border-slate-700 rounded-xl px-3 py-2 text-xs"
+                  />
+                </div>
               </div>
               <button
                 type="submit"

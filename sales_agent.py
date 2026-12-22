@@ -2219,3 +2219,115 @@ def handle_demo_whatsapp_message(
         "order_created": captured_order,
         "sandbox": True,
     }
+
+
+def handle_widget_chat(
+    business_id: int,
+    incoming_text: str,
+    history: list[dict] | None = None,
+    caller_role: str = "customer",
+) -> dict:
+    """Stateless embedded web widget chat backed by a real business's catalog, overview, and optional live data."""
+    with get_conn() as conn, conn.cursor() as cur:
+        cur.execute(
+            """
+            SELECT id, name, industry, welcome_message,
+                   COALESCE(ai_tone, 'friendly_lagos'), escalation_phone,
+                   COALESCE(assistant_name, 'Lina'), COALESCE(business_summary, ''),
+                   COALESCE(live_products_url, ''), COALESCE(live_sales_url, ''),
+                   COALESCE(live_api_key, ''), COALESCE(live_api_sources, ''),
+                   COALESCE(owner_name, ''), COALESCE(is_platform_bot, FALSE),
+                   COALESCE(store_code, '')
+            FROM whatsflow_businesses
+            WHERE id = %s
+            """,
+            (business_id,),
+        )
+        b_row = cur.fetchone()
+    if not b_row:
+        raise ValueError(f"Business {business_id} not found.")
+
+    live_sources = resolve_live_sources(b_row[11], b_row[8], b_row[9])
+    business = {
+        "id": b_row[0],
+        "name": b_row[1],
+        "industry": b_row[2],
+        "welcome_message": b_row[3],
+        "ai_tone": b_row[4],
+        "escalation_phone": b_row[5],
+        "assistant_name": b_row[6] or "Lina",
+        "business_summary": b_row[7],
+        "live_api_key": b_row[10],
+        "live_api_sources": live_sources,
+        "owner_name": b_row[12],
+        "is_platform_bot": bool(b_row[13]),
+        "store_code": b_row[14] or "",
+    }
+
+    catalog_hits = search_business_catalog(business_id, incoming_text, top_k=5)
+    catalog_text = "\n\n".join(catalog_hits) if catalog_hits else "No uploaded PDF/text catalog snippets matched directly."
+
+    safe_history = (history or [])[-8:]
+    history_text = (
+        "\n".join(f"{str(m.get('role', 'user')).upper()}: {str(m.get('content', ''))[:400]}" for m in safe_history)
+        or "None yet."
+    )
+
+    tools = []
+    if caller_role == "owner" and not business["is_platform_bot"] and live_sources:
+        def lookup_live_table(table_name: str, search: str = "") -> dict:
+            """Query a live connected store table by name (products, sales, customers, staff, branches, etc.)."""
+            return fetch_live_business_data(business, table_name, search=search)
+
+        tools.append(lookup_live_table)
+
+    tone_style = TONE_INSTRUCTIONS.get(business["ai_tone"], TONE_INSTRUCTIONS["friendly_lagos"])
+    platform_guard = (
+        "You are Qidvent's official software & onboarding AI rep. Help visitors and store users understand Qidvent POS/inventory plans, features, Bluetooth printer compatibility, and WhatsFlow AI. Never invent or expose any private store records."
+        if business["is_platform_bot"]
+        else f"You are {business['assistant_name']}, AI assistant for {business['name']}. Answer based strictly on BUSINESS OVERVIEW, CATALOG, and live store tools if available."
+    )
+    system_instruction = (
+        f"{platform_guard}\n"
+        f"TONE: {tone_style}\n"
+        "WEB WIDGET RULES: Keep replies concise, warm, and well-structured (1 to 4 short sentences or clean bullet points). "
+        "NEVER use em-dashes or en-dashes. "
+        "If helpful, mention they can click 'Continue on WhatsApp' below to pick up with a rep on WhatsApp."
+    )
+    prompt = (
+        f"BUSINESS OVERVIEW:\n{business['business_summary'] or business['welcome_message']}\n\n"
+        f"KNOWLEDGE BASE & FAQ MATCHES:\n{catalog_text}\n\n"
+        f"RECENT WIDGET CHAT:\n{history_text}\n\n"
+        f"USER QUESTION:\n{incoming_text[:600]}"
+    )
+
+    candidate_models = [m for m in dict.fromkeys([GEN_MODEL, *FALLBACK_MODELS]) if m]
+    response = None
+    last_err: Exception | None = None
+    for idx, model_name in enumerate(candidate_models):
+        try:
+            response = client.models.generate_content(
+                model=model_name,
+                contents=prompt,
+                config=types.GenerateContentConfig(
+                    system_instruction=system_instruction,
+                    tools=tools or None,
+                    temperature=0.2,
+                ),
+            )
+            break
+        except Exception as exc:
+            last_err = exc
+            if not _is_transient_ai_error(exc) or idx == len(candidate_models) - 1:
+                raise
+            time.sleep(0.5)
+
+    if response is None:
+        raise RuntimeError("AI assistant is temporarily busy right now.") from last_err
+
+    return {
+        "reply": (response.text or "").strip() or business["welcome_message"],
+        "assistant_name": business["assistant_name"],
+        "business_name": business["name"],
+        "store_code": business["store_code"] or ("QIDVENT" if business["is_platform_bot"] else ""),
+    }

@@ -23,6 +23,7 @@ from catalog_rag import ingest_catalog_pdf, ingest_catalog_text
 from cloudinary_storage import upload_to_cloudinary
 from db import (
     DEFAULT_ROLE_PERMISSIONS,
+    MAX_ESCALATION_PHONES,
     ensure_schema_updates,
     format_escalation_phones,
     get_conn,
@@ -35,6 +36,7 @@ from sales_agent import (
     fetch_live_business_data,
     handle_demo_whatsapp_message,
     handle_whatsapp_message,
+    handle_widget_chat,
     resolve_live_sources,
     save_message,
     summarize_voice_call,
@@ -131,6 +133,14 @@ class BusinessCreate(BaseModel):
     owner_name: str = Field(..., min_length=2)
     owner_phone: Optional[str] = None
     store_code: Optional[str] = None
+    whatsapp_display_number: Optional[str] = None
+
+
+class WidgetChatRequest(BaseModel):
+    message: str = Field(..., min_length=1, max_length=600)
+    history: list[dict] = Field(default_factory=list)
+    mode: Literal["platform", "store"] = "platform"
+    external_store_id: Optional[str] = None
 
 
 class BusinessSettingsUpdate(BaseModel):
@@ -154,6 +164,14 @@ class BusinessSettingsUpdate(BaseModel):
     owner_name: str = Field(..., min_length=2)
     owner_phone: Optional[str] = None
     store_code: Optional[str] = None
+    whatsapp_display_number: Optional[str] = None
+
+
+class WidgetChatRequest(BaseModel):
+    message: str = Field(..., min_length=1, max_length=600)
+    history: list[dict] = Field(default_factory=list)
+    mode: Literal["platform", "store"] = "platform"
+    external_store_id: Optional[str] = None
 
 
 class AiToggleRequest(BaseModel):
@@ -544,6 +562,7 @@ def _serialize_business_row(r) -> dict:
         "is_platform_bot": bool(r[25]) if has_ext else False,
         "external_store_id": (r[26] or None) if has_ext else None,
         "monthly_message_limit": int(r[27] or 2000) if has_ext else 2000,
+        "whatsapp_display_number": (r[28] or None) if len(r) >= 29 else None,
     }
 
 
@@ -904,6 +923,94 @@ async def demo_sandbox_chat(payload: DemoChatRequest, request: Request) -> dict:
         raise HTTPException(status_code=502, detail=f"Demo AI failed: {exc}") from exc
 
 
+def _resolve_widget_whatsapp_digits(cur) -> tuple[int, str, str, str]:
+    """Return (platform_biz_id, assistant_name, bot_name, public_whatsapp_digits)."""
+    cur.execute(
+        """
+        SELECT id, COALESCE(assistant_name, 'Lina'), name, COALESCE(whatsapp_display_number, '')
+        FROM whatsflow_businesses
+        WHERE COALESCE(is_platform_bot, FALSE) = TRUE
+        ORDER BY id ASC
+        LIMIT 1
+        """
+    )
+    row = cur.fetchone()
+    if not row:
+        raise HTTPException(status_code=404, detail="Qidvent Platform AI is not initialized yet.")
+    raw_num = (row[3] or "").strip() or os.getenv("WHATSAPP_PUBLIC_NUMBER", "").strip() or os.getenv("QIDVENT_WHATSAPP_NUMBER", "").strip()
+    digits = "".join(ch for ch in raw_num if ch.isdigit())
+    return int(row[0]), (row[1] or "Lina"), (row[2] or "Qidvent Platform AI"), digits
+
+
+@app.get("/api/v1/widget/config", tags=["Web Chat Widget"])
+def get_public_widget_config() -> dict:
+    """Return public Qidvent Platform AI widget configuration and registered WhatsApp number."""
+    ensure_schema_updates()
+    with get_conn() as conn, conn.cursor() as cur:
+        plat_id, asst_name, bot_name, wa_digits = _resolve_widget_whatsapp_digits(cur)
+    return {
+        "platform_business_id": plat_id,
+        "assistant_name": asst_name,
+        "bot_name": bot_name,
+        "store_code": "QIDVENT",
+        "whatsapp_number": wa_digits or None,
+    }
+
+
+@app.post("/api/v1/widget/chat", tags=["Web Chat Widget"])
+async def widget_chat_reply(
+    payload: WidgetChatRequest,
+    request: Request,
+    x_qidvent_sync_secret: Optional[str] = Header(default=None),
+) -> dict:
+    """Handle Qidvent embedded chat widget requests (Platform AI by default, or Store AI when authenticated)."""
+    ensure_schema_updates()
+    client_ip = request.client.host if request.client else "unknown"
+    auth.check_demo_rate_limit(client_ip)
+
+    with get_conn() as conn, conn.cursor() as cur:
+        plat_id, _asst, _bname, wa_digits = _resolve_widget_whatsapp_digits(cur)
+        target_biz_id = plat_id
+        caller_role = "customer"
+
+        if payload.mode == "store" and (payload.external_store_id or "").strip():
+            expected = os.getenv("QIDVENT_SYNC_SECRET", "").strip()
+            if not expected or not x_qidvent_sync_secret or not hmac.compare_digest(x_qidvent_sync_secret.strip(), expected):
+                raise HTTPException(status_code=403, detail="Authenticated Qidvent session required for Store AI widget mode.")
+            cur.execute(
+                """
+                SELECT id, COALESCE(status, 'active'), COALESCE(ai_enabled, TRUE)
+                FROM whatsflow_businesses
+                WHERE external_store_id = %s AND COALESCE(is_platform_bot, FALSE) = FALSE
+                LIMIT 1
+                """,
+                (payload.external_store_id.strip(),),
+            )
+            st_row = cur.fetchone()
+            if not st_row:
+                raise HTTPException(status_code=404, detail="Store is not linked to WhatsFlow AI yet.")
+            if st_row[1] != "active" or not st_row[2]:
+                raise HTTPException(status_code=403, detail="WhatsFlow AI is paused or not included in this store's plan.")
+            target_biz_id = int(st_row[0])
+            caller_role = "owner"
+
+    try:
+        out = await asyncio.to_thread(
+            handle_widget_chat,
+            target_biz_id,
+            payload.message.strip(),
+            payload.history,
+            caller_role,
+        )
+    except Exception as exc:
+        raise HTTPException(status_code=502, detail=f"Widget AI failed: {exc}") from exc
+
+    return {
+        **out,
+        "whatsapp_number": wa_digits or None,
+    }
+
+
 @app.get("/api/v1/businesses", tags=["Businesses"], dependencies=[Depends(auth.require_owner)])
 def list_businesses(actor: dict = Depends(auth.get_auth_actor)) -> list[dict]:
     ensure_schema_updates()
@@ -993,6 +1100,8 @@ def create_business(payload: BusinessCreate, actor: dict = Depends(auth.get_auth
                     "Upgrade or pay for another store slot in Qidvent before registering a new store."
                 ),
             )
+    if len(parse_escalation_phones(payload.escalation_phone)) > MAX_ESCALATION_PHONES:
+        raise HTTPException(status_code=422, detail=f"Maximum of {MAX_ESCALATION_PHONES} escalation phone numbers allowed.")
     sources_json = (
         json.dumps([s.model_dump() for s in payload.live_api_sources])
         if payload.live_api_sources is not None
@@ -1218,7 +1327,7 @@ def get_admin_overview(actor: dict = Depends(auth.get_auth_actor)) -> dict:
                    COALESCE(store_code, ''), COALESCE(plan_tier, 'enterprise'),
                    COALESCE(ai_enabled, TRUE), COALESCE(status, 'active'),
                    COALESCE(is_platform_bot, TRUE), COALESCE(external_store_id, ''),
-                   COALESCE(monthly_message_limit, 50000)
+                   COALESCE(monthly_message_limit, 50000), COALESCE(whatsapp_display_number, '')
             FROM whatsflow_businesses
             WHERE COALESCE(is_platform_bot, FALSE) = TRUE
             ORDER BY id ASC
@@ -1728,6 +1837,8 @@ def update_business_settings(business_id: int, payload: BusinessSettingsUpdate) 
     ensure_schema_updates()
     if payload.owner_name is not None and len(payload.owner_name.strip()) < 2:
         raise HTTPException(status_code=422, detail="Business Owner Name must be at least 2 characters.")
+    if len(parse_escalation_phones(payload.escalation_phone)) > MAX_ESCALATION_PHONES:
+        raise HTTPException(status_code=422, detail=f"Maximum of {MAX_ESCALATION_PHONES} escalation phone numbers allowed.")
     if (payload.whatsapp_phone_id or "").strip() or (payload.live_api_key or "").strip():
         _require_developer_pin_if_set(business_id, payload.developer_pin)
     sources_json = (
@@ -1754,11 +1865,13 @@ def update_business_settings(business_id: int, payload: BusinessSettingsUpdate) 
             live_api_key = COALESCE(NULLIF(%s, ''), live_api_key),
             live_api_sources = COALESCE(%s, live_api_sources),
             owner_name = %s,
-            store_code = COALESCE(NULLIF(%s, ''), store_code)
+            store_code = COALESCE(NULLIF(%s, ''), store_code),
+            whatsapp_display_number = COALESCE(%s, whatsapp_display_number)
         WHERE id = %s
-        RETURNING id, name, industry, whatsapp_phone_id, welcome_message, ai_tone, escalation_phone, payment_mode, bank_details, created_at, COALESCE(assistant_name, ''), COALESCE(business_summary, ''), COALESCE(escalation_stages, 'serious_buyer,urgent_or_complaint,human_requested'), COALESCE(auto_remind_hours, 0), COALESCE(live_products_url, ''), COALESCE(live_sales_url, ''), live_api_key, COALESCE(live_api_sources, ''), staff_pin_hash, developer_pin_hash, COALESCE(owner_name, ''), COALESCE(store_code, ''), COALESCE(plan_tier, 'growth'), COALESCE(ai_enabled, TRUE), COALESCE(status, 'active'), COALESCE(is_platform_bot, FALSE), COALESCE(external_store_id, ''), COALESCE(monthly_message_limit, 2000)
+        RETURNING id, name, industry, whatsapp_phone_id, welcome_message, ai_tone, escalation_phone, payment_mode, bank_details, created_at, COALESCE(assistant_name, ''), COALESCE(business_summary, ''), COALESCE(escalation_stages, 'serious_buyer,urgent_or_complaint,human_requested'), COALESCE(auto_remind_hours, 0), COALESCE(live_products_url, ''), COALESCE(live_sales_url, ''), live_api_key, COALESCE(live_api_sources, ''), staff_pin_hash, developer_pin_hash, COALESCE(owner_name, ''), COALESCE(store_code, ''), COALESCE(plan_tier, 'growth'), COALESCE(ai_enabled, TRUE), COALESCE(status, 'active'), COALESCE(is_platform_bot, FALSE), COALESCE(external_store_id, ''), COALESCE(monthly_message_limit, 2000), COALESCE(whatsapp_display_number, '')
     """
     norm_code = _normalize_store_code(payload.store_code) if (payload.store_code or "").strip() else ""
+    disp_num = normalize_phone(payload.whatsapp_display_number) if payload.whatsapp_display_number is not None and payload.whatsapp_display_number.strip() else ("" if payload.whatsapp_display_number is not None else None)
     try:
         with get_conn() as conn, conn.cursor() as cur:
             cur.execute(
@@ -1782,6 +1895,7 @@ def update_business_settings(business_id: int, payload: BusinessSettingsUpdate) 
                     sources_json,
                     (payload.owner_name or "").strip() or None,
                     norm_code,
+                    disp_num,
                     business_id,
                 ),
             )

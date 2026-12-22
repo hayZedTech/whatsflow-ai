@@ -94,6 +94,9 @@ def format_escalation_phones(raw: str | None) -> str | None:
     return ", ".join(phones) if phones else None
 
 
+MAX_ESCALATION_PHONES = 5
+
+
 def _run_schema_ddl(conn) -> None:
     with conn.cursor() as cur:
         cur.execute("ALTER TABLE whatsflow_businesses ADD COLUMN IF NOT EXISTS assistant_name TEXT")
@@ -352,6 +355,7 @@ def _run_schema_ddl(conn) -> None:
         cur.execute("ALTER TABLE whatsflow_businesses ADD COLUMN IF NOT EXISTS ai_enabled BOOLEAN NOT NULL DEFAULT TRUE")
         cur.execute("ALTER TABLE whatsflow_businesses ADD COLUMN IF NOT EXISTS status TEXT NOT NULL DEFAULT 'active'")
         cur.execute("ALTER TABLE whatsflow_businesses ADD COLUMN IF NOT EXISTS monthly_message_limit INTEGER NOT NULL DEFAULT 2000")
+        cur.execute("ALTER TABLE whatsflow_businesses ADD COLUMN IF NOT EXISTS whatsapp_display_number TEXT DEFAULT ''")
         cur.execute(
             """
             CREATE UNIQUE INDEX IF NOT EXISTS idx_whatsflow_biz_store_code

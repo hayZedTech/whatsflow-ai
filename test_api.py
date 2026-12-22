@@ -2407,6 +2407,78 @@ def test_multi_tenant_saas_isolation_plan_gating_and_shared_routing(monkeypatch)
         assert sso_res.json()["user"]["email"] == "owner@store.com"
 
 
+def test_widget_chat_endpoint_and_escalation_phone_limit(monkeypatch):
+    with patch("api.ensure_schema_updates"), patch("api.get_conn") as mock_conn:
+        mock_cur = mock_conn.return_value.__enter__.return_value.cursor.return_value.__enter__.return_value
+
+        # 1. Public widget config returns Platform AI + registered display number
+        mock_cur.fetchone.return_value = (1, "Lina", "Qidvent Platform AI", "+2348072178062")
+        cfg_res = client.get("/api/v1/widget/config")
+        assert cfg_res.status_code == 200
+        assert cfg_res.json()["store_code"] == "QIDVENT"
+        assert cfg_res.json()["whatsapp_number"] == "2348072178062"
+
+        # 2. Public widget chat in platform mode
+        with patch(
+            "api.handle_widget_chat",
+            return_value={
+                "reply": "Professional plan unlocks WhatsFlow AI!",
+                "assistant_name": "Lina",
+                "business_name": "Qidvent Platform AI",
+                "store_code": "QIDVENT",
+            },
+        ) as mock_w:
+            w_res = client.post("/api/v1/widget/chat", json={"message": "Which plan has AI?"})
+        assert w_res.status_code == 200
+        assert w_res.json()["whatsapp_number"] == "2348072178062"
+        mock_w.assert_called_once_with(1, "Which plan has AI?", [], "customer")
+
+        # 3. Store mode without X-Qidvent-Sync-Secret is rejected (403)
+        monkeypatch.setenv("QIDVENT_SYNC_SECRET", "sync_secret_99")
+        bad_store = client.post(
+            "/api/v1/widget/chat",
+            json={"message": "How many bulbs?", "mode": "store", "external_store_id": "44"},
+        )
+        assert bad_store.status_code == 403
+
+        # 4. Store mode with valid secret works cleanly
+        mock_cur.fetchone.side_effect = [
+            (1, "Lina", "Qidvent Platform AI", "+2348072178062"),
+            (12, "active", True),
+        ]
+        with patch(
+            "api.handle_widget_chat",
+            return_value={
+                "reply": "We have 10 bulbs left.",
+                "assistant_name": "Lina",
+                "business_name": "New Shop",
+                "store_code": "NEWSHOP12",
+            },
+        ) as mock_ws:
+            ok_store = client.post(
+                "/api/v1/widget/chat",
+                json={"message": "How many bulbs?", "mode": "store", "external_store_id": "44"},
+                headers={"X-Qidvent-Sync-Secret": "sync_secret_99"},
+            )
+        assert ok_store.status_code == 200
+        assert ok_store.json()["store_code"] == "NEWSHOP12"
+        mock_ws.assert_called_once_with(12, "How many bulbs?", [], "owner")
+
+        # 5. Enforcing max 5 escalation phone numbers returns HTTP 422 on 6 numbers
+        six_nums = ", ".join(f"+234801111000{i}" for i in range(1, 7))
+        cap_res = client.patch(
+            "/api/v1/businesses/3/settings",
+            json={
+                "ai_tone": "friendly_lagos",
+                "welcome_message": "Welcome!",
+                "owner_name": "Azeez",
+                "escalation_phone": six_nums,
+            },
+        )
+        assert cap_res.status_code == 422
+        assert "5" in cap_res.json()["detail"]
+
+
 
 
 

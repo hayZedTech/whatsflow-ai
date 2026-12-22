@@ -393,7 +393,7 @@ def _run_schema_ddl(conn) -> None:
             WHERE (store_code IS NULL OR TRIM(store_code) = '')
             """
         )
-        # Ensure one dedicated Qidvent Platform AI bot exists without touching tenant store data
+        # Ensure one neutral platform-level bot slot exists for general SaaS onboarding
         cur.execute(
             """
             INSERT INTO whatsflow_businesses (
@@ -401,15 +401,15 @@ def _run_schema_ddl(conn) -> None:
                 owner_name, is_platform_bot, store_code, plan_tier, ai_enabled, status, monthly_message_limit
             )
             SELECT
-                'Qidvent Platform AI',
+                'Platform General AI',
                 'software_saas',
-                'Hello! Welcome to Qidvent. Ask me about Qidvent POS & inventory software, pricing plans, Bluetooth thermal printers, or how to get started for your business.',
+                'Hello! Welcome to our platform assistant. How can I help your business today?',
                 'professional',
                 'Lina',
-                'Qidvent is a multi-branch POS, inventory, wholesale, and business management platform. Answer general questions about Qidvent plans, hardware compatibility (like Bluetooth thermal printers), onboarding, and contacting sales. Never invent store-specific sales or customer records.',
-                'Quadri Olamilekan',
+                'Answer general platform questions, supported features, pricing tiers, and onboarding steps cleanly. Never invent or expose private tenant business records.',
+                'Platform Admin',
                 TRUE,
-                'QIDVENT',
+                'PLATFORM',
                 'enterprise',
                 TRUE,
                 'active',

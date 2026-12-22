@@ -611,7 +611,7 @@ def _assert_actor_business_access(business_id: int, actor: dict) -> None:
     actor_role = str(actor.get("role") or "").lower()
     if is_platform_bot:
         if actor_role not in auth.SUPER_ADMIN_ROLES:
-            raise HTTPException(status_code=403, detail="Super Admin or Developer access required for Qidvent Platform AI.")
+            raise HTTPException(status_code=403, detail="Super Admin or Developer access required for Platform AI.")
         return
     if owner_uid != uid and not is_member:
         raise HTTPException(status_code=403, detail="You do not have permission to access this business.")
@@ -643,7 +643,8 @@ def _load_accessible_stores_summary(uid: int) -> dict:
         cur.execute(
             """
             SELECT id, name, COALESCE(plan_tier, 'growth'), COALESCE(ai_enabled, TRUE),
-                   COALESCE(status, 'active'), COALESCE(store_code, ''), owner_user_id
+                   COALESCE(status, 'active'), COALESCE(store_code, ''), owner_user_id,
+                   COALESCE(external_store_id, '')
             FROM whatsflow_businesses
             WHERE COALESCE(is_platform_bot, FALSE) = FALSE
               AND (owner_user_id = %s OR id IN (SELECT business_id FROM whatsflow_business_members WHERE user_id = %s))
@@ -661,6 +662,7 @@ def _load_accessible_stores_summary(uid: int) -> dict:
             "status": r[4],
             "store_code": r[5],
             "is_owner": r[6] == uid,
+            "is_external_sync": bool(r[7]) if len(r) > 7 else False,
         }
         for r in rows
     ]
@@ -671,6 +673,7 @@ def _load_accessible_stores_summary(uid: int) -> dict:
         "allowed_store_limit": allowed_limit,
         "owned_store_count": owned_count,
         "can_create_store": owned_count < allowed_limit,
+        "has_external_sync": any(s["is_external_sync"] for s in all_stores),
         "all_stores": all_stores,
         "active_ai_stores": active_ai_stores,
     }
@@ -732,7 +735,7 @@ def register_user(payload: UserRegisterRequest) -> dict:
     if os.getenv("ALLOW_PUBLIC_REGISTER", "false").strip().lower() != "true":
         raise HTTPException(
             status_code=403,
-            detail="Public self-registration is currently invite-only. Accounts are provisioned by Super Admin or synced automatically via Qidvent.",
+            detail="Public self-registration is currently invite-only. Contact your WhatsFlow administrator to provision your business account.",
         )
     ensure_schema_updates()
     clean_email = payload.email.strip().lower()
@@ -813,7 +816,7 @@ def login_with_email(payload: UserLoginEmailRequest) -> dict:
     user_status = row[5] if len(row) > 5 else "active"
     allowed_store_limit = int(row[6] or 1) if len(row) > 6 else 1
     if user_status != "active":
-        raise HTTPException(status_code=403, detail="This account has been suspended by Qidvent administration.")
+        raise HTTPException(status_code=403, detail="This account has been suspended by administration.")
 
     role_lower = str(user_role or "").lower()
     is_admin = role_lower in auth.SUPER_ADMIN_ROLES
@@ -846,13 +849,15 @@ def login_with_email(payload: UserLoginEmailRequest) -> dict:
             if allowed_store_limit <= 0:
                 raise HTTPException(
                     status_code=403,
-                    detail="No active AI-enabled store is linked to your account. Please upgrade your Qidvent plan in Qidvent Settings.",
+                    detail="No active AI-enabled business is linked to your account. Please upgrade your plan or contact your administrator.",
                 )
         elif not summary["active_ai_stores"]:
-            raise HTTPException(
-                status_code=403,
-                detail="Your current Qidvent plan does not include WhatsFlow AI access (or AI access is disabled). Please upgrade your plan in Qidvent Settings to unlock AI.",
+            locked_detail = (
+                "Your current Qidvent plan does not include WhatsFlow AI access (or AI access is disabled). Please upgrade your plan in Qidvent Settings to unlock AI."
+                if summary.get("has_external_sync")
+                else "AI access is not included or is currently disabled for your business. Please upgrade your plan or contact your WhatsFlow administrator."
             )
+            raise HTTPException(status_code=403, detail=locked_detail)
 
     token = auth.create_user_token(user_id, email, user_role, full_name or "")
     return {
@@ -911,7 +916,7 @@ def login_via_qidvent_sso(payload: QidventSsoRequest) -> dict:
         raise HTTPException(status_code=404, detail="Store Owner account not synced to WhatsFlow yet.")
     user_id, email, full_name, user_role, user_status = row
     if user_status != "active":
-        raise HTTPException(status_code=403, detail="This account has been suspended by Qidvent administration.")
+        raise HTTPException(status_code=403, detail="This account has been suspended by administration.")
 
     role_lower = str(user_role or "").lower()
     is_admin = role_lower in auth.SUPER_ADMIN_ROLES
@@ -991,12 +996,12 @@ def _resolve_widget_whatsapp_digits(cur) -> tuple[int, str, str, str]:
 
 @app.get("/api/v1/widget/config", tags=["Web Chat Widget"])
 def get_public_widget_config(widget_key: Optional[str] = Query(default=None)) -> dict:
-    """Return public widget configuration for either a specific business embed key or Qidvent Platform AI."""
+    """Return public widget configuration for either an isolated business embed key or Platform AI."""
     ensure_schema_updates()
-    with get_conn() as conn, conn.cursor() as cur:
-        plat_id, asst_name, bot_name, wa_digits = _resolve_widget_whatsapp_digits(cur)
-        clean_key = (widget_key or "").strip()
-        if clean_key:
+    clean_key = (widget_key or "").strip()
+    if clean_key:
+        shared_wa = "".join(ch for ch in os.getenv("WHATSAPP_PUBLIC_NUMBER", "").strip() if ch.isdigit())
+        with get_conn() as conn, conn.cursor() as cur:
             cur.execute(
                 """
                 SELECT id, name, COALESCE(assistant_name, 'Lina'), COALESCE(store_code, ''),
@@ -1010,19 +1015,21 @@ def get_public_widget_config(widget_key: Optional[str] = Query(default=None)) ->
                 (clean_key,),
             )
             b_row = cur.fetchone()
-            if not b_row:
-                raise HTTPException(status_code=404, detail="Widget embed key not found or business is inactive.")
-            biz_wa = "".join(ch for ch in (b_row[5] or "") if ch.isdigit()) or wa_digits
-            return {
-                "business_id": b_row[0],
-                "business_name": b_row[1],
-                "assistant_name": b_row[2] or "Lina",
-                "bot_name": b_row[1],
-                "store_code": b_row[3] or f"BIZ{b_row[0]}",
-                "welcome_message": b_row[4] or f"Hi! Welcome to {b_row[1]}. How can I help you today?",
-                "whatsapp_number": biz_wa or None,
-                "widget_key": clean_key,
-            }
+        if not b_row:
+            raise HTTPException(status_code=404, detail="Widget embed key not found or business is inactive.")
+        biz_wa = "".join(ch for ch in (b_row[5] or "") if ch.isdigit()) or shared_wa
+        return {
+            "business_id": b_row[0],
+            "business_name": b_row[1],
+            "assistant_name": b_row[2] or "Lina",
+            "bot_name": b_row[1],
+            "store_code": b_row[3] or f"BIZ{b_row[0]}",
+            "welcome_message": b_row[4] or f"Hi! Welcome to {b_row[1]}. How can I help you today?",
+            "whatsapp_number": biz_wa or None,
+            "widget_key": clean_key,
+        }
+    with get_conn() as conn, conn.cursor() as cur:
+        plat_id, asst_name, bot_name, wa_digits = _resolve_widget_whatsapp_digits(cur)
     return {
         "platform_business_id": plat_id,
         "assistant_name": asst_name,
@@ -1038,19 +1045,15 @@ async def widget_chat_reply(
     request: Request,
     x_qidvent_sync_secret: Optional[str] = Header(default=None),
 ) -> dict:
-    """Handle embedded web chat widget requests (Platform AI, Qidvent Store AI, or any direct Business embed key)."""
+    """Handle embedded web chat widget requests (strictly isolated per business embed key, Store AI, or Platform AI)."""
     ensure_schema_updates()
     client_ip = request.client.host if request.client else "unknown"
     auth.check_demo_rate_limit(client_ip)
 
-    with get_conn() as conn, conn.cursor() as cur:
-        plat_id, _asst, _bname, wa_digits = _resolve_widget_whatsapp_digits(cur)
-        target_biz_id = plat_id
-        caller_role = "customer"
-        resolved_wa_digits = wa_digits
-
-        clean_wkey = (payload.widget_key or "").strip()
-        if clean_wkey:
+    clean_wkey = (payload.widget_key or "").strip()
+    if clean_wkey:
+        shared_wa = "".join(ch for ch in os.getenv("WHATSAPP_PUBLIC_NUMBER", "").strip() if ch.isdigit())
+        with get_conn() as conn, conn.cursor() as cur:
             cur.execute(
                 """
                 SELECT id, COALESCE(status, 'active'), COALESCE(ai_enabled, TRUE), COALESCE(whatsapp_display_number, '')
@@ -1061,33 +1064,40 @@ async def widget_chat_reply(
                 (clean_wkey,),
             )
             w_row = cur.fetchone()
-            if not w_row:
-                raise HTTPException(status_code=404, detail="Widget embed key not found.")
-            if w_row[1] != "active" or not w_row[2]:
-                raise HTTPException(status_code=403, detail="AI assistant is currently paused for this business.")
-            target_biz_id = int(w_row[0])
+        if not w_row:
+            raise HTTPException(status_code=404, detail="Widget embed key not found.")
+        if w_row[1] != "active" or not w_row[2]:
+            raise HTTPException(status_code=403, detail="AI assistant is currently paused for this business.")
+        target_biz_id = int(w_row[0])
+        caller_role = "customer"
+        resolved_wa_digits = "".join(ch for ch in (w_row[3] or "") if ch.isdigit()) or shared_wa
+    else:
+        with get_conn() as conn, conn.cursor() as cur:
+            plat_id, _asst, _bname, wa_digits = _resolve_widget_whatsapp_digits(cur)
+            target_biz_id = plat_id
             caller_role = "customer"
-            resolved_wa_digits = "".join(ch for ch in (w_row[3] or "") if ch.isdigit()) or wa_digits
-        elif payload.mode == "store" and (payload.external_store_id or "").strip():
-            expected = os.getenv("QIDVENT_SYNC_SECRET", "").strip()
-            if not expected or not x_qidvent_sync_secret or not hmac.compare_digest(x_qidvent_sync_secret.strip(), expected):
-                raise HTTPException(status_code=403, detail="Authenticated Qidvent session required for Store AI widget mode.")
-            cur.execute(
-                """
-                SELECT id, COALESCE(status, 'active'), COALESCE(ai_enabled, TRUE)
-                FROM whatsflow_businesses
-                WHERE external_store_id = %s AND COALESCE(is_platform_bot, FALSE) = FALSE
-                LIMIT 1
-                """,
-                (payload.external_store_id.strip(),),
-            )
-            st_row = cur.fetchone()
-            if not st_row:
-                raise HTTPException(status_code=404, detail="Store is not linked to WhatsFlow AI yet.")
-            if st_row[1] != "active" or not st_row[2]:
-                raise HTTPException(status_code=403, detail="WhatsFlow AI is paused or not included in this store's plan.")
-            target_biz_id = int(st_row[0])
-            caller_role = "owner"
+            resolved_wa_digits = wa_digits
+
+            if payload.mode == "store" and (payload.external_store_id or "").strip():
+                expected = os.getenv("QIDVENT_SYNC_SECRET", "").strip()
+                if not expected or not x_qidvent_sync_secret or not hmac.compare_digest(x_qidvent_sync_secret.strip(), expected):
+                    raise HTTPException(status_code=403, detail="Authenticated session required for Store AI widget mode.")
+                cur.execute(
+                    """
+                    SELECT id, COALESCE(status, 'active'), COALESCE(ai_enabled, TRUE)
+                    FROM whatsflow_businesses
+                    WHERE external_store_id = %s AND COALESCE(is_platform_bot, FALSE) = FALSE
+                    LIMIT 1
+                    """,
+                    (payload.external_store_id.strip(),),
+                )
+                st_row = cur.fetchone()
+                if not st_row:
+                    raise HTTPException(status_code=404, detail="Store is not linked to WhatsFlow AI yet.")
+                if st_row[1] != "active" or not st_row[2]:
+                    raise HTTPException(status_code=403, detail="WhatsFlow AI is paused or not included in this store's plan.")
+                target_biz_id = int(st_row[0])
+                caller_role = "owner"
 
     try:
         out = await asyncio.to_thread(
@@ -1266,8 +1276,8 @@ def create_business(payload: BusinessCreate, actor: dict = Depends(auth.get_auth
             raise HTTPException(
                 status_code=403,
                 detail=(
-                    f"Your current plan allows {summary['allowed_store_limit']} store(s). "
-                    "Upgrade or pay for another store slot in Qidvent before registering a new store."
+                    f"Your current plan allows {summary['allowed_store_limit']} business(es). "
+                    "Contact your administrator or upgrade your workspace limit before adding a new business."
                 ),
             )
     if len(parse_escalation_phones(payload.escalation_phone)) > MAX_ESCALATION_PHONES:
@@ -5278,7 +5288,7 @@ def _check_multi_store_switch_prompt(cur, is_shared_gateway: bool, sender_phone:
             return None
     cur.execute(
         """
-        SELECT DISTINCT b.id, b.name, COALESCE(b.store_code, '')
+        SELECT DISTINCT b.id, b.name, COALESCE(b.store_code, ''), COALESCE(b.external_store_id, '')
         FROM whatsflow_staff s
         JOIN whatsflow_businesses b ON b.id = s.business_id
         WHERE s.phone = %s
@@ -5293,10 +5303,15 @@ def _check_multi_store_switch_prompt(cur, is_shared_gateway: bool, sender_phone:
     if len(matches) < 2 and not (wants_list and len(matches) >= 1):
         return None
     lines = ["Your phone is linked to multiple workspaces. Reply with a code to select one:"]
-    for _bid, bname, bcode in matches:
+    has_external = False
+    for row in matches:
+        _bid, bname, bcode = row[0], row[1], row[2]
+        if len(row) > 3 and (row[3] or "").strip():
+            has_external = True
         code_tag = f"#{bcode}" if bcode else f"#{_normalize_store_code(None, bname, _bid)}"
         lines.append(f"• {code_tag} - {bname}")
-    lines.append("• #QIDVENT - Qidvent Platform AI")
+    if has_external:
+        lines.append("• #QIDVENT - Qidvent Platform AI")
     return "\n".join(lines)
 
 

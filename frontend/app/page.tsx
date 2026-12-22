@@ -1748,12 +1748,12 @@ export default function WhatsFlowDashboard() {
           if (data.target_business_id) {
             setSelectedBizId(Number(data.target_business_id));
           }
-          notify("Signed in cleanly from Qidvent.", "WhatsFlow AI Unlocked");
+          notify("Signed in via Single Sign-On.", "WhatsFlow AI Unlocked");
           return;
         }
         notifyError(data?.detail || "SSO link could not unlock WhatsFlow AI.");
       } catch {
-        notifyError("Unable to verify Qidvent SSO ticket.");
+        notifyError("Unable to verify Single Sign-On ticket.");
       }
       void loadBusinesses();
     })();
@@ -5759,7 +5759,7 @@ export default function WhatsFlowDashboard() {
                     <input
                       value={settingsStoreCode}
                       onChange={(e) => setSettingsStoreCode(e.target.value.toUpperCase().replace(/[^A-Z0-9]/g, ""))}
-                      placeholder="e.g. JIMMAROF"
+                      placeholder="e.g. ACME01"
                       className="w-full bg-gray-50 dark:bg-slate-800 border border-gray-300 dark:border-slate-700 text-gray-900 dark:text-white rounded-xl px-3 py-1.5 text-xs font-mono uppercase focus:outline-none focus:ring-2 focus:ring-emerald-500"
                     />
                     {settingsStoreCode && (

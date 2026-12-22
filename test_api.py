@@ -2385,10 +2385,17 @@ def test_multi_tenant_saas_isolation_plan_gating_and_shared_routing(monkeypatch)
 
         # 6. Multi-store switch prompt when staff/owner phone belongs to 2+ active stores
         mock_cur.fetchone.side_effect = [None]
-        mock_cur.fetchall.return_value = [(3, "Jim Marof", "JIMMAROF"), (4, "Jim Fancy", "JIMFANCY")]
+        mock_cur.fetchall.return_value = [(3, "Jim Marof", "JIMMAROF", "10"), (4, "Jim Fancy", "JIMFANCY", "11")]
         picker = api_mod._check_multi_store_switch_prompt(mock_cur, True, "+2348099991111", "Hello")
         assert picker is not None
         assert "#JIMMAROF" in picker and "#JIMFANCY" in picker and "#QIDVENT" in picker
+
+        # 6b. Non-Qidvent direct clinic workspaces NEVER show #QIDVENT in picker
+        mock_cur.fetchone.side_effect = [None]
+        mock_cur.fetchall.return_value = [(25, "Apex Clinic Ikeja", "APEXIK", ""), (26, "Apex Clinic Lekki", "APEXLK", "")]
+        direct_picker = api_mod._check_multi_store_switch_prompt(mock_cur, True, "+2348012345678", "Hello")
+        assert direct_picker is not None
+        assert "#APEXIK" in direct_picker and "#APEXLK" in direct_picker and "QIDVENT" not in direct_picker
 
         # 7. Qidvent SSO ticket exchanges cleanly for Store Owner JWT (and blocks Starter/locked stores)
         import base64
@@ -2413,7 +2420,7 @@ def test_widget_chat_endpoint_and_escalation_phone_limit(monkeypatch):
         mock_cur = mock_conn.return_value.__enter__.return_value.cursor.return_value.__enter__.return_value
 
         # 1. Public widget config returns Platform AI + registered display number
-        mock_cur.fetchone.return_value = (1, "Lina", "Qidvent Platform AI", "+2348072178062")
+        mock_cur.fetchone.return_value = (1, "Lina", "Platform General AI", "+2348072178062")
         cfg_res = client.get("/api/v1/widget/config")
         assert cfg_res.status_code == 200
         assert cfg_res.json()["store_code"] == "QIDVENT"
@@ -2425,7 +2432,7 @@ def test_widget_chat_endpoint_and_escalation_phone_limit(monkeypatch):
             return_value={
                 "reply": "Professional plan unlocks WhatsFlow AI!",
                 "assistant_name": "Lina",
-                "business_name": "Qidvent Platform AI",
+                "business_name": "Platform General AI",
                 "store_code": "QIDVENT",
             },
         ) as mock_w:
@@ -2444,7 +2451,7 @@ def test_widget_chat_endpoint_and_escalation_phone_limit(monkeypatch):
 
         # 4. Store mode with valid secret works cleanly
         mock_cur.fetchone.side_effect = [
-            (1, "Lina", "Qidvent Platform AI", "+2348072178062"),
+            (1, "Lina", "Platform General AI", "+2348072178062"),
             (12, "active", True),
         ]
         with patch(
@@ -2620,7 +2627,7 @@ def test_direct_non_qidvent_business_onboarding_and_isolation(monkeypatch):
     assert reg_res.json()["business"]["name"] == "Lagos Realty Group"
 
 
-def test_flexible_external_api_auth_json_parsing_webhooks_and_embed_widget():
+def test_flexible_external_api_auth_json_parsing_webhooks_and_embed_widget(monkeypatch):
     import sales_agent
 
     # 1. Bearer & Custom Header auth + table-named JSON key slicing
@@ -2693,18 +2700,24 @@ def test_flexible_external_api_auth_json_parsing_webhooks_and_embed_widget():
     assert next(s for s in sources if s["name"] == "doctors")["public_read"] is True
     assert next(s for s in sources if s["name"] == "patients")["public_read"] is False
 
-    # 4. Universal Website Embed Config + Script + Public Widget Key Chat
+    # 4. Universal Website Embed Config + Script + Public Widget Key Chat (isolated from Platform Bot row)
     with patch("api.ensure_schema_updates"), patch("api.get_conn") as mock_conn:
         mock_cur = mock_conn.return_value.__enter__.return_value.cursor.return_value.__enter__.return_value
-        mock_cur.fetchone.side_effect = [
-            (1, "Lina", "Qidvent Platform AI", "+2348072178062"),
-            (25, "Apex Care Clinic", "Nurse Joy", "APEXC25", "Welcome to Apex Care Clinic!", "+2348091112222"),
-        ]
+        mock_cur.fetchone.return_value = (25, "Apex Care Clinic", "Nurse Joy", "APEXC25", "Welcome to Apex Care Clinic!", "+2348091112222")
         cfg_res = client.get("/api/v1/widget/config?widget_key=wf_clinic_abc")
     assert cfg_res.status_code == 200
     assert cfg_res.json()["store_code"] == "APEXC25"
     assert cfg_res.json()["assistant_name"] == "Nurse Joy"
     assert cfg_res.json()["whatsapp_number"] == "2348091112222"
+
+    # When a standalone business has no WhatsApp number set, it must NOT leak another business's number
+    monkeypatch.delenv("WHATSAPP_PUBLIC_NUMBER", raising=False)
+    with patch("api.ensure_schema_updates"), patch("api.get_conn") as mock_conn:
+        mock_cur = mock_conn.return_value.__enter__.return_value.cursor.return_value.__enter__.return_value
+        mock_cur.fetchone.return_value = (26, "Lagos Realty", "Agent Sam", "REALTY26", "Welcome!", "")
+        iso_cfg = client.get("/api/v1/widget/config?widget_key=wf_realty_xyz")
+    assert iso_cfg.status_code == 200
+    assert iso_cfg.json()["whatsapp_number"] is None
 
     embed_js = client.get("/embed/widget.js")
     assert embed_js.status_code == 200

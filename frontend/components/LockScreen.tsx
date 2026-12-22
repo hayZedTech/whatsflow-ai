@@ -72,10 +72,10 @@ export default function LockScreen({ isModal = false, onUnlocked, onCloseModal }
           </div>
           <div>
             <h2 className="text-lg font-extrabold text-gray-900 dark:text-white leading-tight">
-              {isModal ? "Store Owner Sign In" : "WhatsFlow AI Store Portal"}
+              {isModal ? "Business Owner Sign In" : "WhatsFlow AI Business Portal"}
             </h2>
             <p className="text-xs text-gray-500 dark:text-slate-200 mt-0.5">
-              Sign in with your Qidvent-provisioned Store Owner account to manage your store AI.
+              Sign in to manage your WhatsFlow AI business assistant.
             </p>
           </div>
         </div>
@@ -92,8 +92,8 @@ export default function LockScreen({ isModal = false, onUnlocked, onCloseModal }
 
       <div className="grid grid-cols-2 bg-gray-100 dark:bg-slate-800 rounded-xl p-1 text-[11px] font-bold">
         {[
-          { id: "signin" as const, label: "Store Owner Sign In" },
-          { id: "passcode" as const, label: "Owner Passcode" },
+          { id: "signin" as const, label: "Business Sign In" },
+          { id: "passcode" as const, label: "Workspace Passcode" },
         ].map((t) => (
           <button
             key={t.id}
@@ -141,7 +141,7 @@ export default function LockScreen({ isModal = false, onUnlocked, onCloseModal }
                 autoFocus
                 value={email}
                 onChange={(e) => setEmail(e.target.value)}
-                placeholder="owner@yourstore.com"
+                placeholder="owner@yourbusiness.com"
                 className="w-full bg-gray-50 dark:bg-slate-800 border border-gray-300 dark:border-slate-700 text-gray-900 dark:text-white rounded-xl px-3.5 py-2.5 text-sm focus:outline-none focus:ring-2 focus:ring-emerald-500"
               />
             </div>
@@ -186,12 +186,12 @@ export default function LockScreen({ isModal = false, onUnlocked, onCloseModal }
           {loading
             ? "Please wait..."
             : authTab === "signin"
-            ? "Sign In to My Store"
+            ? "Sign In to Workspace"
             : "Unlock Workspace"}
         </button>
 
         <div className="pt-1 text-center text-[11px] text-gray-500 dark:text-slate-400">
-          Store accounts are created by Qidvent Super Admin.{" "}
+          Business accounts are provisioned by Super Admin or synced automatically.{" "}
           <a href="/admin" className="font-bold text-indigo-600 dark:text-indigo-300 hover:underline">
             Super Admin / Developer Console &rarr;
           </a>

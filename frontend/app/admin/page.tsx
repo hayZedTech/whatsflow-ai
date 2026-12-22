@@ -89,9 +89,9 @@ export default function SuperAdminPage() {
   const [tenants, setTenants] = useState<TenantStore[]>([]);
 
   // Platform bot form
-  const [botName, setBotName] = useState("Qidvent Platform AI");
+  const [botName, setBotName] = useState("Platform General AI");
   const [botAssistant, setBotAssistant] = useState("Lina");
-  const [botOwnerName, setBotOwnerName] = useState("Quadri Olamilekan");
+  const [botOwnerName, setBotOwnerName] = useState("Platform Admin");
   const [botWelcome, setBotWelcome] = useState("");
   const [botSummary, setBotSummary] = useState("");
   const [botEscalations, setBotEscalations] = useState<string[]>([""]);
@@ -137,9 +137,9 @@ export default function SuperAdminPage() {
       const bot: PlatformBot | null = ovData.platform_bot || null;
       setPlatformBot(bot);
       if (bot) {
-        setBotName(bot.name || "Qidvent Platform AI");
+        setBotName(bot.name || "Platform General AI");
         setBotAssistant(bot.assistant_name || "Lina");
-        setBotOwnerName(bot.owner_name || "Quadri Olamilekan");
+        setBotOwnerName(bot.owner_name || "Platform Admin");
         setBotWelcome(bot.welcome_message || "");
         setBotSummary(bot.business_summary || "");
         const parsedEsc = (bot.escalation_phone || "")
@@ -223,24 +223,24 @@ export default function SuperAdminPage() {
         method: "PATCH",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
-          name: botName.trim() || "Qidvent Platform AI",
+          name: botName.trim() || "Platform General AI",
           industry: "software_saas",
           ai_tone: "formal",
-          welcome_message: botWelcome.trim() || "Hello! Welcome to Qidvent. How can we help your business today?",
+          welcome_message: botWelcome.trim() || "Hello! Welcome to our platform assistant. How can we help your business today?",
           escalation_phone: botEscalations.map((s) => s.trim()).filter(Boolean).slice(0, 5).join(", ") || null,
           whatsapp_phone_id: botSharedPhoneId.trim() || null,
           whatsapp_display_number: botDisplayNumber.trim() || "",
           payment_mode: "paystack",
           assistant_name: botAssistant.trim() || "Lina",
-          owner_name: botOwnerName.trim() || "Quadri Olamilekan",
+          owner_name: botOwnerName.trim() || "Platform Admin",
           business_summary: botSummary.trim() || null,
         }),
       });
       const data = await res.json();
-      if (!res.ok) throw new Error(data.detail || "Failed saving Qidvent Platform AI settings");
+      if (!res.ok) throw new Error(data.detail || "Failed saving Platform Assistant settings");
       setPlatformBot(data);
       setBotSharedPhoneId("");
-      setNotice("Qidvent Platform AI settings updated cleanly.");
+      setNotice("Platform Assistant settings updated cleanly.");
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : "Save failed");
     } finally {
@@ -258,12 +258,12 @@ export default function SuperAdminPage() {
       const res = await apiFetch(`/api/v1/businesses/${platformBot.id}/catalog/text`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ filename: "qidvent_platform_faq.txt", raw_text: faqText.trim() }),
+        body: JSON.stringify({ filename: "platform_faq.txt", raw_text: faqText.trim() }),
       });
       const data = await res.json();
       if (!res.ok) throw new Error(data.detail || "Failed saving Platform FAQ");
       setFaqText("");
-      setNotice("Platform FAQ knowledge updated for general Qidvent enquiries.");
+      setNotice("Platform FAQ knowledge updated cleanly.");
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : "Upload failed");
     } finally {
@@ -409,7 +409,7 @@ export default function SuperAdminPage() {
   if (checkingAuth) {
     return (
       <div className="min-h-screen bg-slate-950 text-white flex items-center justify-center text-sm font-semibold">
-        Loading Qidvent Super Admin Console...
+        Loading WhatsFlow AI Admin Console...
       </div>
     );
   }
@@ -420,11 +420,11 @@ export default function SuperAdminPage() {
         <div className="w-full max-w-md bg-slate-900 border border-slate-800 rounded-3xl p-6 sm:p-7 space-y-5 shadow-2xl">
           <div>
             <span className="inline-block text-[10px] font-extrabold uppercase tracking-wider px-2.5 py-0.5 rounded-full bg-indigo-500/20 text-indigo-300 border border-indigo-500/40 mb-2">
-              Qidvent Platform Control
+              WhatsFlow Platform Control
             </span>
             <h1 className="text-xl font-black text-white">Super Admin &amp; Developer Console</h1>
             <p className="text-xs text-slate-400 mt-1">
-              Manage Qidvent Platform AI, approve Store Owners, and control store plan access.
+              Manage WhatsFlow AI, onboard direct businesses, and oversee Qidvent-synced stores.
             </p>
           </div>
 
@@ -487,7 +487,7 @@ export default function SuperAdminPage() {
                           value={bootstrapName}
                           onChange={(e) => setBootstrapName(e.target.value)}
                           className="w-full bg-slate-800 border border-slate-700 rounded-xl px-3 py-2 text-sm text-white"
-                          placeholder="Quadri Olamilekan"
+                          placeholder="Platform Owner"
                         />
                       </div>
                       <div>
@@ -512,7 +512,7 @@ export default function SuperAdminPage() {
                     value={loginEmail}
                     onChange={(e) => setLoginEmail(e.target.value)}
                     className="w-full bg-slate-800 border border-slate-700 rounded-xl px-3.5 py-2.5 text-sm text-white"
-                    placeholder="admin@qidvent.com"
+                    placeholder="admin@whatsflow.ai"
                   />
                 </div>
                 <div>
@@ -560,7 +560,7 @@ export default function SuperAdminPage() {
             <span className="text-[10px] font-extrabold uppercase tracking-wider text-indigo-600 dark:text-indigo-300">
               WhatsFlow Multi-Tenant SaaS
             </span>
-            <h1 className="text-lg font-black">Qidvent Super Admin &amp; Developer Console</h1>
+            <h1 className="text-lg font-black">WhatsFlow AI Super Admin &amp; Developer Console</h1>
           </div>
           <div className="flex items-center gap-2">
             {myStores.length > 0 && (
@@ -576,7 +576,7 @@ export default function SuperAdminPage() {
                 href="/"
                 className="px-3 py-1.5 rounded-xl bg-gray-100 dark:bg-slate-800 text-xs font-bold border border-gray-200 dark:border-slate-700"
               >
-                Store Portal
+                Business Portal
               </a>
             )}
             <button
@@ -624,8 +624,8 @@ export default function SuperAdminPage() {
 
         <div className="flex flex-wrap gap-2">
           {[
-            { id: "platform" as const, label: "Qidvent Platform AI (General)" },
-            { id: "tenants" as const, label: `Businesses & Stores (${tenants.length})` },
+            { id: "platform" as const, label: "Platform General AI" },
+            { id: "tenants" as const, label: `All Businesses (${tenants.length})` },
             { id: "owners" as const, label: `Users & Admins (${users.length})` },
           ].map((t) => (
             <button
@@ -861,9 +861,9 @@ export default function SuperAdminPage() {
               className="bg-white dark:bg-slate-900 rounded-2xl border border-gray-200 dark:border-slate-800 p-4 sm:p-5 space-y-3"
             >
               <div>
-                <h2 className="text-sm font-extrabold">Add Super Admin or Developer Login</h2>
+                <h2 className="text-sm font-extrabold">Add Super Admin, Developer, or Business Owner Login</h2>
                 <p className="text-xs text-gray-500 dark:text-slate-400">
-                  Store Owners sync automatically from Qidvent when their store is enabled. Use this form only to add platform team logins (Developer / Super Admin).
+                  Add team logins (Developer / Super Admin) or Direct Business Owners. Qidvent store owners also sync automatically when active.
                 </p>
               </div>
               <div className="grid grid-cols-1 sm:grid-cols-5 gap-2.5">
@@ -964,7 +964,7 @@ export default function SuperAdminPage() {
           </div>
         )}
 
-        {/* TAB 3: QIDVENT PLATFORM AI */}
+        {/* TAB 3: PLATFORM GENERAL AI */}
         {activeTab === "platform" && platformBot && (
           <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
             <form
@@ -972,9 +972,9 @@ export default function SuperAdminPage() {
               className="bg-white dark:bg-slate-900 rounded-2xl border border-gray-200 dark:border-slate-800 p-4 sm:p-5 space-y-3"
             >
               <div>
-                <h2 className="text-sm font-extrabold">Qidvent Platform General Assistant</h2>
+                <h2 className="text-sm font-extrabold">Platform General Assistant</h2>
                 <p className="text-xs text-gray-500 dark:text-slate-400">
-                  Answers prospective store owners and general software inquiries. Never sees private tenant store sales or customers.
+                  Answers prospective clients and general inquiries on the shared gateway. Never sees private tenant sales, patients, or customers.
                 </p>
               </div>
               <div className="grid grid-cols-2 gap-2.5">
@@ -1057,7 +1057,7 @@ export default function SuperAdminPage() {
               </div>
               <div>
                 <label className="block text-[11px] font-semibold mb-1">
-                  Qidvent Platform Overview, Pricing Plans &amp; Hardware Support
+                  Platform Overview, Plans &amp; Onboarding Context
                 </label>
                 <textarea
                   rows={5}
@@ -1103,9 +1103,9 @@ export default function SuperAdminPage() {
               onSubmit={handleUploadPlatformFaq}
               className="bg-white dark:bg-slate-900 rounded-2xl border border-gray-200 dark:border-slate-800 p-4 sm:p-5 space-y-3"
             >
-              <h2 className="text-sm font-extrabold">Add Qidvent Pricing &amp; Onboarding FAQ</h2>
+              <h2 className="text-sm font-extrabold">Add Platform Pricing &amp; Onboarding FAQ</h2>
               <p className="text-xs text-gray-500 dark:text-slate-400">
-                Paste Qidvent plan pricing, setup instructions, or printer details here for prospects chatting on WhatsApp.
+                Paste pricing plans, setup instructions, or FAQs here for prospects chatting on WhatsApp.
               </p>
               <textarea
                 rows={10}

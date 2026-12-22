@@ -786,6 +786,7 @@ export default function WhatsFlowDashboard() {
   const [staffPhoneInput, setStaffPhoneInput] = useState("");
   const [staffRoleInput, setStaffRoleInput] = useState("cashier");
   const [staffBranchInput, setStaffBranchInput] = useState("");
+  const [editStaffFacilityAnchor, setEditStaffFacilityAnchor] = useState<string | null>(null);
   const [savingStaff, setSavingStaff] = useState(false);
   const [liveFacilities, setLiveFacilities] = useState<LiveFacility[]>([]);
   const [syncingLiveStaff, setSyncingLiveStaff] = useState(false);
@@ -1383,6 +1384,7 @@ export default function WhatsFlowDashboard() {
       setStaffPhoneInput("");
       setStaffBranchInput("");
       setEditingStaffId(null);
+      setEditStaffFacilityAnchor(null);
       setStaffPanelMode("list");
       await loadStaffAndRoles(selectedBizId);
       notify(isEdit ? "Staff member updated." : "Staff member added.", "Staff Saved");
@@ -1391,6 +1393,140 @@ export default function WhatsFlowDashboard() {
     } finally {
       setSavingStaff(false);
     }
+  }
+
+  function openEditStaffForm(s: StaffMember, facilityAnchor: string | null = null) {
+    const split = splitPhoneAndDialCode(s.phone);
+    setEditingStaffId(s.id);
+    setStaffNameInput(s.full_name);
+    setStaffCountryCode(s.phone ? split.dialCode : (staffSyncCountryCode || "+234"));
+    setStaffPhoneInput(split.local);
+    setStaffRoleInput(s.role);
+    setStaffBranchInput(s.branch_name || "");
+    setEditStaffFacilityAnchor(facilityAnchor);
+    setStaffPanelMode("list");
+  }
+
+  function closeStaffEditor() {
+    setEditingStaffId(null);
+    setEditStaffFacilityAnchor(null);
+    setStaffPanelMode("list");
+  }
+
+  function renderStaffEditorForm(titleLabel: string, inlineCard = false) {
+    return (
+      <form
+        onSubmit={handleSaveStaff}
+        className={
+          inlineCard
+            ? "space-y-3"
+            : "rounded-2xl border border-emerald-200 dark:border-emerald-500/40 bg-emerald-50/50 dark:bg-emerald-950/25 p-4 space-y-3"
+        }
+      >
+        <div className="flex items-center justify-between gap-2">
+          <h3 className={inlineCard ? "text-xs font-extrabold uppercase tracking-wide text-emerald-700 dark:text-emerald-300" : "text-sm font-bold text-gray-900 dark:text-white"}>
+            {titleLabel}
+          </h3>
+          {inlineCard && (
+            <button
+              type="button"
+              onClick={closeStaffEditor}
+              className="text-xs font-bold text-gray-500 hover:text-gray-800 dark:text-slate-300 cursor-pointer"
+            >
+              Close
+            </button>
+          )}
+        </div>
+        <div className="grid sm:grid-cols-12 gap-3">
+          <div className="sm:col-span-3">
+            <label className="block text-xs font-semibold text-gray-700 dark:text-slate-200 mb-1">
+              Full Name (AI greets by First Name)
+            </label>
+            <input
+              type="text"
+              required
+              value={staffNameInput}
+              onChange={(e) => setStaffNameInput(e.target.value)}
+              placeholder="e.g. Tunde Balogun"
+              className="w-full bg-white dark:bg-slate-900 border border-gray-300 dark:border-slate-700 text-gray-900 dark:text-white rounded-xl px-3 py-2 text-xs sm:text-sm focus:outline-none focus:ring-2 focus:ring-emerald-500"
+            />
+          </div>
+          <div className="sm:col-span-4">
+            <label className="block text-xs font-semibold text-gray-700 dark:text-slate-200 mb-1">
+              WhatsApp Phone Number
+            </label>
+            <div className="flex gap-1.5">
+              <select
+                value={staffCountryCode}
+                onChange={(e) => setStaffCountryCode(e.target.value)}
+                className="bg-white dark:bg-slate-900 border border-gray-300 dark:border-slate-700 text-gray-900 dark:text-white rounded-xl px-2 py-2 text-xs font-semibold"
+              >
+                {COUNTRY_DIAL_CODES.map((c) => (
+                  <option key={c.code} value={c.code}>
+                    {c.label}
+                  </option>
+                ))}
+              </select>
+              <input
+                type="tel"
+                required
+                value={staffPhoneInput}
+                onChange={(e) => setStaffPhoneInput(e.target.value)}
+                placeholder="800 000 0000"
+                className="flex-1 min-w-0 bg-white dark:bg-slate-900 border border-gray-300 dark:border-slate-700 text-gray-900 dark:text-white rounded-xl px-3 py-2 text-xs sm:text-sm font-mono focus:outline-none focus:ring-2 focus:ring-emerald-500"
+              />
+            </div>
+          </div>
+          <div className="sm:col-span-3">
+            <label className="block text-xs font-semibold text-gray-700 dark:text-slate-200 mb-1">
+              Facility / Branch (Optional)
+            </label>
+            <input
+              type="text"
+              value={staffBranchInput}
+              onChange={(e) => setStaffBranchInput(e.target.value)}
+              placeholder="e.g. Main Warehouse"
+              className="w-full bg-white dark:bg-slate-900 border border-gray-300 dark:border-slate-700 text-gray-900 dark:text-white rounded-xl px-3 py-2 text-xs sm:text-sm focus:outline-none focus:ring-2 focus:ring-emerald-500"
+            />
+          </div>
+          <div className="sm:col-span-2">
+            <label className="block text-xs font-semibold text-gray-700 dark:text-slate-200 mb-1">
+              Staff Role
+            </label>
+            <select
+              value={staffRoleInput}
+              onChange={(e) => setStaffRoleInput(e.target.value)}
+              className="w-full bg-white dark:bg-slate-900 border border-gray-300 dark:border-slate-700 text-gray-900 dark:text-white rounded-xl px-3 py-2 text-xs sm:text-sm font-semibold capitalize"
+            >
+              {roleOrder
+                .filter((k) => k in rolePermissions)
+                .concat(Object.keys(rolePermissions).filter((k) => !roleOrder.includes(k)))
+                .map((rKey) => (
+                  <option key={rKey} value={rKey}>
+                    {rKey.replace(/_/g, " ")}
+                  </option>
+                ))}
+            </select>
+          </div>
+        </div>
+        <div className="flex items-center gap-2">
+          <button
+            type="submit"
+            disabled={savingStaff}
+            className="px-4 py-2 rounded-xl text-xs font-extrabold bg-emerald-600 hover:bg-emerald-700 text-white disabled:opacity-50 cursor-pointer"
+          >
+            {savingStaff ? "Saving..." : editingStaffId !== null ? "Update Staff" : "Save Staff Member"}
+          </button>
+          <button
+            type="button"
+            onClick={closeStaffEditor}
+            className="px-3.5 py-2 rounded-xl text-xs font-bold bg-gray-100 dark:bg-slate-800 text-gray-700 dark:text-slate-200 cursor-pointer"
+          >
+            Cancel
+          </button>
+        </div>
+      </form>
+    );
   }
 
   async function handleSyncLiveFacilitiesAndStaff(saveUrls = false) {
@@ -4900,6 +5036,7 @@ export default function WhatsFlowDashboard() {
                     type="button"
                     onClick={() => {
                       setEditingStaffId(null);
+                      setEditStaffFacilityAnchor(null);
                       setStaffNameInput("");
                       setStaffPhoneInput("");
                       setStaffBranchInput("");
@@ -5014,107 +5151,7 @@ export default function WhatsFlowDashboard() {
                 </div>
               )}
 
-              {staffPanelMode === "add" && (
-                <form
-                  onSubmit={handleSaveStaff}
-                  className="rounded-2xl border border-emerald-200 dark:border-emerald-500/40 bg-emerald-50/50 dark:bg-emerald-950/25 p-4 space-y-3"
-                >
-                  <h3 className="text-sm font-bold text-gray-900 dark:text-white">
-                    {editingStaffId !== null ? "Edit Staff Member" : "Add New Staff Member"}
-                  </h3>
-                  <div className="grid sm:grid-cols-12 gap-3">
-                    <div className="sm:col-span-3">
-                      <label className="block text-xs font-semibold text-gray-700 dark:text-slate-200 mb-1">
-                        Full Name (AI greets by First Name)
-                      </label>
-                      <input
-                        type="text"
-                        required
-                        value={staffNameInput}
-                        onChange={(e) => setStaffNameInput(e.target.value)}
-                        placeholder="e.g. Tunde Balogun"
-                        className="w-full bg-white dark:bg-slate-900 border border-gray-300 dark:border-slate-700 text-gray-900 dark:text-white rounded-xl px-3 py-2 text-xs sm:text-sm focus:outline-none focus:ring-2 focus:ring-emerald-500"
-                      />
-                    </div>
-                    <div className="sm:col-span-4">
-                      <label className="block text-xs font-semibold text-gray-700 dark:text-slate-200 mb-1">
-                        WhatsApp Phone Number
-                      </label>
-                      <div className="flex gap-1.5">
-                        <select
-                          value={staffCountryCode}
-                          onChange={(e) => setStaffCountryCode(e.target.value)}
-                          className="bg-white dark:bg-slate-900 border border-gray-300 dark:border-slate-700 text-gray-900 dark:text-white rounded-xl px-2 py-2 text-xs font-semibold"
-                        >
-                          {COUNTRY_DIAL_CODES.map((c) => (
-                            <option key={c.code} value={c.code}>
-                              {c.label}
-                            </option>
-                          ))}
-                        </select>
-                        <input
-                          type="tel"
-                          required
-                          value={staffPhoneInput}
-                          onChange={(e) => setStaffPhoneInput(e.target.value)}
-                          placeholder="8072178062"
-                          className="flex-1 min-w-0 bg-white dark:bg-slate-900 border border-gray-300 dark:border-slate-700 text-gray-900 dark:text-white rounded-xl px-3 py-2 text-xs sm:text-sm font-mono focus:outline-none focus:ring-2 focus:ring-emerald-500"
-                        />
-                      </div>
-                    </div>
-                    <div className="sm:col-span-3">
-                      <label className="block text-xs font-semibold text-gray-700 dark:text-slate-200 mb-1">
-                        Facility / Branch (Optional)
-                      </label>
-                      <input
-                        type="text"
-                        value={staffBranchInput}
-                        onChange={(e) => setStaffBranchInput(e.target.value)}
-                        placeholder="e.g. Main Warehouse"
-                        className="w-full bg-white dark:bg-slate-900 border border-gray-300 dark:border-slate-700 text-gray-900 dark:text-white rounded-xl px-3 py-2 text-xs sm:text-sm focus:outline-none focus:ring-2 focus:ring-emerald-500"
-                      />
-                    </div>
-                    <div className="sm:col-span-2">
-                      <label className="block text-xs font-semibold text-gray-700 dark:text-slate-200 mb-1">
-                        Staff Role
-                      </label>
-                      <select
-                        value={staffRoleInput}
-                        onChange={(e) => setStaffRoleInput(e.target.value)}
-                        className="w-full bg-white dark:bg-slate-900 border border-gray-300 dark:border-slate-700 text-gray-900 dark:text-white rounded-xl px-3 py-2 text-xs sm:text-sm font-semibold capitalize"
-                      >
-                        {roleOrder
-                          .filter((k) => k in rolePermissions)
-                          .concat(Object.keys(rolePermissions).filter((k) => !roleOrder.includes(k)))
-                          .map((rKey) => (
-                            <option key={rKey} value={rKey}>
-                              {rKey.replace(/_/g, " ")}
-                            </option>
-                          ))}
-                      </select>
-                    </div>
-                  </div>
-                  <div className="flex items-center gap-2">
-                    <button
-                      type="submit"
-                      disabled={savingStaff}
-                      className="px-4 py-2 rounded-xl text-xs font-extrabold bg-emerald-600 hover:bg-emerald-700 text-white disabled:opacity-50 cursor-pointer"
-                    >
-                      {savingStaff ? "Saving..." : editingStaffId !== null ? "Update Staff" : "Save Staff Member"}
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setEditingStaffId(null);
-                        setStaffPanelMode("list");
-                      }}
-                      className="px-3.5 py-2 rounded-xl text-xs font-bold bg-gray-100 dark:bg-slate-800 text-gray-700 dark:text-slate-200 cursor-pointer"
-                    >
-                      Cancel
-                    </button>
-                  </div>
-                </form>
-              )}
+              {staffPanelMode === "add" && editingStaffId === null && renderStaffEditorForm("Add New Staff Member")}
 
               {staffPanelMode === "roles" && (() => {
                 const defaultRoles = new Set(["owner", "developer", "manager", "inventory_manager", "cashier", "customer"]);
@@ -5902,16 +5939,28 @@ export default function WhatsFlowDashboard() {
                             ) : (
                               <div className="flex flex-wrap gap-1.5">
                                 {facStaff.map((st) => (
-                                  <span
+                                  <button
                                     key={st.id}
-                                    className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-[11px] font-semibold bg-white dark:bg-slate-900 border border-indigo-100 dark:border-slate-700 text-gray-800 dark:text-slate-200"
+                                    type="button"
+                                    onClick={() => openEditStaffForm(st, facName)}
+                                    title="Click to edit this staff member"
+                                    className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-[11px] font-semibold border cursor-pointer transition ${
+                                      editingStaffId === st.id && editStaffFacilityAnchor === facName
+                                        ? "bg-emerald-600 text-white border-emerald-600"
+                                        : "bg-white dark:bg-slate-900 border-indigo-100 dark:border-slate-700 text-gray-800 dark:text-slate-200 hover:border-emerald-400"
+                                    }`}
                                   >
                                     <span>{st.full_name}</span>
                                     <span className="px-1.5 py-0.5 rounded text-[9px] font-bold uppercase bg-emerald-100 text-emerald-800 dark:bg-emerald-900/60 dark:text-emerald-200">
                                       {st.role.replace(/_/g, " ")}
                                     </span>
-                                  </span>
+                                  </button>
                                 ))}
+                              </div>
+                            )}
+                            {editingStaffId !== null && editStaffFacilityAnchor === facName && (
+                              <div className="pt-2 border-t border-indigo-200 dark:border-indigo-500/40">
+                                {renderStaffEditorForm(`Editing ${staffNameInput || "Staff Member"}`, true)}
                               </div>
                             )}
                           </div>
@@ -5937,8 +5986,16 @@ export default function WhatsFlowDashboard() {
                     {staffList.map((s) => (
                       <div
                         key={s.id}
-                        className="rounded-xl border border-gray-200 dark:border-slate-700 bg-gray-50/70 dark:bg-slate-800/60 p-3 flex items-center justify-between gap-3"
+                        className={`rounded-xl border p-3 transition ${
+                          editingStaffId === s.id && editStaffFacilityAnchor === null
+                            ? "sm:col-span-2 border-emerald-400 dark:border-emerald-500/60 bg-emerald-50/40 dark:bg-emerald-950/25 space-y-3"
+                            : "border-gray-200 dark:border-slate-700 bg-gray-50/70 dark:bg-slate-800/60 flex items-center justify-between gap-3"
+                        }`}
                       >
+                        {editingStaffId === s.id && editStaffFacilityAnchor === null ? (
+                          renderStaffEditorForm(`Editing ${s.full_name}`, true)
+                        ) : (
+                        <>
                         <div className="min-w-0">
                           <div className="flex flex-wrap items-center gap-2">
                             <span className="font-bold text-sm text-gray-900 dark:text-white truncate">
@@ -5966,16 +6023,7 @@ export default function WhatsFlowDashboard() {
                         <div className="flex items-center gap-2 shrink-0">
                           <button
                             type="button"
-                            onClick={() => {
-                              const split = splitPhoneAndDialCode(s.phone);
-                              setEditingStaffId(s.id);
-                              setStaffNameInput(s.full_name);
-                              setStaffCountryCode(split.dialCode);
-                              setStaffPhoneInput(split.local);
-                              setStaffRoleInput(s.role);
-                              setStaffBranchInput(s.branch_name || "");
-                              setStaffPanelMode("add");
-                            }}
+                            onClick={() => openEditStaffForm(s, null)}
                             className="px-2.5 py-1 rounded-lg text-xs font-semibold bg-white dark:bg-slate-900 border border-gray-200 dark:border-slate-700 text-gray-700 dark:text-slate-200 hover:bg-gray-100 cursor-pointer"
                           >
                             Edit
@@ -5988,6 +6036,8 @@ export default function WhatsFlowDashboard() {
                             Delete
                           </button>
                         </div>
+                        </>
+                        )}
                       </div>
                     ))}
                   </div>

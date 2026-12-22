@@ -1027,7 +1027,8 @@ def get_public_widget_config(widget_key: Optional[str] = Query(default=None)) ->
             cur.execute(
                 """
                 SELECT id, name, COALESCE(assistant_name, 'Lina'), COALESCE(store_code, ''),
-                       COALESCE(welcome_message, ''), COALESCE(whatsapp_display_number, '')
+                       COALESCE(welcome_message, ''), COALESCE(whatsapp_display_number, ''),
+                       COALESCE(external_store_id, '')
                 FROM whatsflow_businesses
                 WHERE widget_key = %s
                   AND COALESCE(status, 'active') = 'active'
@@ -1039,7 +1040,9 @@ def get_public_widget_config(widget_key: Optional[str] = Query(default=None)) ->
             b_row = cur.fetchone()
         if not b_row:
             raise HTTPException(status_code=404, detail="Widget embed key not found or business is inactive.")
-        biz_wa = "".join(ch for ch in (b_row[5] or "") if ch.isdigit()) or shared_wa
+        is_shared_tenant = len(b_row) > 6 and bool((b_row[6] or "").strip())
+        own_wa = "".join(ch for ch in (b_row[5] or "") if ch.isdigit())
+        biz_wa = (own_wa or shared_wa) if is_shared_tenant else own_wa
         return {
             "business_id": b_row[0],
             "business_name": b_row[1],
@@ -1048,6 +1051,7 @@ def get_public_widget_config(widget_key: Optional[str] = Query(default=None)) ->
             "store_code": b_row[3] or f"BIZ{b_row[0]}",
             "welcome_message": b_row[4] or f"Hi! Welcome to {b_row[1]}. How can I help you today?",
             "whatsapp_number": biz_wa or None,
+            "use_code_prefix": is_shared_tenant,
             "widget_key": clean_key,
         }
     with get_conn() as conn, conn.cursor() as cur:
@@ -1078,7 +1082,8 @@ async def widget_chat_reply(
         with get_conn() as conn, conn.cursor() as cur:
             cur.execute(
                 """
-                SELECT id, COALESCE(status, 'active'), COALESCE(ai_enabled, TRUE), COALESCE(whatsapp_display_number, '')
+                SELECT id, COALESCE(status, 'active'), COALESCE(ai_enabled, TRUE),
+                       COALESCE(whatsapp_display_number, ''), COALESCE(external_store_id, '')
                 FROM whatsflow_businesses
                 WHERE widget_key = %s
                 LIMIT 1
@@ -1092,7 +1097,9 @@ async def widget_chat_reply(
             raise HTTPException(status_code=403, detail="AI assistant is currently paused for this business.")
         target_biz_id = int(w_row[0])
         caller_role = "customer"
-        resolved_wa_digits = "".join(ch for ch in (w_row[3] or "") if ch.isdigit()) or shared_wa
+        is_shared_tenant = len(w_row) > 4 and bool((w_row[4] or "").strip())
+        own_wa = "".join(ch for ch in (w_row[3] or "") if ch.isdigit())
+        resolved_wa_digits = (own_wa or shared_wa) if is_shared_tenant else own_wa
     else:
         with get_conn() as conn, conn.cursor() as cur:
             plat_id, _asst, _bname, wa_digits = _resolve_widget_whatsapp_digits(cur)
@@ -1172,7 +1179,7 @@ def serve_universal_widget_script(request: Request) -> Response:
   function refreshWa(lastText) {{
     var d = (cfg.whatsapp_number || '').replace(/\\D/g, '');
     if (!d) {{ waEl.style.display = 'none'; return; }}
-    var msg = (cfg.store_code ? '#' + cfg.store_code + ' ' : '') + (lastText || 'Hello!');
+    var msg = (cfg.use_code_prefix && cfg.store_code ? '#' + cfg.store_code + ' ' : '') + (lastText || 'Hello!');
     waEl.href = 'https://wa.me/' + d + '?text=' + encodeURIComponent(msg.slice(0, 350));
     waEl.style.display = 'block';
   }}
@@ -5239,6 +5246,7 @@ def _resolve_shared_whatsapp_business(
             FROM whatsflow_businesses
             WHERE COALESCE(status, 'active') = 'active'
               AND COALESCE(ai_enabled, TRUE) = TRUE
+              AND COALESCE(external_store_id, '') <> ''
               AND (LOWER(COALESCE(store_code, '')) = LOWER(%s) OR LOWER(name) = LOWER(%s))
             ORDER BY id ASC
             LIMIT 1
@@ -5258,10 +5266,7 @@ def _resolve_shared_whatsapp_business(
             )
             return target_id
 
-    if not is_shared_gateway:
-        return default_biz_id
-
-    # 2. Sticky phone route previously bound for this sender
+    # 2. Sticky phone route previously bound for this sender (Qidvent shared gateway stores only)
     cur.execute(
         """
         SELECT r.active_business_id
@@ -5270,6 +5275,7 @@ def _resolve_shared_whatsapp_business(
         WHERE r.customer_phone = %s
           AND COALESCE(b.status, 'active') = 'active'
           AND COALESCE(b.ai_enabled, TRUE) = TRUE
+          AND (COALESCE(b.is_platform_bot, FALSE) = TRUE OR COALESCE(b.external_store_id, '') <> '')
         LIMIT 1
         """,
         (sender_phone,),
@@ -5278,7 +5284,7 @@ def _resolve_shared_whatsapp_business(
     if sticky:
         return int(sticky[0])
 
-    # 3. Auto-match registered staff/owners in whatsflow_staff for single-store convenience
+    # 3. Auto-match registered staff/owners in whatsflow_staff on the shared gateway
     cur.execute(
         """
         SELECT DISTINCT s.business_id
@@ -5288,6 +5294,7 @@ def _resolve_shared_whatsapp_business(
           AND COALESCE(b.status, 'active') = 'active'
           AND COALESCE(b.ai_enabled, TRUE) = TRUE
           AND COALESCE(b.is_platform_bot, FALSE) = FALSE
+          AND COALESCE(b.external_store_id, '') <> ''
         ORDER BY s.business_id ASC
         """,
         (sender_phone,),
@@ -5332,6 +5339,7 @@ def _check_multi_store_switch_prompt(cur, is_shared_gateway: bool, sender_phone:
           AND COALESCE(b.status, 'active') = 'active'
           AND COALESCE(b.ai_enabled, TRUE) = TRUE
           AND COALESCE(b.is_platform_bot, FALSE) = FALSE
+          AND COALESCE(b.external_store_id, '') <> ''
         ORDER BY b.id ASC
         """,
         (sender_phone,),

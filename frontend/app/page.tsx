@@ -60,6 +60,8 @@ interface Business {
   has_developer_pin?: boolean;
   owner_name?: string | null;
   store_code?: string | null;
+  external_store_id?: string | null;
+  whatsapp_display_number?: string | null;
   plan_tier?: string | null;
   ai_enabled?: boolean;
   is_platform_bot?: boolean;
@@ -730,6 +732,7 @@ export default function WhatsFlowDashboard() {
   >([{ dialCode: "+234", local: "" }]);
   const [settingsWelcome, setSettingsWelcome] = useState("");
   const [settingsPhoneId, setSettingsPhoneId] = useState("");
+  const [settingsWhatsappDisplayNumber, setSettingsWhatsappDisplayNumber] = useState("");
   const [settingsPaymentMode, setSettingsPaymentMode] = useState<PaymentMode>("bank_transfer");
   const [settingsBankDetails, setSettingsBankDetails] = useState("");
   const [bankInputUnlocked, setBankInputUnlocked] = useState(false);
@@ -1926,6 +1929,7 @@ export default function WhatsFlowDashboard() {
     );
     setSettingsWelcome(biz.welcome_message || "");
     setSettingsPhoneId("");
+    setSettingsWhatsappDisplayNumber(biz.whatsapp_display_number || "");
     setSettingsPaymentMode(biz.payment_mode || "bank_transfer");
     setSettingsBankDetails(biz.bank_details || "");
     setSettingsAssistantName(biz.assistant_name || "");
@@ -2049,6 +2053,7 @@ export default function WhatsFlowDashboard() {
           welcome_message: settingsWelcome.trim() || "Hello! How can I help you today?",
           escalation_phone: formattedEscalationList.join(", ") || null,
           whatsapp_phone_id: settingsPhoneId.trim() || null,
+          whatsapp_display_number: settingsWhatsappDisplayNumber.trim(),
           payment_mode: settingsPaymentMode,
           bank_details: settingsBankDetails.trim() || null,
           assistant_name: settingsAssistantName.trim() || null,
@@ -5752,22 +5757,24 @@ export default function WhatsFlowDashboard() {
                     onChange={(e) => setSettingsBizName(e.target.value)}
                     className="w-full bg-gray-50 dark:bg-slate-800 border border-gray-300 dark:border-slate-700 text-gray-900 dark:text-white rounded-xl px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-emerald-500"
                   />
-                  <div className="mt-2">
-                    <label className="block text-[11px] font-semibold text-gray-600 dark:text-slate-300 mb-0.5">
-                      Shared WhatsApp Routing Code (#Code)
-                    </label>
-                    <input
-                      value={settingsStoreCode}
-                      onChange={(e) => setSettingsStoreCode(e.target.value.toUpperCase().replace(/[^A-Z0-9]/g, ""))}
-                      placeholder="e.g. ACME01"
-                      className="w-full bg-gray-50 dark:bg-slate-800 border border-gray-300 dark:border-slate-700 text-gray-900 dark:text-white rounded-xl px-3 py-1.5 text-xs font-mono uppercase focus:outline-none focus:ring-2 focus:ring-emerald-500"
-                    />
-                    {settingsStoreCode && (
-                      <p className="text-[10px] text-emerald-700 dark:text-emerald-300 mt-0.5">
-                        Customers texting <strong>#{settingsStoreCode}</strong> on the shared number route straight to this store.
-                      </p>
-                    )}
-                  </div>
+                  {Boolean(activeBiz?.external_store_id) && (
+                    <div className="mt-2">
+                      <label className="block text-[11px] font-semibold text-gray-600 dark:text-slate-300 mb-0.5">
+                        Shared WhatsApp Routing Code (#Code)
+                      </label>
+                      <input
+                        value={settingsStoreCode}
+                        onChange={(e) => setSettingsStoreCode(e.target.value.toUpperCase().replace(/[^A-Z0-9]/g, ""))}
+                        placeholder="e.g. ACME01"
+                        className="w-full bg-gray-50 dark:bg-slate-800 border border-gray-300 dark:border-slate-700 text-gray-900 dark:text-white rounded-xl px-3 py-1.5 text-xs font-mono uppercase focus:outline-none focus:ring-2 focus:ring-emerald-500"
+                      />
+                      {settingsStoreCode && (
+                        <p className="text-[10px] text-emerald-700 dark:text-emerald-300 mt-0.5">
+                          Customers texting <strong>#{settingsStoreCode}</strong> on the shared gateway route straight to this store.
+                        </p>
+                      )}
+                    </div>
+                  )}
                 </div>
 
                 <div>
@@ -6350,7 +6357,9 @@ export default function WhatsFlowDashboard() {
                 <div className="mt-3 space-y-2.5">
                   <div className="flex flex-wrap items-center justify-between gap-2">
                     <p className="text-[11px] text-gray-600 dark:text-slate-300 max-w-xl">
-                      Put a floating AI assistant with a direct <strong>Chat on WhatsApp</strong> button (`#{activeBiz?.store_code || "YOURCODE"}`) on your company website (WordPress, Shopify, React, HTML). Strictly runs in public customer mode.
+                      {activeBiz?.external_store_id
+                        ? `Put a floating AI assistant with a direct Chat on WhatsApp button (#${activeBiz?.store_code || "CODE"}) on your website.`
+                        : "Put a floating AI assistant on your website (WordPress, Shopify, React, HTML). Connect your Business WhatsApp Number below to activate Chat on WhatsApp."}
                     </p>
                     <button
                       type="button"
@@ -6397,34 +6406,54 @@ export default function WhatsFlowDashboard() {
                 </div>
               </details>
 
-              {/* Developer Options (Last & Minimized by Default) */}
-              <details className="rounded-xl border border-gray-200 dark:border-slate-700/80 bg-gray-50/70 dark:bg-slate-800/50 p-3.5">
+              {/* WhatsApp Connection (Dedicated Business Number / Meta Cloud API) */}
+              <details
+                open={!activeBiz?.external_store_id && !activeBiz?.has_whatsapp_phone}
+                className="rounded-xl border border-gray-200 dark:border-slate-700/80 bg-gray-50/70 dark:bg-slate-800/50 p-3.5"
+              >
                 <summary className="cursor-pointer text-xs font-bold text-gray-700 dark:text-slate-200 flex items-center justify-between">
-                  <span>Developer Options (WhatsApp Connection)</span>
+                  <span>
+                    {activeBiz?.external_store_id
+                      ? "Developer Options (Dedicated WhatsApp Connection)"
+                      : "WhatsApp Connection (Connect Your Own Business Number)"}
+                  </span>
                   {activeBiz?.has_whatsapp_phone && (
                     <span className="text-[10px] font-bold uppercase px-2 py-0.5 rounded-full bg-emerald-100 dark:bg-emerald-500/20 text-emerald-700 dark:text-emerald-200 border border-emerald-200 dark:border-emerald-500/40">
                       Connected
                     </span>
                   )}
                 </summary>
-                <div className="mt-3 space-y-1.5">
-                  <label className="block text-xs font-semibold text-gray-700 dark:text-slate-100">
-                    Meta WhatsApp Phone Number ID
-                  </label>
-                  <input
-                    value={settingsPhoneId}
-                    onChange={(e) => setSettingsPhoneId(e.target.value)}
-                    autoComplete="off"
-                    placeholder={
-                      activeBiz?.has_whatsapp_phone
-                        ? "Saved securely (leave blank to keep current ID, or paste a new ID to replace)"
-                        : "Paste Meta Phone Number ID to connect..."
-                    }
-                    className="w-full bg-white dark:bg-slate-900 border border-gray-300 dark:border-slate-700 text-gray-900 dark:text-white placeholder-gray-400 dark:placeholder-slate-300 rounded-xl px-3 py-2 text-sm font-mono focus:outline-none focus:ring-2 focus:ring-emerald-500"
-                  />
-                  <p className="text-[11px] text-gray-500 dark:text-slate-300">
-                    Cleared automatically after saving for privacy. Leave blank when updating other store settings.
-                  </p>
+                <div className="mt-3 space-y-3">
+                  <div>
+                    <label className="block text-xs font-semibold text-gray-700 dark:text-slate-100 mb-1">
+                      Meta WhatsApp Phone Number ID
+                    </label>
+                    <input
+                      value={settingsPhoneId}
+                      onChange={(e) => setSettingsPhoneId(e.target.value)}
+                      autoComplete="off"
+                      placeholder={
+                        activeBiz?.has_whatsapp_phone
+                          ? "Saved securely (leave blank to keep current ID, or paste a new ID to replace)"
+                          : "Paste Meta Phone Number ID to connect this business..."
+                      }
+                      className="w-full bg-white dark:bg-slate-900 border border-gray-300 dark:border-slate-700 text-gray-900 dark:text-white placeholder-gray-400 dark:placeholder-slate-300 rounded-xl px-3 py-2 text-sm font-mono focus:outline-none focus:ring-2 focus:ring-emerald-500"
+                    />
+                    <p className="text-[11px] text-gray-500 dark:text-slate-300 mt-1">
+                      Cleared automatically after saving for privacy. Required for dedicated WhatsApp numbers outside shared gateways.
+                    </p>
+                  </div>
+                  <div>
+                    <label className="block text-xs font-semibold text-gray-700 dark:text-slate-100 mb-1">
+                      Business WhatsApp Phone Number (For Website Chat on WhatsApp)
+                    </label>
+                    <input
+                      value={settingsWhatsappDisplayNumber}
+                      onChange={(e) => setSettingsWhatsappDisplayNumber(e.target.value)}
+                      placeholder="e.g. +2348012345678"
+                      className="w-full bg-white dark:bg-slate-900 border border-gray-300 dark:border-slate-700 text-gray-900 dark:text-white placeholder-gray-400 dark:placeholder-slate-300 rounded-xl px-3 py-2 text-sm font-mono focus:outline-none focus:ring-2 focus:ring-emerald-500"
+                    />
+                  </div>
                 </div>
               </details>
 

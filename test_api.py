@@ -2701,20 +2701,21 @@ def test_flexible_external_api_auth_json_parsing_webhooks_and_embed_widget(monke
     assert next(s for s in sources if s["name"] == "patients")["public_read"] is False
 
     # 4. Universal Website Embed Config + Script + Public Widget Key Chat (isolated from Platform Bot row)
+    monkeypatch.setenv("WHATSAPP_PUBLIC_NUMBER", "+2348072178062")
     with patch("api.ensure_schema_updates"), patch("api.get_conn") as mock_conn:
         mock_cur = mock_conn.return_value.__enter__.return_value.cursor.return_value.__enter__.return_value
-        mock_cur.fetchone.return_value = (25, "Apex Care Clinic", "Nurse Joy", "APEXC25", "Welcome to Apex Care Clinic!", "+2348091112222")
+        mock_cur.fetchone.return_value = (25, "Apex Care Clinic", "Nurse Joy", "APEXC25", "Welcome to Apex Care Clinic!", "+2348091112222", "")
         cfg_res = client.get("/api/v1/widget/config?widget_key=wf_clinic_abc")
     assert cfg_res.status_code == 200
     assert cfg_res.json()["store_code"] == "APEXC25"
     assert cfg_res.json()["assistant_name"] == "Nurse Joy"
     assert cfg_res.json()["whatsapp_number"] == "2348091112222"
+    assert cfg_res.json()["use_code_prefix"] is False
 
-    # When a standalone business has no WhatsApp number set, it must NOT leak another business's number
-    monkeypatch.delenv("WHATSAPP_PUBLIC_NUMBER", raising=False)
+    # Even when WHATSAPP_PUBLIC_NUMBER (Qidvent shared number) IS set, a direct business without its own display number gets None
     with patch("api.ensure_schema_updates"), patch("api.get_conn") as mock_conn:
         mock_cur = mock_conn.return_value.__enter__.return_value.cursor.return_value.__enter__.return_value
-        mock_cur.fetchone.return_value = (26, "Lagos Realty", "Agent Sam", "REALTY26", "Welcome!", "")
+        mock_cur.fetchone.return_value = (26, "Lagos Realty", "Agent Sam", "REALTY26", "Welcome!", "", "")
         iso_cfg = client.get("/api/v1/widget/config?widget_key=wf_realty_xyz")
     assert iso_cfg.status_code == 200
     assert iso_cfg.json()["whatsapp_number"] is None
@@ -2763,6 +2764,18 @@ def test_strict_record_idor_and_dedicated_whatsapp_gateway_isolation():
         mock_cur, 25, False, "+2348011122233", "Hello #QIDVENT switch to qidvent"
     )
     assert routed_dedicated == 25
+
+    # Texting a direct clinic's #CODE on Qidvent's shared gateway does NOT match any non-Qidvent business
+    with patch("api.get_conn") as mock_conn:
+        mock_cur2 = mock_conn.return_value.__enter__.return_value.cursor.return_value.__enter__.return_value
+        mock_cur2.fetchone.side_effect = [None, None]
+        mock_cur2.fetchall.return_value = []
+        shared_res = api_mod._resolve_shared_whatsapp_business(
+            mock_cur2, 1, True, "+2348011122233", "#APEXC Hello"
+        )
+    assert shared_res == 1
+    first_sql = mock_cur2.execute.call_args_list[0][0][0]
+    assert "external_store_id" in first_sql
 
 
 

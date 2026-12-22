@@ -928,12 +928,12 @@ export default function WhatsFlowDashboard() {
         return;
       }
       const targetBizId = !data.some((b) => b.id === selectedBizId) ? data[0].id : selectedBizId;
-      setLoadingAnalytics(true);
-      setLoadingConversations(true);
-      setLoadingOrders(true);
-      setLoadingCatalog(true);
-      setLoadingStaff(true);
       if (targetBizId !== selectedBizId) {
+        setLoadingAnalytics(true);
+        setLoadingConversations(true);
+        setLoadingOrders(true);
+        setLoadingCatalog(true);
+        setLoadingStaff(true);
         setSelectedBizId(targetBizId);
       }
     } catch {

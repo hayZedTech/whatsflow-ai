@@ -2338,7 +2338,7 @@ def test_multi_tenant_saas_isolation_plan_gating_and_shared_routing(monkeypatch)
         # 4. Super Admin can list tenants and Qidvent sync provisions/updates plans
         admin_tok = auth.create_user_token(1, "quadri@qidvent.com", "super_admin", "Quadri")
         mock_cur.fetchall.return_value = [
-            (3, "Jim Marof", "JIMMAROF", "store-10", "growth", True, "active", 2000, 11, "owner@store.com", "Azeez", False, 5, 120, None)
+            (3, "Jim Marof", "JIMMAROF", "store-10", "growth", True, "active", 2000, 11, "owner@store.com", "Azeez", False, 5, 120, None, True)
         ]
         t_res = client.get(
             "/api/v1/admin/tenants",
@@ -2346,13 +2346,14 @@ def test_multi_tenant_saas_isolation_plan_gating_and_shared_routing(monkeypatch)
         )
         assert t_res.status_code == 200
         assert t_res.json()[0]["store_code"] == "JIMMAROF"
+        assert t_res.json()[0]["directory_visible"] is True
 
         monkeypatch.setenv("QIDVENT_SYNC_SECRET", "sync_secret_99")
         mock_cur.fetchone.side_effect = [
             None,   # user lookup -> create
             (15,),  # INSERT INTO whatsflow_users RETURNING id
             None,   # existing business by external_store_id
-            (12, "NEWSHOP12", "professional", True, "active"),  # INSERT business
+            (12, "NEWSHOP12", "professional", True, "active", True),  # INSERT business
         ]
         sync_res = client.post(
             "/api/v1/internal/qidvent-sync",
@@ -2477,6 +2478,238 @@ def test_widget_chat_endpoint_and_escalation_phone_limit(monkeypatch):
         )
         assert cap_res.status_code == 422
         assert "5" in cap_res.json()["detail"]
+
+
+def test_qidvent_all_plan_sync_and_store_directory_privacy(monkeypatch):
+    import sales_agent
+
+    monkeypatch.setenv("QIDVENT_SYNC_SECRET", "sync_secret_99")
+    monkeypatch.setenv("QIDVENT_API_URL", "https://qidvent.com")
+
+    class _FakeQidventResp:
+        status_code = 200
+
+        @staticmethod
+        def json():
+            return {
+                "count": 2,
+                "stores": [
+                    {
+                        "external_store_id": "21",
+                        "store_name": "Starter Mini Mart",
+                        "owner_email": "starter@mini.com",
+                        "owner_name": "Tunde",
+                        "plan_tier": "starter",
+                        "ai_enabled": False,
+                        "directory_visible": True,
+                        "status": "active",
+                    },
+                    {
+                        "external_store_id": "22",
+                        "store_name": "Secret Vault Shop",
+                        "owner_email": "vault@secret.com",
+                        "owner_name": "Bola",
+                        "plan_tier": "enterprise",
+                        "ai_enabled": True,
+                        "directory_visible": False,
+                        "status": "active",
+                    },
+                ],
+            }
+
+    admin_tok = __import__("auth").create_user_token(1, "quadri@qidvent.com", "super_admin", "Quadri")
+    with patch("api.ensure_schema_updates"), \
+         patch("api.httpx.get", return_value=_FakeQidventResp()), \
+         patch("api.get_conn") as mock_conn:
+        mock_cur = mock_conn.return_value.__enter__.return_value.cursor.return_value.__enter__.return_value
+        mock_cur.fetchone.side_effect = [
+            None, (51,), None, (101, "STARTER21", "starter", False, "active", True),
+            None, (52,), None, (102, "SECRET22", "enterprise", True, "active", False),
+        ]
+        sync_res = client.post(
+            "/api/v1/admin/sync-qidvent",
+            headers={"Authorization": f"Bearer {admin_tok}"},
+        )
+    assert sync_res.status_code == 200
+    assert sync_res.json()["synced"] == 2
+
+    # Platform AI store directory tool hides directory_visible=False names and exposes hidden_count
+    with patch("sales_agent.get_conn") as mock_sa_conn:
+        mock_sa_cur = mock_sa_conn.return_value.__enter__.return_value.cursor.return_value.__enter__.return_value
+        mock_sa_cur.fetchall.return_value = [
+            ("Starter Mini Mart", "STARTER21", False, True),
+            ("Secret Vault Shop", "SECRET22", True, False),
+            ("Jim Marof", "JIMMAROF", True, True),
+        ]
+        directory = sales_agent.list_registered_qidvent_stores()
+
+    assert directory["public_count"] == 2
+    assert directory["hidden_count"] == 1
+    names = [s["store_name"] for s in directory["public_stores"]]
+    assert "Starter Mini Mart" in names
+    assert "Jim Marof" in names
+    assert "Secret Vault Shop" not in names
+    # Starter store does not expose an active WhatsApp #STORECODE, whereas Enterprise/AI-active store does
+    starter_entry = next(s for s in directory["public_stores"] if s["store_name"] == "Starter Mini Mart")
+    jim_entry = next(s for s in directory["public_stores"] if s["store_name"] == "Jim Marof")
+    assert starter_entry["store_code"] is None
+    assert jim_entry["store_code"] == "#JIMMAROF"
+    assert "1 more registered store(s)" in directory["privacy_note"]
+
+
+def test_direct_non_qidvent_business_onboarding_and_isolation(monkeypatch):
+    import auth
+
+    admin_tok = auth.create_user_token(1, "quadri@qidvent.com", "super_admin", "Quadri")
+    # 1. Super Admin can register a standalone clinic outside Qidvent
+    with patch("api.ensure_schema_updates"), patch("api.get_conn") as mock_conn:
+        mock_cur = mock_conn.return_value.__enter__.return_value.cursor.return_value.__enter__.return_value
+        mock_cur.fetchone.side_effect = [
+            ("Dr. Ade",),  # owner lookup
+            (25, "Apex Care Clinic", "APEXC25", None, "growth", True, "active", 2000, 18),
+        ]
+        direct_res = client.post(
+            "/api/v1/admin/tenants",
+            json={
+                "name": "Apex Care Clinic",
+                "industry": "healthcare",
+                "owner_user_id": 18,
+                "plan_tier": "growth",
+                "ai_enabled": True,
+            },
+            headers={"Authorization": f"Bearer {admin_tok}"},
+        )
+    assert direct_res.status_code == 200
+    assert direct_res.json()["external_store_id"] is None
+    assert direct_res.json()["ai_enabled"] is True
+
+    # 2. Direct non-Qidvent business disabled AI returns non-Qidvent admin message instead of Qidvent upgrade prompt
+    owner_tok = auth.create_user_token(18, "dr@apex.com", "store_owner", "Dr. Ade")
+    with patch("api.get_conn") as mock_conn:
+        mock_cur = mock_conn.return_value.__enter__.return_value.cursor.return_value.__enter__.return_value
+        mock_cur.fetchone.return_value = (18, False, "active", False, "growth", True, "")
+        blocked_res = client.get(
+            "/api/v1/businesses/25/analytics",
+            headers={"Authorization": f"Bearer {owner_tok}"},
+        )
+    assert blocked_res.status_code == 403
+    assert "WhatsFlow administrator" in blocked_res.json()["detail"]
+    assert "Qidvent" not in blocked_res.json()["detail"]
+
+    # 3. Public self-registration (when enabled) supports direct standalone business creation in one step
+    monkeypatch.setenv("ALLOW_PUBLIC_REGISTER", "true")
+    with patch("api.ensure_schema_updates"), patch("api.get_conn") as mock_conn:
+        mock_cur = mock_conn.return_value.__enter__.return_value.cursor.return_value.__enter__.return_value
+        mock_cur.fetchone.side_effect = [
+            None,  # email unused
+            (77, "hello@lagosrealty.ng", "Lagos Realty", "store_owner"),
+            (200, "Lagos Realty Group", "LAGOSR200", "real_estate"),
+        ]
+        reg_res = client.post(
+            "/api/v1/auth/register",
+            json={
+                "email": "hello@lagosrealty.ng",
+                "password": "password123",
+                "full_name": "Lagos Realty",
+                "business_name": "Lagos Realty Group",
+                "industry": "real_estate",
+            },
+        )
+    assert reg_res.status_code == 200
+    assert reg_res.json()["business"]["industry"] == "real_estate"
+    assert reg_res.json()["business"]["name"] == "Lagos Realty Group"
+
+
+def test_flexible_external_api_auth_json_parsing_webhooks_and_embed_widget():
+    import sales_agent
+
+    # 1. Bearer & Custom Header auth + table-named JSON key slicing
+    captured_headers = {}
+
+    class _FakeApiResp:
+        status_code = 200
+
+        @staticmethod
+        def json():
+            return {"appointments": [{"id": 1, "doctor": "Dr. Musa"}, {"id": 2, "doctor": "Dr. Ada"}, {"id": 3, "doctor": "Dr. Chidi"}]}
+
+    def _fake_get(url, params=None, headers=None, timeout=8):
+        captured_headers.clear()
+        captured_headers.update(headers or {})
+        return _FakeApiResp()
+
+    with patch("sales_agent.httpx.get", side_effect=_fake_get):
+        res_bearer = sales_agent.fetch_live_business_data(
+            "https://clinic.example.com/api/appointments",
+            "tok_123",
+            {"limit": 2},
+            auth_type="bearer",
+            table_name="appointments",
+        )
+        assert captured_headers["Authorization"] == "Bearer tok_123"
+        assert res_bearer["ok"] is True
+        assert len(res_bearer["items"]) == 2
+
+        sales_agent.fetch_live_business_data(
+            "https://clinic.example.com/api/appointments",
+            "custom_val_99",
+            {"limit": 2},
+            auth_type="custom_header",
+            auth_header="X-Clinic-Token",
+            table_name="appointments",
+        )
+        assert captured_headers["X-Clinic-Token"] == "custom_val_99"
+
+    # 2. Signed outbound webhook dispatch + /webhook/test endpoint
+    posted_hook = {}
+
+    class _FakeHookResp:
+        status_code = 202
+
+    def _fake_post(url, content=None, headers=None, timeout=6.0):
+        posted_hook["url"] = url
+        posted_hook["body"] = content
+        posted_hook["headers"] = headers
+        return _FakeHookResp()
+
+    with patch("api.ensure_schema_updates"), \
+         patch("sales_agent.httpx.post", side_effect=_fake_post), \
+         patch("api.get_conn") as mock_conn:
+        mock_cur = mock_conn.return_value.__enter__.return_value.cursor.return_value.__enter__.return_value
+        mock_cur.fetchone.return_value = ("Apex Care Clinic", "https://clinic.example.com/webhook", "wh_sec_42")
+        hook_res = client.post("/api/v1/businesses/25/webhook/test")
+
+    assert hook_res.status_code == 200
+    assert hook_res.json()["ok"] is True
+    assert posted_hook["headers"]["X-WhatsFlow-Event"] == "webhook.test"
+    expected_sig = "sha256=" + hmac.new(b"wh_sec_42", posted_hook["body"], hashlib.sha256).hexdigest()
+    assert posted_hook["headers"]["X-WhatsFlow-Signature"] == expected_sig
+
+    # 3. public_read=True ignores sensitive table names and syncs customer perms for safe tables
+    sources = sales_agent.resolve_live_sources([
+        {"name": "doctors", "url": "https://clinic.example.com/doctors", "public_read": True},
+        {"name": "patients", "url": "https://clinic.example.com/patients", "public_read": True},
+    ])
+    assert next(s for s in sources if s["name"] == "doctors")["public_read"] is True
+    assert next(s for s in sources if s["name"] == "patients")["public_read"] is False
+
+    # 4. Universal Website Embed Config + Script + Public Widget Key Chat
+    with patch("api.ensure_schema_updates"), patch("api.get_conn") as mock_conn:
+        mock_cur = mock_conn.return_value.__enter__.return_value.cursor.return_value.__enter__.return_value
+        mock_cur.fetchone.side_effect = [
+            (1, "Lina", "Qidvent Platform AI", "+2348072178062"),
+            (25, "Apex Care Clinic", "Nurse Joy", "APEXC25", "Welcome to Apex Care Clinic!", "+2348091112222"),
+        ]
+        cfg_res = client.get("/api/v1/widget/config?widget_key=wf_clinic_abc")
+    assert cfg_res.status_code == 200
+    assert cfg_res.json()["store_code"] == "APEXC25"
+    assert cfg_res.json()["assistant_name"] == "Nurse Joy"
+    assert cfg_res.json()["whatsapp_number"] == "2348091112222"
+
+    embed_js = client.get("/embed/widget.js")
+    assert embed_js.status_code == 200
+    assert "application/javascript" in embed_js.headers["content-type"]
+    assert "Chat on WhatsApp" in embed_js.text
 
 
 

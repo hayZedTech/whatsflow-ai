@@ -19,8 +19,11 @@ interface TenantStore {
   name: string;
   store_code: string;
   external_store_id: string | null;
+  source?: "qidvent" | "direct";
+  industry?: string;
   plan_tier: "starter" | "growth" | "professional" | "enterprise";
   ai_enabled: boolean;
+  directory_visible?: boolean;
   status: "active" | "suspended";
   monthly_message_limit: number;
   owner_user_id: number | null;
@@ -107,6 +110,14 @@ export default function SuperAdminPage() {
 
   // Inline Legacy Store Link / Code Edit modal
   const [editingTenant, setEditingTenant] = useState<TenantStore | null>(null);
+  const [syncingTenants, setSyncingTenants] = useState(false);
+
+  // Direct / Non-Qidvent Business Registration form
+  const [directBizName, setDirectBizName] = useState("");
+  const [directBizIndustry, setDirectBizIndustry] = useState("retail");
+  const [directBizOwnerId, setDirectBizOwnerId] = useState("");
+  const [directBizCode, setDirectBizCode] = useState("");
+  const [creatingDirectBiz, setCreatingDirectBiz] = useState(false);
 
   const loadAdminData = useCallback(async () => {
     setCheckingAuth(true);
@@ -287,6 +298,60 @@ export default function SuperAdminPage() {
       setErrorMsg(err instanceof Error ? err.message : "Create failed");
     } finally {
       setCreatingUser(false);
+    }
+  }
+
+  async function handleCreateDirectBusiness(e: React.FormEvent) {
+    e.preventDefault();
+    if (!directBizName.trim()) return;
+    setCreatingDirectBiz(true);
+    setErrorMsg("");
+    setNotice("");
+    try {
+      const res = await apiFetch("/api/v1/admin/tenants", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          name: directBizName.trim(),
+          industry: directBizIndustry || "retail",
+          owner_user_id: directBizOwnerId ? Number(directBizOwnerId) : null,
+          store_code: directBizCode.trim() || undefined,
+          plan_tier: "growth",
+          ai_enabled: true,
+        }),
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.detail || "Failed registering direct business");
+      setDirectBizName("");
+      setDirectBizCode("");
+      setDirectBizOwnerId("");
+      setNotice(`Registered direct business "${data.name}" (#${data.store_code}).`);
+      await loadAdminData();
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : "Failed registering business");
+    } finally {
+      setCreatingDirectBiz(false);
+    }
+  }
+
+  async function handleSyncFromQidvent() {
+    setSyncingTenants(true);
+    setErrorMsg("");
+    setNotice("");
+    try {
+      const res = await apiFetch("/api/v1/admin/sync-qidvent", { method: "POST" });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.detail || "Failed syncing stores from Qidvent");
+      if (data.skipped) {
+        setErrorMsg(data.reason || "Qidvent sync is not configured yet.");
+      } else {
+        setNotice(`Synced ${data.synced ?? 0} store(s) directly from Qidvent.`);
+      }
+      await loadAdminData();
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : "Sync failed");
+    } finally {
+      setSyncingTenants(false);
     }
   }
 
@@ -560,8 +625,8 @@ export default function SuperAdminPage() {
         <div className="flex flex-wrap gap-2">
           {[
             { id: "platform" as const, label: "Qidvent Platform AI (General)" },
-            { id: "tenants" as const, label: `Synced Qidvent Stores (${tenants.length})` },
-            { id: "owners" as const, label: `Admin & Synced Users (${users.length})` },
+            { id: "tenants" as const, label: `Businesses & Stores (${tenants.length})` },
+            { id: "owners" as const, label: `Users & Admins (${users.length})` },
           ].map((t) => (
             <button
               key={t.id}
@@ -578,34 +643,110 @@ export default function SuperAdminPage() {
           ))}
         </div>
 
-        {/* TAB 2: SYNCED QIDVENT STORES (Read-Only Plan Status from Qidvent) */}
+        {/* TAB 2: ALL BUSINESSES & STORES (Qidvent Synced + Standalone Direct Clients) */}
         {activeTab === "tenants" && (
           <div className="space-y-4">
-            <div className="bg-indigo-50 dark:bg-indigo-950/40 rounded-2xl border border-indigo-200 dark:border-indigo-500/30 p-4 text-xs text-indigo-900 dark:text-indigo-200">
-              <strong>Managed by Qidvent:</strong> Stores, subscription plans (Starter / Growth / Professional / Enterprise), and AI feature access are registered and controlled inside <strong>Qidvent Admin</strong> (`qidvent.com/admin`). Stores appear here automatically once enabled on Qidvent. Use <strong>Edit / Link Owner</strong> below only to assign a legacy store or update its `#StoreCode`.
+            <div className="bg-indigo-50 dark:bg-indigo-950/40 rounded-2xl border border-indigo-200 dark:border-indigo-500/30 p-4 text-xs text-indigo-900 dark:text-indigo-200 flex flex-wrap items-center justify-between gap-3">
+              <div className="max-w-2xl">
+                <strong>Flexible Multi-Business Console:</strong> <strong>Qidvent Synced</strong> stores pull their plan tier and eligibility automatically from Qidvent (`Starter`, `Growth`, `Professional`, `Enterprise`). <strong>Direct Businesses</strong> (clinics, real estate, logistics, independent shops) can be registered directly below and managed independently on WhatsFlow.
+              </div>
+              <button
+                type="button"
+                disabled={syncingTenants}
+                onClick={() => void handleSyncFromQidvent()}
+                className="px-3.5 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-500 disabled:opacity-60 text-white font-bold cursor-pointer whitespace-nowrap"
+              >
+                {syncingTenants ? "Syncing..." : "Sync Stores from Qidvent"}
+              </button>
             </div>
+
+            <form
+              onSubmit={handleCreateDirectBusiness}
+              className="bg-white dark:bg-slate-900 rounded-2xl border border-gray-200 dark:border-slate-800 p-4 space-y-2.5"
+            >
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div>
+                  <h3 className="text-xs font-extrabold uppercase tracking-wide text-gray-800 dark:text-slate-100">
+                    Register Direct Business (Non-Qidvent Client)
+                  </h3>
+                  <p className="text-[11px] text-gray-500 dark:text-slate-400">
+                    Onboard standalone clinics, real estate agencies, salons, logistics firms, or shops outside Qidvent. Create the owner first under Users &amp; Admins if needed.
+                  </p>
+                </div>
+              </div>
+              <div className="grid grid-cols-1 sm:grid-cols-5 gap-2">
+                <input
+                  required
+                  value={directBizName}
+                  onChange={(e) => setDirectBizName(e.target.value)}
+                  placeholder="Business Name *"
+                  className="bg-gray-50 dark:bg-slate-800 border border-gray-300 dark:border-slate-700 rounded-xl px-3 py-2 text-xs"
+                />
+                <select
+                  value={directBizIndustry}
+                  onChange={(e) => setDirectBizIndustry(e.target.value)}
+                  className="bg-gray-50 dark:bg-slate-800 border border-gray-300 dark:border-slate-700 rounded-xl px-3 py-2 text-xs"
+                >
+                  <option value="retail">Retail &amp; E-Commerce</option>
+                  <option value="healthcare">Healthcare &amp; Clinics</option>
+                  <option value="real_estate">Real Estate &amp; Property</option>
+                  <option value="logistics">Logistics &amp; Delivery</option>
+                  <option value="finance">Banks, Fintech &amp; Insurance</option>
+                  <option value="food">Restaurants &amp; Hospitality</option>
+                  <option value="services">Professional Services</option>
+                </select>
+                <select
+                  value={directBizOwnerId}
+                  onChange={(e) => setDirectBizOwnerId(e.target.value)}
+                  className="bg-gray-50 dark:bg-slate-800 border border-gray-300 dark:border-slate-700 rounded-xl px-3 py-2 text-xs"
+                >
+                  <option value="">Assign Owner (Optional)</option>
+                  {users.map((u) => (
+                    <option key={u.id} value={u.id}>
+                      {u.full_name || u.email} ({u.email})
+                    </option>
+                  ))}
+                </select>
+                <input
+                  value={directBizCode}
+                  onChange={(e) => setDirectBizCode(e.target.value.toUpperCase().replace(/[^A-Z0-9]/g, ""))}
+                  placeholder="#CODE (auto if blank)"
+                  className="bg-gray-50 dark:bg-slate-800 border border-gray-300 dark:border-slate-700 rounded-xl px-3 py-2 text-xs font-mono"
+                />
+                <button
+                  type="submit"
+                  disabled={creatingDirectBiz}
+                  className="bg-emerald-600 hover:bg-emerald-700 text-white rounded-xl px-4 py-2 text-xs font-extrabold cursor-pointer disabled:opacity-50"
+                >
+                  {creatingDirectBiz ? "Adding..." : "+ Add Direct Business"}
+                </button>
+              </div>
+            </form>
 
             <div className="bg-white dark:bg-slate-900 rounded-2xl border border-gray-200 dark:border-slate-800 overflow-x-auto">
               <table className="w-full text-left text-xs">
                 <thead className="bg-gray-50 dark:bg-slate-800/70 text-[11px] uppercase text-gray-500 dark:text-slate-300">
                   <tr>
-                    <th className="p-3">Store &amp; #Code</th>
+                    <th className="p-3">Business &amp; #Code</th>
                     <th className="p-3">Owner</th>
-                    <th className="p-3">Qidvent Plan (Synced)</th>
-                    <th className="p-3">AI Status</th>
+                    <th className="p-3">Source / Plan</th>
+                    <th className="p-3">AI Eligibility</th>
+                    <th className="p-3">Directory</th>
                     <th className="p-3">Usage (Mo)</th>
                     <th className="p-3">Actions</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-gray-100 dark:divide-slate-800">
-                  {tenants.map((t) => (
+                  {tenants.map((t) => {
+                    const isQidvent = Boolean(t.external_store_id);
+                    return (
                     <tr key={t.id}>
                       <td className="p-3">
                         <div className="font-bold text-gray-900 dark:text-white">
                           #{t.id} {t.name}
                         </div>
                         <div className="text-[11px] text-gray-500 font-mono">
-                          Code: #{t.store_code} {t.external_store_id ? `| Qidvent Store #${t.external_store_id}` : "| Legacy"}
+                          Code: #{t.store_code} {t.industry ? `| ${t.industry}` : ""} {t.external_store_id ? `| Qidvent #${t.external_store_id}` : ""}
                         </div>
                       </td>
                       <td className="p-3">
@@ -613,9 +754,20 @@ export default function SuperAdminPage() {
                         <div className="text-[11px] text-gray-500">{t.owner_email || "Not linked yet"}</div>
                       </td>
                       <td className="p-3">
-                        <span className="px-2.5 py-1 rounded-full bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-200 uppercase text-[11px] font-bold">
-                          {t.plan_tier}
-                        </span>
+                        <div className="flex flex-wrap items-center gap-1">
+                          <span
+                            className={`px-2 py-0.5 rounded-full text-[10px] font-bold ${
+                              isQidvent
+                                ? "bg-indigo-100 text-indigo-800 dark:bg-indigo-950/60 dark:text-indigo-200"
+                                : "bg-teal-100 text-teal-800 dark:bg-teal-950/60 dark:text-teal-200"
+                            }`}
+                          >
+                            {isQidvent ? "Qidvent" : "Direct"}
+                          </span>
+                          <span className="px-2 py-0.5 rounded-full bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-200 uppercase text-[10px] font-bold">
+                            {t.plan_tier}
+                          </span>
+                        </div>
                       </td>
                       <td className="p-3">
                         <span
@@ -625,8 +777,31 @@ export default function SuperAdminPage() {
                               : "bg-rose-100 text-rose-800 dark:bg-rose-950/60 dark:text-rose-200"
                           }`}
                         >
-                          {t.status !== "active" ? "Suspended" : t.ai_enabled ? "AI Active" : "Locked on Qidvent"}
+                          {t.status !== "active"
+                            ? "Suspended"
+                            : t.ai_enabled
+                            ? "AI Active"
+                            : isQidvent
+                            ? "Plan Locked"
+                            : "AI Disabled"}
                         </span>
+                      </td>
+                      <td className="p-3">
+                        {!isQidvent ? (
+                          <span className="px-2.5 py-1 rounded-full text-[11px] font-bold bg-slate-100 text-slate-600 dark:bg-slate-800 dark:text-slate-300">
+                            Standalone (N/A)
+                          </span>
+                        ) : (
+                          <span
+                            className={`px-2.5 py-1 rounded-full text-[11px] font-bold ${
+                              t.directory_visible !== false
+                                ? "bg-sky-100 text-sky-800 dark:bg-sky-950/60 dark:text-sky-200"
+                                : "bg-gray-100 text-gray-700 dark:bg-slate-800 dark:text-slate-300"
+                            }`}
+                          >
+                            {t.directory_visible !== false ? "Public" : "Hidden (Privacy)"}
+                          </span>
+                        )}
                       </td>
                       <td className="p-3">
                         <div>
@@ -643,6 +818,19 @@ export default function SuperAdminPage() {
                           >
                             Link Owner / #Code
                           </button>
+                          {!isQidvent && (
+                            <button
+                              type="button"
+                              onClick={() =>
+                                void handleQuickTenantPatch(t.id, {
+                                  ai_enabled: !t.ai_enabled,
+                                })
+                              }
+                              className="px-2.5 py-1 rounded-lg bg-emerald-50 dark:bg-emerald-950/50 text-emerald-700 dark:text-emerald-200 font-bold cursor-pointer"
+                            >
+                              {t.ai_enabled ? "Disable AI" : "Enable AI"}
+                            </button>
+                          )}
                           <button
                             type="button"
                             onClick={() =>
@@ -657,7 +845,8 @@ export default function SuperAdminPage() {
                         </div>
                       </td>
                     </tr>
-                  ))}
+                    );
+                  })}
                 </tbody>
               </table>
             </div>
@@ -709,7 +898,7 @@ export default function SuperAdminPage() {
                 >
                   <option value="developer">Developer</option>
                   <option value="super_admin">Super Admin</option>
-                  <option value="store_owner">Legacy Store Owner</option>
+                  <option value="store_owner">Direct Business Owner</option>
                 </select>
                 <button
                   type="submit"

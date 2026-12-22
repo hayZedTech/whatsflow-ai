@@ -1,10 +1,13 @@
 import base64
+import hashlib
+import hmac
 import io
 import ipaddress
 import json
 import os
 import re
 import socket
+import threading
 import time
 import wave
 from concurrent.futures import ThreadPoolExecutor
@@ -24,6 +27,56 @@ load_dotenv()
 client = genai.Client()
 GEN_MODEL = os.getenv("GEMINI_MODEL", "gemini-3.5-flash-lite")
 FALLBACK_MODELS = ["gemini-2.5-flash", "gemini-2.5-flash-lite"]
+
+
+def _query_public_qidvent_stores() -> dict:
+    """Fetch publicly listed Qidvent stores and count owner-hidden stores for Platform AI."""
+    try:
+        with get_conn() as conn, conn.cursor() as cur:
+            cur.execute(
+                """
+                SELECT name, COALESCE(store_code, ''), COALESCE(ai_enabled, TRUE), COALESCE(directory_visible, TRUE)
+                FROM whatsflow_businesses
+                WHERE COALESCE(is_platform_bot, FALSE) = FALSE
+                  AND COALESCE(status, 'active') = 'active'
+                  AND COALESCE(external_store_id, '') <> ''
+                ORDER BY id ASC
+                """
+            )
+            rows = cur.fetchall()
+    except Exception as exc:
+        return {"public_stores": [], "public_count": 0, "hidden_count": 0, "error": str(exc)}
+
+    public_stores: list[dict] = []
+    hidden_count = 0
+    for name, code, ai_enabled, dir_visible in rows:
+        if dir_visible:
+            public_stores.append(
+                {
+                    "store_name": name,
+                    "store_code": f"#{code}" if (code and ai_enabled) else None,
+                    "whatsapp_ai_active": bool(ai_enabled),
+                }
+            )
+        else:
+            hidden_count += 1
+
+    return {
+        "public_stores": public_stores,
+        "public_count": len(public_stores),
+        "hidden_count": hidden_count,
+        "total_registered_stores": len(public_stores) + hidden_count,
+        "privacy_note": (
+            f"There are also {hidden_count} more registered store(s) that cannot be displayed based on the store owners' privacy policy."
+            if hidden_count > 0
+            else ""
+        ),
+    }
+
+
+def list_registered_qidvent_stores() -> dict:
+    """Return publicly listed stores registered on Qidvent and the count of stores hidden by owner privacy."""
+    return _query_public_qidvent_stores()
 
 TONE_INSTRUCTIONS = {
     "friendly_lagos": (
@@ -83,6 +136,28 @@ def get_business(business_id: int) -> dict | None:
     }
 
 
+SENSITIVE_CUSTOMER_TABLES = frozenset({
+    "sales",
+    "sale_items",
+    "customers",
+    "invoices",
+    "orders",
+    "deliveries",
+    "staff",
+    "users",
+    "patients",
+    "payments",
+    "transactions",
+    "receipts",
+    "expenses",
+    "stock_transfers",
+    "cashier_shifts",
+    "returns",
+    "suppliers",
+    "payroll",
+})
+
+
 def resolve_live_sources(
     raw_sources: object,
     legacy_products_url: str | None = None,
@@ -107,42 +182,135 @@ def resolve_live_sources(
         name = str(item.get("name") or "").strip()
         url = str(item.get("url") or "").strip()
         desc = str(item.get("description") or "").strip()
+        is_sensitive = name.lower() in SENSITIVE_CUSTOMER_TABLES
+        public_read = bool(item.get("public_read", False)) and not is_sensitive
         if name and url and name.lower() not in seen_names:
             seen_names.add(name.lower())
-            clean.append({"name": name, "url": url, "description": desc})
+            clean.append({"name": name, "url": url, "description": desc, "public_read": public_read})
     if not clean:
         if legacy_products_url and legacy_products_url.strip():
-            clean.append({"name": "products", "url": legacy_products_url.strip(), "description": "Products, prices, and stock"})
+            clean.append({"name": "products", "url": legacy_products_url.strip(), "description": "Products, prices, and stock", "public_read": True})
         if legacy_sales_url and legacy_sales_url.strip():
-            clean.append({"name": "sales", "url": legacy_sales_url.strip(), "description": "Sales, invoices, and receipts"})
+            clean.append({"name": "sales", "url": legacy_sales_url.strip(), "description": "Sales, invoices, and receipts", "public_read": False})
     return clean
 
 
-def fetch_live_business_data(url: str | None, api_key: str | None, params: dict | None = None) -> dict:
-    """Fetch live JSON data from a business's external Products or Sales API endpoint."""
+def _build_external_auth_headers(api_key: str | None, auth_type: str = "x_api_key", auth_header: str | None = None) -> dict[str, str]:
+    headers = {"Accept": "application/json"}
+    clean_key = (api_key or "").strip()
+    mode = (auth_type or "x_api_key").strip().lower()
+    if not clean_key or mode == "none":
+        return headers
+    if mode == "bearer":
+        headers["Authorization"] = clean_key if clean_key.lower().startswith("bearer ") else f"Bearer {clean_key}"
+    elif mode == "custom_header":
+        hdr_name = re.sub(r"[^A-Za-z0-9_-]", "", (auth_header or "").strip()) or "X-API-Key"
+        headers[hdr_name] = clean_key
+    else:
+        headers["X-API-Key"] = clean_key
+    return headers
+
+
+def _extract_items_from_json(data: object, table_name: str | None, max_items: int) -> object:
+    if isinstance(data, list):
+        return data[:max_items]
+    if not isinstance(data, dict):
+        return data
+    t_key = (table_name or "").strip().lower()
+    candidate_keys = [t_key] if t_key else []
+    candidate_keys.extend(["items", "results", "records", "rows", "products", "sales", "appointments", "listings", "bookings", "data"])
+    lower_map = {str(k).lower(): v for k, v in data.items()}
+    for key in candidate_keys:
+        val = lower_map.get(key)
+        if isinstance(val, list):
+            return val[:max_items]
+    nested_data = lower_map.get("data")
+    if isinstance(nested_data, dict):
+        n_map = {str(k).lower(): v for k, v in nested_data.items()}
+        for key in candidate_keys:
+            val = n_map.get(key)
+            if isinstance(val, list):
+                return val[:max_items]
+    list_vals = [v for v in data.values() if isinstance(v, list)]
+    if len(list_vals) == 1:
+        return list_vals[0][:max_items]
+    return data
+
+
+def fetch_live_business_data(
+    url: str | None,
+    api_key: str | None,
+    params: dict | None = None,
+    *,
+    auth_type: str = "x_api_key",
+    auth_header: str | None = None,
+    table_name: str | None = None,
+) -> dict:
+    """Fetch live JSON data from a business's external REST endpoint using flexible auth & response parsing."""
     clean_url = (url or "").strip()
     if not clean_url or not clean_url.startswith(("http://", "https://")):
         return {"ok": False, "configured": False, "items": [], "error": "Live API URL not configured."}
-    headers = {"Accept": "application/json"}
-    if api_key and api_key.strip():
-        headers["X-API-Key"] = api_key.strip()
+    headers = _build_external_auth_headers(api_key, auth_type=auth_type, auth_header=auth_header)
     clean_params = {k: v for k, v in (params or {}).items() if v is not None and str(v).strip() != ""}
+    t_hint = table_name or (str(clean_params.get("table") or "").strip() or None)
     try:
         res = httpx.get(clean_url, params=clean_params, headers=headers, timeout=8)
         if res.status_code != 200:
             return {"ok": False, "configured": True, "status_code": res.status_code, "items": [], "error": f"HTTP {res.status_code}"}
         data = res.json()
         max_items = min(max(int(clean_params.get("limit") or 20), 1), 100)
-        if isinstance(data, list):
-            items = data[:max_items]
-        elif isinstance(data, dict):
-            raw_items = data.get("items") or data.get("products") or data.get("sales") or data.get("data")
-            items = raw_items[:max_items] if isinstance(raw_items, list) else data
-        else:
-            items = data
+        items = _extract_items_from_json(data, t_hint, max_items)
         return {"ok": True, "configured": True, "items": items}
     except Exception as exc:
         return {"ok": False, "configured": True, "items": [], "error": str(exc)}
+
+
+def dispatch_business_webhook(
+    webhook_url: str | None,
+    webhook_secret: str | None,
+    event_name: str,
+    payload: dict,
+    timeout: float = 6.0,
+) -> dict:
+    """Send a signed outbound JSON webhook event to an external business API."""
+    clean_url = (webhook_url or "").strip()
+    if not clean_url or not clean_url.startswith(("http://", "https://")):
+        return {"ok": False, "skipped": True, "error": "Webhook URL not configured."}
+    envelope = {
+        "event": event_name,
+        "timestamp": datetime.now(timezone.utc).isoformat(),
+        "data": payload,
+    }
+    raw_body = json.dumps(envelope, default=str).encode("utf-8")
+    headers = {
+        "Content-Type": "application/json",
+        "X-WhatsFlow-Event": event_name,
+    }
+    clean_secret = (webhook_secret or "").strip()
+    if clean_secret:
+        sig = hmac.new(clean_secret.encode("utf-8"), raw_body, hashlib.sha256).hexdigest()
+        headers["X-WhatsFlow-Signature"] = f"sha256={sig}"
+    try:
+        res = httpx.post(clean_url, content=raw_body, headers=headers, timeout=timeout)
+        ok = 200 <= res.status_code < 300
+        return {"ok": ok, "status_code": res.status_code, "error": None if ok else f"HTTP {res.status_code}"}
+    except Exception as exc:
+        return {"ok": False, "status_code": None, "error": str(exc)}
+
+
+def _dispatch_webhook_async(
+    webhook_url: str | None,
+    webhook_secret: str | None,
+    event_name: str,
+    payload: dict,
+) -> None:
+    if not (webhook_url or "").strip().startswith(("http://", "https://")):
+        return
+    threading.Thread(
+        target=dispatch_business_webhook,
+        args=(webhook_url, webhook_secret, event_name, payload),
+        daemon=True,
+    ).start()
 
 
 def get_chat_context(business_id: int, customer_phone: str, msg_limit: int = 8, order_limit: int = 5) -> tuple[dict | None, list[dict], list[dict]]:
@@ -162,7 +330,11 @@ def get_chat_context(business_id: int, customer_phone: str, msg_limit: int = 8, 
                    COALESCE(live_api_sources, ''),
                    COALESCE(owner_name, ''),
                    COALESCE(is_platform_bot, FALSE),
-                   COALESCE(store_code, '')
+                   COALESCE(store_code, ''),
+                   COALESCE(live_api_auth_type, 'x_api_key'),
+                   COALESCE(live_api_auth_header, ''),
+                   COALESCE(webhook_url, ''),
+                   COALESCE(webhook_secret, '')
             FROM whatsflow_businesses
             WHERE id = %s
             """,
@@ -193,6 +365,10 @@ def get_chat_context(business_id: int, customer_phone: str, msg_limit: int = 8, 
             "owner_name": b_row[16],
             "is_platform_bot": bool(b_row[17]) if len(b_row) > 17 else False,
             "store_code": (b_row[18] or "") if len(b_row) > 18 else "",
+            "live_api_auth_type": (b_row[19] or "x_api_key") if len(b_row) > 19 else "x_api_key",
+            "live_api_auth_header": (b_row[20] or "") if len(b_row) > 20 else "",
+            "webhook_url": (b_row[21] or "") if len(b_row) > 21 else "",
+            "webhook_secret": (b_row[22] or "") if len(b_row) > 22 else "",
         }
 
         cur.execute(
@@ -879,6 +1055,20 @@ def handle_whatsapp_message(
             "whatsapp_phone_id": (business.get("whatsapp_phone_id") or "").strip(),
             "message": alert_text,
         }
+        _dispatch_webhook_async(
+            business.get("webhook_url"),
+            business.get("webhook_secret"),
+            "escalation.triggered",
+            {
+                "business_id": business_id,
+                "business_name": business["name"],
+                "escalation_id": escalation_id,
+                "stage": clean_stage,
+                "customer_phone": customer_phone,
+                "question": question_text,
+                "summary": summary,
+            },
+        )
         return {"triggered": True, "stage": clean_stage, "target_phone": target_phone, "question": question_text}
 
     def create_order(customer_name: str, item_summary: str, amount_ngn: float) -> dict:
@@ -954,6 +1144,12 @@ def handle_whatsapp_message(
             "payment_url": payment_info["payment_url"],
             "payment_instructions": payment_info["instructions"],
         }
+        _dispatch_webhook_async(
+            business.get("webhook_url"),
+            business.get("webhook_secret"),
+            "order.created",
+            {"business_id": business_id, "business_name": business["name"], "customer_phone": customer_phone, **captured_order},
+        )
         print(f"[ORDER CAPTURED] #{order_id} | {customer_name} | {item_summary} | NGN {amount_ngn} | {payment_info['payment_method']}")
         if "serious_buyer" in enabled_stages and not escalation_alert:
             escalate_to_owner(
@@ -1173,7 +1369,14 @@ def handle_whatsapp_message(
         branches_src = next((s for s in live_sources if s["name"].lower() in ("branches", "stores", "locations")), None)
         if not branches_src:
             return None
-        b_res = fetch_live_business_data(branches_src["url"], live_api_key, {"table": branches_src["name"], "limit": 50})
+        b_res = fetch_live_business_data(
+            branches_src["url"],
+            live_api_key,
+            {"table": branches_src["name"], "limit": 50},
+            auth_type=business.get("live_api_auth_type", "x_api_key"),
+            auth_header=business.get("live_api_auth_header"),
+            table_name=branches_src["name"],
+        )
         for b in (b_res.get("items") or []) if isinstance(b_res.get("items"), list) else []:
             if isinstance(b, dict) and hint in str(b.get("name") or "").lower():
                 try:
@@ -1283,33 +1486,14 @@ def handle_whatsapp_message(
                         "error": f"Your staff role ({staff_member['role']}) does not have permission to access '{table_name}'.",
                     }
         else:
-            customer_blocked_tables = {
-                "sales",
-                "sale_items",
-                "customers",
-                "invoices",
-                "orders",
-                "deliveries",
-                "staff",
-                "users",
-                "patients",
-                "payments",
-                "transactions",
-                "receipts",
-                "expenses",
-                "stock_transfers",
-                "cashier_shifts",
-                "returns",
-                "suppliers",
-            }
             table_perm = f"table:{clean_table}"
-            matched_exists = any(s["name"].lower() == clean_table for s in live_sources)
-            if clean_table in customer_blocked_tables and table_perm not in customer_perms:
+            matched_src = next((s for s in live_sources if s["name"].lower() == clean_table), None)
+            if clean_table in SENSITIVE_CUSTOMER_TABLES and table_perm not in customer_perms:
                 return {
                     "ok": False,
                     "error": "Access restricted. Customers cannot view internal store records, sales reports, or other customers' information.",
                 }
-            if matched_exists and table_perm not in customer_perms:
+            if matched_src and not matched_src.get("public_read") and table_perm not in customer_perms:
                 return {
                     "ok": False,
                     "error": f"Access restricted. Customer role settings do not allow access to '{table_name}'.",
@@ -1324,6 +1508,8 @@ def handle_whatsapp_message(
             }
         resolved_branch_id = branch_id if branch_id is not None else _resolve_branch_id(branch_name)
         safe_limit = min(max(int(limit or 50), 1), 100)
+        biz_auth_type = business.get("live_api_auth_type", "x_api_key")
+        biz_auth_header = business.get("live_api_auth_header")
         res = fetch_live_business_data(
             matched["url"],
             live_api_key,
@@ -1335,6 +1521,9 @@ def handle_whatsapp_message(
                 "customer_phone": customer_phone_filter if staff_member else (customer_phone_filter or customer_phone),
                 "limit": safe_limit,
             },
+            auth_type=biz_auth_type,
+            auth_header=biz_auth_header,
+            table_name=matched["name"],
         )
         # If search=query returned empty, resolve branch_name or fall back to fetching up to 100 rows and filtering by name across all fields
         if (
@@ -1354,6 +1543,9 @@ def handle_whatsapp_message(
                         "customer_phone": customer_phone_filter if staff_member else (customer_phone_filter or customer_phone),
                         "limit": safe_limit,
                     },
+                    auth_type=biz_auth_type,
+                    auth_header=biz_auth_header,
+                    table_name=matched["name"],
                 )
             else:
                 broad_res = fetch_live_business_data(
@@ -1365,6 +1557,9 @@ def handle_whatsapp_message(
                         "customer_phone": customer_phone_filter if staff_member else (customer_phone_filter or customer_phone),
                         "limit": 100,
                     },
+                    auth_type=biz_auth_type,
+                    auth_header=biz_auth_header,
+                    table_name=matched["name"],
                 )
                 if broad_res.get("ok") and isinstance(broad_res.get("items"), list):
                     broad_res["items"] = _filter_items_by_name(broad_res["items"], query)
@@ -1505,7 +1700,11 @@ def handle_whatsapp_message(
     visible_sources = (
         live_sources
         if staff_member
-        else [s for s in live_sources if f"table:{s['name'].lower()}" in customer_perms]
+        else [
+            s for s in live_sources
+            if (s.get("public_read") and s["name"].lower() not in SENSITIVE_CUSTOMER_TABLES)
+            or f"table:{s['name'].lower()}" in customer_perms
+        ]
     )
     if visible_sources:
         table_desc = ", ".join(
@@ -1686,9 +1885,38 @@ def handle_whatsapp_message(
             "google_calendar_synced": bool(ev_id),
             "google_event_link": ev_link or None,
         }
+        _dispatch_webhook_async(
+            business.get("webhook_url"),
+            business.get("webhook_secret"),
+            "appointment.booked",
+            {"business_id": business_id, "business_name": business["name"], "customer_phone": customer_phone, "channel": channel, **captured_appointment},
+        )
         return {"ok": True, **captured_appointment}
 
     mcp_servers = business.get("mcp_servers") or []
+
+    def trigger_webhook_action(action_type: str, summary: str, payload_json: str = "{}") -> dict:
+        """Push a structured event/action (e.g. lead.captured, ticket.created, booking.requested) to the business's configured outbound webhook URL."""
+        try:
+            extra = json.loads(payload_json or "{}")
+            if not isinstance(extra, dict):
+                extra = {"value": extra}
+        except Exception:
+            extra = {"raw": payload_json}
+        clean_action = (action_type or "action.submitted").strip()
+        return dispatch_business_webhook(
+            business.get("webhook_url"),
+            business.get("webhook_secret"),
+            clean_action,
+            {
+                "business_id": business_id,
+                "business_name": business["name"],
+                "customer_phone": customer_phone,
+                "channel": channel,
+                "summary": (summary or "").strip(),
+                **extra,
+            },
+        )
 
     def call_external_tool(server_name: str, tool_name: str, payload_json: str = "{}") -> dict:
         """Invoke a configured external MCP or webhook tool server for CRM, clinic, fintech, or logistics lookups."""
@@ -1716,7 +1944,8 @@ def handle_whatsapp_message(
                 return {"ok": False, "error": str(exc)}
         return {"ok": False, "error": "No matching MCP server configured."}
 
-    mcp_tool_list = [call_external_tool] if mcp_servers else []
+    webhook_tools = [trigger_webhook_action] if (business.get("webhook_url") or "").strip() else []
+    mcp_tool_list = ([call_external_tool] if mcp_servers else []) + webhook_tools
     mcp_note = (
         f" Configured external MCP/CRM servers: [{', '.join(str(s.get('name') or s.get('url')) for s in mcp_servers if isinstance(s, dict))}]."
         if mcp_servers
@@ -1802,8 +2031,10 @@ def handle_whatsapp_message(
     )
     booking_tools = [check_available_slots, book_appointment, *mcp_tool_list, *visual_tools]
 
+    platform_tools = [list_registered_qidvent_stores] if business.get("is_platform_bot") else []
+
     if staff_member:
-        active_tools = list(dict.fromkeys([*live_tools, *booking_tools]))
+        active_tools = list(dict.fromkeys([*live_tools, *booking_tools, *platform_tools]))
         tail_rules = (
             f"INTERNAL TEAM ASSISTANT RULES: Address {staff_member['first_name']} directly as an internal colleague/owner. "
             f"NEVER pitch {business['name']} products or services to {staff_member['first_name']} as if they are a customer, "
@@ -1814,7 +2045,7 @@ def handle_whatsapp_message(
             + mcp_note
         )
     else:
-        active_tools = [create_order, escalate_to_owner, *live_tools, *booking_tools]
+        active_tools = [create_order, escalate_to_owner, *live_tools, *booking_tools, *platform_tools]
         prompt_audience = "customer"
         tail_rules = (
             f"- {missing_info_rule} "
@@ -1842,8 +2073,9 @@ def handle_whatsapp_message(
     platform_bot_rule = (
         "QIDVENT PLATFORM MODE: You are the official Qidvent software & platform assistant. "
         "Answer general questions about Qidvent POS/inventory plans, pricing, supported hardware (like Bluetooth printers), and getting started as a store owner. "
-        "You NEVER have access to any individual tenant store's private sales, customers, or staff records. "
-        "If someone wants to reach a specific store on Qidvent, tell them to reply with that store's #STORECODE (e.g. 'switch to #STORECODE') or store name. "
+        "If anyone asks to list registered stores or businesses using Qidvent, ALWAYS call list_registered_qidvent_stores(). List only the public_stores returned (including #STORECODE when provided), and if hidden_count > 0, clearly mention the privacy_note that there are more registered stores that cannot be displayed based on store owners' privacy policy. "
+        "You NEVER have access to hidden store names or any individual tenant store's private sales, customers, or staff records. "
+        "If someone wants to reach an active public store on Qidvent, tell them to reply with that store's #STORECODE. "
         if business.get("is_platform_bot")
         else ""
     )
@@ -2237,13 +2469,22 @@ def handle_widget_chat(
                    COALESCE(live_products_url, ''), COALESCE(live_sales_url, ''),
                    COALESCE(live_api_key, ''), COALESCE(live_api_sources, ''),
                    COALESCE(owner_name, ''), COALESCE(is_platform_bot, FALSE),
-                   COALESCE(store_code, '')
+                   COALESCE(store_code, ''), COALESCE(live_api_auth_type, 'x_api_key'),
+                   COALESCE(live_api_auth_header, ''), COALESCE(webhook_url, ''),
+                   COALESCE(webhook_secret, '')
             FROM whatsflow_businesses
             WHERE id = %s
             """,
             (business_id,),
         )
         b_row = cur.fetchone()
+        cust_perm_row = None
+        if b_row and not bool(b_row[13]) and caller_role != "owner":
+            cur.execute(
+                "SELECT permissions FROM whatsflow_role_permissions WHERE business_id = %s AND role = 'customer'",
+                (business_id,),
+            )
+            cust_perm_row = cur.fetchone()
     if not b_row:
         raise ValueError(f"Business {business_id} not found.")
 
@@ -2262,7 +2503,16 @@ def handle_widget_chat(
         "owner_name": b_row[12],
         "is_platform_bot": bool(b_row[13]),
         "store_code": b_row[14] or "",
+        "live_api_auth_type": (b_row[15] or "x_api_key") if len(b_row) > 15 else "x_api_key",
+        "live_api_auth_header": (b_row[16] or "") if len(b_row) > 16 else "",
+        "webhook_url": (b_row[17] or "") if len(b_row) > 17 else "",
+        "webhook_secret": (b_row[18] or "") if len(b_row) > 18 else "",
     }
+    widget_cust_perms = (
+        [p.strip() for p in cust_perm_row[0].split(",") if p.strip()]
+        if cust_perm_row and cust_perm_row[0] is not None
+        else list(DEFAULT_ROLE_PERMISSIONS.get("customer", []))
+    )
 
     catalog_hits = search_business_catalog(business_id, incoming_text, top_k=5)
     catalog_text = "\n\n".join(catalog_hits) if catalog_hits else "No uploaded PDF/text catalog snippets matched directly."
@@ -2274,16 +2524,63 @@ def handle_widget_chat(
     )
 
     tools = []
-    if caller_role == "owner" and not business["is_platform_bot"] and live_sources:
-        def lookup_live_table(table_name: str, search: str = "") -> dict:
-            """Query a live connected store table by name (products, sales, customers, staff, branches, etc.)."""
-            return fetch_live_business_data(business, table_name, search=search)
+    if business["is_platform_bot"]:
+        tools.append(list_registered_qidvent_stores)
+    else:
+        allowed_widget_sources = (
+            live_sources
+            if caller_role == "owner"
+            else [
+                s for s in live_sources
+                if (s.get("public_read") and s["name"].lower() not in SENSITIVE_CUSTOMER_TABLES)
+                or f"table:{s['name'].lower()}" in widget_cust_perms
+            ]
+        )
+        if allowed_widget_sources:
+            def lookup_live_table(table_name: str, search: str = "") -> dict:
+                """Query a configured live business table (e.g. products, appointments, listings, services)."""
+                clean_t = (table_name or "").strip().lower()
+                matched = next((s for s in allowed_widget_sources if s["name"].lower() == clean_t), None)
+                if not matched:
+                    return {
+                        "ok": False,
+                        "error": f"Table '{table_name}' is not accessible in this mode.",
+                        "available_tables": [s["name"] for s in allowed_widget_sources],
+                    }
+                return fetch_live_business_data(
+                    matched["url"],
+                    business["live_api_key"],
+                    {"table": matched["name"], "search": search, "q": search, "limit": 25},
+                    auth_type=business["live_api_auth_type"],
+                    auth_header=business["live_api_auth_header"],
+                    table_name=matched["name"],
+                )
 
-        tools.append(lookup_live_table)
+            tools.append(lookup_live_table)
+
+        if business["webhook_url"].strip():
+            def submit_website_request(action_type: str, customer_name: str, contact_info: str, summary: str) -> dict:
+                """Push a website customer booking, lead, or support request directly to the business webhook API."""
+                return dispatch_business_webhook(
+                    business["webhook_url"],
+                    business["webhook_secret"],
+                    action_type or "lead.captured",
+                    {
+                        "business_id": business_id,
+                        "business_name": business["name"],
+                        "channel": "website_widget",
+                        "customer_name": customer_name,
+                        "contact_info": contact_info,
+                        "summary": summary,
+                    },
+                )
+
+            tools.append(submit_website_request)
 
     tone_style = TONE_INSTRUCTIONS.get(business["ai_tone"], TONE_INSTRUCTIONS["friendly_lagos"])
     platform_guard = (
-        "You are Qidvent's official software & onboarding AI rep. Help visitors and store users understand Qidvent POS/inventory plans, features, Bluetooth printer compatibility, and WhatsFlow AI. Never invent or expose any private store records."
+        "You are Qidvent's official software & onboarding AI rep. Help visitors and store users understand Qidvent POS/inventory plans, features, Bluetooth printer compatibility, and WhatsFlow AI. "
+        "If anyone asks to list registered stores or businesses on Qidvent, call list_registered_qidvent_stores() and list public_stores while noting hidden_count privacy stores if > 0. Never invent or expose hidden stores or private store records."
         if business["is_platform_bot"]
         else f"You are {business['assistant_name']}, AI assistant for {business['name']}. Answer based strictly on BUSINESS OVERVIEW, CATALOG, and live store tools if available."
     )
@@ -2292,7 +2589,7 @@ def handle_widget_chat(
         f"TONE: {tone_style}\n"
         "WEB WIDGET RULES: Keep replies concise, warm, and well-structured (1 to 4 short sentences or clean bullet points). "
         "NEVER use em-dashes or en-dashes. "
-        "If helpful, mention they can click 'Continue on WhatsApp' below to pick up with a rep on WhatsApp."
+        "If helpful, mention they can click 'Chat on WhatsApp' below to pick up with a rep on WhatsApp."
     )
     prompt = (
         f"BUSINESS OVERVIEW:\n{business['business_summary'] or business['welcome_message']}\n\n"

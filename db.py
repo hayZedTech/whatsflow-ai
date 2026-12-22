@@ -356,6 +356,19 @@ def _run_schema_ddl(conn) -> None:
         cur.execute("ALTER TABLE whatsflow_businesses ADD COLUMN IF NOT EXISTS status TEXT NOT NULL DEFAULT 'active'")
         cur.execute("ALTER TABLE whatsflow_businesses ADD COLUMN IF NOT EXISTS monthly_message_limit INTEGER NOT NULL DEFAULT 2000")
         cur.execute("ALTER TABLE whatsflow_businesses ADD COLUMN IF NOT EXISTS whatsapp_display_number TEXT DEFAULT ''")
+        cur.execute("ALTER TABLE whatsflow_businesses ADD COLUMN IF NOT EXISTS directory_visible BOOLEAN NOT NULL DEFAULT TRUE")
+        cur.execute("ALTER TABLE whatsflow_businesses ADD COLUMN IF NOT EXISTS live_api_auth_type TEXT NOT NULL DEFAULT 'x_api_key'")
+        cur.execute("ALTER TABLE whatsflow_businesses ADD COLUMN IF NOT EXISTS live_api_auth_header TEXT DEFAULT ''")
+        cur.execute("ALTER TABLE whatsflow_businesses ADD COLUMN IF NOT EXISTS webhook_url TEXT DEFAULT ''")
+        cur.execute("ALTER TABLE whatsflow_businesses ADD COLUMN IF NOT EXISTS webhook_secret TEXT DEFAULT ''")
+        cur.execute("ALTER TABLE whatsflow_businesses ADD COLUMN IF NOT EXISTS widget_key TEXT DEFAULT ''")
+        cur.execute(
+            """
+            CREATE UNIQUE INDEX IF NOT EXISTS idx_whatsflow_biz_widget_key
+            ON whatsflow_businesses (widget_key)
+            WHERE widget_key IS NOT NULL AND widget_key <> ''
+            """
+        )
         cur.execute(
             """
             CREATE UNIQUE INDEX IF NOT EXISTS idx_whatsflow_biz_store_code

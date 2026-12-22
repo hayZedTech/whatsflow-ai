@@ -5,7 +5,7 @@ import ResponsiveMobileCard, { MobileCardBadge } from "../components/ResponsiveM
 import Pagination from "../components/Pagination";
 import LockScreen from "../components/LockScreen";
 import VoiceCallsTab from "../components/VoiceCallsTab";
-import { AuthStatus, apiFetch, clearOwnerToken, setOwnerToken } from "../lib/auth";
+import { API_BASE, AuthStatus, apiFetch, clearOwnerToken, setOwnerToken } from "../lib/auth";
 import {
   AlertVariant,
   ConfirmAlertModal,
@@ -51,6 +51,11 @@ interface Business {
   live_sales_url?: string | null;
   has_live_api_key?: boolean;
   live_api_sources?: LiveApiSource[];
+  live_api_auth_type?: "x_api_key" | "bearer" | "custom_header" | "none";
+  live_api_auth_header?: string | null;
+  webhook_url?: string | null;
+  has_webhook_secret?: boolean;
+  widget_key?: string | null;
   has_staff_pin?: boolean;
   has_developer_pin?: boolean;
   owner_name?: string | null;
@@ -72,7 +77,29 @@ interface LiveApiSource {
   name: string;
   url: string;
   description?: string;
+  public_read?: boolean;
 }
+
+const SENSITIVE_CUSTOMER_TABLES = new Set([
+  "sales",
+  "sale_items",
+  "customers",
+  "invoices",
+  "orders",
+  "deliveries",
+  "staff",
+  "users",
+  "patients",
+  "payments",
+  "transactions",
+  "receipts",
+  "expenses",
+  "stock_transfers",
+  "cashier_shifts",
+  "returns",
+  "suppliers",
+  "payroll",
+]);
 
 const ESCALATION_STAGE_OPTIONS: { key: string; label: string; hint: string }[] = [
   { key: "serious_buyer", label: "Serious Buyer / Order Confirmed", hint: "Alert when a customer confirms an order or is ready to pay" },
@@ -724,6 +751,13 @@ export default function WhatsFlowDashboard() {
   const [settingsLiveSalesUrl, setSettingsLiveSalesUrl] = useState("");
   const [settingsLiveSources, setSettingsLiveSources] = useState<LiveApiSource[]>([]);
   const [settingsLiveApiKey, setSettingsLiveApiKey] = useState("");
+  const [settingsLiveAuthType, setSettingsLiveAuthType] = useState<"x_api_key" | "bearer" | "custom_header" | "none">("x_api_key");
+  const [settingsLiveAuthHeader, setSettingsLiveAuthHeader] = useState("");
+  const [settingsWebhookUrl, setSettingsWebhookUrl] = useState("");
+  const [settingsWebhookSecret, setSettingsWebhookSecret] = useState("");
+  const [testingWebhook, setTestingWebhook] = useState(false);
+  const [togglingWidget, setTogglingWidget] = useState(false);
+  const [showApiGuide, setShowApiGuide] = useState(false);
   const [testingLiveApi, setTestingLiveApi] = useState(false);
   const [savingLiveApi, setSavingLiveApi] = useState(false);
   const [showBulkLive, setShowBulkLive] = useState(false);
@@ -1541,6 +1575,7 @@ export default function WhatsFlowDashboard() {
           name: s.name.trim(),
           url: s.url.trim(),
           description: (s.description || "").trim() || undefined,
+          public_read: Boolean(s.public_read) && !SENSITIVE_CUSTOMER_TABLES.has(s.name.trim().toLowerCase()),
         }))
         .filter((s) => s.name && s.url);
       const res = await apiFetch(`/api/v1/businesses/${selectedBizId}/live-api`, {
@@ -1549,6 +1584,8 @@ export default function WhatsFlowDashboard() {
         body: JSON.stringify({
           live_api_sources: cleanSources,
           live_api_key: settingsLiveApiKey.trim() || null,
+          live_api_auth_type: settingsLiveAuthType,
+          live_api_auth_header: settingsLiveAuthType === "custom_header" ? (settingsLiveAuthHeader.trim() || null) : null,
           developer_pin: developerPin || null,
         }),
       });
@@ -1557,12 +1594,18 @@ export default function WhatsFlowDashboard() {
       setBusinesses((prev) =>
         prev.map((b) =>
           b.id === selectedBizId
-            ? { ...b, live_api_sources: data.live_api_sources, has_live_api_key: data.has_live_api_key }
+            ? {
+                ...b,
+                live_api_sources: data.live_api_sources,
+                has_live_api_key: data.has_live_api_key,
+                live_api_auth_type: data.live_api_auth_type,
+                live_api_auth_header: data.live_api_auth_header,
+              }
             : b
         )
       );
       setSettingsLiveApiKey("");
-      void loadLiveTableSchemas(selectedBizId);
+      void loadStaffAndRoles(selectedBizId);
       if (!silent) notify(`Saved ${cleanSources.length} live table endpoint(s).`, "Live API Saved");
       return true;
     } catch (err) {
@@ -1910,11 +1953,62 @@ export default function WhatsFlowDashboard() {
             name: s.name || "",
             url: s.url || "",
             description: s.description || "",
+            public_read: Boolean(s.public_read),
           }))
         : []
     );
     setSettingsLiveApiKey("");
+    setSettingsLiveAuthType(biz.live_api_auth_type || "x_api_key");
+    setSettingsLiveAuthHeader(biz.live_api_auth_header || "");
+    setSettingsWebhookUrl(biz.webhook_url || "");
+    setSettingsWebhookSecret("");
   }, [businesses, selectedBizId]);
+
+  async function handleTestWebhook() {
+    if (!selectedBizId || testingWebhook) return;
+    setTestingWebhook(true);
+    try {
+      const res = await apiFetch(`/api/v1/businesses/${selectedBizId}/webhook/test`, { method: "POST" });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.detail || `HTTP ${res.status}`);
+      if (data.ok) {
+        notify(`Webhook test succeeded (HTTP ${data.status_code}).`, "Webhook Active");
+      } else {
+        notifyError(`Webhook test failed: ${data.error || "unreachable"}`);
+      }
+    } catch (err) {
+      notifyError(err instanceof Error ? err.message : "Webhook test failed");
+    } finally {
+      setTestingWebhook(false);
+    }
+  }
+
+  async function handleTogglePublicWidget() {
+    if (!activeBiz || togglingWidget) return;
+    setTogglingWidget(true);
+    try {
+      const enable = !activeBiz.widget_key;
+      const res = await apiFetch(`/api/v1/businesses/${activeBiz.id}/settings`, {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          ai_tone: activeBiz.ai_tone || "friendly_lagos",
+          welcome_message: activeBiz.welcome_message || "Hello! How can I help you today?",
+          payment_mode: activeBiz.payment_mode || "bank_transfer",
+          owner_name: activeBiz.owner_name || "Business Owner",
+          enable_public_widget: enable,
+        }),
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.detail || "Could not update website widget setting");
+      setBusinesses((prev) => prev.map((b) => (b.id === data.id ? data : b)));
+      notify(enable ? "Website chat widget enabled! Copy the embed code below." : "Website chat widget disabled.", "Website Widget");
+    } catch (err) {
+      notifyError(err instanceof Error ? err.message : "Widget update failed");
+    } finally {
+      setTogglingWidget(false);
+    }
+  }
 
   async function handleSaveBusinessSettings(e: React.FormEvent, developerPin?: string) {
     e.preventDefault();
@@ -1969,9 +2063,14 @@ export default function WhatsFlowDashboard() {
               name: s.name.trim(),
               url: s.url.trim(),
               description: (s.description || "").trim() || undefined,
+              public_read: Boolean(s.public_read) && !SENSITIVE_CUSTOMER_TABLES.has(s.name.trim().toLowerCase()),
             }))
             .filter((s) => s.name && s.url),
           live_api_key: settingsLiveApiKey.trim() || null,
+          live_api_auth_type: settingsLiveAuthType,
+          live_api_auth_header: settingsLiveAuthType === "custom_header" ? (settingsLiveAuthHeader.trim() || null) : null,
+          webhook_url: settingsWebhookUrl.trim() || "",
+          webhook_secret: settingsWebhookSecret.trim() || null,
           developer_pin: developerPin || null,
         }),
       });
@@ -1983,6 +2082,7 @@ export default function WhatsFlowDashboard() {
       setBusinesses((prev) => prev.map((b) => (b.id === updated.id ? updated : b)));
       setSettingsPhoneId("");
       setSettingsLiveApiKey("");
+      setSettingsWebhookSecret("");
       notify("Business & AI settings saved.", "Settings Saved");
     } catch (err) {
       notifyError(err instanceof Error ? err.message : "Failed to save settings");
@@ -2956,13 +3056,13 @@ export default function WhatsFlowDashboard() {
                     Admin Console
                   </a>
                 )}
-                {(authStatus?.is_super_admin) && (
+                {(authStatus?.is_super_admin || authStatus?.user?.can_create_store) && (
                   <button
                     type="button"
                     onClick={() => setShowNewBiz(true)}
                     className="hidden sm:inline-flex items-center gap-1 bg-emerald-600 hover:bg-emerald-700 text-white text-xs sm:text-sm font-semibold px-3.5 py-2 rounded-xl shadow-xs transition cursor-pointer shrink-0"
                   >
-                    + New Store
+                    + New Business
                   </button>
                 )}
                 {authStatus?.user && (
@@ -5974,7 +6074,7 @@ export default function WhatsFlowDashboard() {
                           className="sm:col-span-8 bg-gray-50 dark:bg-slate-800 border border-gray-300 dark:border-slate-700 text-gray-900 dark:text-white rounded-xl px-2.5 py-1.5 text-xs font-mono focus:outline-none focus:ring-2 focus:ring-emerald-500"
                         />
                       </div>
-                      <div className="flex items-center gap-2">
+                      <div className="flex flex-wrap items-center gap-2">
                         <input
                           type="text"
                           value={src.description || ""}
@@ -5983,9 +6083,38 @@ export default function WhatsFlowDashboard() {
                               prev.map((item, i) => (i === idx ? { ...item, description: e.target.value } : item))
                             )
                           }
-                          placeholder="What is in this table? (e.g. Live prices and stock)"
-                          className="flex-1 bg-gray-50 dark:bg-slate-800 border border-gray-300 dark:border-slate-700 text-gray-900 dark:text-white rounded-xl px-2.5 py-1.5 text-xs focus:outline-none focus:ring-2 focus:ring-emerald-500"
+                          placeholder="What is in this table? (e.g. Doctors & consultation slots, Available apartments)"
+                          className="flex-1 min-w-[200px] bg-gray-50 dark:bg-slate-800 border border-gray-300 dark:border-slate-700 text-gray-900 dark:text-white rounded-xl px-2.5 py-1.5 text-xs focus:outline-none focus:ring-2 focus:ring-emerald-500"
                         />
+                        {(() => {
+                          const isSensitive = SENSITIVE_CUSTOMER_TABLES.has((src.name || "").trim().toLowerCase());
+                          return (
+                            <label
+                              title={
+                                isSensitive
+                                  ? "Sensitive table names stay blocked from customers unless enabled manually under Staff & Role Permissions."
+                                  : "Allow customers on WhatsApp and your website chatbox to query this endpoint"
+                              }
+                              className={`flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl border text-[11px] font-semibold select-none ${
+                                isSensitive
+                                  ? "bg-gray-100 dark:bg-slate-800 border-gray-200 dark:border-slate-700 text-gray-400 cursor-not-allowed"
+                                  : "bg-emerald-50 dark:bg-emerald-950/40 border-emerald-200 dark:border-emerald-500/40 text-emerald-800 dark:text-emerald-200 cursor-pointer"
+                              }`}
+                            >
+                              <input
+                                type="checkbox"
+                                disabled={isSensitive}
+                                checked={!isSensitive && Boolean(src.public_read)}
+                                onChange={(e) =>
+                                  setSettingsLiveSources((prev) =>
+                                    prev.map((item, i) => (i === idx ? { ...item, public_read: e.target.checked } : item))
+                                  )
+                                }
+                              />
+                              <span>{isSensitive ? "Staff Only" : "Allow Customers"}</span>
+                            </label>
+                          );
+                        })()}
                         <button
                           type="button"
                           onClick={() => setSettingsLiveSources((prev) => prev.filter((_, i) => i !== idx))}
@@ -6000,7 +6129,7 @@ export default function WhatsFlowDashboard() {
                     <button
                       type="button"
                       onClick={() =>
-                        setSettingsLiveSources((prev) => [...prev, { name: "", url: "", description: "" }])
+                        setSettingsLiveSources((prev) => [...prev, { name: "", url: "", description: "", public_read: false }])
                       }
                       className="px-3 py-1.5 rounded-xl text-xs font-bold bg-emerald-600 hover:bg-emerald-700 text-white cursor-pointer"
                     >
@@ -6012,6 +6141,13 @@ export default function WhatsFlowDashboard() {
                       className="px-3 py-1.5 rounded-xl text-xs font-bold bg-gray-200 dark:bg-slate-700 hover:bg-gray-300 dark:hover:bg-slate-600 text-gray-800 dark:text-white cursor-pointer"
                     >
                       {showBulkLive ? "Hide Bulk Paste" : "Bulk Paste Tables"}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setShowApiGuide((v) => !v)}
+                      className="px-3 py-1.5 rounded-xl text-xs font-bold bg-indigo-50 dark:bg-indigo-950/50 text-indigo-700 dark:text-indigo-200 border border-indigo-200 dark:border-indigo-500/40 cursor-pointer"
+                    >
+                      {showApiGuide ? "Hide Developer Guide" : "API Format Guide"}
                     </button>
                     <label className="px-3 py-1.5 rounded-xl text-xs font-bold bg-amber-100 dark:bg-amber-900/50 hover:bg-amber-200 dark:hover:bg-amber-900/70 text-amber-900 dark:text-amber-100 border border-amber-300 dark:border-amber-500/40 cursor-pointer">
                       Upload CSV / JSON
@@ -6060,7 +6196,7 @@ export default function WhatsFlowDashboard() {
                         rows={5}
                         value={bulkLiveText}
                         onChange={(e) => setBulkLiveText(e.target.value)}
-                        placeholder={"products -> https://qidvent.com/api/v1/public/products (Description: Live prices, stock)\nsales -> https://qidvent.com/api/v1/public/sales (Description: Receipts and payment status)"}
+                        placeholder={"products -> https://api.yourbusiness.com/v1/products (Description: Live inventory and pricing)\nappointments -> https://api.yourbusiness.com/v1/appointments (Description: Clinic booking slots)\nlistings -> https://api.yourbusiness.com/v1/listings (Description: Available properties)\nshipments -> https://api.yourbusiness.com/v1/shipments (Description: Tracking updates)"}
                         className="w-full bg-gray-50 dark:bg-slate-800 border border-gray-300 dark:border-slate-700 text-gray-900 dark:text-white rounded-xl px-3 py-2 text-xs font-mono focus:outline-none focus:ring-2 focus:ring-emerald-500"
                       />
                       <button
@@ -6073,23 +6209,191 @@ export default function WhatsFlowDashboard() {
                       </button>
                     </div>
                   )}
-                  <div>
-                    <label className="block text-xs font-semibold text-gray-700 dark:text-slate-100 mb-1">
-                      API Key Header (X-API-Key)
-                    </label>
-                    <input
-                      type="password"
-                      value={settingsLiveApiKey}
-                      onChange={(e) => setSettingsLiveApiKey(e.target.value)}
-                      autoComplete="new-password"
-                      placeholder={
-                        activeBiz?.has_live_api_key
-                          ? "Saved securely (leave blank to keep current key)"
-                          : "Optional secret key sent as X-API-Key..."
-                      }
-                      className="w-full bg-white dark:bg-slate-900 border border-gray-300 dark:border-slate-700 text-gray-900 dark:text-white rounded-xl px-3 py-2 text-xs sm:text-sm font-mono focus:outline-none focus:ring-2 focus:ring-emerald-500"
-                    />
+                  {showApiGuide && (
+                    <div className="rounded-xl bg-indigo-50/70 dark:bg-slate-900 border border-indigo-200 dark:border-indigo-500/40 p-3 space-y-1.5 text-[11px] text-slate-700 dark:text-slate-200">
+                      <div className="font-extrabold text-indigo-900 dark:text-indigo-200">Developer REST API Contract (Any Backend Stack)</div>
+                      <p>WhatsFlow calls your GET endpoint with optional query params <code className="font-mono">?search=&amp;limit=20&amp;table=&lt;name&gt;</code> and sends your chosen auth header (<code className="font-mono">X-API-Key</code>, <code className="font-mono">Authorization: Bearer ...</code>, or custom header).</p>
+                      <p>Return JSON either as a raw array <code className="font-mono">[&#123;...&#125;]</code> or wrapped in <code className="font-mono">&#123; &quot;items&quot;: [...] &#125;</code> / <code className="font-mono">&#123; &quot;data&quot;: [...] &#125;</code> / <code className="font-mono">&#123; &quot;&lt;table_name&gt;&quot;: [...] &#125;</code> (for example <code className="font-mono">&#123; &quot;appointments&quot;: [...] &#125;</code>).</p>
+                      <p>For write actions back to your server, configure your Outbound Webhook URL below to receive signed <code className="font-mono">POST</code> JSON events (<code className="font-mono">order.created</code>, <code className="font-mono">appointment.booked</code>, <code className="font-mono">escalation.triggered</code>, <code className="font-mono">lead.captured</code>).</p>
+                    </div>
+                  )}
+                  <div className="grid grid-cols-1 sm:grid-cols-12 gap-2.5">
+                    <div className="sm:col-span-4">
+                      <label className="block text-xs font-semibold text-gray-700 dark:text-slate-100 mb-1">
+                        API Auth Method
+                      </label>
+                      <select
+                        value={settingsLiveAuthType}
+                        onChange={(e) => setSettingsLiveAuthType(e.target.value as "x_api_key" | "bearer" | "custom_header" | "none")}
+                        className="w-full bg-white dark:bg-slate-900 border border-gray-300 dark:border-slate-700 text-gray-900 dark:text-white rounded-xl px-2.5 py-2 text-xs focus:outline-none focus:ring-2 focus:ring-emerald-500"
+                      >
+                        <option value="x_api_key">X-API-Key Header</option>
+                        <option value="bearer">Bearer Token (Authorization)</option>
+                        <option value="custom_header">Custom Header Name</option>
+                        <option value="none">No Auth / Public GET</option>
+                      </select>
+                    </div>
+                    {settingsLiveAuthType === "custom_header" && (
+                      <div className="sm:col-span-4">
+                        <label className="block text-xs font-semibold text-gray-700 dark:text-slate-100 mb-1">
+                          Custom Header Name
+                        </label>
+                        <input
+                          value={settingsLiveAuthHeader}
+                          onChange={(e) => setSettingsLiveAuthHeader(e.target.value)}
+                          placeholder="e.g. X-Auth-Token or apikey"
+                          className="w-full bg-white dark:bg-slate-900 border border-gray-300 dark:border-slate-700 text-gray-900 dark:text-white rounded-xl px-3 py-2 text-xs font-mono focus:outline-none focus:ring-2 focus:ring-emerald-500"
+                        />
+                      </div>
+                    )}
+                    <div className={settingsLiveAuthType === "custom_header" ? "sm:col-span-4" : "sm:col-span-8"}>
+                      <label className="block text-xs font-semibold text-gray-700 dark:text-slate-100 mb-1">
+                        {settingsLiveAuthType === "bearer"
+                          ? "Bearer API Token"
+                          : settingsLiveAuthType === "custom_header"
+                          ? "Custom Header Value"
+                          : settingsLiveAuthType === "none"
+                          ? "API Secret (Disabled)"
+                          : "API Key Header (X-API-Key)"}
+                      </label>
+                      <input
+                        type="password"
+                        disabled={settingsLiveAuthType === "none"}
+                        value={settingsLiveApiKey}
+                        onChange={(e) => setSettingsLiveApiKey(e.target.value)}
+                        autoComplete="new-password"
+                        placeholder={
+                          settingsLiveAuthType === "none"
+                            ? "No key needed for public endpoints"
+                            : activeBiz?.has_live_api_key
+                            ? "Saved securely (leave blank to keep current key)"
+                            : "Optional secret key or token..."
+                        }
+                        className="w-full bg-white dark:bg-slate-900 border border-gray-300 dark:border-slate-700 text-gray-900 dark:text-white rounded-xl px-3 py-2 text-xs sm:text-sm font-mono focus:outline-none focus:ring-2 focus:ring-emerald-500 disabled:opacity-50"
+                      />
+                    </div>
                   </div>
+                </div>
+              </details>
+
+              {/* Outbound Actions Webhook (Write Sync to Any Business Backend / CRM) */}
+              <details className="rounded-xl border border-indigo-200 dark:border-indigo-500/40 bg-indigo-50/40 dark:bg-slate-800/50 p-3.5">
+                <summary className="cursor-pointer text-xs font-bold text-indigo-800 dark:text-indigo-200 flex items-center justify-between">
+                  <span>Outbound Actions Webhook (Push Bookings, Orders &amp; Leads to Your API)</span>
+                  {activeBiz?.webhook_url && (
+                    <span className="text-[10px] font-bold uppercase px-2 py-0.5 rounded-full bg-indigo-100 dark:bg-indigo-500/20 text-indigo-700 dark:text-indigo-200 border border-indigo-200 dark:border-indigo-500/40">
+                      Connected
+                    </span>
+                  )}
+                </summary>
+                <div className="mt-3 space-y-2.5">
+                  <p className="text-[11px] text-gray-600 dark:text-slate-300">
+                    Receive real-time signed JSON POST notifications whenever the AI books an appointment, captures an order, submits a website request, or escalates a customer.
+                  </p>
+                  <div className="grid sm:grid-cols-2 gap-2.5">
+                    <div>
+                      <label className="block text-xs font-semibold text-gray-700 dark:text-slate-100 mb-1">
+                        Webhook Receiver URL (POST)
+                      </label>
+                      <input
+                        type="url"
+                        value={settingsWebhookUrl}
+                        onChange={(e) => setSettingsWebhookUrl(e.target.value)}
+                        placeholder="https://api.yourbusiness.com/webhooks/whatsflow"
+                        className="w-full bg-white dark:bg-slate-900 border border-gray-300 dark:border-slate-700 text-gray-900 dark:text-white rounded-xl px-3 py-2 text-xs font-mono focus:outline-none focus:ring-2 focus:ring-indigo-500"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-xs font-semibold text-gray-700 dark:text-slate-100 mb-1">
+                        Webhook Signing Secret (HMAC-SHA256)
+                      </label>
+                      <input
+                        type="password"
+                        value={settingsWebhookSecret}
+                        onChange={(e) => setSettingsWebhookSecret(e.target.value)}
+                        autoComplete="new-password"
+                        placeholder={
+                          activeBiz?.has_webhook_secret
+                            ? "Saved securely (leave blank to keep current secret)"
+                            : "Optional secret sent in X-WhatsFlow-Signature"
+                        }
+                        className="w-full bg-white dark:bg-slate-900 border border-gray-300 dark:border-slate-700 text-gray-900 dark:text-white rounded-xl px-3 py-2 text-xs font-mono focus:outline-none focus:ring-2 focus:ring-indigo-500"
+                      />
+                    </div>
+                  </div>
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <span className="text-[11px] text-gray-500 dark:text-slate-400">
+                      Click &quot;Save Store Settings&quot; below first if you changed the Webhook URL, then test.
+                    </span>
+                    <button
+                      type="button"
+                      disabled={testingWebhook || !activeBiz?.webhook_url}
+                      onClick={() => void handleTestWebhook()}
+                      className="px-3 py-1.5 rounded-xl text-xs font-bold bg-indigo-600 hover:bg-indigo-700 text-white disabled:opacity-50 cursor-pointer"
+                    >
+                      {testingWebhook ? "Sending..." : "Test Webhook"}
+                    </button>
+                  </div>
+                </div>
+              </details>
+
+              {/* Public Website Chatbox Embed (1-Line Script for Any Company Website) */}
+              <details className="rounded-xl border border-sky-200 dark:border-sky-500/40 bg-sky-50/40 dark:bg-slate-800/50 p-3.5">
+                <summary className="cursor-pointer text-xs font-bold text-sky-900 dark:text-sky-200 flex items-center justify-between">
+                  <span>Website Chatbox Embed (Floating AI + Chat on WhatsApp Widget)</span>
+                  {activeBiz?.widget_key && (
+                    <span className="text-[10px] font-bold uppercase px-2 py-0.5 rounded-full bg-sky-100 dark:bg-sky-500/20 text-sky-700 dark:text-sky-200 border border-sky-200 dark:border-sky-500/40">
+                      Active
+                    </span>
+                  )}
+                </summary>
+                <div className="mt-3 space-y-2.5">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <p className="text-[11px] text-gray-600 dark:text-slate-300 max-w-xl">
+                      Put a floating AI assistant with a direct <strong>Chat on WhatsApp</strong> button (`#{activeBiz?.store_code || "YOURCODE"}`) on your company website (WordPress, Shopify, React, HTML). Strictly runs in public customer mode.
+                    </p>
+                    <button
+                      type="button"
+                      disabled={togglingWidget}
+                      onClick={() => void handleTogglePublicWidget()}
+                      className={`px-3.5 py-1.5 rounded-xl text-xs font-bold border transition cursor-pointer ${
+                        activeBiz?.widget_key
+                          ? "bg-rose-50 dark:bg-rose-950/50 text-rose-700 dark:text-rose-200 border-rose-200 dark:border-rose-500/40"
+                          : "bg-sky-600 text-white border-sky-600 hover:bg-sky-700"
+                      }`}
+                    >
+                      {togglingWidget
+                        ? "Updating..."
+                        : activeBiz?.widget_key
+                        ? "Disable Website Widget"
+                        : "Enable Website Widget"}
+                    </button>
+                  </div>
+                  {activeBiz?.widget_key && (
+                    <div className="space-y-1.5">
+                      <label className="block text-[11px] font-bold text-gray-700 dark:text-slate-200">
+                        Paste this 1-line script before &lt;/body&gt; on your website:
+                      </label>
+                      <div className="flex items-center gap-2">
+                        <input
+                          readOnly
+                          value={`<script src="${API_BASE}/embed/widget.js" data-key="${activeBiz.widget_key}" async></script>`}
+                          className="flex-1 bg-white dark:bg-slate-900 border border-gray-300 dark:border-slate-700 text-gray-800 dark:text-slate-100 rounded-xl px-3 py-2 text-xs font-mono"
+                        />
+                        <button
+                          type="button"
+                          onClick={() => {
+                            const tag = `<script src="${API_BASE}/embed/widget.js" data-key="${activeBiz.widget_key}" async></script>`;
+                            void navigator.clipboard?.writeText(tag);
+                            notify("Embed script copied to clipboard!", "Copied");
+                          }}
+                          className="px-3 py-2 rounded-xl text-xs font-bold bg-slate-900 text-white cursor-pointer shrink-0"
+                        >
+                          Copy Script
+                        </button>
+                      </div>
+                    </div>
+                  )}
                 </div>
               </details>
 

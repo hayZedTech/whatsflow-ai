@@ -73,6 +73,17 @@ interface StaffMember {
   phone: string;
   role: string;
   created_at: string | null;
+  branch_name?: string | null;
+}
+
+interface LiveFacility {
+  id?: string | number | null;
+  name: string;
+  type: string;
+  location?: string;
+  phone?: string;
+  is_main?: boolean;
+  status?: string;
 }
 
 interface LiveApiSource {
@@ -774,7 +785,14 @@ export default function WhatsFlowDashboard() {
   const [staffCountryCode, setStaffCountryCode] = useState("+234");
   const [staffPhoneInput, setStaffPhoneInput] = useState("");
   const [staffRoleInput, setStaffRoleInput] = useState("cashier");
+  const [staffBranchInput, setStaffBranchInput] = useState("");
   const [savingStaff, setSavingStaff] = useState(false);
+  const [liveFacilities, setLiveFacilities] = useState<LiveFacility[]>([]);
+  const [syncingLiveStaff, setSyncingLiveStaff] = useState(false);
+  const [showStaffSyncBar, setShowStaffSyncBar] = useState(false);
+  const [staffBranchesUrlInput, setStaffBranchesUrlInput] = useState("");
+  const [staffApiUrlInput, setStaffApiUrlInput] = useState("");
+  const [staffSyncCountryCode, setStaffSyncCountryCode] = useState("");
   const [rolePermissions, setRolePermissions] = useState<Record<string, string[]>>({
     owner: ["view_stock_counts", "view_daily_sales", "view_inbox_stats", "view_customers", "view_deliveries", "share_owner_name"],
     developer: ["view_stock_counts", "view_daily_sales", "view_inbox_stats", "view_customers", "view_deliveries", "share_owner_name"],
@@ -1356,12 +1374,14 @@ export default function WhatsFlowDashboard() {
           full_name: staffNameInput.trim(),
           phone: formattedPhone,
           role: staffRoleInput,
+          branch_name: staffBranchInput.trim(),
         }),
       });
       const data = await res.json();
       if (!res.ok) throw new Error(data.detail || `HTTP ${res.status}`);
       setStaffNameInput("");
       setStaffPhoneInput("");
+      setStaffBranchInput("");
       setEditingStaffId(null);
       setStaffPanelMode("list");
       await loadStaffAndRoles(selectedBizId);
@@ -1370,6 +1390,56 @@ export default function WhatsFlowDashboard() {
       notifyError(err instanceof Error ? err.message : "Failed to save staff member");
     } finally {
       setSavingStaff(false);
+    }
+  }
+
+  async function handleSyncLiveFacilitiesAndStaff(saveUrls = false) {
+    if (!selectedBizId) return;
+    setSyncingLiveStaff(true);
+    try {
+      const res = await apiFetch(`/api/v1/businesses/${selectedBizId}/staff/sync-live`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          branches_url: staffBranchesUrlInput.trim() || null,
+          staff_url: staffApiUrlInput.trim() || null,
+          save_urls: saveUrls,
+          default_country_code: staffSyncCountryCode || null,
+        }),
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.detail || `HTTP ${res.status}`);
+      const nextFacilities: LiveFacility[] = Array.isArray(data.facilities) ? data.facilities : [];
+      setLiveFacilities(nextFacilities);
+      if (data.branches_url && !staffBranchesUrlInput.trim()) setStaffBranchesUrlInput(data.branches_url);
+      if (data.staff_url && !staffApiUrlInput.trim()) setStaffApiUrlInput(data.staff_url);
+      await loadStaffAndRoles(selectedBizId);
+      if (saveUrls) await loadBusinesses();
+
+      const facCount = nextFacilities.length;
+      const stCount = Number(data.synced_staff_count || 0);
+      const newRoles: string[] = Array.isArray(data.created_roles) ? data.created_roles : [];
+      if (facCount === 0 && stCount === 0 && (data.facilities_error || data.staff_error || (!data.branches_url && !data.staff_url))) {
+        const msg =
+          data.staff_error ||
+          data.facilities_error ||
+          "No Branches/Facilities or Staff API URL configured yet. Enter your Live Database API URLs below and click Save URLs & Sync.";
+        setShowStaffSyncBar(true);
+        notifyError(msg);
+      } else {
+        const roleNote =
+          newRoles.length > 0
+            ? ` Added role(s): ${newRoles.map((r) => r.replace(/_/g, " ")).join(", ")}.`
+            : "";
+        notify(
+          `Synced ${facCount} facility/warehouse(s) and ${stCount} staff member(s).${roleNote}`,
+          "Facilities & Staff Synced"
+        );
+      }
+    } catch (err) {
+      notifyError(err instanceof Error ? err.message : "Failed to sync facilities & staff from Live API");
+    } finally {
+      setSyncingLiveStaff(false);
     }
   }
 
@@ -1966,6 +2036,26 @@ export default function WhatsFlowDashboard() {
     setSettingsLiveAuthHeader(biz.live_api_auth_header || "");
     setSettingsWebhookUrl(biz.webhook_url || "");
     setSettingsWebhookSecret("");
+    const bizLiveSources = Array.isArray(biz.live_api_sources) ? biz.live_api_sources : [];
+    const matchedBranchSrc = bizLiveSources.find((s) =>
+      [
+        "branches", "facilities", "warehouses", "stores", "locations",
+        "clinics", "offices", "sites", "outlets", "hubs", "depots", "departments",
+      ].includes((s.name || "").toLowerCase())
+    );
+    const matchedStaffSrc = bizLiveSources.find((s) =>
+      [
+        "staff", "staff_members", "employees", "team", "members",
+        "doctors", "nurses", "technicians", "agents", "reps", "personnel", "workers",
+      ].includes((s.name || "").toLowerCase())
+    );
+    setStaffBranchesUrlInput(matchedBranchSrc?.url || "");
+    setStaffApiUrlInput(matchedStaffSrc?.url || "");
+    const hintPhone = (biz.whatsapp_display_number || (biz.escalation_phone || "").split(/[,;\n]+/)[0] || "").trim();
+    const detectedBizDial = hintPhone ? splitPhoneAndDialCode(hintPhone).dialCode : "";
+    setStaffSyncCountryCode(detectedBizDial);
+    if (detectedBizDial) setStaffCountryCode(detectedBizDial);
+    setLiveFacilities([]);
   }, [businesses, selectedBizId]);
 
   async function handleTestWebhook() {
@@ -4783,10 +4873,36 @@ export default function WhatsFlowDashboard() {
                 <div className="flex flex-wrap items-center gap-2">
                   <button
                     type="button"
+                    disabled={syncingLiveStaff}
+                    onClick={() => {
+                      if (!staffBranchesUrlInput.trim() && !staffApiUrlInput.trim()) {
+                        setShowStaffSyncBar(true);
+                        return;
+                      }
+                      void handleSyncLiveFacilitiesAndStaff(false);
+                    }}
+                    className="px-3.5 py-2 rounded-xl text-xs font-bold cursor-pointer bg-indigo-600 hover:bg-indigo-700 text-white disabled:opacity-50 transition"
+                  >
+                    {syncingLiveStaff ? "Syncing..." : "Sync Facilities & Staff"}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setShowStaffSyncBar((v) => !v)}
+                    className={`px-3.5 py-2 rounded-xl text-xs font-bold cursor-pointer border transition ${
+                      showStaffSyncBar
+                        ? "bg-indigo-50 dark:bg-indigo-950/60 text-indigo-700 dark:text-indigo-200 border-indigo-300 dark:border-indigo-500/60"
+                        : "bg-gray-50 dark:bg-slate-800 text-gray-800 dark:text-white border-gray-200 dark:border-slate-700 hover:bg-gray-100 dark:hover:bg-slate-700"
+                    }`}
+                  >
+                    Live API URLs
+                  </button>
+                  <button
+                    type="button"
                     onClick={() => {
                       setEditingStaffId(null);
                       setStaffNameInput("");
                       setStaffPhoneInput("");
+                      setStaffBranchInput("");
                       setStaffRoleInput("cashier");
                       setStaffPanelMode(staffPanelMode === "add" ? "list" : "add");
                     }}
@@ -4823,6 +4939,81 @@ export default function WhatsFlowDashboard() {
                 </div>
               </div>
 
+              {showStaffSyncBar && (
+                <div className="rounded-2xl border border-indigo-200 dark:border-indigo-500/40 bg-indigo-50/50 dark:bg-indigo-950/25 p-4 space-y-3">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div>
+                      <h3 className="text-sm font-bold text-gray-900 dark:text-white">
+                        Live Database API Sync (Facilities / Warehouses &amp; Staff)
+                      </h3>
+                      <p className="text-xs text-gray-600 dark:text-slate-300">
+                        Connect your website API URLs for branches/warehouses and staff. Syncing automatically imports staff under each facility and creates their roles in Role Permissions.
+                      </p>
+                    </div>
+                  </div>
+                  <div className="grid sm:grid-cols-12 gap-3">
+                    <div className="sm:col-span-5">
+                      <label className="block text-xs font-semibold text-gray-700 dark:text-slate-200 mb-1">
+                        Facilities / Branches / Warehouses API URL
+                      </label>
+                      <input
+                        type="url"
+                        value={staffBranchesUrlInput}
+                        onChange={(e) => setStaffBranchesUrlInput(e.target.value)}
+                        placeholder="https://api.yourbusiness.com/branches"
+                        className="w-full bg-white dark:bg-slate-900 border border-gray-300 dark:border-slate-700 text-gray-900 dark:text-white rounded-xl px-3 py-2 text-xs font-mono focus:outline-none focus:ring-2 focus:ring-indigo-500"
+                      />
+                    </div>
+                    <div className="sm:col-span-5">
+                      <label className="block text-xs font-semibold text-gray-700 dark:text-slate-200 mb-1">
+                        Staff / Employees API URL
+                      </label>
+                      <input
+                        type="url"
+                        value={staffApiUrlInput}
+                        onChange={(e) => setStaffApiUrlInput(e.target.value)}
+                        placeholder="https://api.yourbusiness.com/staff"
+                        className="w-full bg-white dark:bg-slate-900 border border-gray-300 dark:border-slate-700 text-gray-900 dark:text-white rounded-xl px-3 py-2 text-xs font-mono focus:outline-none focus:ring-2 focus:ring-indigo-500"
+                      />
+                    </div>
+                    <div className="sm:col-span-2">
+                      <label className="block text-xs font-semibold text-gray-700 dark:text-slate-200 mb-1">
+                        Default Dial Code
+                      </label>
+                      <select
+                        value={staffSyncCountryCode}
+                        onChange={(e) => setStaffSyncCountryCode(e.target.value)}
+                        className="w-full bg-white dark:bg-slate-900 border border-gray-300 dark:border-slate-700 text-gray-900 dark:text-white rounded-xl px-2.5 py-2 text-xs font-semibold"
+                      >
+                        <option value="">Auto (from Biz)</option>
+                        {COUNTRY_DIAL_CODES.filter((c) => c.code).map((c) => (
+                          <option key={c.code} value={c.code}>
+                            {c.label}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+                  </div>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <button
+                      type="button"
+                      disabled={syncingLiveStaff || (!staffBranchesUrlInput.trim() && !staffApiUrlInput.trim())}
+                      onClick={() => void handleSyncLiveFacilitiesAndStaff(true)}
+                      className="px-4 py-2 rounded-xl text-xs font-extrabold bg-indigo-600 hover:bg-indigo-700 text-white disabled:opacity-50 cursor-pointer"
+                    >
+                      {syncingLiveStaff ? "Syncing..." : "Save URLs & Sync Now"}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setShowStaffSyncBar(false)}
+                      className="px-3.5 py-2 rounded-xl text-xs font-bold bg-gray-100 dark:bg-slate-800 text-gray-700 dark:text-slate-200 cursor-pointer"
+                    >
+                      Close
+                    </button>
+                  </div>
+                </div>
+              )}
+
               {staffPanelMode === "add" && (
                 <form
                   onSubmit={handleSaveStaff}
@@ -4832,7 +5023,7 @@ export default function WhatsFlowDashboard() {
                     {editingStaffId !== null ? "Edit Staff Member" : "Add New Staff Member"}
                   </h3>
                   <div className="grid sm:grid-cols-12 gap-3">
-                    <div className="sm:col-span-4">
+                    <div className="sm:col-span-3">
                       <label className="block text-xs font-semibold text-gray-700 dark:text-slate-200 mb-1">
                         Full Name (AI greets by First Name)
                       </label>
@@ -4845,7 +5036,7 @@ export default function WhatsFlowDashboard() {
                         className="w-full bg-white dark:bg-slate-900 border border-gray-300 dark:border-slate-700 text-gray-900 dark:text-white rounded-xl px-3 py-2 text-xs sm:text-sm focus:outline-none focus:ring-2 focus:ring-emerald-500"
                       />
                     </div>
-                    <div className="sm:col-span-5">
+                    <div className="sm:col-span-4">
                       <label className="block text-xs font-semibold text-gray-700 dark:text-slate-200 mb-1">
                         WhatsApp Phone Number
                       </label>
@@ -4872,6 +5063,18 @@ export default function WhatsFlowDashboard() {
                       </div>
                     </div>
                     <div className="sm:col-span-3">
+                      <label className="block text-xs font-semibold text-gray-700 dark:text-slate-200 mb-1">
+                        Facility / Branch (Optional)
+                      </label>
+                      <input
+                        type="text"
+                        value={staffBranchInput}
+                        onChange={(e) => setStaffBranchInput(e.target.value)}
+                        placeholder="e.g. Main Warehouse"
+                        className="w-full bg-white dark:bg-slate-900 border border-gray-300 dark:border-slate-700 text-gray-900 dark:text-white rounded-xl px-3 py-2 text-xs sm:text-sm focus:outline-none focus:ring-2 focus:ring-emerald-500"
+                      />
+                    </div>
+                    <div className="sm:col-span-2">
                       <label className="block text-xs font-semibold text-gray-700 dark:text-slate-200 mb-1">
                         Staff Role
                       </label>
@@ -5633,6 +5836,92 @@ export default function WhatsFlowDashboard() {
                 </form>
               )}
 
+              {(liveFacilities.length > 0 || staffList.some((s) => (s.branch_name || "").trim() !== "")) && (() => {
+                const facilityMap = new Map<string, { meta?: LiveFacility; staff: StaffMember[] }>();
+                for (const fac of liveFacilities) {
+                  const key = fac.name.trim().toLowerCase();
+                  if (!facilityMap.has(key)) {
+                    facilityMap.set(key, { meta: fac, staff: [] });
+                  }
+                }
+                for (const st of staffList) {
+                  const bName = (st.branch_name || "").trim();
+                  if (!bName) continue;
+                  const key = bName.toLowerCase();
+                  const entry = facilityMap.get(key) || { meta: { name: bName, type: "branch" }, staff: [] };
+                  entry.staff.push(st);
+                  facilityMap.set(key, entry);
+                }
+                const groupedFacilities = Array.from(facilityMap.values());
+                return (
+                  <div className="space-y-2">
+                    <div className="flex items-center justify-between gap-2">
+                      <h3 className="text-xs font-bold uppercase tracking-wide text-indigo-600 dark:text-indigo-300">
+                        Website Facilities, Warehouses &amp; Assigned Staff ({groupedFacilities.length})
+                      </h3>
+                    </div>
+                    <div className="grid sm:grid-cols-2 gap-2.5">
+                      {groupedFacilities.map(({ meta, staff: facStaff }) => {
+                        const facName = meta?.name || "Facility";
+                        return (
+                          <div
+                            key={facName}
+                            className="rounded-xl border border-indigo-200 dark:border-indigo-500/40 bg-indigo-50/40 dark:bg-indigo-950/20 p-3 space-y-2"
+                          >
+                            <div className="flex items-center justify-between gap-2">
+                              <div className="min-w-0">
+                                <div className="flex flex-wrap items-center gap-1.5">
+                                  <span className="font-bold text-sm text-gray-900 dark:text-white truncate">
+                                    {facName}
+                                  </span>
+                                  {meta?.type && (
+                                    <span className="px-2 py-0.5 rounded-full text-[10px] font-bold uppercase bg-indigo-100 text-indigo-800 dark:bg-indigo-900/60 dark:text-indigo-200">
+                                      {meta.type}
+                                    </span>
+                                  )}
+                                  {meta?.is_main && (
+                                    <span className="px-2 py-0.5 rounded-full text-[10px] font-bold uppercase bg-amber-100 text-amber-800 dark:bg-amber-900/60 dark:text-amber-200">
+                                      Main
+                                    </span>
+                                  )}
+                                </div>
+                                {(meta?.location || meta?.phone) && (
+                                  <p className="text-[11px] text-gray-500 dark:text-slate-300 mt-0.5 truncate">
+                                    {[meta?.location, meta?.phone].filter(Boolean).join(" • ")}
+                                  </p>
+                                )}
+                              </div>
+                              <span className="text-[11px] font-bold text-indigo-700 dark:text-indigo-300 shrink-0">
+                                {facStaff.length} staff
+                              </span>
+                            </div>
+                            {facStaff.length === 0 ? (
+                              <p className="text-[11px] italic text-gray-500 dark:text-slate-400">
+                                No staff assigned to this facility yet.
+                              </p>
+                            ) : (
+                              <div className="flex flex-wrap gap-1.5">
+                                {facStaff.map((st) => (
+                                  <span
+                                    key={st.id}
+                                    className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-[11px] font-semibold bg-white dark:bg-slate-900 border border-indigo-100 dark:border-slate-700 text-gray-800 dark:text-slate-200"
+                                  >
+                                    <span>{st.full_name}</span>
+                                    <span className="px-1.5 py-0.5 rounded text-[9px] font-bold uppercase bg-emerald-100 text-emerald-800 dark:bg-emerald-900/60 dark:text-emerald-200">
+                                      {st.role.replace(/_/g, " ")}
+                                    </span>
+                                  </span>
+                                ))}
+                              </div>
+                            )}
+                          </div>
+                        );
+                      })}
+                    </div>
+                  </div>
+                );
+              })()}
+
               <div className="space-y-2">
                 <h3 className="text-xs font-bold uppercase tracking-wide text-gray-500 dark:text-slate-300">
                   Registered Staff ({staffList.length})
@@ -5651,13 +5940,18 @@ export default function WhatsFlowDashboard() {
                         className="rounded-xl border border-gray-200 dark:border-slate-700 bg-gray-50/70 dark:bg-slate-800/60 p-3 flex items-center justify-between gap-3"
                       >
                         <div className="min-w-0">
-                          <div className="flex items-center gap-2">
+                          <div className="flex flex-wrap items-center gap-2">
                             <span className="font-bold text-sm text-gray-900 dark:text-white truncate">
                               {s.full_name}
                             </span>
                             <span className="px-2 py-0.5 rounded-full text-[10px] font-bold uppercase bg-emerald-100 text-emerald-800 dark:bg-emerald-900/60 dark:text-emerald-200">
-                              {s.role.replace("_", " ")}
+                              {s.role.replace(/_/g, " ")}
                             </span>
+                            {s.branch_name && (
+                              <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-indigo-100 text-indigo-800 dark:bg-indigo-900/60 dark:text-indigo-200">
+                                {s.branch_name}
+                              </span>
+                            )}
                           </div>
                           <p className="text-xs font-mono text-gray-500 dark:text-slate-300 mt-0.5">
                             {s.phone ? (
@@ -5679,6 +5973,7 @@ export default function WhatsFlowDashboard() {
                               setStaffCountryCode(split.dialCode);
                               setStaffPhoneInput(split.local);
                               setStaffRoleInput(s.role);
+                              setStaffBranchInput(s.branch_name || "");
                               setStaffPanelMode("add");
                             }}
                             className="px-2.5 py-1 rounded-lg text-xs font-semibold bg-white dark:bg-slate-900 border border-gray-200 dark:border-slate-700 text-gray-700 dark:text-slate-200 hover:bg-gray-100 cursor-pointer"
@@ -6552,11 +6847,11 @@ export default function WhatsFlowDashboard() {
           (isDemoSandbox ? (
             <LockedOwnerPanel
               badge="Owner Protected"
-              title="Nigerian Voice AI, Cloning & Call Analytics"
-              description="Live voice calls, Nigerian language settings, voice cloning samples, and call transcripts are protected in Public Demo Mode. Unlock Owner Mode to test and configure Voice AI."
+              title="Multilingual Voice AI, Cloning & Call Analytics"
+              description="Live voice calls, multilingual speech models, voice cloning samples, and call transcripts are protected in Public Demo Mode. Unlock Owner Mode to test and configure Voice AI."
               features={[
-                { title: "Nigerian Languages & Voice Cloning", detail: "Supports Nigerian English, Pidgin, Yoruba, Igbo, and Hausa plus 5-10s custom voice cloning." },
-                { title: "Live Store Integration", detail: "Answers calls from live tables, logs orders, records calls, and triggers WhatsApp follow-ups." },
+                { title: "Multilingual & Regional Voice Support", detail: "Supports global English, Whisper speech recognition, regional accents (including Nigerian English, Pidgin, Yoruba, Igbo, Hausa), and 5-10s custom voice cloning." },
+                { title: "Live Database Integration", detail: "Answers calls from connected live APIs, logs orders/bookings, records calls, and triggers WhatsApp follow-ups." },
               ]}
               onTryDemo={() => setActiveTab("chat")}
               onUnlock={() => setShowUnlockModal(true)}
@@ -6584,7 +6879,7 @@ export default function WhatsFlowDashboard() {
         <div className="fixed inset-0 z-50 bg-black/65 backdrop-blur-[2px] flex items-center justify-center p-4">
           <div className="bg-white dark:bg-slate-900 rounded-2xl border border-gray-200 dark:border-slate-700/80 shadow-xl w-full max-w-md p-5 space-y-4">
             <div className="flex items-center justify-between">
-              <h2 className="font-bold text-base text-gray-900">Onboard New SME Business</h2>
+              <h2 className="font-bold text-base text-gray-900">Onboard New Business Workspace</h2>
               <button
                 type="button"
                 onClick={() => setShowNewBiz(false)}

@@ -1423,7 +1423,7 @@ def test_lookup_live_table_resolves_branch_name_and_summarizes_sales():
         },
     }
 
-    def fake_fetch(url, api_key, params=None):
+    def fake_fetch(url, api_key, params=None, **kwargs):
         p = params or {}
         if "branches" in url:
             return {"ok": True, "configured": True, "items": [{"id": 8, "name": "Jim Marof Hose"}]}
@@ -2776,6 +2776,108 @@ def test_strict_record_idor_and_dedicated_whatsapp_gateway_isolation():
     assert shared_res == 1
     first_sql = mock_cur2.execute.call_args_list[0][0][0]
     assert "external_store_id" in first_sql
+
+
+def test_staff_sync_live_facilities_roles_and_blank_phones():
+    import auth
+
+    clinic_owner_tok = auth.create_user_token(18, "ops@apexclinic.co.uk", "store_owner", "Dr. Ade")
+
+    def _fake_fetch(url, api_key="", params=None, auth_type="x_api_key", auth_header=None, table_name=None):
+        if table_name == "clinics":
+            return {
+                "ok": True,
+                "items": [
+                    {
+                        "id": 10,
+                        "facility_name": "London Central Lab",
+                        "facility_type": "warehouse",
+                        "city": "London, UK",
+                        "phone": "+442079460000",
+                        "is_main": True,
+                        "status": "active",
+                    },
+                    {
+                        "id": 11,
+                        "facility_name": "Manchester Clinic",
+                        "facility_type": "clinic",
+                        "city": "Manchester",
+                        "is_main": False,
+                        "status": "active",
+                    },
+                ],
+            }
+        return {
+            "ok": True,
+            "items": [
+                {
+                    "first_name": "Sarah",
+                    "last_name": "Jenkins",
+                    "mobile": "07700900123",
+                    "job_title": "Inventory Admin",
+                    "facility_id": 10,
+                },
+                {
+                    "name": "Chinedu Okafor",
+                    "phone": "+2348033334444",
+                    "role": "Sales Rep",
+                    "clinic_name": "Manchester Clinic",
+                },
+                {
+                    "name": "Amina Yusuf",
+                    "phone": "",
+                    "role": "Pharmacist",
+                    "facility_name": "Manchester Clinic",
+                },
+            ],
+        }
+
+    live_sources_json = json.dumps([
+        {"name": "clinics", "url": "https://api.apexclinic.co.uk/clinics", "public_read": False},
+        {"name": "employees", "url": "https://api.apexclinic.co.uk/employees", "public_read": False},
+    ])
+
+    with patch("api.ensure_schema_updates"), \
+         patch("api.fetch_live_business_data", side_effect=_fake_fetch), \
+         patch("api.get_conn") as mock_conn:
+        mock_cur = mock_conn.return_value.__enter__.return_value.cursor.return_value.__enter__.return_value
+        mock_cur.fetchone.side_effect = [
+            (18, False, "active", True, "enterprise", True, ""),  # require_business_access check
+            ("", "", "biz_key_1", live_sources_json, "bearer", "", "+447700900001", ""),  # SELECT business live api config
+            None, None, None,  # Sarah Jenkins lookup (phone / name+branch / name)
+            None, None, None,  # Chinedu Okafor lookup (international E.164 phone / name+branch / name)
+            None, None,        # Amina Yusuf lookup (blank phone -> name+branch / name)
+            (1,),              # inventory_manager already exists in whatsflow_role_permissions
+            None,              # pharmacist does NOT exist yet -> created
+            None,              # sales_rep does NOT exist yet -> created
+        ]
+
+        res = client.post(
+            "/api/v1/businesses/25/staff/sync-live",
+            json={},
+            headers={"Authorization": f"Bearer {clinic_owner_tok}"},
+        )
+
+    assert res.status_code == 200
+    body = res.json()
+    assert body["ok"] is True
+    assert len(body["facilities"]) == 2
+    assert body["facilities"][0]["name"] == "London Central Lab"
+    assert body["facilities"][0]["type"] == "warehouse"
+    assert body["synced_staff_count"] == 3
+    assert body["created_roles"] == ["pharmacist", "sales_rep"]
+
+    executed_calls = [(c[0][0], c[0][1] if len(c[0]) > 1 else None) for c in mock_cur.execute.call_args_list]
+    staff_inserts = [args for sql, args in executed_calls if "INSERT INTO whatsflow_staff" in sql]
+    assert len(staff_inserts) == 3
+    # UK business inferred +44 for Sarah's local 077... number, kept Chinedu's explicit +234... E.164, and kept blank phone cleanly
+    assert staff_inserts[0] == (25, "Sarah Jenkins", "+447700900123", "inventory_manager", "London Central Lab")
+    assert staff_inserts[1] == (25, "Chinedu Okafor", "+2348033334444", "sales_rep", "Manchester Clinic")
+    assert staff_inserts[2] == (25, "Amina Yusuf", "", "pharmacist", "Manchester Clinic")
+
+    role_inserts = [args for sql, args in executed_calls if "INSERT INTO whatsflow_role_permissions" in sql]
+    assert [r[1] for r in role_inserts] == ["pharmacist", "sales_rep"]
+
 
 
 

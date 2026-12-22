@@ -12,6 +12,7 @@ import time
 import wave
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta, timezone
+from zoneinfo import ZoneInfo
 from urllib.parse import urljoin, urlparse
 from dotenv import load_dotenv
 from google import genai
@@ -218,7 +219,13 @@ def _extract_items_from_json(data: object, table_name: str | None, max_items: in
         return data
     t_key = (table_name or "").strip().lower()
     candidate_keys = [t_key] if t_key else []
-    candidate_keys.extend(["items", "results", "records", "rows", "products", "sales", "appointments", "listings", "bookings", "data"])
+    candidate_keys.extend([
+        "items", "results", "records", "rows", "products", "sales",
+        "appointments", "listings", "bookings", "branches", "facilities",
+        "warehouses", "locations", "stores", "clinics", "departments",
+        "staff", "staff_members", "employees", "team", "members",
+        "doctors", "agents", "users", "data",
+    ])
     lower_map = {str(k).lower(): v for k, v in data.items()}
     for key in candidate_keys:
         val = lower_map.get(key)
@@ -258,7 +265,7 @@ def fetch_live_business_data(
         if res.status_code != 200:
             return {"ok": False, "configured": True, "status_code": res.status_code, "items": [], "error": f"HTTP {res.status_code}"}
         data = res.json()
-        max_items = min(max(int(clean_params.get("limit") or 20), 1), 100)
+        max_items = min(max(int(clean_params.get("limit") or 20), 1), 250)
         items = _extract_items_from_json(data, t_hint, max_items)
         return {"ok": True, "configured": True, "items": items}
     except Exception as exc:
@@ -372,7 +379,7 @@ def get_chat_context(business_id: int, customer_phone: str, msg_limit: int = 8, 
         }
 
         cur.execute(
-            "SELECT id, full_name, role FROM whatsflow_staff WHERE business_id = %s AND phone = %s LIMIT 1",
+            "SELECT id, full_name, role FROM whatsflow_staff WHERE business_id = %s AND phone = %s AND phone <> '' LIMIT 1",
             (business_id, customer_phone),
         )
         staff_row = cur.fetchone()
@@ -608,9 +615,9 @@ def transcribe_whatsapp_audio(audio_bytes: bytes, mime_type: str = "audio/ogg") 
                 contents=[
                     part,
                     (
-                        "Listen carefully to this voice audio from a caller in Nigeria speaking in Nigerian English, Nigerian Pidgin, Yoruba, Igbo, or Hausa. "
-                        "NEVER guess unrelated non-African languages such as Kannada or Hindi. "
-                        "Transcribe the exact spoken words cleanly without translating. "
+                        "Listen carefully to this voice audio. Transcribe the exact spoken words cleanly in the caller's language without translating. "
+                        "Preserve exact product names, service terms, numbers, currencies, and local or multilingual phrasing (including English, Nigerian Pidgin, Yoruba, Igbo, Hausa, or other languages spoken). "
+                        "Never guess unrelated random languages on unclear syllables. "
                         "If it is only a cough, throat clear, breath, or background noise, return an empty string."
                     ),
                 ],
@@ -627,10 +634,16 @@ def transcribe_whatsapp_audio(audio_bytes: bytes, mime_type: str = "audio/ogg") 
 
 
 def _format_text_for_speech(text: str) -> str:
-    """Normalize currency abbreviations and symbols so TTS pronounces Nigerian amounts naturally."""
+    """Normalize currency abbreviations and symbols so TTS pronounces prices naturally across regions."""
     cleaned = re.sub(r"[\U0001F300-\U0001FAFF\u2600-\u27BF*_`#]+", "", text or "").strip()
     cleaned = re.sub(r"\bNGN\s*([0-9][0-9,]*(?:\.[0-9]+)?)", r"\1 naira", cleaned, flags=re.IGNORECASE)
     cleaned = re.sub(r"₦\s*([0-9][0-9,]*(?:\.[0-9]+)?)", r"\1 naira", cleaned)
+    cleaned = re.sub(r"\bUSD\s*([0-9][0-9,]*(?:\.[0-9]+)?)", r"\1 dollars", cleaned, flags=re.IGNORECASE)
+    cleaned = re.sub(r"\$\s*([0-9][0-9,]*(?:\.[0-9]+)?)", r"\1 dollars", cleaned)
+    cleaned = re.sub(r"\bGBP\s*([0-9][0-9,]*(?:\.[0-9]+)?)", r"\1 pounds", cleaned, flags=re.IGNORECASE)
+    cleaned = re.sub(r"£\s*([0-9][0-9,]*(?:\.[0-9]+)?)", r"\1 pounds", cleaned)
+    cleaned = re.sub(r"\bEUR\s*([0-9][0-9,]*(?:\.[0-9]+)?)", r"\1 euros", cleaned, flags=re.IGNORECASE)
+    cleaned = re.sub(r"€\s*([0-9][0-9,]*(?:\.[0-9]+)?)", r"\1 euros", cleaned)
     return cleaned.strip()
 
 
@@ -2325,15 +2338,23 @@ def _sync_google_calendar_event(
     date_str: str,
     time_str: str,
     description: str = "",
+    timezone_str: str = "UTC",
 ) -> tuple[str, str]:
-    """Create a 30-minute Google Calendar event in Africa/Lagos (+01:00) if OAuth is connected."""
+    """Create a 30-minute Google Calendar event in the business's configured timezone if OAuth is connected."""
     token = _get_google_access_token(refresh_token)
     cal = (calendar_id or "").strip() or "primary"
+    tz_name = (timezone_str or "").strip() or "UTC"
     if not token:
         return "", ""
     try:
+        try:
+            tz_obj = ZoneInfo(tz_name)
+        except Exception:
+            tz_name = "UTC"
+            tz_obj = timezone.utc
         hh, mm = (time_str.strip().split(":") + ["00"])[:2]
-        start_dt = datetime.strptime(f"{date_str.strip()} {int(hh):02d}:{int(mm):02d}", "%Y-%m-%d %H:%M")
+        naive_start = datetime.strptime(f"{date_str.strip()} {int(hh):02d}:{int(mm):02d}", "%Y-%m-%d %H:%M")
+        start_dt = naive_start.replace(tzinfo=tz_obj)
         end_dt = start_dt + timedelta(minutes=30)
         res = httpx.post(
             f"https://www.googleapis.com/calendar/v3/calendars/{cal}/events",
@@ -2341,8 +2362,8 @@ def _sync_google_calendar_event(
             json={
                 "summary": title,
                 "description": description,
-                "start": {"dateTime": start_dt.strftime("%Y-%m-%dT%H:%M:00+01:00"), "timeZone": "Africa/Lagos"},
-                "end": {"dateTime": end_dt.strftime("%Y-%m-%dT%H:%M:00+01:00"), "timeZone": "Africa/Lagos"},
+                "start": {"dateTime": start_dt.isoformat(), "timeZone": tz_name},
+                "end": {"dateTime": end_dt.isoformat(), "timeZone": tz_name},
             },
             timeout=10,
         )

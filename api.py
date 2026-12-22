@@ -93,12 +93,21 @@ class StaffCreateRequest(BaseModel):
     full_name: str = Field(..., min_length=1)
     phone: str = Field(..., min_length=6)
     role: str = Field(default="cashier", min_length=2)
+    branch_name: Optional[str] = ""
 
 
 class StaffUpdateRequest(BaseModel):
     full_name: Optional[str] = None
     phone: Optional[str] = None
     role: Optional[str] = None
+    branch_name: Optional[str] = None
+
+
+class StaffSyncLiveRequest(BaseModel):
+    branches_url: Optional[str] = None
+    staff_url: Optional[str] = None
+    save_urls: bool = False
+    default_country_code: Optional[str] = None
 
 
 class RolePermissionsUpdateRequest(BaseModel):
@@ -529,6 +538,35 @@ PLAN_DEFAULT_LIMITS: dict[str, dict] = {
     "professional": {"ai_enabled": True, "monthly_message_limit": 10000, "voice_minutes_limit": 1500},
     "enterprise": {"ai_enabled": True, "monthly_message_limit": 50000, "voice_minutes_limit": 5000},
 }
+
+
+def _insert_owner_staff_safely(cur, business_id: int, full_name: str, phone: str = "") -> None:
+    """Insert initial owner row into whatsflow_staff compatible with partial unique phone index."""
+    clean_name = (full_name or "").strip()
+    if not clean_name:
+        return
+    clean_phone = (phone or "").strip()
+    if clean_phone:
+        cur.execute(
+            """
+            INSERT INTO whatsflow_staff (business_id, full_name, phone, role)
+            VALUES (%s, %s, %s, 'owner')
+            ON CONFLICT (business_id, phone) WHERE phone IS NOT NULL AND phone <> '' DO NOTHING
+            """,
+            (business_id, clean_name, clean_phone),
+        )
+    else:
+        cur.execute(
+            """
+            INSERT INTO whatsflow_staff (business_id, full_name, phone, role)
+            SELECT %s, %s, '', 'owner'
+            WHERE NOT EXISTS (
+                SELECT 1 FROM whatsflow_staff
+                WHERE business_id = %s AND LOWER(TRIM(full_name)) = LOWER(%s)
+            )
+            """,
+            (business_id, clean_name, business_id, clean_name),
+        )
 
 
 def _normalize_store_code(raw: str | None, fallback_name: str = "STORE", biz_id: int | None = None) -> str:
@@ -1359,14 +1397,7 @@ def create_business(payload: BusinessCreate, actor: dict = Depends(auth.get_auth
                 )
             if r:
                 owner_phone_clean = normalize_phone(payload.owner_phone) if (payload.owner_phone or "").strip() else ""
-                cur.execute(
-                    """
-                    INSERT INTO whatsflow_staff (business_id, full_name, phone, role)
-                    VALUES (%s, %s, %s, 'owner')
-                    ON CONFLICT (business_id, phone) DO NOTHING
-                    """,
-                    (r[0], owner_clean, owner_phone_clean),
-                )
+                _insert_owner_staff_safely(cur, r[0], owner_clean, owner_phone_clean)
     except Exception as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     return _serialize_business_row(r)
@@ -1843,10 +1874,7 @@ def create_admin_tenant(payload: AdminTenantCreateRequest) -> dict:
             )
             if owner_name_clean:
                 owner_phone = normalize_phone(payload.owner_phone) if (payload.owner_phone or "").strip() else ""
-                cur.execute(
-                    "INSERT INTO whatsflow_staff (business_id, full_name, phone, role) VALUES (%s, %s, %s, 'owner') ON CONFLICT (business_id, phone) DO NOTHING",
-                    (r[0], owner_name_clean, owner_phone),
-                )
+                _insert_owner_staff_safely(cur, r[0], owner_name_clean, owner_phone)
     return {
         "id": r[0],
         "name": r[1],
@@ -2242,18 +2270,7 @@ def update_business_settings(business_id: int, payload: BusinessSettingsUpdate) 
                 _sync_public_read_customer_permissions(cur, business_id, payload.live_api_sources)
             owner_clean = (payload.owner_name or "").strip()
             if r and len(owner_clean) >= 2:
-                cur.execute(
-                    """
-                    INSERT INTO whatsflow_staff (business_id, full_name, phone, role)
-                    SELECT %s, %s, '', 'owner'
-                    WHERE NOT EXISTS (
-                        SELECT 1 FROM whatsflow_staff
-                        WHERE business_id = %s AND LOWER(TRIM(full_name)) = LOWER(%s)
-                    )
-                    ON CONFLICT (business_id, phone) DO NOTHING
-                    """,
-                    (business_id, owner_clean, business_id, owner_clean),
-                )
+                _insert_owner_staff_safely(cur, business_id, owner_clean, "")
     except Exception as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     if not r:
@@ -2421,7 +2438,7 @@ def list_staff(business_id: int) -> list[dict]:
     ensure_schema_updates()
     with get_conn() as conn, conn.cursor() as cur:
         cur.execute(
-            "SELECT id, full_name, phone, role, created_at FROM whatsflow_staff WHERE business_id = %s ORDER BY id ASC",
+            "SELECT id, full_name, phone, role, created_at, COALESCE(branch_name, '') FROM whatsflow_staff WHERE business_id = %s ORDER BY id ASC",
             (business_id,),
         )
         rows = cur.fetchall()
@@ -2432,6 +2449,7 @@ def list_staff(business_id: int) -> list[dict]:
             "phone": r[2],
             "role": r[3],
             "created_at": r[4].isoformat() if r[4] else None,
+            "branch_name": (r[5] or "") if len(r) > 5 else "",
         }
         for r in rows
     ]
@@ -2443,15 +2461,16 @@ def add_staff(business_id: int, payload: StaffCreateRequest) -> dict:
     norm_phone = normalize_phone(payload.phone)
     clean_name = payload.full_name.strip()
     clean_role = payload.role.strip().lower() or "cashier"
+    clean_branch = (payload.branch_name or "").strip()
     try:
         with get_conn() as conn, conn.cursor() as cur:
             cur.execute(
                 """
-                INSERT INTO whatsflow_staff (business_id, full_name, phone, role)
-                VALUES (%s, %s, %s, %s)
-                RETURNING id, full_name, phone, role, created_at
+                INSERT INTO whatsflow_staff (business_id, full_name, phone, role, branch_name)
+                VALUES (%s, %s, %s, %s, %s)
+                RETURNING id, full_name, phone, role, created_at, COALESCE(branch_name, '')
                 """,
-                (business_id, clean_name, norm_phone, clean_role),
+                (business_id, clean_name, norm_phone, clean_role, clean_branch),
             )
             r = cur.fetchone()
     except Exception as exc:
@@ -2462,6 +2481,7 @@ def add_staff(business_id: int, payload: StaffCreateRequest) -> dict:
         "phone": r[2],
         "role": r[3],
         "created_at": r[4].isoformat() if r[4] else None,
+        "branch_name": (r[5] or "") if len(r) > 5 else "",
     }
 
 
@@ -2475,14 +2495,16 @@ def update_staff(business_id: int, staff_id: int, payload: StaffUpdateRequest) -
             UPDATE whatsflow_staff
             SET full_name = COALESCE(NULLIF(%s, ''), full_name),
                 phone = COALESCE(NULLIF(%s, ''), phone),
-                role = COALESCE(NULLIF(%s, ''), role)
+                role = COALESCE(NULLIF(%s, ''), role),
+                branch_name = COALESCE(%s, branch_name)
             WHERE id = %s AND business_id = %s
-            RETURNING id, full_name, phone, role, created_at
+            RETURNING id, full_name, phone, role, created_at, COALESCE(branch_name, '')
             """,
             (
                 (payload.full_name or "").strip(),
                 norm_phone or "",
                 (payload.role or "").strip().lower(),
+                payload.branch_name.strip() if payload.branch_name is not None else None,
                 staff_id,
                 business_id,
             ),
@@ -2496,6 +2518,330 @@ def update_staff(business_id: int, staff_id: int, payload: StaffUpdateRequest) -
         "phone": r[2],
         "role": r[3],
         "created_at": r[4].isoformat() if r[4] else None,
+        "branch_name": (r[5] or "") if len(r) > 5 else "",
+    }
+
+
+_KNOWN_DIAL_CODES = (
+    "+234", "+233", "+254", "+971", "+27", "+44", "+91", "+49",
+    "+33", "+34", "+39", "+61", "+81", "+86", "+1",
+)
+
+
+def _infer_country_dial_code(*phone_hints: str) -> str:
+    for hint in phone_hints:
+        raw = str(hint or "").strip()
+        if not raw:
+            continue
+        for token in re.split(r"[,;\n]+", raw):
+            cleaned = token.strip().replace(" ", "").replace("-", "")
+            if not cleaned:
+                continue
+            if cleaned.startswith("+"):
+                for code in _KNOWN_DIAL_CODES:
+                    if cleaned.startswith(code):
+                        return code
+                m = re.match(r"^\+\d{1,3}", cleaned)
+                if m:
+                    return m.group(0)
+            elif cleaned.isdigit() and 1 <= len(cleaned) <= 4:
+                return f"+{cleaned}"
+    return ""
+
+
+def _normalize_synced_phone(raw_phone: str, default_dial_code: str = "") -> str:
+    cleaned = str(raw_phone or "").strip()
+    if not cleaned:
+        return ""
+    if cleaned.startswith("+"):
+        return normalize_phone(cleaned)
+    digits = "".join(ch for ch in cleaned if ch.isdigit())
+    if not digits:
+        return ""
+    if digits.startswith("0") and default_dial_code:
+        local_digits = digits.lstrip("0")
+        return f"{default_dial_code}{local_digits}" if local_digits else ""
+    return normalize_phone(cleaned)
+
+
+def _normalize_synced_role(raw_role: object) -> str:
+    if isinstance(raw_role, dict):
+        raw_role = raw_role.get("name") or raw_role.get("title") or raw_role.get("label") or raw_role.get("slug") or ""
+    txt = str(raw_role or "").strip().lower()
+    if not txt:
+        return "cashier"
+    if any(k in txt for k in ("inventory", "warehouse", "stock")):
+        return "inventory_manager"
+    if any(k in txt for k in ("delivery", "rider", "dispatch", "courier", "driver")):
+        return "delivery_agent"
+    if any(k in txt for k in ("sales rep", "sales_rep", "sales agent", "field rep")):
+        return "sales_rep"
+    if "developer" in txt or txt == "dev":
+        return "developer"
+    if "owner" in txt or "super_admin" in txt:
+        return "owner"
+    if "manager" in txt:
+        return "manager"
+    if "cashier" in txt:
+        return "cashier"
+    slug = re.sub(r"[^a-z0-9]+", "_", txt).strip("_")
+    return slug or "cashier"
+
+
+@app.post("/api/v1/businesses/{business_id}/staff/sync-live", tags=["Staff & Security"], dependencies=[Depends(require_business_access)])
+async def sync_facilities_and_staff_from_live_api(
+    business_id: int,
+    payload: Optional[StaffSyncLiveRequest] = None,
+) -> dict:
+    """Fetch facilities (branches/warehouses/clinics/sites) & staff from any connected Live Database API."""
+    ensure_schema_updates()
+    req = payload or StaffSyncLiveRequest()
+    with get_conn() as conn, conn.cursor() as cur:
+        cur.execute(
+            """
+            SELECT COALESCE(live_products_url, ''), COALESCE(live_sales_url, ''),
+                   COALESCE(live_api_key, ''), COALESCE(live_api_sources, ''),
+                   COALESCE(live_api_auth_type, 'x_api_key'), COALESCE(live_api_auth_header, ''),
+                   COALESCE(whatsapp_display_number, ''), COALESCE(escalation_phone, '')
+            FROM whatsflow_businesses WHERE id = %s
+            """,
+            (business_id,),
+        )
+        row = cur.fetchone()
+    if not row:
+        raise HTTPException(status_code=404, detail="Business not found.")
+
+    sources = resolve_live_sources(row[3], row[0], row[1])
+    api_key = row[2]
+    auth_type = row[4] if len(row) > 4 else "x_api_key"
+    auth_header = row[5] if len(row) > 5 else None
+    biz_display_phone = row[6] if len(row) > 6 else ""
+    biz_esc_phone = row[7] if len(row) > 7 else ""
+
+    facility_source_names = (
+        "branches", "facilities", "warehouses", "stores", "locations",
+        "clinics", "offices", "sites", "outlets", "hubs", "depots", "departments",
+    )
+    staff_source_names = (
+        "staff", "staff_members", "employees", "team", "members",
+        "doctors", "nurses", "technicians", "agents", "reps", "personnel", "workers",
+    )
+
+    branch_src = next((s for s in sources if s["name"].lower() in facility_source_names), None)
+    staff_src = next((s for s in sources if s["name"].lower() in staff_source_names), None)
+
+    branches_url = (req.branches_url or "").strip() or (branch_src["url"] if branch_src else "")
+    staff_url = (req.staff_url or "").strip() or (staff_src["url"] if staff_src else "")
+
+    if req.save_urls and (branches_url or staff_url):
+        updated_sources = [dict(s) for s in sources]
+        for target_names, default_label, new_url, desc in (
+            (facility_source_names, "branches", branches_url, "Business branches, facilities, warehouses, or locations"),
+            (staff_source_names, "staff", staff_url, "Staff, employees, managers, specialists, and agents"),
+        ):
+            if not new_url:
+                continue
+            existing = next((s for s in updated_sources if s["name"].lower() in target_names), None)
+            if existing:
+                existing["url"] = new_url
+            else:
+                updated_sources.append({"name": default_label, "url": new_url, "description": desc, "public_read": False})
+        with get_conn() as conn, conn.cursor() as cur:
+            cur.execute(
+                "UPDATE whatsflow_businesses SET live_api_sources = %s WHERE id = %s",
+                (json.dumps(updated_sources), business_id),
+            )
+
+    facilities: list[dict] = []
+    facility_by_id: dict[str, str] = {}
+    facilities_error: Optional[str] = None
+    if branches_url:
+        branch_hint = branch_src["name"].lower() if branch_src else "branches"
+        b_res = await asyncio.to_thread(
+            fetch_live_business_data,
+            branches_url,
+            api_key,
+            {"table": branch_hint, "limit": 200},
+            auth_type=auth_type,
+            auth_header=auth_header,
+            table_name=branch_hint,
+        )
+        if b_res.get("ok") and isinstance(b_res.get("items"), list):
+            for b in b_res["items"]:
+                if not isinstance(b, dict):
+                    continue
+                b_name = str(
+                    b.get("name") or b.get("branch_name") or b.get("facility_name")
+                    or b.get("warehouse_name") or b.get("store_name") or b.get("location_name")
+                    or b.get("clinic_name") or b.get("site_name") or b.get("office_name")
+                    or b.get("title") or b.get("label") or ""
+                ).strip()
+                if b_name:
+                    if b.get("id") is not None:
+                        facility_by_id[str(b.get("id")).strip()] = b_name
+                    facilities.append({
+                        "id": b.get("id"),
+                        "name": b_name,
+                        "type": str(
+                            b.get("type") or b.get("facility_type") or b.get("branch_type")
+                            or b.get("location_type") or b.get("category") or b.get("kind")
+                            or ("main" if b.get("is_main") else "facility")
+                        ).strip(),
+                        "location": str(
+                            b.get("location") or b.get("address") or b.get("street_address")
+                            or b.get("city") or b.get("region") or b.get("territory") or ""
+                        ).strip(),
+                        "phone": str(b.get("phone") or b.get("contact_phone") or "").strip(),
+                        "is_main": bool(b.get("is_main", False)),
+                        "status": str(b.get("status") or "active").strip(),
+                    })
+        else:
+            facilities_error = b_res.get("error") or "Unable to fetch facilities endpoint."
+
+    inferred_dial_code = _infer_country_dial_code(
+        req.default_country_code or "",
+        biz_display_phone,
+        biz_esc_phone,
+        *(f.get("phone", "") for f in facilities),
+    )
+
+    synced_staff_count = 0
+    created_roles: list[str] = []
+    staff_error: Optional[str] = None
+    if staff_url:
+        staff_hint = staff_src["name"].lower() if staff_src else "staff"
+        s_res = await asyncio.to_thread(
+            fetch_live_business_data,
+            staff_url,
+            api_key,
+            {"table": staff_hint, "limit": 250},
+            auth_type=auth_type,
+            auth_header=auth_header,
+            table_name=staff_hint,
+        )
+        if s_res.get("ok") and isinstance(s_res.get("items"), list):
+            seen_roles: set[str] = set()
+            with get_conn() as conn, conn.cursor() as cur:
+                for item in s_res["items"]:
+                    if not isinstance(item, dict):
+                        continue
+                    s_name = str(
+                        item.get("name") or item.get("full_name") or item.get("staff_name")
+                        or item.get("employee_name") or item.get("doctor_name") or item.get("display_name") or ""
+                    ).strip()
+                    if not s_name:
+                        first_n = str(item.get("first_name") or "").strip()
+                        last_n = str(item.get("last_name") or "").strip()
+                        s_name = f"{first_n} {last_n}".strip()
+                    if not s_name:
+                        continue
+                    raw_phone = str(
+                        item.get("whatsapp_number") or item.get("phone") or item.get("phone_number")
+                        or item.get("mobile") or item.get("mobile_number") or item.get("tel")
+                        or item.get("contact_phone") or item.get("whatsapp") or ""
+                    ).strip()
+                    norm_p = _normalize_synced_phone(raw_phone, inferred_dial_code)
+                    role_slug = _normalize_synced_role(
+                        item.get("role") or item.get("job_title") or item.get("title")
+                        or item.get("position") or item.get("designation") or item.get("staff_role")
+                    )
+                    raw_branch = (
+                        item.get("branch_name") or item.get("facility_name") or item.get("facility")
+                        or item.get("warehouse_name") or item.get("warehouse") or item.get("store_name")
+                        or item.get("location_name") or item.get("clinic_name") or item.get("department")
+                        or item.get("branch")
+                    )
+                    if isinstance(raw_branch, dict):
+                        raw_branch = raw_branch.get("name") or raw_branch.get("title") or ""
+                    branch_lbl = str(raw_branch or "").strip()
+                    if not branch_lbl:
+                        for id_key in ("branch_id", "facility_id", "warehouse_id", "location_id", "store_id", "clinic_id"):
+                            if item.get(id_key) is not None:
+                                branch_lbl = facility_by_id.get(str(item.get(id_key)).strip(), "")
+                                if branch_lbl:
+                                    break
+                    seen_roles.add(role_slug)
+
+                    existing_row = None
+                    if norm_p:
+                        cur.execute(
+                            "SELECT id FROM whatsflow_staff WHERE business_id = %s AND phone = %s LIMIT 1",
+                            (business_id, norm_p),
+                        )
+                        existing_row = cur.fetchone()
+                    if not existing_row:
+                        cur.execute(
+                            """
+                            SELECT id FROM whatsflow_staff
+                            WHERE business_id = %s AND LOWER(TRIM(full_name)) = LOWER(%s)
+                              AND LOWER(TRIM(COALESCE(branch_name, ''))) = LOWER(%s)
+                            LIMIT 1
+                            """,
+                            (business_id, s_name, branch_lbl),
+                        )
+                        existing_row = cur.fetchone()
+                    if not existing_row:
+                        cur.execute(
+                            """
+                            SELECT id FROM whatsflow_staff
+                            WHERE business_id = %s AND LOWER(TRIM(full_name)) = LOWER(%s)
+                            LIMIT 1
+                            """,
+                            (business_id, s_name),
+                        )
+                        existing_row = cur.fetchone()
+
+                    if existing_row:
+                        cur.execute(
+                            """
+                            UPDATE whatsflow_staff
+                            SET full_name = %s,
+                                phone = CASE WHEN %s <> '' THEN %s ELSE phone END,
+                                role = %s,
+                                branch_name = CASE WHEN %s <> '' THEN %s ELSE branch_name END
+                            WHERE id = %s AND business_id = %s
+                            """,
+                            (s_name, norm_p, norm_p, role_slug, branch_lbl, branch_lbl, existing_row[0], business_id),
+                        )
+                    else:
+                        cur.execute(
+                            """
+                            INSERT INTO whatsflow_staff (business_id, full_name, phone, role, branch_name)
+                            VALUES (%s, %s, %s, %s, %s)
+                            """,
+                            (business_id, s_name, norm_p, role_slug, branch_lbl),
+                        )
+                    synced_staff_count += 1
+
+                for role_key in sorted(seen_roles):
+                    cur.execute(
+                        "SELECT 1 FROM whatsflow_role_permissions WHERE business_id = %s AND role = %s LIMIT 1",
+                        (business_id, role_key),
+                    )
+                    if not cur.fetchone():
+                        default_perms = DEFAULT_ROLE_PERMISSIONS.get(role_key, ["view_stock_counts"])
+                        default_tone = "developer_technical" if role_key == "developer" else "friendly_lagos"
+                        cur.execute(
+                            """
+                            INSERT INTO whatsflow_role_permissions (business_id, role, permissions, ai_tone)
+                            VALUES (%s, %s, %s, %s)
+                            ON CONFLICT (business_id, role) DO NOTHING
+                            """,
+                            (business_id, role_key, ",".join(default_perms), default_tone),
+                        )
+                        created_roles.append(role_key)
+        else:
+            staff_error = s_res.get("error") or "Unable to fetch staff endpoint."
+
+    return {
+        "ok": bool(facilities or synced_staff_count > 0 or (not facilities_error and not staff_error)),
+        "facilities": facilities,
+        "synced_staff_count": synced_staff_count,
+        "created_roles": created_roles,
+        "branches_url": branches_url or None,
+        "staff_url": staff_url or None,
+        "facilities_error": facilities_error,
+        "staff_error": staff_error,
     }
 
 
@@ -3750,7 +4096,7 @@ def _start_voice_call_session(
     resolved_name = (caller_name or "").strip()
     with get_conn() as conn, conn.cursor() as cur:
         cur.execute(
-            "SELECT full_name, role FROM whatsflow_staff WHERE business_id = %s AND phone = %s LIMIT 1",
+            "SELECT full_name, role FROM whatsflow_staff WHERE business_id = %s AND phone = %s AND phone <> '' LIMIT 1",
             (business_id, norm_phone),
         )
         staff_row = cur.fetchone()
@@ -5291,6 +5637,7 @@ def _resolve_shared_whatsapp_business(
         FROM whatsflow_staff s
         JOIN whatsflow_businesses b ON b.id = s.business_id
         WHERE s.phone = %s
+          AND s.phone <> ''
           AND COALESCE(b.status, 'active') = 'active'
           AND COALESCE(b.ai_enabled, TRUE) = TRUE
           AND COALESCE(b.is_platform_bot, FALSE) = FALSE
@@ -5336,6 +5683,7 @@ def _check_multi_store_switch_prompt(cur, is_shared_gateway: bool, sender_phone:
         FROM whatsflow_staff s
         JOIN whatsflow_businesses b ON b.id = s.business_id
         WHERE s.phone = %s
+          AND s.phone <> ''
           AND COALESCE(b.status, 'active') = 'active'
           AND COALESCE(b.ai_enabled, TRUE) = TRUE
           AND COALESCE(b.is_platform_bot, FALSE) = FALSE

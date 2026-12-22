@@ -424,7 +424,7 @@ export default function SuperAdminPage() {
             </span>
             <h1 className="text-xl font-black text-white">Super Admin &amp; Developer Console</h1>
             <p className="text-xs text-slate-400 mt-1">
-              Manage WhatsFlow AI, onboard direct businesses, and oversee Qidvent-synced stores.
+              Manage WhatsFlow AI workspaces, onboard businesses across any industry, and oversee connectors.
             </p>
           </div>
 
@@ -597,10 +597,10 @@ export default function SuperAdminPage() {
         {stats && (
           <div className="grid grid-cols-2 sm:grid-cols-5 gap-3">
             {[
-              { label: "Tenant Stores", val: stats.total_stores },
-              { label: "AI Active Stores", val: stats.active_ai_stores },
-              { label: "Locked / Starter", val: stats.locked_stores },
-              { label: "Registered Owners", val: stats.store_owners_count },
+              { label: "Client Workspaces", val: stats.total_stores },
+              { label: "AI Active", val: stats.active_ai_stores },
+              { label: "Locked / Paused", val: stats.locked_stores },
+              { label: "Business Owners", val: stats.store_owners_count },
               { label: "Messages (Month)", val: stats.messages_this_month },
             ].map((c) => (
               <div key={c.label} className="bg-white dark:bg-slate-900 rounded-2xl border border-gray-200 dark:border-slate-800 p-3.5">
@@ -643,23 +643,9 @@ export default function SuperAdminPage() {
           ))}
         </div>
 
-        {/* TAB 2: ALL BUSINESSES & STORES (Qidvent Synced + Standalone Direct Clients) */}
+        {/* TAB 2: ALL BUSINESS WORKSPACES */}
         {activeTab === "tenants" && (
           <div className="space-y-4">
-            <div className="bg-indigo-50 dark:bg-indigo-950/40 rounded-2xl border border-indigo-200 dark:border-indigo-500/30 p-4 text-xs text-indigo-900 dark:text-indigo-200 flex flex-wrap items-center justify-between gap-3">
-              <div className="max-w-2xl">
-                <strong>Flexible Multi-Business Console:</strong> <strong>Qidvent Synced</strong> stores pull their plan tier and eligibility automatically from Qidvent (`Starter`, `Growth`, `Professional`, `Enterprise`). <strong>Direct Businesses</strong> (clinics, real estate, logistics, independent shops) can be registered directly below and managed independently on WhatsFlow.
-              </div>
-              <button
-                type="button"
-                disabled={syncingTenants}
-                onClick={() => void handleSyncFromQidvent()}
-                className="px-3.5 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-500 disabled:opacity-60 text-white font-bold cursor-pointer whitespace-nowrap"
-              >
-                {syncingTenants ? "Syncing..." : "Sync Stores from Qidvent"}
-              </button>
-            </div>
-
             <form
               onSubmit={handleCreateDirectBusiness}
               className="bg-white dark:bg-slate-900 rounded-2xl border border-gray-200 dark:border-slate-800 p-4 space-y-2.5"
@@ -667,10 +653,10 @@ export default function SuperAdminPage() {
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <div>
                   <h3 className="text-xs font-extrabold uppercase tracking-wide text-gray-800 dark:text-slate-100">
-                    Register Direct Business (Non-Qidvent Client)
+                    Register New Business Workspace
                   </h3>
                   <p className="text-[11px] text-gray-500 dark:text-slate-400">
-                    Onboard standalone clinics, real estate agencies, salons, logistics firms, or shops outside Qidvent. Create the owner first under Users &amp; Admins if needed.
+                    Onboard clinics, real estate agencies, salons, logistics firms, restaurants, pharmacies, retail shops, or enterprise teams onto WhatsFlow AI. Create the owner first under Users &amp; Admins if needed.
                   </p>
                 </div>
               </div>
@@ -718,7 +704,7 @@ export default function SuperAdminPage() {
                   disabled={creatingDirectBiz}
                   className="bg-emerald-600 hover:bg-emerald-700 text-white rounded-xl px-4 py-2 text-xs font-extrabold cursor-pointer disabled:opacity-50"
                 >
-                  {creatingDirectBiz ? "Adding..." : "+ Add Direct Business"}
+                  {creatingDirectBiz ? "Adding..." : "+ Register Business"}
                 </button>
               </div>
             </form>
@@ -746,7 +732,7 @@ export default function SuperAdminPage() {
                           #{t.id} {t.name}
                         </div>
                         <div className="text-[11px] text-gray-500 font-mono">
-                          Code: #{t.store_code} {t.industry ? `| ${t.industry}` : ""} {t.external_store_id ? `| Qidvent #${t.external_store_id}` : ""}
+                          Code: #{t.store_code} {t.industry ? `| ${t.industry}` : ""} {t.external_store_id ? `| Ext ID #${t.external_store_id}` : ""}
                         </div>
                       </td>
                       <td className="p-3">
@@ -762,7 +748,7 @@ export default function SuperAdminPage() {
                                 : "bg-teal-100 text-teal-800 dark:bg-teal-950/60 dark:text-teal-200"
                             }`}
                           >
-                            {isQidvent ? "Qidvent" : "Direct"}
+                            {isQidvent ? "Connected Sync" : "Direct"}
                           </span>
                           <span className="px-2 py-0.5 rounded-full bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-200 uppercase text-[10px] font-bold">
                             {t.plan_tier}
@@ -789,7 +775,7 @@ export default function SuperAdminPage() {
                       <td className="p-3">
                         {!isQidvent ? (
                           <span className="px-2.5 py-1 rounded-full text-[11px] font-bold bg-slate-100 text-slate-600 dark:bg-slate-800 dark:text-slate-300">
-                            Standalone (N/A)
+                            Widget / Direct
                           </span>
                         ) : (
                           <span
@@ -849,6 +835,20 @@ export default function SuperAdminPage() {
                   })}
                 </tbody>
               </table>
+            </div>
+
+            <div className="bg-slate-100/80 dark:bg-slate-900/60 rounded-2xl border border-gray-200 dark:border-slate-800 p-3.5 text-xs text-gray-700 dark:text-slate-300 flex flex-wrap items-center justify-between gap-3">
+              <div className="max-w-2xl">
+                <strong>Optional External Platform Sync:</strong> If any clients originate from Qidvent (one of the supported external SaaS connectors), pull their latest plan tiers and entitlements below. Other businesses can connect their own APIs directly inside their workspace Settings.
+              </div>
+              <button
+                type="button"
+                disabled={syncingTenants}
+                onClick={() => void handleSyncFromQidvent()}
+                className="px-3 py-1.5 rounded-xl bg-slate-800 hover:bg-slate-700 dark:bg-slate-800 dark:hover:bg-slate-700 disabled:opacity-60 text-white font-bold cursor-pointer whitespace-nowrap"
+              >
+                {syncingTenants ? "Syncing..." : "Pull Qidvent Connector"}
+              </button>
             </div>
           </div>
         )}
@@ -961,6 +961,20 @@ export default function SuperAdminPage() {
                 </tbody>
               </table>
             </div>
+
+            <div className="bg-slate-100/80 dark:bg-slate-900/60 rounded-2xl border border-gray-200 dark:border-slate-800 p-3.5 text-xs text-gray-700 dark:text-slate-300 flex flex-wrap items-center justify-between gap-3">
+              <div className="max-w-2xl">
+                <strong>Optional External Platform Sync:</strong> If any clients originate from Qidvent (one of the supported external SaaS connectors), pull their latest plan tiers and entitlements below. Other businesses can connect their own APIs directly inside their workspace Settings.
+              </div>
+              <button
+                type="button"
+                disabled={syncingTenants}
+                onClick={() => void handleSyncFromQidvent()}
+                className="px-3 py-1.5 rounded-xl bg-slate-800 hover:bg-slate-700 dark:bg-slate-800 dark:hover:bg-slate-700 disabled:opacity-60 text-white font-bold cursor-pointer whitespace-nowrap"
+              >
+                {syncingTenants ? "Syncing..." : "Pull Qidvent Connector"}
+              </button>
+            </div>
           </div>
         )}
 
@@ -1030,7 +1044,7 @@ export default function SuperAdminPage() {
                             const val = e.target.value;
                             setBotEscalations((prev) => prev.map((v, i) => (i === idx ? val : v)));
                           }}
-                          placeholder="+23480..."
+                          placeholder="+1415..., +447..., +23480..."
                           className="flex-1 bg-gray-50 dark:bg-slate-800 border border-gray-300 dark:border-slate-700 rounded-xl px-3 py-1.5 text-xs"
                         />
                         {botEscalations.length > 1 && (
@@ -1085,7 +1099,7 @@ export default function SuperAdminPage() {
                   <input
                     value={botDisplayNumber}
                     onChange={(e) => setBotDisplayNumber(e.target.value)}
-                    placeholder="e.g. +23480..."
+                    placeholder="e.g. +1415..., +447..., +23480..."
                     className="w-full bg-gray-50 dark:bg-slate-800 border border-gray-300 dark:border-slate-700 rounded-xl px-3 py-2 text-xs"
                   />
                 </div>
@@ -1111,7 +1125,7 @@ export default function SuperAdminPage() {
                 rows={10}
                 value={faqText}
                 onChange={(e) => setFaqText(e.target.value)}
-                placeholder="Example: Starter Plan is NGN 10,000/mo... Growth Plan is NGN 25,000/mo and unlocks WhatsFlow AI..."
+                placeholder="Example: Starter Plan ($29/mo or NGN 10,000/mo)... Growth Plan includes AI & Webhook automation..."
                 className="w-full bg-gray-50 dark:bg-slate-800 border border-gray-300 dark:border-slate-700 rounded-xl px-3 py-2 text-xs"
               />
               <button

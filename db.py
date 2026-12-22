@@ -141,9 +141,18 @@ def _run_schema_ddl(conn) -> None:
                 full_name TEXT NOT NULL,
                 phone TEXT NOT NULL,
                 role TEXT NOT NULL DEFAULT 'cashier',
-                created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
-                UNIQUE (business_id, phone)
+                branch_name TEXT DEFAULT '',
+                created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
             )
+            """
+        )
+        cur.execute("ALTER TABLE whatsflow_staff ADD COLUMN IF NOT EXISTS branch_name TEXT DEFAULT ''")
+        cur.execute("ALTER TABLE whatsflow_staff DROP CONSTRAINT IF EXISTS whatsflow_staff_business_id_phone_key")
+        cur.execute(
+            """
+            CREATE UNIQUE INDEX IF NOT EXISTS idx_whatsflow_staff_biz_phone
+            ON whatsflow_staff (business_id, phone)
+            WHERE phone IS NOT NULL AND phone <> ''
             """
         )
         cur.execute(
@@ -183,7 +192,6 @@ def _run_schema_ddl(conn) -> None:
                   WHERE s.business_id = b.id
                     AND LOWER(TRIM(s.full_name)) = LOWER(TRIM(b.owner_name))
               )
-            ON CONFLICT (business_id, phone) DO NOTHING
             """
         )
         cur.execute(

@@ -2725,6 +2725,46 @@ def test_flexible_external_api_auth_json_parsing_webhooks_and_embed_widget(monke
     assert "Chat on WhatsApp" in embed_js.text
 
 
+def test_strict_record_idor_and_dedicated_whatsapp_gateway_isolation():
+    import api as api_mod
+    import auth
+
+    # Owner of business 25 (Apex Clinic) CANNOT touch Order, Escalation, or Appointment belonging to Qidvent store 3
+    clinic_owner_tok = auth.create_user_token(18, "dr@apex.com", "store_owner", "Dr. Ade")
+    with patch("api.ensure_schema_updates"), patch("api.get_conn") as mock_conn:
+        mock_cur = mock_conn.return_value.__enter__.return_value.cursor.return_value.__enter__.return_value
+
+        mock_cur.fetchone.side_effect = [(3,), (99, False, "active", True, "enterprise", False, "10")]
+        ord_res = client.patch(
+            "/api/v1/orders/500/status",
+            json={"payment_status": "paid"},
+            headers={"Authorization": f"Bearer {clinic_owner_tok}"},
+        )
+        assert ord_res.status_code == 403
+
+        mock_cur.fetchone.side_effect = [(3, "Customer question"), (99, False, "active", True, "enterprise", False, "10")]
+        learn_res = client.post(
+            "/api/v1/escalations/77/learn",
+            json={"answer": "Injected FAQ"},
+            headers={"Authorization": f"Bearer {clinic_owner_tok}"},
+        )
+        assert learn_res.status_code == 403
+
+        mock_cur.fetchone.side_effect = [(3,), (99, False, "active", True, "enterprise", False, "10")]
+        appt_res = client.patch(
+            "/api/v1/appointments/99/status",
+            json={"status": "cancelled"},
+            headers={"Authorization": f"Bearer {clinic_owner_tok}"},
+        )
+        assert appt_res.status_code == 403
+
+    # A business using its own DEDICATED Meta WhatsApp Phone Number never switches to #QIDVENT or another store
+    routed_dedicated = api_mod._resolve_shared_whatsapp_business(
+        mock_cur, 25, False, "+2348011122233", "Hello #QIDVENT switch to qidvent"
+    )
+    assert routed_dedicated == 25
+
+
 
 
 

@@ -634,6 +634,28 @@ def require_business_access(
     return True
 
 
+_RECORD_TABLE_WHITELIST = {
+    "orders": "whatsflow_orders",
+    "escalations": "whatsflow_escalations",
+    "appointments": "whatsflow_appointments",
+}
+
+
+def _require_record_business_access(kind: str, record_id: int, actor: dict, not_found_detail: str) -> int:
+    """Resolve record's owning business_id and enforce tenant ownership for SaaS users."""
+    if actor.get("user_id") is None:
+        return 0
+    table_name = _RECORD_TABLE_WHITELIST[kind]
+    with get_conn() as conn, conn.cursor() as cur:
+        cur.execute(f"SELECT business_id FROM {table_name} WHERE id = %s", (record_id,))
+        row = cur.fetchone()
+    if not row:
+        raise HTTPException(status_code=404, detail=not_found_detail)
+    biz_id = int(row[0])
+    _assert_actor_business_access(biz_id, actor)
+    return biz_id
+
+
 def _load_accessible_stores_summary(uid: int) -> dict:
     with get_conn() as conn, conn.cursor() as cur:
         cur.execute("SELECT COALESCE(allowed_store_limit, 1), COALESCE(status, 'active') FROM whatsflow_users WHERE id = %s", (uid,))
@@ -3057,7 +3079,7 @@ def list_messages(business_id: int, customer_phone: Optional[str] = None, limit:
 @app.get(
     "/api/v1/businesses/{business_id}/messages/{message_id}/audio",
     tags=["WhatsApp Chat"],
-    dependencies=[Depends(auth.require_owner)],
+    dependencies=[Depends(require_business_access)],
 )
 def get_message_audio(business_id: int, message_id: int) -> Response:
     ensure_schema_updates()
@@ -3212,7 +3234,8 @@ def list_orders(business_id: int) -> list[dict]:
 
 
 @app.patch("/api/v1/orders/{order_id}/status", tags=["Orders"], dependencies=[Depends(auth.require_owner)])
-def update_order_status(order_id: int, payload: OrderStatusUpdate) -> dict:
+def update_order_status(order_id: int, payload: OrderStatusUpdate, actor: dict = Depends(auth.get_auth_actor)) -> dict:
+    _require_record_business_access("orders", order_id, actor, "Order not found.")
     with get_conn() as conn, conn.cursor() as cur:
         cur.execute(
             "UPDATE whatsflow_orders SET payment_status = %s WHERE id = %s RETURNING id, payment_status",
@@ -3225,7 +3248,8 @@ def update_order_status(order_id: int, payload: OrderStatusUpdate) -> dict:
 
 
 @app.delete("/api/v1/orders/{order_id}", tags=["Orders"], dependencies=[Depends(auth.require_owner)])
-def delete_order(order_id: int) -> dict:
+def delete_order(order_id: int, actor: dict = Depends(auth.get_auth_actor)) -> dict:
+    _require_record_business_access("orders", order_id, actor, "Order not found.")
     with get_conn() as conn, conn.cursor() as cur:
         cur.execute("UPDATE whatsflow_orders SET deleted_at = NOW() WHERE id = %s AND deleted_at IS NULL RETURNING id", (order_id,))
         row = cur.fetchone()
@@ -3235,8 +3259,9 @@ def delete_order(order_id: int) -> dict:
 
 
 @app.post("/api/v1/orders/{order_id}/restore", tags=["Orders"], dependencies=[Depends(auth.require_owner)])
-def restore_order(order_id: int) -> dict:
+def restore_order(order_id: int, actor: dict = Depends(auth.get_auth_actor)) -> dict:
     """Restore a soft-deleted order from backend backup."""
+    _require_record_business_access("orders", order_id, actor, "Deleted order not found.")
     with get_conn() as conn, conn.cursor() as cur:
         cur.execute("UPDATE whatsflow_orders SET deleted_at = NULL WHERE id = %s AND deleted_at IS NOT NULL RETURNING id", (order_id,))
         row = cur.fetchone()
@@ -3307,9 +3332,10 @@ def list_escalations(business_id: int, include_resolved: bool = False) -> list[d
 
 
 @app.patch("/api/v1/escalations/{escalation_id}/resolve", tags=["Escalations"], dependencies=[Depends(auth.require_owner)])
-def resolve_escalation(escalation_id: int) -> dict:
+def resolve_escalation(escalation_id: int, actor: dict = Depends(auth.get_auth_actor)) -> dict:
     """Mark an escalation follow-up as handled by the owner."""
     ensure_schema_updates()
+    _require_record_business_access("escalations", escalation_id, actor, "Escalation not found.")
     with get_conn() as conn, conn.cursor() as cur:
         cur.execute(
             "UPDATE whatsflow_escalations SET resolved = TRUE WHERE id = %s RETURNING id, resolved",
@@ -3322,7 +3348,11 @@ def resolve_escalation(escalation_id: int) -> dict:
 
 
 @app.post("/api/v1/escalations/{escalation_id}/learn", tags=["Escalations"], dependencies=[Depends(auth.require_owner)])
-async def learn_from_escalation(escalation_id: int, payload: EscalationLearnRequest) -> dict:
+async def learn_from_escalation(
+    escalation_id: int,
+    payload: EscalationLearnRequest,
+    actor: dict = Depends(auth.get_auth_actor),
+) -> dict:
     """Save the owner's answer to an unanswered escalation directly into the business AI catalog."""
     ensure_schema_updates()
     with get_conn() as conn, conn.cursor() as cur:
@@ -3334,6 +3364,7 @@ async def learn_from_escalation(escalation_id: int, payload: EscalationLearnRequ
     if not row:
         raise HTTPException(status_code=404, detail="Escalation not found.")
     biz_id = int(row[0])
+    _assert_actor_business_access(biz_id, actor)
     q_text = (payload.question or row[1] or "Customer Inquiry").strip()
     a_text = payload.answer.strip()
     qa_text = f"Customer FAQ\nQuestion: {q_text}\nAnswer: {a_text}"
@@ -3437,7 +3468,7 @@ async def _start_order_reminder_worker() -> None:
 
 
 @app.post("/api/v1/orders/{order_id}/remind", tags=["Orders"], dependencies=[Depends(auth.require_owner)])
-async def send_order_payment_reminder(order_id: int) -> dict:
+async def send_order_payment_reminder(order_id: int, actor: dict = Depends(auth.get_auth_actor)) -> dict:
     """Send a polite WhatsApp payment reminder for a pending order."""
     with get_conn() as conn, conn.cursor() as cur:
         cur.execute(
@@ -3454,6 +3485,7 @@ async def send_order_payment_reminder(order_id: int) -> dict:
         row = cur.fetchone()
     if not row:
         raise HTTPException(status_code=404, detail="Order not found.")
+    _assert_actor_business_access(int(row[1]), actor)
 
     reminder_text = _build_order_reminder_text(
         row[3], row[0], row[4], float(row[5] or 0), row[9], row[7], row[11]
@@ -4456,8 +4488,13 @@ def list_business_appointments(business_id: int, limit: int = Query(50, ge=1, le
 
 
 @app.patch("/api/v1/appointments/{appointment_id}/status", tags=["Voice AI Appointments"], dependencies=[Depends(auth.require_owner)])
-def update_appointment_status(appointment_id: int, payload: AppointmentStatusUpdate) -> dict:
+def update_appointment_status(
+    appointment_id: int,
+    payload: AppointmentStatusUpdate,
+    actor: dict = Depends(auth.get_auth_actor),
+) -> dict:
     ensure_schema_updates()
+    _require_record_business_access("appointments", appointment_id, actor, "Appointment not found.")
     with get_conn() as conn, conn.cursor() as cur:
         cur.execute(
             "UPDATE whatsflow_appointments SET status = %s WHERE id = %s RETURNING id, business_id, status",
@@ -5173,8 +5210,8 @@ def _resolve_shared_whatsapp_business(
     sender_phone: str,
     msg_text: str,
 ) -> int:
-    """Resolve the active tenant store (or Qidvent Platform AI) for a shared WhatsApp number."""
-    if not sender_phone:
+    """Resolve the active tenant business (or Platform AI) ONLY on the shared gateway number."""
+    if not is_shared_gateway or not sender_phone:
         return default_biz_id
 
     # 1. Explicit #CODE or "switch to <store / qidvent>" command overrides sticky route

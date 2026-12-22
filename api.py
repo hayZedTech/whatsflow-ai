@@ -274,6 +274,12 @@ class QidventSyncRequest(BaseModel):
     status: Literal["active", "suspended"] = "active"
     allowed_store_limit: Optional[int] = Field(default=None, ge=1, le=50)
     temp_password: Optional[str] = None
+    live_api_key: Optional[str] = None
+    live_api_sources: Optional[list[LiveApiSourceItem]] = None
+
+
+class QidventSsoRequest(BaseModel):
+    token: str = Field(..., min_length=10)
 
 
 class CustomPermissionCreateRequest(BaseModel):
@@ -788,6 +794,86 @@ def login_with_email(payload: UserLoginEmailRequest) -> dict:
         "authenticated": True,
         "app_mode": auth.get_app_mode(),
         "is_super_admin": is_admin,
+        "user": {
+            "id": user_id,
+            "email": email,
+            "full_name": full_name,
+            "role": user_role,
+            "is_super_admin": is_admin,
+            "allowed_store_limit": summary["allowed_store_limit"],
+            "owned_store_count": summary["owned_store_count"],
+            "can_create_store": summary["can_create_store"],
+        },
+    }
+
+
+@app.post("/api/v1/auth/qidvent-sso", tags=["Auth"])
+def login_via_qidvent_sso(payload: QidventSsoRequest) -> dict:
+    """Exchange a signed short-lived SSO ticket from Qidvent for a scoped WhatsFlow session."""
+    secret = os.getenv("QIDVENT_SYNC_SECRET", "").strip()
+    if not secret:
+        raise HTTPException(status_code=503, detail="QIDVENT_SYNC_SECRET is not configured.")
+    raw = payload.token.strip()
+    if "." not in raw:
+        raise HTTPException(status_code=401, detail="Invalid SSO ticket.")
+    b64_part, sig_part = raw.split(".", 1)
+    expected_sig = hmac.new(secret.encode("utf-8"), b64_part.encode("ascii"), hashlib.sha256).hexdigest()
+    if not hmac.compare_digest(sig_part, expected_sig):
+        raise HTTPException(status_code=401, detail="Invalid SSO signature.")
+    try:
+        padded = b64_part + "=" * (-len(b64_part) % 4)
+        claims = json.loads(base64.urlsafe_b64decode(padded).decode("utf-8"))
+        exp = int(claims.get("exp", 0))
+        if exp < int(time.time()):
+            raise HTTPException(status_code=401, detail="SSO link expired. Click Launch WhatsFlow AI again from Qidvent.")
+    except HTTPException:
+        raise
+    except Exception as exc:
+        raise HTTPException(status_code=401, detail="Malformed SSO ticket.") from exc
+
+    ensure_schema_updates()
+    clean_email = str(claims.get("email") or "").strip().lower()
+    if not clean_email:
+        raise HTTPException(status_code=401, detail="SSO ticket missing email.")
+    with get_conn() as conn, conn.cursor() as cur:
+        cur.execute(
+            "SELECT id, email, COALESCE(full_name, ''), role, COALESCE(status, 'active') FROM whatsflow_users WHERE email = %s",
+            (clean_email,),
+        )
+        row = cur.fetchone()
+    if not row:
+        raise HTTPException(status_code=404, detail="Store Owner account not synced to WhatsFlow yet.")
+    user_id, email, full_name, user_role, user_status = row
+    if user_status != "active":
+        raise HTTPException(status_code=403, detail="This account has been suspended by Qidvent administration.")
+
+    role_lower = str(user_role or "").lower()
+    is_admin = role_lower in auth.SUPER_ADMIN_ROLES
+    summary = _load_accessible_stores_summary(user_id)
+    if not is_admin and not summary["active_ai_stores"]:
+        raise HTTPException(
+            status_code=403,
+            detail="Your current Qidvent plan does not include WhatsFlow AI access (or AI access is disabled). Please upgrade your plan in Qidvent Settings to unlock AI.",
+        )
+
+    token = auth.create_user_token(user_id, email, user_role, full_name or "")
+    target_biz_id = None
+    ext_id = str(claims.get("external_store_id") or "").strip()
+    if ext_id:
+        with get_conn() as conn, conn.cursor() as cur:
+            cur.execute(
+                "SELECT id FROM whatsflow_businesses WHERE external_store_id = %s AND COALESCE(is_platform_bot, FALSE) = FALSE LIMIT 1",
+                (ext_id,),
+            )
+            b_row = cur.fetchone()
+            if b_row:
+                target_biz_id = int(b_row[0])
+
+    return {
+        "token": token,
+        "authenticated": True,
+        "is_super_admin": is_admin,
+        "target_business_id": target_biz_id,
         "user": {
             "id": user_id,
             "email": email,
@@ -1526,6 +1612,9 @@ def sync_qidvent_store_entitlement(
                     "UPDATE whatsflow_users SET allowed_store_limit = GREATEST(allowed_store_limit, %s) WHERE id = %s",
                     (payload.allowed_store_limit, user_id),
                 )
+            if payload.temp_password and payload.temp_password.strip():
+                pw_update = auth.hash_password(payload.temp_password.strip())
+                cur.execute("UPDATE whatsflow_users SET password_hash = %s WHERE id = %s", (pw_update, user_id))
         else:
             pw_hash = auth.hash_password(payload.temp_password or secrets.token_urlsafe(16))
             cur.execute(
@@ -1595,6 +1684,21 @@ def sync_qidvent_store_entitlement(
             "INSERT INTO whatsflow_business_members (business_id, user_id, role) VALUES (%s, %s, 'owner') ON CONFLICT DO NOTHING",
             (biz_id, user_id),
         )
+        if payload.live_api_sources is not None or (payload.live_api_key or "").strip():
+            sources_json = (
+                json.dumps([s.model_dump() for s in payload.live_api_sources])
+                if payload.live_api_sources is not None
+                else None
+            )
+            cur.execute(
+                """
+                UPDATE whatsflow_businesses
+                SET live_api_sources = COALESCE(%s, live_api_sources),
+                    live_api_key = COALESCE(NULLIF(%s, ''), live_api_key)
+                WHERE id = %s
+                """,
+                (sources_json, (payload.live_api_key or "").strip(), biz_id),
+            )
     return {
         "user_id": user_id,
         "business_id": res_row[0],
@@ -4676,6 +4780,45 @@ def _resolve_shared_whatsapp_business(
     return default_biz_id
 
 
+def _check_multi_store_switch_prompt(cur, is_shared_gateway: bool, sender_phone: str, msg_text: str) -> str | None:
+    """Return a clean store-picker message if a multi-store staff/owner has not chosen a store yet."""
+    if not is_shared_gateway or not sender_phone:
+        return None
+    raw_txt = (msg_text or "").strip()
+    if re.search(r"#([A-Za-z0-9_-]{3,24})", raw_txt) or re.match(
+        r"^(?:switch(?:\s+to)?|use\s+store|store)\s+([A-Za-z0-9 _-]{2,40})$", raw_txt, re.IGNORECASE
+    ):
+        return None
+    clean_text = raw_txt.lower()
+    wants_list = clean_text in ("stores", "switch", "switch store", "my stores", "workspaces")
+    if not wants_list:
+        cur.execute("SELECT 1 FROM whatsflow_phone_routes WHERE customer_phone = %s LIMIT 1", (sender_phone,))
+        if cur.fetchone():
+            return None
+    cur.execute(
+        """
+        SELECT DISTINCT b.id, b.name, COALESCE(b.store_code, '')
+        FROM whatsflow_staff s
+        JOIN whatsflow_businesses b ON b.id = s.business_id
+        WHERE s.phone = %s
+          AND COALESCE(b.status, 'active') = 'active'
+          AND COALESCE(b.ai_enabled, TRUE) = TRUE
+          AND COALESCE(b.is_platform_bot, FALSE) = FALSE
+        ORDER BY b.id ASC
+        """,
+        (sender_phone,),
+    )
+    matches = cur.fetchall()
+    if len(matches) < 2 and not (wants_list and len(matches) >= 1):
+        return None
+    lines = ["Your phone is linked to multiple workspaces. Reply with a code to select one:"]
+    for _bid, bname, bcode in matches:
+        code_tag = f"#{bcode}" if bcode else f"#{_normalize_store_code(None, bname, _bid)}"
+        lines.append(f"• {code_tag} - {bname}")
+    lines.append("• #QIDVENT - Qidvent Platform AI")
+    return "\n".join(lines)
+
+
 # Real Meta WhatsApp Business Cloud API Incoming Message Webhook
 @app.post("/webhook/whatsapp", tags=["Meta WhatsApp Webhook"])
 async def receive_whatsapp_webhook(
@@ -4778,6 +4921,14 @@ async def receive_whatsapp_webhook(
 
             if not is_shared_gateway and (biz_status != "active" or not biz_ai_enabled):
                 return {"status": "store_ai_disabled"}
+
+            picker_prompt = _check_multi_store_switch_prompt(cur, is_shared_gateway, sender_phone, msg_text_preview)
+            if picker_prompt:
+                msg_id = (msg.get("id") or "").strip()
+                if msg_id and not await asyncio.to_thread(_claim_webhook_message_id, msg_id):
+                    return {"status": "duplicate_ignored"}
+                background_tasks.add_task(send_whatsapp_cloud_reply, phone_number_id, sender_phone, picker_prompt)
+                return {"status": "store_picker_sent"}
 
             business_id = _resolve_shared_whatsapp_business(
                 cur,

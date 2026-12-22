@@ -2382,6 +2382,30 @@ def test_multi_tenant_saas_isolation_plan_gating_and_shared_routing(monkeypatch)
         )
         assert routed_plat == 1
 
+        # 6. Multi-store switch prompt when staff/owner phone belongs to 2+ active stores
+        mock_cur.fetchone.side_effect = [None]
+        mock_cur.fetchall.return_value = [(3, "Jim Marof", "JIMMAROF"), (4, "Jim Fancy", "JIMFANCY")]
+        picker = api_mod._check_multi_store_switch_prompt(mock_cur, True, "+2348099991111", "Hello")
+        assert picker is not None
+        assert "#JIMMAROF" in picker and "#JIMFANCY" in picker and "#QIDVENT" in picker
+
+        # 7. Qidvent SSO ticket exchanges cleanly for Store Owner JWT (and blocks Starter/locked stores)
+        import base64
+        import time as _time
+        claims = {"email": "owner@store.com", "external_store_id": "44", "exp": int(_time.time()) + 300}
+        b64 = base64.urlsafe_b64encode(json.dumps(claims).encode("utf-8")).decode("ascii").rstrip("=")
+        sig = hmac.new(b"sync_secret_99", b64.encode("ascii"), hashlib.sha256).hexdigest()
+        mock_cur.fetchone.side_effect = [
+            (11, "owner@store.com", "Ada Owner", "store_owner", "active"),
+            (1, "active"),
+            (12,),
+        ]
+        mock_cur.fetchall.return_value = [(12, "New Shop", "professional", True, "active", "NEWSHOP12", 11)]
+        sso_res = client.post("/api/v1/auth/qidvent-sso", json={"token": f"{b64}.{sig}"})
+        assert sso_res.status_code == 200
+        assert sso_res.json()["target_business_id"] == 12
+        assert sso_res.json()["user"]["email"] == "owner@store.com"
+
 
 
 

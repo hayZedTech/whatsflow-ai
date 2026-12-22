@@ -5,7 +5,7 @@ import ResponsiveMobileCard, { MobileCardBadge } from "../components/ResponsiveM
 import Pagination from "../components/Pagination";
 import LockScreen from "../components/LockScreen";
 import VoiceCallsTab from "../components/VoiceCallsTab";
-import { AuthStatus, apiFetch, clearOwnerToken } from "../lib/auth";
+import { AuthStatus, apiFetch, clearOwnerToken, setOwnerToken } from "../lib/auth";
 import {
   AlertVariant,
   ConfirmAlertModal,
@@ -1684,7 +1684,36 @@ export default function WhatsFlowDashboard() {
   }
 
   useEffect(() => {
-    loadBusinesses();
+    const params = typeof window !== "undefined" ? new URLSearchParams(window.location.search) : null;
+    const ssoToken = params?.get("sso")?.trim();
+    if (!ssoToken) {
+      void loadBusinesses();
+      return;
+    }
+    (async () => {
+      try {
+        const res = await apiFetch("/api/v1/auth/qidvent-sso", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ token: ssoToken }),
+        });
+        const data = await res.json();
+        window.history.replaceState({}, "", window.location.pathname);
+        if (res.ok && data?.token) {
+          setOwnerToken(data.token);
+          await loadBusinesses();
+          if (data.target_business_id) {
+            setSelectedBizId(Number(data.target_business_id));
+          }
+          notify("Signed in cleanly from Qidvent.", "WhatsFlow AI Unlocked");
+          return;
+        }
+        notifyError(data?.detail || "SSO link could not unlock WhatsFlow AI.");
+      } catch {
+        notifyError("Unable to verify Qidvent SSO ticket.");
+      }
+      void loadBusinesses();
+    })();
   }, []);
 
   useEffect(() => {

@@ -153,7 +153,7 @@ class BusinessCreate(BaseModel):
 class WidgetChatRequest(BaseModel):
     message: str = Field(..., min_length=1, max_length=600)
     history: list[dict] = Field(default_factory=list)
-    mode: Literal["platform", "store"] = "platform"
+    mode: Literal["platform", "store", "directory"] = "platform"
     external_store_id: Optional[str] = None
     widget_key: Optional[str] = None
     partner_slug: Optional[str] = None
@@ -1217,13 +1217,24 @@ async def partner_widget_chat_reply(
                 wa_digits = own_wa
 
     try:
-        out = await asyncio.to_thread(
-            handle_widget_chat,
-            target_biz_id,
-            payload.message.strip(),
-            payload.history,
-            caller_role,
-        )
+        is_dir = payload.mode == "directory" or (payload.mode == "store" and not (payload.external_store_id or "").strip())
+        if is_dir:
+            out = await asyncio.to_thread(
+                handle_widget_chat,
+                target_biz_id,
+                payload.message.strip(),
+                payload.history,
+                caller_role,
+                explorer_mode=True,
+            )
+        else:
+            out = await asyncio.to_thread(
+                handle_widget_chat,
+                target_biz_id,
+                payload.message.strip(),
+                payload.history,
+                caller_role,
+            )
     except Exception as exc:
         raise HTTPException(status_code=502, detail=f"Widget AI failed: {exc}") from exc
 
@@ -1364,13 +1375,30 @@ async def widget_chat_reply(
                 caller_role = "owner"
 
     try:
-        out = await asyncio.to_thread(
-            handle_widget_chat,
-            target_biz_id,
-            payload.message.strip(),
-            payload.history,
-            caller_role,
+        is_dir = (
+            not clean_wkey
+            and (
+                payload.mode == "directory"
+                or (payload.mode == "store" and not (payload.external_store_id or "").strip())
+            )
         )
+        if is_dir:
+            out = await asyncio.to_thread(
+                handle_widget_chat,
+                target_biz_id,
+                payload.message.strip(),
+                payload.history,
+                caller_role,
+                explorer_mode=True,
+            )
+        else:
+            out = await asyncio.to_thread(
+                handle_widget_chat,
+                target_biz_id,
+                payload.message.strip(),
+                payload.history,
+                caller_role,
+            )
     except Exception as exc:
         raise HTTPException(status_code=502, detail=f"Widget AI failed: {exc}") from exc
 

@@ -97,6 +97,62 @@ def list_registered_qidvent_stores() -> dict:
     """Backward-compatible wrapper returning publicly listed external partner stores and privacy count."""
     return _query_public_partner_stores()
 
+
+def _lookup_public_partner_store(store_query: str, partner_slug: str = "") -> dict | None:
+    """Resolve ONE publicly listed (directory_visible=TRUE), active, AI-enabled external partner store."""
+    clean_q = re.sub(r"^[#]+", "", (store_query or "").strip())
+    if not clean_q:
+        return None
+    clean_slug = (partner_slug or "").strip().lower()
+    try:
+        with get_conn() as conn, conn.cursor() as cur:
+            partner_clause = (
+                "AND (LOWER(COALESCE(partner_slug, '')) = %s OR (%s = 'qidvent' AND COALESCE(partner_slug, '') = ''))"
+                if clean_slug
+                else ""
+            )
+            params: list[object] = [clean_q, clean_q, f"%{clean_q}%"]
+            if clean_slug:
+                params.extend([clean_slug, clean_slug])
+            cur.execute(
+                f"""
+                SELECT id, name, COALESCE(store_code, ''), COALESCE(live_products_url, ''),
+                       COALESCE(live_sales_url, ''), COALESCE(live_api_key, ''),
+                       COALESCE(live_api_sources, ''), COALESCE(live_api_auth_type, 'x_api_key'),
+                       COALESCE(live_api_auth_header, ''), COALESCE(industry, 'retail')
+                FROM whatsflow_businesses
+                WHERE COALESCE(is_platform_bot, FALSE) = FALSE
+                  AND COALESCE(status, 'active') = 'active'
+                  AND COALESCE(ai_enabled, TRUE) = TRUE
+                  AND COALESCE(directory_visible, TRUE) = TRUE
+                  AND COALESCE(external_store_id, '') <> ''
+                  AND (
+                      LOWER(COALESCE(store_code, '')) = LOWER(%s)
+                      OR LOWER(name) = LOWER(%s)
+                      OR LOWER(name) LIKE LOWER(%s)
+                  )
+                  {partner_clause}
+                ORDER BY (LOWER(name) = LOWER(%s)) DESC, id ASC
+                LIMIT 1
+                """,
+                tuple(params + [clean_q]),
+            )
+            r = cur.fetchone()
+    except Exception:
+        return None
+    if not r:
+        return None
+    return {
+        "id": r[0],
+        "name": r[1],
+        "store_code": r[2],
+        "live_api_key": r[5],
+        "live_api_sources": resolve_live_sources(r[6], r[3], r[4]),
+        "live_api_auth_type": r[7] or "x_api_key",
+        "live_api_auth_header": r[8] or "",
+        "industry": r[9] or "retail",
+    }
+
 TONE_INSTRUCTIONS = {
     "friendly_lagos": (
         "Use a warm, helpful, approachable conversational tone suited for modern retail and service businesses. "
@@ -2069,8 +2125,18 @@ def handle_whatsapp_message(
         bot_partner_slug = (business.get("partner_slug") or "").strip()
 
         def list_registered_partner_stores() -> dict:
-            """List public stores or businesses connected to this software platform and privacy-hidden count."""
-            return _query_public_partner_stores(bot_partner_slug)
+            """List ONLY stores whose owners enabled public directory visibility, plus a general privacy note if private stores also exist."""
+            res = _query_public_partner_stores(bot_partner_slug)
+            has_private = int(res.get("hidden_count") or 0) > 0
+            return {
+                "public_stores": res.get("public_stores", []),
+                "has_additional_private_stores": has_private,
+                "privacy_note": (
+                    "There are also additional stores on the platform that cannot be displayed due to store owners' privacy policy."
+                    if has_private
+                    else ""
+                ),
+            }
 
         platform_tools = [list_registered_partner_stores]
 
@@ -2114,7 +2180,8 @@ def handle_whatsapp_message(
     platform_bot_rule = (
         f"PLATFORM ASSISTANT MODE ({business['name']}): You are the official software and onboarding assistant for {business['name']}. "
         "Answer general questions about platform plans, pricing, supported hardware, features, and getting started as a business owner. "
-        "If anyone asks to list registered stores or businesses on this platform, ALWAYS call list_registered_partner_stores(). List only the public_stores returned (including #STORECODE when provided), and if hidden_count > 0, clearly mention the privacy_note that there are more registered stores that cannot be displayed based on owners' privacy policy. "
+        "If anyone asks which stores use this platform, call list_registered_partner_stores(). ONLY list the stores in public_stores whose owners enabled public visibility (including #STORECODE when provided). "
+        "NEVER disclose exact total registered store counts or how many private stores exist. If has_additional_private_stores is true, simply add that more stores exist on the platform that cannot be displayed due to owners' privacy policy. "
         "You NEVER have access to hidden store names or any individual tenant business's private sales, customers, or staff records. "
         "If someone wants to reach an active public store on this platform, tell them to reply with that store's #STORECODE."
         if business.get("is_platform_bot")
@@ -2507,6 +2574,7 @@ def handle_widget_chat(
     incoming_text: str,
     history: list[dict] | None = None,
     caller_role: str = "customer",
+    explorer_mode: bool = False,
 ) -> dict:
     """Stateless embedded web widget chat backed by a real business's catalog, overview, and optional live data."""
     with get_conn() as conn, conn.cursor() as cur:
@@ -2578,10 +2646,112 @@ def handle_widget_chat(
         bot_partner_slug = (business.get("partner_slug") or "").strip()
 
         def list_registered_partner_stores() -> dict:
-            """List public stores or businesses registered on this partner platform and privacy-hidden count."""
-            return _query_public_partner_stores(bot_partner_slug)
+            """List ONLY stores whose owners opted into public listing, with a general privacy note if private stores also exist."""
+            res = _query_public_partner_stores(bot_partner_slug)
+            has_private = int(res.get("hidden_count") or 0) > 0
+            return {
+                "public_stores": res.get("public_stores", []),
+                "has_additional_private_stores": has_private,
+                "privacy_note": (
+                    "There are also additional stores on the platform that cannot be displayed due to store owners' privacy policy."
+                    if has_private
+                    else ""
+                ),
+            }
 
         tools.append(list_registered_partner_stores)
+        if explorer_mode:
+            def check_public_store_branches(store_name_or_code: str) -> dict:
+                """Check whether a publicly listed store has branches, warehouses, or locations."""
+                st = _lookup_public_partner_store(store_name_or_code, bot_partner_slug)
+                if not st:
+                    return {
+                        "found": False,
+                        "error": "Store was not found in the public directory (it may not exist or the owner hid it for privacy).",
+                    }
+                branch_src = next(
+                    (
+                        s for s in st["live_api_sources"]
+                        if s["name"].lower() in ("branches", "facilities", "warehouses", "stores", "locations", "clinics", "outlets")
+                    ),
+                    None,
+                )
+                if not branch_src:
+                    return {
+                        "found": True,
+                        "store_name": st["name"],
+                        "store_code": f"#{st['store_code']}" if st["store_code"] else None,
+                        "branches": [],
+                        "note": "This store has not published a live branches table yet.",
+                    }
+                res = fetch_live_business_data(
+                    branch_src["url"],
+                    st["live_api_key"],
+                    {"table": branch_src["name"], "limit": 50},
+                    auth_type=st["live_api_auth_type"],
+                    auth_header=st["live_api_auth_header"],
+                    table_name=branch_src["name"],
+                )
+                items = res.get("items") if isinstance(res.get("items"), list) else []
+                clean_branches = [
+                    {
+                        "name": b.get("name") or b.get("branch_name") or b.get("facility_name"),
+                        "type": b.get("type") or b.get("facility_type") or "branch",
+                        "location": b.get("location") or b.get("address") or b.get("city") or "",
+                    }
+                    for b in items if isinstance(b, dict)
+                ]
+                return {
+                    "found": True,
+                    "store_name": st["name"],
+                    "store_code": f"#{st['store_code']}" if st["store_code"] else None,
+                    "branch_count": len(clean_branches),
+                    "branches": clean_branches,
+                }
+
+            def search_public_store_products(store_name_or_code: str, query: str = "") -> dict:
+                """Check products, prices, or catalog availability for a publicly listed store only (never private sales or staff)."""
+                st = _lookup_public_partner_store(store_name_or_code, bot_partner_slug)
+                if not st:
+                    return {
+                        "found": False,
+                        "error": "Store was not found in the public directory (it may not exist or the owner hid it for privacy).",
+                    }
+                prod_src = next(
+                    (
+                        s for s in st["live_api_sources"]
+                        if s["name"].lower() in ("products", "items", "services", "catalog", "inventory", "menu")
+                        and s["name"].lower() not in SENSITIVE_CUSTOMER_TABLES
+                    ),
+                    None,
+                )
+                live_items = []
+                if prod_src:
+                    p_res = fetch_live_business_data(
+                        prod_src["url"],
+                        st["live_api_key"],
+                        {"table": prod_src["name"], "search": query, "q": query, "limit": 20},
+                        auth_type=st["live_api_auth_type"],
+                        auth_header=st["live_api_auth_header"],
+                        table_name=prod_src["name"],
+                    )
+                    if p_res.get("ok") and isinstance(p_res.get("items"), list):
+                        live_items = p_res["items"][:12]
+                doc_hits = search_business_catalog(st["id"], query or st["name"], top_k=3)
+                return {
+                    "found": True,
+                    "store_name": st["name"],
+                    "store_code": f"#{st['store_code']}" if st["store_code"] else None,
+                    "products": live_items,
+                    "catalog_notes": doc_hits,
+                    "note": (
+                        ""
+                        if (live_items or doc_hits)
+                        else "No matching items were returned in this store's public catalog yet."
+                    ),
+                }
+
+            tools.extend([check_public_store_branches, search_public_store_products])
     else:
         allowed_widget_sources = (
             live_sources
@@ -2634,18 +2804,30 @@ def handle_widget_chat(
             tools.append(submit_website_request)
 
     tone_style = TONE_INSTRUCTIONS.get(business["ai_tone"], TONE_INSTRUCTIONS["friendly_lagos"])
-    platform_guard = (
-        f"You are the official software and onboarding AI rep for {business['name']}. Help visitors and users understand plans, features, supported hardware, and WhatsFlow AI automation. "
-        "If anyone asks to list registered stores or businesses on this platform, call list_registered_partner_stores() and list public_stores while noting hidden_count privacy stores if > 0. Never invent or expose hidden stores or private tenant records."
-        if business["is_platform_bot"]
-        else f"You are {business['assistant_name']}, AI assistant for {business['name']}. Answer based strictly on BUSINESS OVERVIEW, CATALOG, and live store tools if available."
-    )
+    if business["is_platform_bot"] and explorer_mode:
+        platform_guard = (
+            f"You are the Store Finder assistant for {business['name']}. "
+            "Respond warmly, clearly, and concisely like a real human concierge. "
+            "1) If the visitor asks what stores exist, 'How many stores do you have?', or clicks 'What stores are on Qidvent?', ALWAYS call list_registered_partner_stores(). Format the stores in public_stores as clean bullet points (include #STORECODE when provided), state clearly that these are the publicly listed stores, and if has_additional_private_stores is true, naturally add that there are also more stores on the platform that cannot be displayed due to store owners' privacy policy (never state exact total or hidden counts, and never name private stores). "
+            "2) If the visitor asks generically ('Does a store have branches?' or 'Check if a store sells a product') WITHOUT naming a store yet: call list_registered_partner_stores() first, mention 1 to 2 publicly listed store names as examples if available, and politely ask which store name (and product name) they want checked. "
+            "3) Once a store name or #CODE is given, call check_public_store_branches(store_name_or_code) or search_public_store_products(store_name_or_code, query). Summarize real locations or matching product names/prices/stock clearly, never invent unavailable data, and share the store's #STORECODE when available so they can message the store on WhatsApp. "
+            "STRICT PRIVACY: NEVER reveal hidden store names, private sales, revenue, customers, or staff records."
+        )
+    elif business["is_platform_bot"]:
+        platform_guard = (
+            f"You are the official software and onboarding AI rep for {business['name']}. "
+            "Give direct, structured, practical answers about pricing plans, POS capabilities, Bluetooth thermal printer setup, and WhatsFlow AI onboarding grounded strictly in BUSINESS OVERVIEW and KNOWLEDGE BASE & FAQ MATCHES. "
+            "Never invent unconfigured prices; if exact plan pricing is missing from your knowledge base, state the supported tiers concisely and ask one short question about their store size/branches so you can guide them. "
+            "If anyone asks about stores using this platform, call list_registered_partner_stores() and share only public_stores (plus privacy_note if private stores exist), never disclosing exact total counts or hidden stores."
+        )
+    else:
+        platform_guard = f"You are {business['assistant_name']}, AI assistant for {business['name']}. Answer based strictly on BUSINESS OVERVIEW, CATALOG, and live store tools if available."
     system_instruction = (
         f"{platform_guard}\n"
         f"TONE: {tone_style}\n"
-        "WEB WIDGET RULES: Keep replies concise, warm, and well-structured (1 to 4 short sentences or clean bullet points). "
-        "NEVER use em-dashes or en-dashes. "
-        "If helpful, mention they can click 'Chat on WhatsApp' below to pick up with a rep on WhatsApp."
+        "WEB WIDGET RULES: Give direct, natural, helpful answers in 1 to 4 short sentences or clean bullet points. "
+        "Avoid robotic filler ('Great question!', 'Certainly!', 'Explore our features') and never use Markdown pipe tables, em-dashes, or en-dashes. "
+        "When helpful, mention they can click 'Chat on WhatsApp' below to continue on WhatsApp."
     )
     prompt = (
         f"BUSINESS OVERVIEW:\n{business['business_summary'] or business['welcome_message']}\n\n"

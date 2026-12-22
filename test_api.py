@@ -3056,6 +3056,94 @@ def test_multi_partner_saas_connectors_no_env_isolation(monkeypatch):
     assert reuse_res.json()["sync_secret"].startswith("wf_part_")
 
 
+def test_public_store_finder_directory_mode_and_privacy():
+    import sales_agent
+
+    # 1. Public visitor (no secret, no login) can query Tab 2 ('directory' mode) on /api/v1/widget/chat
+    with patch("api.ensure_schema_updates"), patch("api.get_conn") as mock_conn, patch(
+        "api.handle_widget_chat",
+        return_value={
+            "reply": "There are 2 public stores (plus 1 hidden due to privacy). Jim Marof has 2 branches.",
+            "assistant_name": "Lina",
+            "business_name": "Qidvent Platform AI",
+            "store_code": "QIDVENT",
+        },
+    ) as mock_dir_call:
+        mock_cur = mock_conn.return_value.__enter__.return_value.cursor.return_value.__enter__.return_value
+        mock_cur.fetchone.return_value = (26, "Lina", "Qidvent Platform AI", "+2349031610338")
+        dir_res = client.post(
+            "/api/v1/widget/chat",
+            json={"message": "Does Jim Marof have branches?", "mode": "directory"},
+        )
+    assert dir_res.status_code == 200
+    mock_dir_call.assert_called_once_with(26, "Does Jim Marof have branches?", [], "customer", explorer_mode=True)
+
+    # 2. Explorer tools expose ONLY directory_visible=TRUE store branches & public products, hiding private stores
+    sources_json = json.dumps([
+        {"name": "branches", "url": "https://qidvent.com/api/v1/public/branches"},
+        {"name": "products", "url": "https://qidvent.com/api/v1/public/products", "public_read": True},
+        {"name": "sales", "url": "https://qidvent.com/api/v1/public/sales"},
+    ])
+    plat_row = (
+        26, "Qidvent Platform AI", "software_saas", "Welcome!", "formal", "", "Lina", "Overview",
+        "", "", "", "", "Admin", True, "QIDVENT", "x_api_key", "", "", "", "qidvent",
+    )
+    public_store_row = (
+        3, "Jim Marof", "JIMMAROF", "", "", "key_jim", sources_json, "x_api_key", "", "retail"
+    )
+
+    def _fake_live(url, api_key="", params=None, **kwargs):
+        if "branches" in url:
+            return {"ok": True, "items": [{"name": "Jim Marof Hose", "type": "branch", "location": "Ikeja"}]}
+        return {"ok": True, "items": [{"name": "C6 Bulb", "price": 4500, "stock": 12}]}
+
+    def _fake_gen(*, model, contents, config):
+        tools_by_name = {t.__name__: t for t in config.tools}
+        assert "list_registered_partner_stores" in tools_by_name
+        assert "check_public_store_branches" in tools_by_name
+        assert "search_public_store_products" in tools_by_name
+        assert "sales" not in " ".join(config.tools.__repr__())
+
+        # Public store list tool strips total registered / exact hidden counts from the AI
+        mock_sa_cur.fetchall.return_value = [
+            ("Jim Marof", "JIMMAROF", True, True),
+            ("Secret Vault", "SECRET22", True, False),
+        ]
+        pub_list = tools_by_name["list_registered_partner_stores"]()
+        assert "total_registered_stores" not in pub_list
+        assert "hidden_count" not in pub_list
+        assert [s["store_name"] for s in pub_list["public_stores"]] == ["Jim Marof"]
+        assert pub_list["has_additional_private_stores"] is True
+
+        # Branch lookup for visible store succeeds; hidden/missing store returns found=False
+        b_ok = tools_by_name["check_public_store_branches"]("Jim Marof")
+        assert b_ok["found"] is True and b_ok["branch_count"] == 1
+        b_hidden = tools_by_name["check_public_store_branches"]("Secret Vault")
+        assert b_hidden["found"] is False
+
+        # Product lookup for visible store works without touching sales
+        p_ok = tools_by_name["search_public_store_products"]("Jim Marof", "C6 Bulb")
+        assert p_ok["found"] is True and p_ok["products"][0]["name"] == "C6 Bulb"
+        return type("Resp", (), {"text": "Jim Marof has 1 branch (Jim Marof Hose) and stocks C6 Bulb."})()
+
+    fake_client = type("FakeClient", (), {"models": type("FakeModels", (), {"generate_content": staticmethod(_fake_gen)})()})()
+    with patch("sales_agent.get_conn") as mock_sa_conn, \
+         patch("sales_agent.search_business_catalog", return_value=[]), \
+         patch("sales_agent.fetch_live_business_data", side_effect=_fake_live), \
+         patch("sales_agent.client", fake_client):
+        mock_sa_cur = mock_sa_conn.return_value.__enter__.return_value.cursor.return_value.__enter__.return_value
+        mock_sa_cur.fetchone.side_effect = [
+            plat_row,          # handle_widget_chat platform bot
+            public_store_row,  # check_public_store_branches("Jim Marof")
+            None,              # check_public_store_branches("Secret Vault") -> hidden / missing
+            public_store_row,  # search_public_store_products("Jim Marof", "C6 Bulb")
+        ]
+        out = sales_agent.handle_widget_chat(26, "Does Jim Marof have branches or C6 Bulb?", [], "customer", explorer_mode=True)
+
+    assert "Jim Marof Hose" in out["reply"]
+
+
+
 
 
 

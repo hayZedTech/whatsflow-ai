@@ -9,6 +9,10 @@ export interface AuthUser {
   email: string;
   full_name: string;
   role: string;
+  is_super_admin?: boolean;
+  allowed_store_limit?: number;
+  owned_store_count?: number;
+  can_create_store?: boolean;
 }
 
 export interface AuthStatus {
@@ -16,6 +20,7 @@ export interface AuthStatus {
   auth_enabled: boolean;
   authenticated: boolean;
   demo_available: boolean;
+  is_super_admin?: boolean;
   user?: AuthUser | null;
 }
 

@@ -160,7 +160,9 @@ def get_chat_context(business_id: int, customer_phone: str, msg_limit: int = 8, 
                    COALESCE(live_sales_url, ''),
                    COALESCE(live_api_key, ''),
                    COALESCE(live_api_sources, ''),
-                   COALESCE(owner_name, '')
+                   COALESCE(owner_name, ''),
+                   COALESCE(is_platform_bot, FALSE),
+                   COALESCE(store_code, '')
             FROM whatsflow_businesses
             WHERE id = %s
             """,
@@ -189,6 +191,8 @@ def get_chat_context(business_id: int, customer_phone: str, msg_limit: int = 8, 
             "live_api_key": b_row[14],
             "live_api_sources": live_sources,
             "owner_name": b_row[16],
+            "is_platform_bot": bool(b_row[17]) if len(b_row) > 17 else False,
+            "store_code": (b_row[18] or "") if len(b_row) > 18 else "",
         }
 
         cur.execute(
@@ -1835,7 +1839,17 @@ def handle_whatsapp_message(
         else ""
     )
 
+    platform_bot_rule = (
+        "QIDVENT PLATFORM MODE: You are the official Qidvent software & platform assistant. "
+        "Answer general questions about Qidvent POS/inventory plans, pricing, supported hardware (like Bluetooth printers), and getting started as a store owner. "
+        "You NEVER have access to any individual tenant store's private sales, customers, or staff records. "
+        "If someone wants to reach a specific store on Qidvent, tell them to reply with that store's #STORECODE (e.g. 'switch to #STORECODE') or store name. "
+        if business.get("is_platform_bot")
+        else ""
+    )
+
     system_instruction = (
+        f"{platform_bot_rule}"
         f"{persona_rule}"
         f"Industry: {business['industry']}. TONE: {tone_style} "
         f"{welcome_rule}"

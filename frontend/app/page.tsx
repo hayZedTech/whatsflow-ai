@@ -54,6 +54,10 @@ interface Business {
   has_staff_pin?: boolean;
   has_developer_pin?: boolean;
   owner_name?: string | null;
+  store_code?: string | null;
+  plan_tier?: string | null;
+  ai_enabled?: boolean;
+  is_platform_bot?: boolean;
 }
 
 interface StaffMember {
@@ -706,6 +710,7 @@ export default function WhatsFlowDashboard() {
   const [settingsOwnerName, setSettingsOwnerName] = useState("");
   const [settingsBusinessSummary, setSettingsBusinessSummary] = useState("");
   const [settingsBizName, setSettingsBizName] = useState("");
+  const [settingsStoreCode, setSettingsStoreCode] = useState("");
   const [settingsBizIndustry, setSettingsBizIndustry] = useState("retail");
   const [settingsIndustryQuery, setSettingsIndustryQuery] = useState("Retail & Supermarkets");
   const [syncingBusiness, setSyncingBusiness] = useState(false);
@@ -1855,6 +1860,7 @@ export default function WhatsFlowDashboard() {
     setSettingsOwnerName(biz.owner_name || "");
     setSettingsBusinessSummary(biz.business_summary || "");
     setSettingsBizName(biz.name || "");
+    setSettingsStoreCode(biz.store_code || "");
     const rawInd = (biz.industry || "retail").trim();
     const matchedOpt = INDUSTRY_OPTIONS.find(
       (opt) => opt.value.toLowerCase() === rawInd.toLowerCase() || opt.label.toLowerCase() === rawInd.toLowerCase()
@@ -1914,6 +1920,7 @@ export default function WhatsFlowDashboard() {
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           name: settingsBizName.trim() || undefined,
+          store_code: settingsStoreCode.trim() || null,
           industry: (settingsBizIndustry || settingsIndustryQuery).trim() || undefined,
           ai_tone: settingsTone,
           welcome_message: settingsWelcome.trim() || "Hello! How can I help you today?",
@@ -2912,13 +2919,23 @@ export default function WhatsFlowDashboard() {
               </button>
             ) : (
               <>
-                <button
-                  type="button"
-                  onClick={() => setShowNewBiz(true)}
-                  className="hidden sm:inline-flex items-center gap-1 bg-emerald-600 hover:bg-emerald-700 text-white text-xs sm:text-sm font-semibold px-3.5 py-2 rounded-xl shadow-xs transition cursor-pointer shrink-0"
-                >
-                  + New Business
-                </button>
+                {authStatus?.is_super_admin && (
+                  <a
+                    href="/admin"
+                    className="hidden sm:inline-flex items-center gap-1 bg-indigo-50 dark:bg-indigo-950/60 hover:bg-indigo-100 dark:hover:bg-indigo-900/70 text-indigo-700 dark:text-indigo-200 border border-indigo-200 dark:border-indigo-500/40 text-xs font-bold px-3 py-2 rounded-xl transition shrink-0"
+                  >
+                    Admin Console
+                  </a>
+                )}
+                {(authStatus?.is_super_admin || authStatus?.user?.can_create_store !== false) && (
+                  <button
+                    type="button"
+                    onClick={() => setShowNewBiz(true)}
+                    className="hidden sm:inline-flex items-center gap-1 bg-emerald-600 hover:bg-emerald-700 text-white text-xs sm:text-sm font-semibold px-3.5 py-2 rounded-xl shadow-xs transition cursor-pointer shrink-0"
+                  >
+                    + New Store
+                  </button>
+                )}
                 {authStatus?.user && (
                   <span
                     title={authStatus.user.email}
@@ -5606,6 +5623,22 @@ export default function WhatsFlowDashboard() {
                     onChange={(e) => setSettingsBizName(e.target.value)}
                     className="w-full bg-gray-50 dark:bg-slate-800 border border-gray-300 dark:border-slate-700 text-gray-900 dark:text-white rounded-xl px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-emerald-500"
                   />
+                  <div className="mt-2">
+                    <label className="block text-[11px] font-semibold text-gray-600 dark:text-slate-300 mb-0.5">
+                      Shared WhatsApp Routing Code (#Code)
+                    </label>
+                    <input
+                      value={settingsStoreCode}
+                      onChange={(e) => setSettingsStoreCode(e.target.value.toUpperCase().replace(/[^A-Z0-9]/g, ""))}
+                      placeholder="e.g. JIMMAROF"
+                      className="w-full bg-gray-50 dark:bg-slate-800 border border-gray-300 dark:border-slate-700 text-gray-900 dark:text-white rounded-xl px-3 py-1.5 text-xs font-mono uppercase focus:outline-none focus:ring-2 focus:ring-emerald-500"
+                    />
+                    {settingsStoreCode && (
+                      <p className="text-[10px] text-emerald-700 dark:text-emerald-300 mt-0.5">
+                        Customers texting <strong>#{settingsStoreCode}</strong> on the shared number route straight to this store.
+                      </p>
+                    )}
+                  </div>
                 </div>
 
                 <div>

@@ -341,6 +341,65 @@ def _run_schema_ddl(conn) -> None:
             )
             """
         )
+        # Multi-tenant SaaS tenancy, plans, and shared-number routing
+        cur.execute("ALTER TABLE whatsflow_users ADD COLUMN IF NOT EXISTS status TEXT NOT NULL DEFAULT 'active'")
+        cur.execute("ALTER TABLE whatsflow_users ADD COLUMN IF NOT EXISTS created_by_user_id INTEGER DEFAULT NULL")
+        cur.execute("ALTER TABLE whatsflow_users ADD COLUMN IF NOT EXISTS allowed_store_limit INTEGER NOT NULL DEFAULT 1")
+        cur.execute("ALTER TABLE whatsflow_businesses ADD COLUMN IF NOT EXISTS is_platform_bot BOOLEAN NOT NULL DEFAULT FALSE")
+        cur.execute("ALTER TABLE whatsflow_businesses ADD COLUMN IF NOT EXISTS external_store_id TEXT DEFAULT NULL")
+        cur.execute("ALTER TABLE whatsflow_businesses ADD COLUMN IF NOT EXISTS store_code TEXT DEFAULT NULL")
+        cur.execute("ALTER TABLE whatsflow_businesses ADD COLUMN IF NOT EXISTS plan_tier TEXT NOT NULL DEFAULT 'growth'")
+        cur.execute("ALTER TABLE whatsflow_businesses ADD COLUMN IF NOT EXISTS ai_enabled BOOLEAN NOT NULL DEFAULT TRUE")
+        cur.execute("ALTER TABLE whatsflow_businesses ADD COLUMN IF NOT EXISTS status TEXT NOT NULL DEFAULT 'active'")
+        cur.execute("ALTER TABLE whatsflow_businesses ADD COLUMN IF NOT EXISTS monthly_message_limit INTEGER NOT NULL DEFAULT 2000")
+        cur.execute(
+            """
+            CREATE UNIQUE INDEX IF NOT EXISTS idx_whatsflow_biz_store_code
+            ON whatsflow_businesses (LOWER(store_code))
+            WHERE store_code IS NOT NULL AND store_code <> ''
+            """
+        )
+        cur.execute(
+            """
+            CREATE TABLE IF NOT EXISTS whatsflow_phone_routes (
+                customer_phone TEXT PRIMARY KEY,
+                active_business_id INTEGER NOT NULL,
+                updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+            )
+            """
+        )
+        # Backfill store_code for existing businesses that lack one
+        cur.execute(
+            """
+            UPDATE whatsflow_businesses
+            SET store_code = UPPER(COALESCE(NULLIF(REGEXP_REPLACE(name, '[^a-zA-Z0-9]', '', 'g'), ''), 'STORE')) || id
+            WHERE (store_code IS NULL OR TRIM(store_code) = '')
+            """
+        )
+        # Ensure one dedicated Qidvent Platform AI bot exists without touching tenant store data
+        cur.execute(
+            """
+            INSERT INTO whatsflow_businesses (
+                name, industry, welcome_message, ai_tone, assistant_name, business_summary,
+                owner_name, is_platform_bot, store_code, plan_tier, ai_enabled, status, monthly_message_limit
+            )
+            SELECT
+                'Qidvent Platform AI',
+                'software_saas',
+                'Hello! Welcome to Qidvent. Ask me about Qidvent POS & inventory software, pricing plans, Bluetooth thermal printers, or how to get started for your business.',
+                'professional',
+                'Lina',
+                'Qidvent is a multi-branch POS, inventory, wholesale, and business management platform. Answer general questions about Qidvent plans, hardware compatibility (like Bluetooth thermal printers), onboarding, and contacting sales. Never invent store-specific sales or customer records.',
+                'Quadri Olamilekan',
+                TRUE,
+                'QIDVENT',
+                'enterprise',
+                TRUE,
+                'active',
+                50000
+            WHERE NOT EXISTS (SELECT 1 FROM whatsflow_businesses WHERE is_platform_bot = TRUE)
+            """
+        )
         # Merge legacy un-prefixed numeric phones (e.g. '23480...') with '+23480...'
         cur.execute(
             "UPDATE whatsflow_messages SET customer_phone = '+' || customer_phone WHERE customer_phone ~ '^[0-9]{7,}$'"

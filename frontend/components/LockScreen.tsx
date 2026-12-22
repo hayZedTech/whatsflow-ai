@@ -10,36 +10,27 @@ interface LockScreenProps {
 }
 
 export default function LockScreen({ isModal = false, onUnlocked, onCloseModal }: LockScreenProps) {
-  const [authTab, setAuthTab] = useState<"passcode" | "signin" | "signup">("passcode");
+  const [authTab, setAuthTab] = useState<"signin" | "passcode">("signin");
   const [passcode, setPasscode] = useState("");
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
-  const [fullName, setFullName] = useState("");
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState("");
+  const [upgradeRequired, setUpgradeRequired] = useState(false);
 
   async function handleSubmit(e: React.FormEvent) {
     e.preventDefault();
     if (loading) return;
     setLoading(true);
     setError("");
+    setUpgradeRequired(false);
     try {
       let res: Response;
       if (authTab === "signin") {
         res = await apiFetch("/api/v1/auth/login-email", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ email: email.trim(), password }),
-        });
-      } else if (authTab === "signup") {
-        res = await apiFetch("/api/v1/auth/register", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({
-            email: email.trim(),
-            password,
-            full_name: fullName.trim(),
-          }),
+          body: JSON.stringify({ email: email.trim(), password, portal: "owner" }),
         });
       } else {
         if (!passcode.trim()) return;
@@ -50,7 +41,10 @@ export default function LockScreen({ isModal = false, onUnlocked, onCloseModal }
         });
       }
       const data = await res.json();
-      if (!res.ok) throw new Error(data.detail || "Authentication failed");
+      if (!res.ok) {
+        if (res.status === 403) setUpgradeRequired(true);
+        throw new Error(data.detail || "Authentication failed");
+      }
       setOwnerToken(data.token);
       setPasscode("");
       setPassword("");
@@ -78,10 +72,10 @@ export default function LockScreen({ isModal = false, onUnlocked, onCloseModal }
           </div>
           <div>
             <h2 className="text-lg font-extrabold text-gray-900 dark:text-white leading-tight">
-              {isModal ? "Sign In or Unlock Workspace" : "WhatsFlow AI Protected"}
+              {isModal ? "Store Owner Sign In" : "WhatsFlow AI Store Portal"}
             </h2>
             <p className="text-xs text-gray-500 dark:text-slate-200 mt-0.5">
-              Sign in with your account or enter the owner passcode to access live stores.
+              Sign in with your Qidvent-provisioned Store Owner account to manage your store AI.
             </p>
           </div>
         </div>
@@ -96,11 +90,10 @@ export default function LockScreen({ isModal = false, onUnlocked, onCloseModal }
         )}
       </div>
 
-      <div className="grid grid-cols-3 bg-gray-100 dark:bg-slate-800 rounded-xl p-1 text-[11px] font-bold">
+      <div className="grid grid-cols-2 bg-gray-100 dark:bg-slate-800 rounded-xl p-1 text-[11px] font-bold">
         {[
-          { id: "passcode" as const, label: "Passcode" },
-          { id: "signin" as const, label: "Email Sign In" },
-          { id: "signup" as const, label: "Create Account" },
+          { id: "signin" as const, label: "Store Owner Sign In" },
+          { id: "passcode" as const, label: "Owner Passcode" },
         ].map((t) => (
           <button
             key={t.id}
@@ -108,6 +101,7 @@ export default function LockScreen({ isModal = false, onUnlocked, onCloseModal }
             onClick={() => {
               setAuthTab(t.id);
               setError("");
+              setUpgradeRequired(false);
             }}
             className={`py-1.5 px-2 rounded-lg cursor-pointer transition ${
               authTab === t.id
@@ -124,7 +118,7 @@ export default function LockScreen({ isModal = false, onUnlocked, onCloseModal }
         {authTab === "passcode" ? (
           <div>
             <label className="block text-xs font-bold text-gray-700 dark:text-slate-100 mb-1.5">
-              Owner Passcode
+              Master Workspace Passcode
             </label>
             <input
               type="password"
@@ -137,20 +131,6 @@ export default function LockScreen({ isModal = false, onUnlocked, onCloseModal }
           </div>
         ) : (
           <>
-            {authTab === "signup" && (
-              <div>
-                <label className="block text-xs font-bold text-gray-700 dark:text-slate-100 mb-1">
-                  Full Name
-                </label>
-                <input
-                  type="text"
-                  value={fullName}
-                  onChange={(e) => setFullName(e.target.value)}
-                  placeholder="e.g. Azeez Ololade"
-                  className="w-full bg-gray-50 dark:bg-slate-800 border border-gray-300 dark:border-slate-700 text-gray-900 dark:text-white rounded-xl px-3.5 py-2.5 text-sm focus:outline-none focus:ring-2 focus:ring-emerald-500"
-                />
-              </div>
-            )}
             <div>
               <label className="block text-xs font-bold text-gray-700 dark:text-slate-100 mb-1">
                 Email Address
@@ -161,18 +141,18 @@ export default function LockScreen({ isModal = false, onUnlocked, onCloseModal }
                 autoFocus
                 value={email}
                 onChange={(e) => setEmail(e.target.value)}
-                placeholder="you@business.com"
+                placeholder="owner@yourstore.com"
                 className="w-full bg-gray-50 dark:bg-slate-800 border border-gray-300 dark:border-slate-700 text-gray-900 dark:text-white rounded-xl px-3.5 py-2.5 text-sm focus:outline-none focus:ring-2 focus:ring-emerald-500"
               />
             </div>
             <div>
               <label className="block text-xs font-bold text-gray-700 dark:text-slate-100 mb-1">
-                Password {authTab === "signup" && "(min 6 chars)"}
+                Password
               </label>
               <input
                 type="password"
                 required
-                minLength={authTab === "signup" ? 6 : 1}
+                minLength={1}
                 value={password}
                 onChange={(e) => setPassword(e.target.value)}
                 placeholder="Enter password..."
@@ -183,7 +163,14 @@ export default function LockScreen({ isModal = false, onUnlocked, onCloseModal }
         )}
 
         {error && (
-          <div className="rounded-xl bg-rose-50 dark:bg-rose-950/60 border border-rose-200 dark:border-rose-500/40 px-3.5 py-2.5 text-xs font-semibold text-rose-700 dark:text-rose-200">
+          <div
+            className={`rounded-xl border px-3.5 py-2.5 text-xs font-semibold ${
+              upgradeRequired
+                ? "bg-amber-50 dark:bg-amber-950/60 border-amber-300 dark:border-amber-500/40 text-amber-800 dark:text-amber-200"
+                : "bg-rose-50 dark:bg-rose-950/60 border-rose-200 dark:border-rose-500/40 text-rose-700 dark:text-rose-200"
+            }`}
+          >
+            {upgradeRequired && <div className="font-extrabold uppercase text-[10px] mb-1">Plan Upgrade Required</div>}
             {error}
           </div>
         )}
@@ -199,11 +186,16 @@ export default function LockScreen({ isModal = false, onUnlocked, onCloseModal }
           {loading
             ? "Please wait..."
             : authTab === "signin"
-            ? "Sign In"
-            : authTab === "signup"
-            ? "Create Account"
+            ? "Sign In to My Store"
             : "Unlock Workspace"}
         </button>
+
+        <div className="pt-1 text-center text-[11px] text-gray-500 dark:text-slate-400">
+          Store accounts are created by Qidvent Super Admin.{" "}
+          <a href="/admin" className="font-bold text-indigo-600 dark:text-indigo-300 hover:underline">
+            Super Admin / Developer Console &rarr;
+          </a>
+        </div>
       </form>
     </div>
   );

@@ -868,15 +868,16 @@ def test_run_due_order_reminders_sends_once_and_marks_reminded():
     assert any("SET reminded_at = NOW()" in call[0][0] for call in mock_cur.execute.call_args_list)
 
 
-def test_user_register_login_and_team_member():
+def test_user_register_login_and_team_member(monkeypatch):
     import auth
 
     pw_hash = auth.hash_password("secret123")
+    monkeypatch.setenv("ALLOW_PUBLIC_REGISTER", "true")
     with patch("api.ensure_schema_updates"), patch("api.get_conn") as mock_conn:
         mock_cur = mock_conn.return_value.__enter__.return_value.cursor.return_value.__enter__.return_value
         mock_cur.fetchone.side_effect = [
             None,
-            (11, "owner@store.com", "Ada Owner", "owner"),
+            (11, "owner@store.com", "Ada Owner", "store_owner"),
         ]
         reg_res = client.post(
             "/api/v1/auth/register",
@@ -889,8 +890,10 @@ def test_user_register_login_and_team_member():
         assert auth.verify_owner_token(reg_body["token"]) is True
 
         mock_cur.fetchone.side_effect = [
-            (11, "owner@store.com", "Ada Owner", pw_hash, "owner"),
+            (11, "owner@store.com", "Ada Owner", pw_hash, "store_owner", "active", 1),
+            (1, "active"),
         ]
+        mock_cur.fetchall.return_value = [(3, "Ada Store", "growth", True, "active", "ADA3", 11)]
         login_res = client.post(
             "/api/v1/auth/login-email",
             json={"email": "owner@store.com", "password": "secret123"},
@@ -2282,6 +2285,102 @@ def test_list_messages_fetches_latest_slice_and_returns_chronological():
     # Reversed in response so oldest-of-latest comes first and newest sits at bottom of chatroom
     assert [m["id"] for m in data] == [259, 260]
     assert data[-1]["content"] == "Latest reply at 11:49 PM"
+
+
+def test_multi_tenant_saas_isolation_plan_gating_and_shared_routing(monkeypatch):
+    import api as api_mod
+    import auth
+
+    monkeypatch.setenv("OWNER_PASSCODE", "9042")
+    monkeypatch.delenv("ALLOW_PUBLIC_REGISTER", raising=False)
+
+    # 1. Public registration is disabled by default
+    reg_closed = client.post(
+        "/api/v1/auth/register",
+        json={"email": "stranger@test.com", "password": "secret123", "full_name": "Stranger"},
+    )
+    assert reg_closed.status_code == 403
+
+    pw_hash = auth.hash_password("secret123")
+    with patch("api.ensure_schema_updates"), patch("api.get_conn") as mock_conn:
+        mock_cur = mock_conn.return_value.__enter__.return_value.cursor.return_value.__enter__.return_value
+
+        # 2. Starter plan / ai_enabled=False blocks login with 403 upgrade message
+        mock_cur.fetchone.side_effect = [
+            (20, "starter@store.com", "Starter Owner", pw_hash, "store_owner", "active", 1),
+            (1, "active"),
+        ]
+        mock_cur.fetchall.return_value = [(8, "Starter Shop", "starter", False, "active", "START8", 20)]
+        starter_login = client.post(
+            "/api/v1/auth/login-email",
+            json={"email": "starter@store.com", "password": "secret123"},
+        )
+        assert starter_login.status_code == 403
+        assert "upgrade" in starter_login.json()["detail"].lower()
+
+        # 3. Store owner cannot access another tenant store or Platform AI or /api/v1/admin/*
+        owner_tok = auth.create_user_token(11, "owner@store.com", "store_owner", "Ada Owner")
+        mock_cur.fetchone.side_effect = [
+            (99, False, "active", True, "growth", False),  # Store 9 belongs to uid 99, not 11
+        ]
+        cross_res = client.get(
+            "/api/v1/businesses/9/analytics",
+            headers={"Authorization": f"Bearer {owner_tok}"},
+        )
+        assert cross_res.status_code == 403
+
+        admin_block = client.get(
+            "/api/v1/admin/tenants",
+            headers={"Authorization": f"Bearer {owner_tok}"},
+        )
+        assert admin_block.status_code == 403
+
+        # 4. Super Admin can list tenants and Qidvent sync provisions/updates plans
+        admin_tok = auth.create_user_token(1, "quadri@qidvent.com", "super_admin", "Quadri")
+        mock_cur.fetchall.return_value = [
+            (3, "Jim Marof", "JIMMAROF", "store-10", "growth", True, "active", 2000, 11, "owner@store.com", "Azeez", False, 5, 120, None)
+        ]
+        t_res = client.get(
+            "/api/v1/admin/tenants",
+            headers={"Authorization": f"Bearer {admin_tok}"},
+        )
+        assert t_res.status_code == 200
+        assert t_res.json()[0]["store_code"] == "JIMMAROF"
+
+        monkeypatch.setenv("QIDVENT_SYNC_SECRET", "sync_secret_99")
+        mock_cur.fetchone.side_effect = [
+            None,   # user lookup -> create
+            (15,),  # INSERT INTO whatsflow_users RETURNING id
+            None,   # existing business by external_store_id
+            (12, "NEWSHOP12", "professional", True, "active"),  # INSERT business
+        ]
+        sync_res = client.post(
+            "/api/v1/internal/qidvent-sync",
+            json={
+                "external_store_id": "44",
+                "store_name": "New Shop",
+                "owner_email": "new@store.com",
+                "owner_name": "New Owner",
+                "plan_tier": "professional",
+            },
+            headers={"X-Qidvent-Sync-Secret": "sync_secret_99"},
+        )
+        assert sync_res.status_code == 200
+        assert sync_res.json()["business_id"] == 12
+        assert sync_res.json()["ai_enabled"] is True
+
+        # 5. Shared-number WhatsApp router switches by #STORECODE and 'switch to qidvent'
+        mock_cur.fetchone.side_effect = [(3,)]
+        routed_store = api_mod._resolve_shared_whatsapp_business(
+            mock_cur, 1, True, "+2348099991111", "Hello #JIMMAROF I need bulb price"
+        )
+        assert routed_store == 3
+
+        mock_cur.fetchone.side_effect = [(1,)]
+        routed_plat = api_mod._resolve_shared_whatsapp_business(
+            mock_cur, 1, True, "+2348099991111", "switch to qidvent"
+        )
+        assert routed_plat == 1
 
 
 

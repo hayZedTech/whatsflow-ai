@@ -1,0 +1,1108 @@
+"use client";
+
+import React, { useCallback, useEffect, useState } from "react";
+import { apiFetch, clearOwnerToken, setOwnerToken } from "../../lib/auth";
+
+interface AdminUser {
+  id: number;
+  email: string;
+  full_name: string;
+  role: string;
+  status: string;
+  allowed_store_limit: number;
+  owned_store_count: number;
+  created_at: string | null;
+}
+
+interface TenantStore {
+  id: number;
+  name: string;
+  store_code: string;
+  external_store_id: string | null;
+  plan_tier: "starter" | "growth" | "professional" | "enterprise";
+  ai_enabled: boolean;
+  status: "active" | "suspended";
+  monthly_message_limit: number;
+  owner_user_id: number | null;
+  owner_email: string | null;
+  owner_name: string | null;
+  has_dedicated_phone: boolean;
+  staff_count: number;
+  messages_this_month: number;
+}
+
+interface PlatformBot {
+  id: number;
+  name: string;
+  assistant_name: string | null;
+  welcome_message: string;
+  business_summary: string | null;
+  escalation_phone: string | null;
+  owner_name: string | null;
+  store_code: string | null;
+  has_whatsapp_phone?: boolean;
+}
+
+interface MyStoreShortcut {
+  id: number;
+  name: string;
+  store_code: string;
+  plan_tier: string;
+  ai_enabled: boolean;
+  status: string;
+}
+
+interface AdminStats {
+  total_stores: number;
+  active_ai_stores: number;
+  locked_stores: number;
+  store_owners_count: number;
+  messages_this_month: number;
+}
+
+export default function SuperAdminPage() {
+  const [authMode, setAuthMode] = useState<"signin" | "bootstrap" | "passcode">("signin");
+  const [authenticated, setAuthenticated] = useState(false);
+  const [checkingAuth, setCheckingAuth] = useState(true);
+  const [authError, setAuthError] = useState("");
+  const [authBusy, setAuthBusy] = useState(false);
+
+  const [loginEmail, setLoginEmail] = useState("");
+  const [loginPassword, setLoginPassword] = useState("");
+  const [bootstrapPasscode, setBootstrapPasscode] = useState("");
+  const [bootstrapName, setBootstrapName] = useState("");
+  const [bootstrapRole, setBootstrapRole] = useState<"super_admin" | "developer">("super_admin");
+  const [passcodeInput, setPasscodeInput] = useState("");
+
+  const [activeTab, setActiveTab] = useState<"platform" | "owners" | "tenants">("tenants");
+  const [notice, setNotice] = useState("");
+  const [errorMsg, setErrorMsg] = useState("");
+
+  const [platformBot, setPlatformBot] = useState<PlatformBot | null>(null);
+  const [myStores, setMyStores] = useState<MyStoreShortcut[]>([]);
+  const [stats, setStats] = useState<AdminStats | null>(null);
+  const [users, setUsers] = useState<AdminUser[]>([]);
+  const [tenants, setTenants] = useState<TenantStore[]>([]);
+
+  // Platform bot form
+  const [botName, setBotName] = useState("Qidvent Platform AI");
+  const [botAssistant, setBotAssistant] = useState("Lina");
+  const [botOwnerName, setBotOwnerName] = useState("Quadri Olamilekan");
+  const [botWelcome, setBotWelcome] = useState("");
+  const [botSummary, setBotSummary] = useState("");
+  const [botEscalation, setBotEscalation] = useState("");
+  const [botSharedPhoneId, setBotSharedPhoneId] = useState("");
+  const [savingBot, setSavingBot] = useState(false);
+  const [faqText, setFaqText] = useState("");
+  const [savingFaq, setSavingFaq] = useState(false);
+
+  // Provision Store Owner form
+  const [newOwnerEmail, setNewOwnerEmail] = useState("");
+  const [newOwnerName, setNewOwnerName] = useState("");
+  const [newOwnerPassword, setNewOwnerPassword] = useState("");
+  const [newOwnerRole, setNewOwnerRole] = useState<"store_owner" | "developer" | "super_admin">("store_owner");
+  const [newOwnerLimit, setNewOwnerLimit] = useState(1);
+  const [newOwnerStoreName, setNewOwnerStoreName] = useState("");
+  const [newOwnerPlan, setNewOwnerPlan] = useState<"starter" | "growth" | "professional" | "enterprise">("growth");
+  const [creatingUser, setCreatingUser] = useState(false);
+
+  // Add Tenant Store form
+  const [tenantName, setTenantName] = useState("");
+  const [tenantOwnerId, setTenantOwnerId] = useState<string>("");
+  const [tenantPlan, setTenantPlan] = useState<"starter" | "growth" | "professional" | "enterprise">("growth");
+  const [tenantCode, setTenantCode] = useState("");
+  const [tenantExtId, setTenantExtId] = useState("");
+  const [creatingTenant, setCreatingTenant] = useState(false);
+
+  // Inline Tenant Edit modal/row
+  const [editingTenant, setEditingTenant] = useState<TenantStore | null>(null);
+
+  const loadAdminData = useCallback(async () => {
+    setCheckingAuth(true);
+    setErrorMsg("");
+    try {
+      const ovRes = await apiFetch("/api/v1/admin/overview");
+      if (ovRes.status === 401 || ovRes.status === 403) {
+        setAuthenticated(false);
+        setCheckingAuth(false);
+        return;
+      }
+      if (!ovRes.ok) throw new Error(`Failed loading admin overview (HTTP ${ovRes.status})`);
+      const ovData = await ovRes.json();
+      setAuthenticated(true);
+      setStats(ovData.stats || null);
+      setMyStores(Array.isArray(ovData.my_stores) ? ovData.my_stores : []);
+      const bot: PlatformBot | null = ovData.platform_bot || null;
+      setPlatformBot(bot);
+      if (bot) {
+        setBotName(bot.name || "Qidvent Platform AI");
+        setBotAssistant(bot.assistant_name || "Lina");
+        setBotOwnerName(bot.owner_name || "Quadri Olamilekan");
+        setBotWelcome(bot.welcome_message || "");
+        setBotSummary(bot.business_summary || "");
+        setBotEscalation(bot.escalation_phone || "");
+      }
+      const [uRes, tRes] = await Promise.all([
+        apiFetch("/api/v1/admin/users"),
+        apiFetch("/api/v1/admin/tenants"),
+      ]);
+      if (uRes.ok) setUsers(await uRes.json());
+      if (tRes.ok) setTenants(await tRes.json());
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : "Failed to load admin console");
+    } finally {
+      setCheckingAuth(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    void loadAdminData();
+  }, [loadAdminData]);
+
+  async function handleAdminAuth(e: React.FormEvent) {
+    e.preventDefault();
+    setAuthBusy(true);
+    setAuthError("");
+    try {
+      let res: Response;
+      if (authMode === "signin") {
+        res = await apiFetch("/api/v1/auth/login-email", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ email: loginEmail.trim(), password: loginPassword, portal: "admin" }),
+        });
+      } else if (authMode === "bootstrap") {
+        res = await apiFetch("/api/v1/admin/bootstrap", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            passcode: bootstrapPasscode.trim(),
+            email: loginEmail.trim(),
+            password: loginPassword,
+            full_name: bootstrapName.trim(),
+            role: bootstrapRole,
+          }),
+        });
+      } else {
+        res = await apiFetch("/api/v1/auth/login", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ passcode: passcodeInput.trim() }),
+        });
+      }
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.detail || "Authentication failed");
+      setOwnerToken(data.token);
+      setLoginPassword("");
+      setPasscodeInput("");
+      setBootstrapPasscode("");
+      await loadAdminData();
+    } catch (err) {
+      setAuthError(err instanceof Error ? err.message : "Authentication failed");
+    } finally {
+      setAuthBusy(false);
+    }
+  }
+
+  async function handleSavePlatformBot(e: React.FormEvent) {
+    e.preventDefault();
+    if (!platformBot) return;
+    setSavingBot(true);
+    setNotice("");
+    setErrorMsg("");
+    try {
+      const res = await apiFetch(`/api/v1/businesses/${platformBot.id}/settings`, {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          name: botName.trim() || "Qidvent Platform AI",
+          industry: "software_saas",
+          ai_tone: "formal",
+          welcome_message: botWelcome.trim() || "Hello! Welcome to Qidvent. How can we help your business today?",
+          escalation_phone: botEscalation.trim() || null,
+          whatsapp_phone_id: botSharedPhoneId.trim() || null,
+          payment_mode: "paystack",
+          assistant_name: botAssistant.trim() || "Lina",
+          owner_name: botOwnerName.trim() || "Quadri Olamilekan",
+          business_summary: botSummary.trim() || null,
+        }),
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.detail || "Failed saving Qidvent Platform AI settings");
+      setPlatformBot(data);
+      setBotSharedPhoneId("");
+      setNotice("Qidvent Platform AI settings updated cleanly.");
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : "Save failed");
+    } finally {
+      setSavingBot(false);
+    }
+  }
+
+  async function handleUploadPlatformFaq(e: React.FormEvent) {
+    e.preventDefault();
+    if (!platformBot || faqText.trim().length < 10) return;
+    setSavingFaq(true);
+    setNotice("");
+    setErrorMsg("");
+    try {
+      const res = await apiFetch(`/api/v1/businesses/${platformBot.id}/catalog/text`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ filename: "qidvent_platform_faq.txt", raw_text: faqText.trim() }),
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.detail || "Failed saving Platform FAQ");
+      setFaqText("");
+      setNotice("Platform FAQ knowledge updated for general Qidvent enquiries.");
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : "Upload failed");
+    } finally {
+      setSavingFaq(false);
+    }
+  }
+
+  async function handleCreateUser(e: React.FormEvent) {
+    e.preventDefault();
+    setCreatingUser(true);
+    setNotice("");
+    setErrorMsg("");
+    try {
+      const res = await apiFetch("/api/v1/admin/users", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          email: newOwnerEmail.trim(),
+          full_name: newOwnerName.trim(),
+          password: newOwnerPassword,
+          role: newOwnerRole,
+          allowed_store_limit: Number(newOwnerLimit) || 1,
+          store_name: newOwnerStoreName.trim() || null,
+          plan_tier: newOwnerPlan,
+        }),
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.detail || "Failed creating user");
+      setNewOwnerEmail("");
+      setNewOwnerName("");
+      setNewOwnerPassword("");
+      setNewOwnerStoreName("");
+      setNotice(`Provisioned ${data.user.email} (${data.user.role}).`);
+      await loadAdminData();
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : "Create failed");
+    } finally {
+      setCreatingUser(false);
+    }
+  }
+
+  async function handleCreateTenant(e: React.FormEvent) {
+    e.preventDefault();
+    setCreatingTenant(true);
+    setNotice("");
+    setErrorMsg("");
+    try {
+      const res = await apiFetch("/api/v1/admin/tenants", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          name: tenantName.trim(),
+          owner_user_id: tenantOwnerId ? Number(tenantOwnerId) : null,
+          plan_tier: tenantPlan,
+          store_code: tenantCode.trim() || null,
+          external_store_id: tenantExtId.trim() || null,
+        }),
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.detail || "Failed creating tenant store");
+      setTenantName("");
+      setTenantCode("");
+      setTenantExtId("");
+      setNotice(`Registered store "${data.name}" (#${data.store_code}).`);
+      await loadAdminData();
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : "Create tenant failed");
+    } finally {
+      setCreatingTenant(false);
+    }
+  }
+
+  async function handleQuickTenantPatch(
+    bizId: number,
+    patch: Partial<{
+      name: string;
+      owner_user_id: number;
+      plan_tier: string;
+      ai_enabled: boolean;
+      status: string;
+      store_code: string;
+      monthly_message_limit: number;
+    }>
+  ) {
+    setErrorMsg("");
+    setNotice("");
+    try {
+      const res = await apiFetch(`/api/v1/admin/tenants/${bizId}`, {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(patch),
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.detail || "Failed updating tenant");
+      setNotice(`Updated store "${data.name}".`);
+      setEditingTenant(null);
+      await loadAdminData();
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : "Update failed");
+    }
+  }
+
+  async function handleUpdateUserPatch(
+    userId: number,
+    patch: Partial<{ status: string; allowed_store_limit: number; role: string }>
+  ) {
+    setErrorMsg("");
+    setNotice("");
+    try {
+      const res = await apiFetch(`/api/v1/admin/users/${userId}`, {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(patch),
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.detail || "Failed updating user");
+      setNotice(`Updated ${data.email}.`);
+      await loadAdminData();
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : "Update failed");
+    }
+  }
+
+  if (checkingAuth) {
+    return (
+      <div className="min-h-screen bg-slate-950 text-white flex items-center justify-center text-sm font-semibold">
+        Loading Qidvent Super Admin Console...
+      </div>
+    );
+  }
+
+  if (!authenticated) {
+    return (
+      <div className="min-h-screen bg-slate-950 text-white flex items-center justify-center p-4">
+        <div className="w-full max-w-md bg-slate-900 border border-slate-800 rounded-3xl p-6 sm:p-7 space-y-5 shadow-2xl">
+          <div>
+            <span className="inline-block text-[10px] font-extrabold uppercase tracking-wider px-2.5 py-0.5 rounded-full bg-indigo-500/20 text-indigo-300 border border-indigo-500/40 mb-2">
+              Qidvent Platform Control
+            </span>
+            <h1 className="text-xl font-black text-white">Super Admin &amp; Developer Console</h1>
+            <p className="text-xs text-slate-400 mt-1">
+              Manage Qidvent Platform AI, approve Store Owners, and control store plan access.
+            </p>
+          </div>
+
+          <div className="grid grid-cols-3 bg-slate-800 rounded-xl p-1 text-[11px] font-bold">
+            {[
+              { id: "signin" as const, label: "Admin Sign In" },
+              { id: "bootstrap" as const, label: "First-Time Setup" },
+              { id: "passcode" as const, label: "Passcode" },
+            ].map((t) => (
+              <button
+                key={t.id}
+                type="button"
+                onClick={() => {
+                  setAuthMode(t.id);
+                  setAuthError("");
+                }}
+                className={`py-1.5 px-2 rounded-lg cursor-pointer transition ${
+                  authMode === t.id ? "bg-slate-950 text-indigo-300" : "text-slate-300"
+                }`}
+              >
+                {t.label}
+              </button>
+            ))}
+          </div>
+
+          <form onSubmit={handleAdminAuth} className="space-y-3">
+            {authMode === "passcode" ? (
+              <div>
+                <label className="block text-xs font-bold text-slate-200 mb-1">Owner / Admin Passcode</label>
+                <input
+                  type="password"
+                  required
+                  value={passcodeInput}
+                  onChange={(e) => setPasscodeInput(e.target.value)}
+                  className="w-full bg-slate-800 border border-slate-700 rounded-xl px-3.5 py-2.5 text-sm text-white"
+                  placeholder="Enter server passcode..."
+                />
+              </div>
+            ) : (
+              <>
+                {authMode === "bootstrap" && (
+                  <>
+                    <div>
+                      <label className="block text-xs font-bold text-slate-200 mb-1">Server Bootstrap Passcode</label>
+                      <input
+                        type="password"
+                        required
+                        value={bootstrapPasscode}
+                        onChange={(e) => setBootstrapPasscode(e.target.value)}
+                        className="w-full bg-slate-800 border border-slate-700 rounded-xl px-3.5 py-2.5 text-sm text-white"
+                        placeholder="Server OWNER_PASSCODE"
+                      />
+                    </div>
+                    <div className="grid grid-cols-2 gap-2">
+                      <div>
+                        <label className="block text-xs font-bold text-slate-200 mb-1">Full Name</label>
+                        <input
+                          type="text"
+                          required
+                          value={bootstrapName}
+                          onChange={(e) => setBootstrapName(e.target.value)}
+                          className="w-full bg-slate-800 border border-slate-700 rounded-xl px-3 py-2 text-sm text-white"
+                          placeholder="Quadri Olamilekan"
+                        />
+                      </div>
+                      <div>
+                        <label className="block text-xs font-bold text-slate-200 mb-1">Role</label>
+                        <select
+                          value={bootstrapRole}
+                          onChange={(e) => setBootstrapRole(e.target.value as "super_admin" | "developer")}
+                          className="w-full bg-slate-800 border border-slate-700 rounded-xl px-3 py-2 text-sm text-white"
+                        >
+                          <option value="super_admin">Super Admin</option>
+                          <option value="developer">Developer</option>
+                        </select>
+                      </div>
+                    </div>
+                  </>
+                )}
+                <div>
+                  <label className="block text-xs font-bold text-slate-200 mb-1">Admin / Developer Email</label>
+                  <input
+                    type="email"
+                    required
+                    value={loginEmail}
+                    onChange={(e) => setLoginEmail(e.target.value)}
+                    className="w-full bg-slate-800 border border-slate-700 rounded-xl px-3.5 py-2.5 text-sm text-white"
+                    placeholder="admin@qidvent.com"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-bold text-slate-200 mb-1">Password</label>
+                  <input
+                    type="password"
+                    required
+                    value={loginPassword}
+                    onChange={(e) => setLoginPassword(e.target.value)}
+                    className="w-full bg-slate-800 border border-slate-700 rounded-xl px-3.5 py-2.5 text-sm text-white"
+                  />
+                </div>
+              </>
+            )}
+
+            {authError && (
+              <div className="rounded-xl bg-rose-950/60 border border-rose-500/40 px-3 py-2 text-xs text-rose-200 font-semibold">
+                {authError}
+              </div>
+            )}
+
+            <button
+              type="submit"
+              disabled={authBusy}
+              className="w-full py-2.5 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white font-extrabold text-sm cursor-pointer disabled:opacity-50"
+            >
+              {authBusy ? "Authenticating..." : authMode === "bootstrap" ? "Create Super Admin" : "Enter Admin Console"}
+            </button>
+            <div className="text-center pt-1">
+              <a href="/" className="text-xs text-slate-400 hover:text-white">
+                &larr; Back to Store Owner Portal
+              </a>
+            </div>
+          </form>
+        </div>
+      </div>
+    );
+  }
+
+  return (
+    <div className="min-h-screen bg-gray-50 dark:bg-slate-950 text-gray-900 dark:text-white">
+      <header className="bg-white dark:bg-slate-900 border-b border-gray-200 dark:border-slate-800 px-4 sm:px-6 py-3.5">
+        <div className="max-w-6xl mx-auto flex flex-wrap items-center justify-between gap-3">
+          <div>
+            <span className="text-[10px] font-extrabold uppercase tracking-wider text-indigo-600 dark:text-indigo-300">
+              WhatsFlow Multi-Tenant SaaS
+            </span>
+            <h1 className="text-lg font-black">Qidvent Super Admin &amp; Developer Console</h1>
+          </div>
+          <div className="flex items-center gap-2">
+            {myStores.length > 0 && (
+              <a
+                href="/"
+                className="px-3 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold"
+              >
+                Switch to My Store ({myStores[0].name})
+              </a>
+            )}
+            {myStores.length === 0 && (
+              <a
+                href="/"
+                className="px-3 py-1.5 rounded-xl bg-gray-100 dark:bg-slate-800 text-xs font-bold border border-gray-200 dark:border-slate-700"
+              >
+                Store Portal
+              </a>
+            )}
+            <button
+              type="button"
+              onClick={() => {
+                clearOwnerToken();
+                setAuthenticated(false);
+              }}
+              className="px-3 py-1.5 rounded-xl bg-rose-50 dark:bg-rose-950/40 text-rose-700 dark:text-rose-200 border border-rose-200 dark:border-rose-500/30 text-xs font-bold cursor-pointer"
+            >
+              Sign Out
+            </button>
+          </div>
+        </div>
+      </header>
+
+      <main className="max-w-6xl mx-auto p-4 sm:p-6 space-y-5">
+        {stats && (
+          <div className="grid grid-cols-2 sm:grid-cols-5 gap-3">
+            {[
+              { label: "Tenant Stores", val: stats.total_stores },
+              { label: "AI Active Stores", val: stats.active_ai_stores },
+              { label: "Locked / Starter", val: stats.locked_stores },
+              { label: "Registered Owners", val: stats.store_owners_count },
+              { label: "Messages (Month)", val: stats.messages_this_month },
+            ].map((c) => (
+              <div key={c.label} className="bg-white dark:bg-slate-900 rounded-2xl border border-gray-200 dark:border-slate-800 p-3.5">
+                <div className="text-[11px] font-semibold text-gray-500 dark:text-slate-400">{c.label}</div>
+                <div className="text-xl font-black mt-0.5">{c.val}</div>
+              </div>
+            ))}
+          </div>
+        )}
+
+        {notice && (
+          <div className="rounded-xl bg-emerald-50 dark:bg-emerald-950/60 border border-emerald-200 dark:border-emerald-500/40 px-4 py-2.5 text-xs font-semibold text-emerald-800 dark:text-emerald-200">
+            {notice}
+          </div>
+        )}
+        {errorMsg && (
+          <div className="rounded-xl bg-rose-50 dark:bg-rose-950/60 border border-rose-200 dark:border-rose-500/40 px-4 py-2.5 text-xs font-semibold text-rose-800 dark:text-rose-200">
+            {errorMsg}
+          </div>
+        )}
+
+        <div className="flex flex-wrap gap-2">
+          {[
+            { id: "tenants" as const, label: `Tenant Stores & Plans (${tenants.length})` },
+            { id: "owners" as const, label: `Store Owners & Logins (${users.length})` },
+            { id: "platform" as const, label: "Qidvent Platform AI (General)" },
+          ].map((t) => (
+            <button
+              key={t.id}
+              type="button"
+              onClick={() => setActiveTab(t.id)}
+              className={`px-4 py-2 rounded-xl text-xs font-extrabold cursor-pointer transition ${
+                activeTab === t.id
+                  ? "bg-indigo-600 text-white"
+                  : "bg-white dark:bg-slate-900 border border-gray-200 dark:border-slate-800 text-gray-700 dark:text-slate-200"
+              }`}
+            >
+              {t.label}
+            </button>
+          ))}
+        </div>
+
+        {/* TAB 1: TENANT STORES & PLANS */}
+        {activeTab === "tenants" && (
+          <div className="space-y-4">
+            <form
+              onSubmit={handleCreateTenant}
+              className="bg-white dark:bg-slate-900 rounded-2xl border border-gray-200 dark:border-slate-800 p-4 sm:p-5 space-y-3"
+            >
+              <h2 className="text-sm font-extrabold">Register New Store Under Qidvent</h2>
+              <div className="grid grid-cols-1 sm:grid-cols-5 gap-2.5">
+                <input
+                  required
+                  value={tenantName}
+                  onChange={(e) => setTenantName(e.target.value)}
+                  placeholder="Store Name *"
+                  className="bg-gray-50 dark:bg-slate-800 border border-gray-300 dark:border-slate-700 rounded-xl px-3 py-2 text-xs"
+                />
+                <select
+                  value={tenantOwnerId}
+                  onChange={(e) => setTenantOwnerId(e.target.value)}
+                  className="bg-gray-50 dark:bg-slate-800 border border-gray-300 dark:border-slate-700 rounded-xl px-3 py-2 text-xs"
+                >
+                  <option value="">Select Store Owner...</option>
+                  {users.map((u) => (
+                    <option key={u.id} value={u.id}>
+                      {u.full_name || u.email} ({u.email})
+                    </option>
+                  ))}
+                </select>
+                <select
+                  value={tenantPlan}
+                  onChange={(e) => setTenantPlan(e.target.value as "starter" | "growth" | "professional" | "enterprise")}
+                  className="bg-gray-50 dark:bg-slate-800 border border-gray-300 dark:border-slate-700 rounded-xl px-3 py-2 text-xs"
+                >
+                  <option value="starter">Starter (AI Locked)</option>
+                  <option value="growth">Growth (AI Enabled)</option>
+                  <option value="professional">Professional (AI Enabled)</option>
+                  <option value="enterprise">Enterprise (AI Enabled)</option>
+                </select>
+                <input
+                  value={tenantCode}
+                  onChange={(e) => setTenantCode(e.target.value.toUpperCase())}
+                  placeholder="Code (e.g. JIMMAROF)"
+                  className="bg-gray-50 dark:bg-slate-800 border border-gray-300 dark:border-slate-700 rounded-xl px-3 py-2 text-xs font-mono"
+                />
+                <button
+                  type="submit"
+                  disabled={creatingTenant}
+                  className="bg-indigo-600 hover:bg-indigo-700 text-white rounded-xl px-4 py-2 text-xs font-extrabold cursor-pointer disabled:opacity-50"
+                >
+                  {creatingTenant ? "Creating..." : "+ Add Store"}
+                </button>
+              </div>
+              <input
+                value={tenantExtId}
+                onChange={(e) => setTenantExtId(e.target.value)}
+                placeholder="Optional Qidvent Store ID (for future billing sync)"
+                className="w-full sm:w-80 bg-gray-50 dark:bg-slate-800 border border-gray-300 dark:border-slate-700 rounded-xl px-3 py-1.5 text-xs"
+              />
+            </form>
+
+            <div className="bg-white dark:bg-slate-900 rounded-2xl border border-gray-200 dark:border-slate-800 overflow-x-auto">
+              <table className="w-full text-left text-xs">
+                <thead className="bg-gray-50 dark:bg-slate-800/70 text-[11px] uppercase text-gray-500 dark:text-slate-300">
+                  <tr>
+                    <th className="p-3">Store &amp; Code</th>
+                    <th className="p-3">Assigned Owner</th>
+                    <th className="p-3">Plan Tier</th>
+                    <th className="p-3">AI Access</th>
+                    <th className="p-3">Usage (Mo)</th>
+                    <th className="p-3">Actions</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-gray-100 dark:divide-slate-800">
+                  {tenants.map((t) => (
+                    <tr key={t.id}>
+                      <td className="p-3">
+                        <div className="font-bold text-gray-900 dark:text-white">
+                          #{t.id} {t.name}
+                        </div>
+                        <div className="text-[11px] text-gray-500 font-mono">
+                          Code: #{t.store_code} {t.external_store_id ? `| Qidvent ID: ${t.external_store_id}` : ""}
+                        </div>
+                      </td>
+                      <td className="p-3">
+                        <div>{t.owner_name || "Unclaimed"}</div>
+                        <div className="text-[11px] text-gray-500">{t.owner_email || "Assign an owner"}</div>
+                      </td>
+                      <td className="p-3">
+                        <select
+                          value={t.plan_tier}
+                          onChange={(e) =>
+                            void handleQuickTenantPatch(t.id, {
+                              plan_tier: e.target.value,
+                              ai_enabled: e.target.value !== "starter",
+                            })
+                          }
+                          className="bg-gray-50 dark:bg-slate-800 border border-gray-300 dark:border-slate-700 rounded-lg px-2 py-1 text-xs"
+                        >
+                          <option value="starter">starter</option>
+                          <option value="growth">growth</option>
+                          <option value="professional">professional</option>
+                          <option value="enterprise">enterprise</option>
+                        </select>
+                      </td>
+                      <td className="p-3">
+                        <button
+                          type="button"
+                          onClick={() => void handleQuickTenantPatch(t.id, { ai_enabled: !t.ai_enabled })}
+                          className={`px-2.5 py-1 rounded-full text-[11px] font-bold cursor-pointer ${
+                            t.ai_enabled
+                              ? "bg-emerald-100 text-emerald-800 dark:bg-emerald-950/60 dark:text-emerald-200"
+                              : "bg-rose-100 text-rose-800 dark:bg-rose-950/60 dark:text-rose-200"
+                          }`}
+                        >
+                          {t.ai_enabled ? "AI Enabled" : "AI Locked"}
+                        </button>
+                      </td>
+                      <td className="p-3">
+                        <div>
+                          {t.messages_this_month} / {t.monthly_message_limit} msgs
+                        </div>
+                        <div className="text-[11px] text-gray-500">{t.staff_count} staff</div>
+                      </td>
+                      <td className="p-3">
+                        <div className="flex flex-wrap gap-1.5">
+                          <button
+                            type="button"
+                            onClick={() => setEditingTenant(t)}
+                            className="px-2.5 py-1 rounded-lg bg-indigo-50 dark:bg-indigo-950/50 text-indigo-700 dark:text-indigo-200 font-bold cursor-pointer"
+                          >
+                            Edit / Assign
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() =>
+                              void handleQuickTenantPatch(t.id, {
+                                status: t.status === "active" ? "suspended" : "active",
+                              })
+                            }
+                            className="px-2.5 py-1 rounded-lg bg-gray-100 dark:bg-slate-800 font-bold cursor-pointer"
+                          >
+                            {t.status === "active" ? "Suspend" : "Activate"}
+                          </button>
+                        </div>
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          </div>
+        )}
+
+        {/* TAB 2: STORE OWNERS & LOGINS */}
+        {activeTab === "owners" && (
+          <div className="space-y-4">
+            <form
+              onSubmit={handleCreateUser}
+              className="bg-white dark:bg-slate-900 rounded-2xl border border-gray-200 dark:border-slate-800 p-4 sm:p-5 space-y-3"
+            >
+              <h2 className="text-sm font-extrabold">Provision Approved Store Owner or Team Admin</h2>
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+                <input
+                  type="email"
+                  required
+                  value={newOwnerEmail}
+                  onChange={(e) => setNewOwnerEmail(e.target.value)}
+                  placeholder="Email Address *"
+                  className="bg-gray-50 dark:bg-slate-800 border border-gray-300 dark:border-slate-700 rounded-xl px-3 py-2 text-xs"
+                />
+                <input
+                  required
+                  value={newOwnerName}
+                  onChange={(e) => setNewOwnerName(e.target.value)}
+                  placeholder="Full Name *"
+                  className="bg-gray-50 dark:bg-slate-800 border border-gray-300 dark:border-slate-700 rounded-xl px-3 py-2 text-xs"
+                />
+                <input
+                  type="password"
+                  required
+                  minLength={6}
+                  value={newOwnerPassword}
+                  onChange={(e) => setNewOwnerPassword(e.target.value)}
+                  placeholder="Temporary Password (min 6) *"
+                  className="bg-gray-50 dark:bg-slate-800 border border-gray-300 dark:border-slate-700 rounded-xl px-3 py-2 text-xs"
+                />
+              </div>
+              <div className="grid grid-cols-1 sm:grid-cols-5 gap-2.5">
+                <select
+                  value={newOwnerRole}
+                  onChange={(e) => setNewOwnerRole(e.target.value as "store_owner" | "developer" | "super_admin")}
+                  className="bg-gray-50 dark:bg-slate-800 border border-gray-300 dark:border-slate-700 rounded-xl px-3 py-2 text-xs"
+                >
+                  <option value="store_owner">Store Owner</option>
+                  <option value="developer">Developer</option>
+                  <option value="super_admin">Super Admin</option>
+                </select>
+                <input
+                  type="number"
+                  min={1}
+                  max={50}
+                  value={newOwnerLimit}
+                  onChange={(e) => setNewOwnerLimit(Number(e.target.value) || 1)}
+                  placeholder="Store Slots"
+                  title="Max stores this login can register"
+                  className="bg-gray-50 dark:bg-slate-800 border border-gray-300 dark:border-slate-700 rounded-xl px-3 py-2 text-xs"
+                />
+                <input
+                  value={newOwnerStoreName}
+                  onChange={(e) => setNewOwnerStoreName(e.target.value)}
+                  placeholder="Initial Store Name (optional)"
+                  className="bg-gray-50 dark:bg-slate-800 border border-gray-300 dark:border-slate-700 rounded-xl px-3 py-2 text-xs"
+                />
+                <select
+                  value={newOwnerPlan}
+                  onChange={(e) => setNewOwnerPlan(e.target.value as "starter" | "growth" | "professional" | "enterprise")}
+                  className="bg-gray-50 dark:bg-slate-800 border border-gray-300 dark:border-slate-700 rounded-xl px-3 py-2 text-xs"
+                >
+                  <option value="growth">Growth Plan</option>
+                  <option value="professional">Professional Plan</option>
+                  <option value="enterprise">Enterprise Plan</option>
+                  <option value="starter">Starter (AI Locked)</option>
+                </select>
+                <button
+                  type="submit"
+                  disabled={creatingUser}
+                  className="bg-indigo-600 hover:bg-indigo-700 text-white rounded-xl px-4 py-2 text-xs font-extrabold cursor-pointer disabled:opacity-50"
+                >
+                  {creatingUser ? "Saving..." : "+ Register User"}
+                </button>
+              </div>
+            </form>
+
+            <div className="bg-white dark:bg-slate-900 rounded-2xl border border-gray-200 dark:border-slate-800 overflow-x-auto">
+              <table className="w-full text-left text-xs">
+                <thead className="bg-gray-50 dark:bg-slate-800/70 text-[11px] uppercase text-gray-500 dark:text-slate-300">
+                  <tr>
+                    <th className="p-3">User</th>
+                    <th className="p-3">Role</th>
+                    <th className="p-3">Paid Store Slots</th>
+                    <th className="p-3">Status</th>
+                    <th className="p-3">Actions</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-gray-100 dark:divide-slate-800">
+                  {users.map((u) => (
+                    <tr key={u.id}>
+                      <td className="p-3">
+                        <div className="font-bold">{u.full_name}</div>
+                        <div className="text-[11px] text-gray-500">{u.email}</div>
+                      </td>
+                      <td className="p-3 uppercase font-bold text-[11px]">{u.role}</td>
+                      <td className="p-3">
+                        {u.owned_store_count} / {u.allowed_store_limit} stores
+                      </td>
+                      <td className="p-3">
+                        <span
+                          className={`px-2 py-0.5 rounded-full text-[11px] font-bold ${
+                            u.status === "active"
+                              ? "bg-emerald-100 text-emerald-800 dark:bg-emerald-950/60 dark:text-emerald-200"
+                              : "bg-rose-100 text-rose-800"
+                          }`}
+                        >
+                          {u.status}
+                        </span>
+                      </td>
+                      <td className="p-3 flex gap-1.5">
+                        <button
+                          type="button"
+                          onClick={() =>
+                            void handleUpdateUserPatch(u.id, { allowed_store_limit: u.allowed_store_limit + 1 })
+                          }
+                          className="px-2.5 py-1 rounded-lg bg-indigo-50 dark:bg-indigo-950/50 text-indigo-700 dark:text-indigo-200 font-bold cursor-pointer"
+                        >
+                          +1 Store Slot
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() =>
+                            void handleUpdateUserPatch(u.id, {
+                              status: u.status === "active" ? "suspended" : "active",
+                            })
+                          }
+                          className="px-2.5 py-1 rounded-lg bg-gray-100 dark:bg-slate-800 font-bold cursor-pointer"
+                        >
+                          {u.status === "active" ? "Suspend" : "Activate"}
+                        </button>
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          </div>
+        )}
+
+        {/* TAB 3: QIDVENT PLATFORM AI */}
+        {activeTab === "platform" && platformBot && (
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+            <form
+              onSubmit={handleSavePlatformBot}
+              className="bg-white dark:bg-slate-900 rounded-2xl border border-gray-200 dark:border-slate-800 p-4 sm:p-5 space-y-3"
+            >
+              <div>
+                <h2 className="text-sm font-extrabold">Qidvent Platform General Assistant</h2>
+                <p className="text-xs text-gray-500 dark:text-slate-400">
+                  Answers prospective store owners and general software inquiries. Never sees private tenant store sales or customers.
+                </p>
+              </div>
+              <div className="grid grid-cols-2 gap-2.5">
+                <div>
+                  <label className="block text-[11px] font-semibold mb-1">Bot Name</label>
+                  <input
+                    value={botName}
+                    onChange={(e) => setBotName(e.target.value)}
+                    className="w-full bg-gray-50 dark:bg-slate-800 border border-gray-300 dark:border-slate-700 rounded-xl px-3 py-2 text-xs"
+                  />
+                </div>
+                <div>
+                  <label className="block text-[11px] font-semibold mb-1">Assistant Persona</label>
+                  <input
+                    value={botAssistant}
+                    onChange={(e) => setBotAssistant(e.target.value)}
+                    className="w-full bg-gray-50 dark:bg-slate-800 border border-gray-300 dark:border-slate-700 rounded-xl px-3 py-2 text-xs"
+                  />
+                </div>
+              </div>
+              <div className="grid grid-cols-2 gap-2.5">
+                <div>
+                  <label className="block text-[11px] font-semibold mb-1">App Owner Name</label>
+                  <input
+                    value={botOwnerName}
+                    onChange={(e) => setBotOwnerName(e.target.value)}
+                    className="w-full bg-gray-50 dark:bg-slate-800 border border-gray-300 dark:border-slate-700 rounded-xl px-3 py-2 text-xs"
+                  />
+                </div>
+                <div>
+                  <label className="block text-[11px] font-semibold mb-1">Sales Escalation Phone</label>
+                  <input
+                    value={botEscalation}
+                    onChange={(e) => setBotEscalation(e.target.value)}
+                    placeholder="+23480..."
+                    className="w-full bg-gray-50 dark:bg-slate-800 border border-gray-300 dark:border-slate-700 rounded-xl px-3 py-2 text-xs"
+                  />
+                </div>
+              </div>
+              <div>
+                <label className="block text-[11px] font-semibold mb-1">Welcome Greeting</label>
+                <input
+                  value={botWelcome}
+                  onChange={(e) => setBotWelcome(e.target.value)}
+                  className="w-full bg-gray-50 dark:bg-slate-800 border border-gray-300 dark:border-slate-700 rounded-xl px-3 py-2 text-xs"
+                />
+              </div>
+              <div>
+                <label className="block text-[11px] font-semibold mb-1">
+                  Qidvent Platform Overview, Pricing Plans &amp; Hardware Support
+                </label>
+                <textarea
+                  rows={5}
+                  value={botSummary}
+                  onChange={(e) => setBotSummary(e.target.value)}
+                  className="w-full bg-gray-50 dark:bg-slate-800 border border-gray-300 dark:border-slate-700 rounded-xl px-3 py-2 text-xs"
+                />
+              </div>
+              <div>
+                <label className="block text-[11px] font-semibold mb-1">
+                  Shared Meta WhatsApp Phone Number ID ({platformBot.has_whatsapp_phone ? "Connected" : "Optional"})
+                </label>
+                <input
+                  value={botSharedPhoneId}
+                  onChange={(e) => setBotSharedPhoneId(e.target.value)}
+                  placeholder="Paste Meta Phone Number ID to use as shared gateway"
+                  className="w-full bg-gray-50 dark:bg-slate-800 border border-gray-300 dark:border-slate-700 rounded-xl px-3 py-2 text-xs"
+                />
+              </div>
+              <button
+                type="submit"
+                disabled={savingBot}
+                className="px-4 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-extrabold cursor-pointer disabled:opacity-50"
+              >
+                {savingBot ? "Saving..." : "Save Platform AI"}
+              </button>
+            </form>
+
+            <form
+              onSubmit={handleUploadPlatformFaq}
+              className="bg-white dark:bg-slate-900 rounded-2xl border border-gray-200 dark:border-slate-800 p-4 sm:p-5 space-y-3"
+            >
+              <h2 className="text-sm font-extrabold">Add Qidvent Pricing &amp; Onboarding FAQ</h2>
+              <p className="text-xs text-gray-500 dark:text-slate-400">
+                Paste Qidvent plan pricing, setup instructions, or printer details here for prospects chatting on WhatsApp.
+              </p>
+              <textarea
+                rows={10}
+                value={faqText}
+                onChange={(e) => setFaqText(e.target.value)}
+                placeholder="Example: Starter Plan is NGN 10,000/mo... Growth Plan is NGN 25,000/mo and unlocks WhatsFlow AI..."
+                className="w-full bg-gray-50 dark:bg-slate-800 border border-gray-300 dark:border-slate-700 rounded-xl px-3 py-2 text-xs"
+              />
+              <button
+                type="submit"
+                disabled={savingFaq || faqText.trim().length < 10}
+                className="px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-extrabold cursor-pointer disabled:opacity-50"
+              >
+                {savingFaq ? "Indexing..." : "Index Platform FAQ"}
+              </button>
+            </form>
+          </div>
+        )}
+      </main>
+
+      {editingTenant && (
+        <div
+          className="fixed inset-0 z-50 bg-slate-950/70 flex items-center justify-center p-4"
+          onClick={() => setEditingTenant(null)}
+        >
+          <div
+            className="w-full max-w-md bg-white dark:bg-slate-900 rounded-2xl border border-gray-200 dark:border-slate-800 p-5 space-y-3"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <h3 className="text-sm font-extrabold">Edit Store #{editingTenant.id}</h3>
+            <div>
+              <label className="block text-[11px] font-semibold mb-1">Store Name</label>
+              <input
+                value={editingTenant.name}
+                onChange={(e) => setEditingTenant({ ...editingTenant, name: e.target.value })}
+                className="w-full bg-gray-50 dark:bg-slate-800 border border-gray-300 dark:border-slate-700 rounded-xl px-3 py-2 text-xs"
+              />
+            </div>
+            <div>
+              <label className="block text-[11px] font-semibold mb-1">Assign Store Owner</label>
+              <select
+                value={editingTenant.owner_user_id ?? ""}
+                onChange={(e) =>
+                  setEditingTenant({
+                    ...editingTenant,
+                    owner_user_id: e.target.value ? Number(e.target.value) : null,
+                  })
+                }
+                className="w-full bg-gray-50 dark:bg-slate-800 border border-gray-300 dark:border-slate-700 rounded-xl px-3 py-2 text-xs"
+              >
+                <option value="">Unclaimed</option>
+                {users.map((u) => (
+                  <option key={u.id} value={u.id}>
+                    {u.full_name || u.email} ({u.email})
+                  </option>
+                ))}
+              </select>
+            </div>
+            <div>
+              <label className="block text-[11px] font-semibold mb-1">Routing Store Code (#Code)</label>
+              <input
+                value={editingTenant.store_code}
+                onChange={(e) =>
+                  setEditingTenant({
+                    ...editingTenant,
+                    store_code: e.target.value.toUpperCase().replace(/[^A-Z0-9]/g, ""),
+                  })
+                }
+                className="w-full bg-gray-50 dark:bg-slate-800 border border-gray-300 dark:border-slate-700 rounded-xl px-3 py-2 text-xs font-mono"
+              />
+            </div>
+            <div className="flex justify-end gap-2 pt-2">
+              <button
+                type="button"
+                onClick={() => setEditingTenant(null)}
+                className="px-3 py-1.5 rounded-xl bg-gray-100 dark:bg-slate-800 text-xs font-bold cursor-pointer"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                onClick={() =>
+                  void handleQuickTenantPatch(editingTenant.id, {
+                    name: editingTenant.name,
+                    owner_user_id: editingTenant.owner_user_id ?? undefined,
+                    store_code: editingTenant.store_code,
+                  })
+                }
+                className="px-4 py-1.5 rounded-xl bg-indigo-600 text-white text-xs font-extrabold cursor-pointer"
+              >
+                Save Changes
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}

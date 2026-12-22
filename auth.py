@@ -63,17 +63,21 @@ def _sign_payload(payload: dict) -> str:
     return f"{b64}.{sig}"
 
 
+VALID_TOKEN_ROLES = {"super_admin", "developer", "owner", "store_owner", "store_member", "agent"}
+SUPER_ADMIN_ROLES = {"super_admin", "developer"}
+
+
 def create_owner_token() -> str:
     return _sign_payload(
         {
-            "role": "owner",
+            "role": "super_admin",
             "iat": int(time.time()),
             "exp": int(time.time()) + TOKEN_TTL_SECONDS,
         }
     )
 
 
-def create_user_token(user_id: int, email: str, role: str = "owner", full_name: str = "") -> str:
+def create_user_token(user_id: int, email: str, role: str = "store_owner", full_name: str = "") -> str:
     return _sign_payload(
         {
             "role": role,
@@ -96,7 +100,7 @@ def decode_token(token: str | None) -> dict | None:
     try:
         padding = "=" * (-len(b64) % 4)
         payload = json.loads(base64.urlsafe_b64decode(b64 + padding).decode("utf-8"))
-        if payload.get("role") not in ("owner", "agent"):
+        if payload.get("role") not in VALID_TOKEN_ROLES:
             return None
         if int(payload.get("exp", 0)) < int(time.time()):
             return None
@@ -120,15 +124,23 @@ def get_auth_actor(authorization: str | None = Header(default=None)) -> dict:
             "user_id": int(payload["user_id"]),
             "email": payload.get("email"),
             "full_name": payload.get("full_name") or "",
-            "role": payload.get("role") or "owner",
+            "role": payload.get("role") or "store_owner",
         }
     return {
         "is_master": True,
         "user_id": None,
         "email": None,
         "full_name": None,
-        "role": "owner",
+        "role": "super_admin",
     }
+
+
+def is_super_admin_actor(actor: dict | None) -> bool:
+    if not actor:
+        return False
+    if actor.get("is_master"):
+        return True
+    return str(actor.get("role") or "").lower() in SUPER_ADMIN_ROLES
 
 
 def extract_bearer_token(authorization: str | None) -> str | None:
@@ -154,6 +166,18 @@ def require_owner(authorization: str | None = Header(default=None)) -> bool:
             detail="Owner authentication required. Unlock Owner Mode with your passcode to access store data or AI tokens.",
         )
     return True
+
+
+def require_super_admin(authorization: str | None = Header(default=None)) -> dict:
+    """Strictly require a super_admin or developer session (or master passcode in local/admin mode)."""
+    require_owner(authorization)
+    actor = get_auth_actor(authorization)
+    if not is_super_admin_actor(actor):
+        raise HTTPException(
+            status_code=403,
+            detail="Super Admin or Developer privileges required for this workspace.",
+        )
+    return actor
 
 
 def verify_passcode_with_rate_limit(passcode: str, client_ip: str) -> str:

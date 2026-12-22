@@ -156,6 +156,7 @@ class WidgetChatRequest(BaseModel):
     mode: Literal["platform", "store"] = "platform"
     external_store_id: Optional[str] = None
     widget_key: Optional[str] = None
+    partner_slug: Optional[str] = None
 
 
 class BusinessSettingsUpdate(BaseModel):
@@ -316,6 +317,27 @@ class QidventSyncRequest(BaseModel):
 
 class QidventSsoRequest(BaseModel):
     token: str = Field(..., min_length=10)
+
+
+class PartnerConnectorCreateRequest(BaseModel):
+    name: str = Field(..., min_length=2)
+    slug: Optional[str] = None
+    api_base_url: Optional[str] = None
+    tenants_sync_url: Optional[str] = None
+    public_directory_url: Optional[str] = None
+    whatsapp_number: Optional[str] = None
+    assistant_name: Optional[str] = None
+    sync_secret: Optional[str] = None
+
+
+class PartnerConnectorUpdateRequest(BaseModel):
+    name: Optional[str] = None
+    api_base_url: Optional[str] = None
+    tenants_sync_url: Optional[str] = None
+    public_directory_url: Optional[str] = None
+    whatsapp_number: Optional[str] = None
+    status: Optional[Literal["active", "paused"]] = None
+    rotate_secret: bool = False
 
 
 class CustomPermissionCreateRequest(BaseModel):
@@ -938,17 +960,16 @@ def login_with_email(payload: UserLoginEmailRequest) -> dict:
     }
 
 
-@app.post("/api/v1/auth/qidvent-sso", tags=["Auth"])
-def login_via_qidvent_sso(payload: QidventSsoRequest) -> dict:
-    """Exchange a signed short-lived SSO ticket from Qidvent for a scoped WhatsFlow session."""
-    secret = os.getenv("QIDVENT_SYNC_SECRET", "").strip()
-    if not secret:
-        raise HTTPException(status_code=503, detail="QIDVENT_SYNC_SECRET is not configured.")
-    raw = payload.token.strip()
+def _verify_partner_sso_and_login(
+    raw_token: str,
+    expected_secret: str,
+    partner_slug: str = "qidvent",
+) -> dict:
+    raw = raw_token.strip()
     if "." not in raw:
         raise HTTPException(status_code=401, detail="Invalid SSO ticket.")
     b64_part, sig_part = raw.split(".", 1)
-    expected_sig = hmac.new(secret.encode("utf-8"), b64_part.encode("ascii"), hashlib.sha256).hexdigest()
+    expected_sig = hmac.new(expected_secret.encode("utf-8"), b64_part.encode("ascii"), hashlib.sha256).hexdigest()
     if not hmac.compare_digest(sig_part, expected_sig):
         raise HTTPException(status_code=401, detail="Invalid SSO signature.")
     try:
@@ -956,7 +977,7 @@ def login_via_qidvent_sso(payload: QidventSsoRequest) -> dict:
         claims = json.loads(base64.urlsafe_b64decode(padded).decode("utf-8"))
         exp = int(claims.get("exp", 0))
         if exp < int(time.time()):
-            raise HTTPException(status_code=401, detail="SSO link expired. Click Launch WhatsFlow AI again from Qidvent.")
+            raise HTTPException(status_code=401, detail="SSO link expired. Launch WhatsFlow AI again from your dashboard.")
     except HTTPException:
         raise
     except Exception as exc:
@@ -973,7 +994,7 @@ def login_via_qidvent_sso(payload: QidventSsoRequest) -> dict:
         )
         row = cur.fetchone()
     if not row:
-        raise HTTPException(status_code=404, detail="Store Owner account not synced to WhatsFlow yet.")
+        raise HTTPException(status_code=404, detail="Owner account not synced to WhatsFlow yet.")
     user_id, email, full_name, user_role, user_status = row
     if user_status != "active":
         raise HTTPException(status_code=403, detail="This account has been suspended by administration.")
@@ -984,18 +1005,31 @@ def login_via_qidvent_sso(payload: QidventSsoRequest) -> dict:
     if not is_admin and not summary["active_ai_stores"]:
         raise HTTPException(
             status_code=403,
-            detail="Your current Qidvent plan does not include WhatsFlow AI access (or AI access is disabled). Please upgrade your plan in Qidvent Settings to unlock AI.",
+            detail="Your current plan does not include WhatsFlow AI access (or AI access is disabled). Please upgrade your plan or enable WhatsFlow AI in your platform Settings.",
         )
 
     token = auth.create_user_token(user_id, email, user_role, full_name or "")
     target_biz_id = None
     ext_id = str(claims.get("external_store_id") or "").strip()
+    clean_slug = (partner_slug or "").strip().lower()
     if ext_id:
         with get_conn() as conn, conn.cursor() as cur:
-            cur.execute(
-                "SELECT id FROM whatsflow_businesses WHERE external_store_id = %s AND COALESCE(is_platform_bot, FALSE) = FALSE LIMIT 1",
-                (ext_id,),
-            )
+            if clean_slug and clean_slug != "qidvent":
+                cur.execute(
+                    """
+                    SELECT id FROM whatsflow_businesses
+                    WHERE external_store_id = %s
+                      AND LOWER(COALESCE(partner_slug, '')) = %s
+                      AND COALESCE(is_platform_bot, FALSE) = FALSE
+                    LIMIT 1
+                    """,
+                    (ext_id, clean_slug),
+                )
+            else:
+                cur.execute(
+                    "SELECT id FROM whatsflow_businesses WHERE external_store_id = %s AND COALESCE(is_platform_bot, FALSE) = FALSE LIMIT 1",
+                    (ext_id,),
+                )
             b_row = cur.fetchone()
             if b_row:
                 target_biz_id = int(b_row[0])
@@ -1005,6 +1039,7 @@ def login_via_qidvent_sso(payload: QidventSsoRequest) -> dict:
         "authenticated": True,
         "is_super_admin": is_admin,
         "target_business_id": target_biz_id,
+        "partner_slug": clean_slug or None,
         "user": {
             "id": user_id,
             "email": email,
@@ -1016,6 +1051,32 @@ def login_via_qidvent_sso(payload: QidventSsoRequest) -> dict:
             "can_create_store": summary["can_create_store"],
         },
     }
+
+
+@app.post("/api/v1/auth/qidvent-sso", tags=["Auth"])
+def login_via_qidvent_sso(payload: QidventSsoRequest) -> dict:
+    """Exchange a signed short-lived SSO ticket from Qidvent for a scoped WhatsFlow session."""
+    secret = os.getenv("QIDVENT_SYNC_SECRET", "").strip()
+    if not secret:
+        ensure_schema_updates()
+        with get_conn() as conn, conn.cursor() as cur:
+            p_cfg = _resolve_partner_config(cur, "qidvent")
+            secret = (p_cfg or {}).get("sync_secret", "")
+    if not secret:
+        raise HTTPException(status_code=503, detail="Qidvent partner sync secret is not configured.")
+    return _verify_partner_sso_and_login(payload.token, secret, "qidvent")
+
+
+@app.post("/api/v1/partners/{partner_slug}/sso", tags=["Partner Connectors"])
+def login_via_partner_sso(partner_slug: str, payload: QidventSsoRequest) -> dict:
+    """Exchange a signed short-lived SSO ticket from ANY registered Partner SaaS platform for a scoped WhatsFlow session."""
+    ensure_schema_updates()
+    clean_slug = _normalize_partner_slug(partner_slug)
+    with get_conn() as conn, conn.cursor() as cur:
+        p_cfg = _resolve_partner_config(cur, clean_slug)
+    if not p_cfg or p_cfg.get("status") != "active":
+        raise HTTPException(status_code=404, detail=f"Partner connector '{clean_slug}' is not active or not registered.")
+    return _verify_partner_sso_and_login(payload.token, p_cfg["sync_secret"], clean_slug)
 
 
 @app.post("/api/v1/demo/chat", tags=["Public Demo Sandbox"])
@@ -1042,7 +1103,7 @@ def _resolve_widget_whatsapp_digits(cur) -> tuple[int, str, str, str]:
         SELECT id, COALESCE(assistant_name, 'Lina'), name, COALESCE(whatsapp_display_number, '')
         FROM whatsflow_businesses
         WHERE COALESCE(is_platform_bot, FALSE) = TRUE
-        ORDER BY id ASC
+        ORDER BY (LOWER(COALESCE(partner_slug, '')) = 'qidvent') DESC, id ASC
         LIMIT 1
         """
     )
@@ -1054,8 +1115,130 @@ def _resolve_widget_whatsapp_digits(cur) -> tuple[int, str, str, str]:
     return int(row[0]), (row[1] or "Lina"), (row[2] or "Qidvent Platform AI"), digits
 
 
+def _resolve_partner_widget_bot(cur, partner_slug: str) -> tuple[int, str, str, str]:
+    clean_slug = _normalize_partner_slug(partner_slug)
+    p_cfg = _resolve_partner_config(cur, clean_slug)
+    if not p_cfg or p_cfg.get("status") != "active":
+        raise HTTPException(status_code=404, detail=f"Partner connector '{clean_slug}' not found or inactive.")
+    p_bot_id = p_cfg.get("platform_business_id")
+    if p_bot_id:
+        cur.execute(
+            """
+            SELECT id, COALESCE(assistant_name, 'Lina'), name, COALESCE(whatsapp_display_number, '')
+            FROM whatsflow_businesses
+            WHERE id = %s
+            LIMIT 1
+            """,
+            (int(p_bot_id),),
+        )
+    else:
+        cur.execute(
+            """
+            SELECT id, COALESCE(assistant_name, 'Lina'), name, COALESCE(whatsapp_display_number, '')
+            FROM whatsflow_businesses
+            WHERE COALESCE(is_platform_bot, FALSE) = TRUE
+              AND LOWER(COALESCE(partner_slug, '')) = %s
+            ORDER BY id ASC
+            LIMIT 1
+            """,
+            (clean_slug,),
+        )
+    row = cur.fetchone()
+    if not row:
+        raise HTTPException(status_code=404, detail=f"Platform AI workspace for partner '{clean_slug}' is not initialized.")
+    raw_num = (row[3] or "").strip() or (p_cfg.get("whatsapp_number") or "").strip()
+    digits = "".join(ch for ch in raw_num if ch.isdigit())
+    return int(row[0]), (row[1] or "Lina"), (row[2] or p_cfg["name"]), digits
+
+
+@app.get("/api/v1/partners/{partner_slug}/widget/config", tags=["Partner Connectors"])
+def get_partner_widget_config(partner_slug: str) -> dict:
+    """Return widget config for any registered Partner SaaS platform."""
+    ensure_schema_updates()
+    clean_slug = _normalize_partner_slug(partner_slug)
+    with get_conn() as conn, conn.cursor() as cur:
+        plat_id, asst_name, bot_name, wa_digits = _resolve_partner_widget_bot(cur, clean_slug)
+    return {
+        "platform_business_id": plat_id,
+        "partner_slug": clean_slug,
+        "assistant_name": asst_name,
+        "bot_name": bot_name,
+        "store_code": clean_slug.upper()[:16],
+        "whatsapp_number": wa_digits or None,
+    }
+
+
+@app.post("/api/v1/partners/{partner_slug}/widget/chat", tags=["Partner Connectors"])
+async def partner_widget_chat_reply(
+    partner_slug: str,
+    payload: WidgetChatRequest,
+    request: Request,
+    x_partner_secret: Optional[str] = Header(default=None),
+    x_qidvent_sync_secret: Optional[str] = Header(default=None),
+) -> dict:
+    """Handle dual-mode (Platform AI / logged-in tenant Store AI) chat widget requests for ANY Partner SaaS."""
+    ensure_schema_updates()
+    client_ip = request.client.host if request.client else "unknown"
+    auth.check_demo_rate_limit(client_ip)
+    clean_slug = _normalize_partner_slug(partner_slug)
+    provided_secret = (x_partner_secret or x_qidvent_sync_secret or "").strip()
+
+    with get_conn() as conn, conn.cursor() as cur:
+        p_cfg = _resolve_partner_config(cur, clean_slug)
+        if not p_cfg or p_cfg.get("status") != "active":
+            raise HTTPException(status_code=404, detail=f"Partner connector '{clean_slug}' not found or inactive.")
+        plat_id, _asst, _bname, wa_digits = _resolve_partner_widget_bot(cur, clean_slug)
+        target_biz_id = plat_id
+        caller_role = "customer"
+        if payload.mode == "store" and (payload.external_store_id or "").strip():
+            expected = (p_cfg.get("sync_secret") or "").strip()
+            if not expected or not provided_secret or not hmac.compare_digest(provided_secret, expected):
+                raise HTTPException(status_code=403, detail="Valid partner secret required for Store AI widget mode.")
+            cur.execute(
+                """
+                SELECT id, COALESCE(status, 'active'), COALESCE(ai_enabled, TRUE), COALESCE(whatsapp_display_number, '')
+                FROM whatsflow_businesses
+                WHERE external_store_id = %s
+                  AND LOWER(COALESCE(partner_slug, '')) = %s
+                  AND COALESCE(is_platform_bot, FALSE) = FALSE
+                LIMIT 1
+                """,
+                (payload.external_store_id.strip(), clean_slug),
+            )
+            st_row = cur.fetchone()
+            if not st_row:
+                raise HTTPException(status_code=404, detail="Store is not linked to WhatsFlow AI yet.")
+            if st_row[1] != "active" or not st_row[2]:
+                raise HTTPException(status_code=403, detail="WhatsFlow AI is paused or not included in this store's plan.")
+            target_biz_id = int(st_row[0])
+            caller_role = "owner"
+            own_wa = "".join(ch for ch in (st_row[3] or "") if ch.isdigit())
+            if own_wa:
+                wa_digits = own_wa
+
+    try:
+        out = await asyncio.to_thread(
+            handle_widget_chat,
+            target_biz_id,
+            payload.message.strip(),
+            payload.history,
+            caller_role,
+        )
+    except Exception as exc:
+        raise HTTPException(status_code=502, detail=f"Widget AI failed: {exc}") from exc
+
+    return {
+        **out,
+        "partner_slug": clean_slug,
+        "whatsapp_number": wa_digits or None,
+    }
+
+
 @app.get("/api/v1/widget/config", tags=["Web Chat Widget"])
-def get_public_widget_config(widget_key: Optional[str] = Query(default=None)) -> dict:
+def get_public_widget_config(
+    widget_key: Optional[str] = Query(default=None),
+    partner_slug: Optional[str] = Query(default=None),
+) -> dict:
     """Return public widget configuration for either an isolated business embed key or Platform AI."""
     ensure_schema_updates()
     clean_key = (widget_key or "").strip()
@@ -1092,6 +1275,8 @@ def get_public_widget_config(widget_key: Optional[str] = Query(default=None)) ->
             "use_code_prefix": is_shared_tenant,
             "widget_key": clean_key,
         }
+    if (partner_slug or "").strip():
+        return get_partner_widget_config(partner_slug.strip())
     with get_conn() as conn, conn.cursor() as cur:
         plat_id, asst_name, bot_name, wa_digits = _resolve_widget_whatsapp_digits(cur)
     return {
@@ -1108,9 +1293,18 @@ async def widget_chat_reply(
     payload: WidgetChatRequest,
     request: Request,
     x_qidvent_sync_secret: Optional[str] = Header(default=None),
+    x_partner_secret: Optional[str] = Header(default=None),
 ) -> dict:
     """Handle embedded web chat widget requests (strictly isolated per business embed key, Store AI, or Platform AI)."""
     ensure_schema_updates()
+    if (payload.partner_slug or "").strip() and not (payload.widget_key or "").strip():
+        return await partner_widget_chat_reply(
+            payload.partner_slug.strip(),
+            payload,
+            request,
+            x_partner_secret=x_partner_secret,
+            x_qidvent_sync_secret=x_qidvent_sync_secret,
+        )
     client_ip = request.client.host if request.client else "unknown"
     auth.check_demo_rate_limit(client_ip)
 
@@ -1147,6 +1341,9 @@ async def widget_chat_reply(
 
             if payload.mode == "store" and (payload.external_store_id or "").strip():
                 expected = os.getenv("QIDVENT_SYNC_SECRET", "").strip()
+                if not expected:
+                    p_cfg = _resolve_partner_config(cur, "qidvent")
+                    expected = (p_cfg or {}).get("sync_secret", "").strip()
                 if not expected or not x_qidvent_sync_secret or not hmac.compare_digest(x_qidvent_sync_secret.strip(), expected):
                     raise HTTPException(status_code=403, detail="Authenticated session required for Store AI widget mode.")
                 cur.execute(
@@ -1567,14 +1764,17 @@ def get_admin_overview(actor: dict = Depends(auth.get_auth_actor)) -> dict:
                    COALESCE(store_code, ''), COALESCE(plan_tier, 'enterprise'),
                    COALESCE(ai_enabled, TRUE), COALESCE(status, 'active'),
                    COALESCE(is_platform_bot, TRUE), COALESCE(external_store_id, ''),
-                   COALESCE(monthly_message_limit, 50000), COALESCE(whatsapp_display_number, '')
+                   COALESCE(monthly_message_limit, 50000), COALESCE(whatsapp_display_number, ''),
+                   COALESCE(live_api_auth_type, 'x_api_key'), COALESCE(live_api_auth_header, ''),
+                   COALESCE(webhook_url, ''), COALESCE(webhook_secret, ''),
+                   COALESCE(widget_key, ''), COALESCE(partner_slug, '')
             FROM whatsflow_businesses
             WHERE COALESCE(is_platform_bot, FALSE) = TRUE
             ORDER BY id ASC
-            LIMIT 1
             """
         )
-        plat_row = cur.fetchone()
+        plat_rows = cur.fetchall()
+        plat_row = plat_rows[0] if plat_rows else None
         cur.execute(
             """
             SELECT
@@ -1611,8 +1811,13 @@ def get_admin_overview(actor: dict = Depends(auth.get_auth_actor)) -> dict:
                 }
                 for s in cur.fetchall()
             ]
+    serialized_bots = [
+        {**_serialize_business_row(br), "partner_slug": (br[34] or "") if len(br) > 34 else ""}
+        for br in plat_rows
+    ]
     return {
-        "platform_bot": _serialize_business_row(plat_row) if plat_row else None,
+        "platform_bot": serialized_bots[0] if serialized_bots else None,
+        "platform_bots": serialized_bots,
         "my_stores": my_stores,
         "stats": {
             "total_stores": int(stats_row[0] or 0) if stats_row else 0,
@@ -1795,7 +2000,8 @@ def list_admin_tenants() -> list[dict]:
                    (SELECT COUNT(*) FROM whatsflow_messages m WHERE m.business_id = b.id AND m.deleted_at IS NULL AND m.created_at >= date_trunc('month', NOW())) AS messages_month,
                    b.created_at,
                    COALESCE(b.directory_visible, TRUE) AS directory_visible,
-                   COALESCE(b.industry, 'retail') AS industry
+                   COALESCE(b.industry, 'retail') AS industry,
+                   COALESCE(b.partner_slug, '') AS partner_slug
             FROM whatsflow_businesses b
             LEFT JOIN whatsflow_users u ON u.id = b.owner_user_id
             WHERE COALESCE(b.is_platform_bot, FALSE) = FALSE
@@ -1809,7 +2015,8 @@ def list_admin_tenants() -> list[dict]:
             "name": r[1],
             "store_code": r[2],
             "external_store_id": r[3] or None,
-            "source": "qidvent" if (r[3] or "").strip() else "direct",
+            "partner_slug": (r[17] if len(r) > 17 else "") or ("qidvent" if (r[3] or "").strip() else ""),
+            "source": ((r[17] if len(r) > 17 else "") or "qidvent") if (r[3] or "").strip() else "direct",
             "plan_tier": r[4],
             "ai_enabled": bool(r[5]),
             "status": r[6],
@@ -1943,8 +2150,67 @@ def update_admin_tenant(business_id: int, payload: AdminTenantUpdateRequest) -> 
     }
 
 
-def _upsert_qidvent_synced_store(cur, payload: QidventSyncRequest) -> dict:
-    """Shared idempotent upsert for a Qidvent store (any plan tier) + optional owner account."""
+def _normalize_partner_slug(raw_slug: str | None, fallback_name: str = "") -> str:
+    txt = (raw_slug or fallback_name or "").strip().lower()
+    slug = re.sub(r"[^a-z0-9]+", "-", txt).strip("-")
+    return slug[:32] or "partner"
+
+
+def _resolve_partner_config(cur, partner_slug: str) -> dict | None:
+    clean_slug = _normalize_partner_slug(partner_slug)
+    cur.execute(
+        """
+        SELECT id, slug, name, COALESCE(api_base_url, ''), COALESCE(tenants_sync_url, ''),
+               COALESCE(public_directory_url, ''), sync_secret, platform_business_id,
+               COALESCE(whatsapp_number, ''), COALESCE(status, 'active'), created_at
+        FROM whatsflow_partner_platforms
+        WHERE LOWER(slug) = %s
+        LIMIT 1
+        """,
+        (clean_slug,),
+    )
+    row = cur.fetchone()
+    if row:
+        return {
+            "id": row[0],
+            "slug": row[1],
+            "name": row[2],
+            "api_base_url": row[3],
+            "tenants_sync_url": row[4],
+            "public_directory_url": row[5],
+            "sync_secret": row[6],
+            "platform_business_id": row[7],
+            "whatsapp_number": row[8],
+            "status": row[9],
+            "created_at": row[10].isoformat() if row[10] else None,
+        }
+    if clean_slug == "qidvent":
+        env_secret = os.getenv("QIDVENT_SYNC_SECRET", "").strip()
+        if env_secret:
+            base_url = (
+                os.getenv("QIDVENT_API_URL")
+                or os.getenv("QIDVENT_PUBLIC_URL")
+                or "https://qidvent.com"
+            ).strip().rstrip("/")
+            return {
+                "id": None,
+                "slug": "qidvent",
+                "name": "Qidvent",
+                "api_base_url": base_url,
+                "tenants_sync_url": f"{base_url}/api/v1/whatsflow-widget/internal-tenants",
+                "public_directory_url": "",
+                "sync_secret": env_secret,
+                "platform_business_id": None,
+                "whatsapp_number": os.getenv("WHATSAPP_PUBLIC_NUMBER", "").strip(),
+                "status": "active",
+                "created_at": None,
+            }
+    return None
+
+
+def _upsert_partner_synced_store(cur, partner_slug: str, payload: QidventSyncRequest) -> dict:
+    """Shared idempotent upsert for any Partner SaaS store scoped strictly by (partner_slug, external_store_id)."""
+    clean_slug = _normalize_partner_slug(partner_slug)
     plan_cfg = PLAN_DEFAULT_LIMITS.get(payload.plan_tier, PLAN_DEFAULT_LIMITS["starter"])
     ai_en = payload.ai_enabled if payload.ai_enabled is not None else bool(plan_cfg["ai_enabled"])
     msg_lim = int(plan_cfg["monthly_message_limit"])
@@ -1977,10 +2243,28 @@ def _upsert_qidvent_synced_store(cur, payload: QidventSyncRequest) -> dict:
             )
             user_id = int(cur.fetchone()[0])
 
-    cur.execute(
-        "SELECT id FROM whatsflow_businesses WHERE external_store_id = %s AND COALESCE(is_platform_bot, FALSE) = FALSE LIMIT 1",
-        (payload.external_store_id.strip(),),
-    )
+    if clean_slug == "qidvent":
+        cur.execute(
+            """
+            SELECT id FROM whatsflow_businesses
+            WHERE external_store_id = %s
+              AND COALESCE(is_platform_bot, FALSE) = FALSE
+              AND (LOWER(COALESCE(partner_slug, '')) = 'qidvent' OR COALESCE(partner_slug, '') = '')
+            LIMIT 1
+            """,
+            (payload.external_store_id.strip(),),
+        )
+    else:
+        cur.execute(
+            """
+            SELECT id FROM whatsflow_businesses
+            WHERE external_store_id = %s
+              AND LOWER(COALESCE(partner_slug, '')) = %s
+              AND COALESCE(is_platform_bot, FALSE) = FALSE
+            LIMIT 1
+            """,
+            (payload.external_store_id.strip(), clean_slug),
+        )
     b_row = cur.fetchone()
     if b_row:
         biz_id = int(b_row[0])
@@ -1989,7 +2273,7 @@ def _upsert_qidvent_synced_store(cur, payload: QidventSyncRequest) -> dict:
             UPDATE whatsflow_businesses
             SET name = %s, owner_name = %s, owner_user_id = COALESCE(%s, owner_user_id),
                 plan_tier = %s, ai_enabled = %s, directory_visible = %s,
-                status = %s, monthly_message_limit = %s
+                status = %s, monthly_message_limit = %s, partner_slug = %s
             WHERE id = %s
             RETURNING id, store_code, plan_tier, ai_enabled, status, directory_visible
             """,
@@ -2002,6 +2286,7 @@ def _upsert_qidvent_synced_store(cur, payload: QidventSyncRequest) -> dict:
                 bool(payload.directory_visible),
                 payload.status,
                 msg_lim,
+                clean_slug,
                 biz_id,
             ),
         )
@@ -2012,10 +2297,10 @@ def _upsert_qidvent_synced_store(cur, payload: QidventSyncRequest) -> dict:
             """
             INSERT INTO whatsflow_businesses (
                 name, industry, welcome_message, ai_tone, assistant_name, owner_name,
-                owner_user_id, is_platform_bot, store_code, external_store_id, plan_tier,
-                ai_enabled, directory_visible, status, monthly_message_limit
+                owner_user_id, is_platform_bot, store_code, external_store_id, partner_slug,
+                plan_tier, ai_enabled, directory_visible, status, monthly_message_limit
             )
-            VALUES (%s, 'retail', 'Hello! Welcome to our store. How can I help you today?', 'friendly_lagos', 'Lina', %s, %s, FALSE, %s, %s, %s, %s, %s, %s, %s)
+            VALUES (%s, 'retail', 'Hello! Welcome to our store. How can I help you today?', 'friendly_lagos', 'Lina', %s, %s, FALSE, %s, %s, %s, %s, %s, %s, %s, %s)
             RETURNING id, store_code, plan_tier, ai_enabled, status, directory_visible
             """,
             (
@@ -2024,6 +2309,7 @@ def _upsert_qidvent_synced_store(cur, payload: QidventSyncRequest) -> dict:
                 user_id,
                 s_code,
                 payload.external_store_id.strip(),
+                clean_slug,
                 payload.plan_tier,
                 ai_en,
                 bool(payload.directory_visible),
@@ -2058,6 +2344,7 @@ def _upsert_qidvent_synced_store(cur, payload: QidventSyncRequest) -> dict:
         "user_id": user_id,
         "business_id": res_row[0],
         "store_code": res_row[1],
+        "partner_slug": clean_slug,
         "plan_tier": res_row[2],
         "ai_enabled": bool(res_row[3]),
         "status": res_row[4],
@@ -2065,47 +2352,300 @@ def _upsert_qidvent_synced_store(cur, payload: QidventSyncRequest) -> dict:
     }
 
 
-def _pull_all_qidvent_stores_if_configured() -> dict:
-    """Pull all registered Qidvent stores (regardless of plan) via Qidvent internal-tenants endpoint."""
-    secret = os.getenv("QIDVENT_SYNC_SECRET", "").strip()
-    if not secret:
-        return {"ok": False, "skipped": True, "synced": 0, "reason": "QIDVENT_SYNC_SECRET is not configured."}
-    base_url = (
-        os.getenv("QIDVENT_API_URL")
-        or os.getenv("QIDVENT_PUBLIC_URL")
-        or "https://qidvent.com"
-    ).strip().rstrip("/")
+def _upsert_qidvent_synced_store(cur, payload: QidventSyncRequest) -> dict:
+    return _upsert_partner_synced_store(cur, "qidvent", payload)
+
+
+def _pull_partner_stores(partner_slug: str, secret: str, tenants_url: str, label: str = "Partner") -> dict:
+    clean_slug = _normalize_partner_slug(partner_slug)
+    clean_url = (tenants_url or "").strip()
+    if not secret or not clean_url:
+        return {"ok": False, "skipped": True, "synced": 0, "reason": f"{label} sync secret or tenants endpoint URL is not configured."}
     res = httpx.get(
-        f"{base_url}/api/v1/whatsflow-widget/internal-tenants",
-        headers={"X-Qidvent-Sync-Secret": secret},
+        clean_url,
+        headers={"X-Partner-Secret": secret, "X-Qidvent-Sync-Secret": secret},
         timeout=8.0,
     )
     if res.status_code != 200:
-        raise RuntimeError(f"Qidvent returned HTTP {res.status_code}")
+        raise RuntimeError(f"{label} returned HTTP {res.status_code}")
     data = res.json() or {}
-    stores = data.get("stores") or []
+    stores = data.get("stores") or data.get("items") or []
     synced = 0
     with get_conn() as conn, conn.cursor() as cur:
         for item in stores:
-            if not item.get("external_store_id") or not item.get("store_name"):
+            if not isinstance(item, dict):
+                continue
+            ext_id = item.get("external_store_id") or item.get("id")
+            st_name = item.get("store_name") or item.get("name")
+            if not ext_id or not st_name:
                 continue
             tier_val = str(item.get("plan_tier") or "starter").lower().strip()
             if tier_val not in ("starter", "growth", "professional", "enterprise"):
                 tier_val = "starter"
             req = QidventSyncRequest(
-                external_store_id=str(item["external_store_id"]),
-                store_name=str(item["store_name"]),
+                external_store_id=str(ext_id),
+                store_name=str(st_name),
                 owner_email=item.get("owner_email"),
-                owner_name=str(item.get("owner_name") or item["store_name"]),
+                owner_name=str(item.get("owner_name") or st_name),
                 owner_phone=item.get("owner_phone"),
                 plan_tier=tier_val,  # type: ignore[arg-type]
                 ai_enabled=bool(item.get("ai_enabled", False)),
                 directory_visible=bool(item.get("directory_visible", True)),
-                status="active" if item.get("status") == "active" else "suspended",
+                status="active" if item.get("status", "active") == "active" else "suspended",
             )
-            _upsert_qidvent_synced_store(cur, req)
+            _upsert_partner_synced_store(cur, clean_slug, req)
             synced += 1
-    return {"ok": True, "synced": synced}
+    return {"ok": True, "partner_slug": clean_slug, "synced": synced}
+
+
+def _pull_all_qidvent_stores_if_configured() -> dict:
+    """Pull all registered Qidvent stores via env config or DB partner connector."""
+    secret = os.getenv("QIDVENT_SYNC_SECRET", "").strip()
+    if secret:
+        base_url = (
+            os.getenv("QIDVENT_API_URL")
+            or os.getenv("QIDVENT_PUBLIC_URL")
+            or "https://qidvent.com"
+        ).strip().rstrip("/")
+        return _pull_partner_stores(
+            "qidvent",
+            secret,
+            f"{base_url}/api/v1/whatsflow-widget/internal-tenants",
+            label="Qidvent",
+        )
+    with get_conn() as conn, conn.cursor() as cur:
+        p_cfg = _resolve_partner_config(cur, "qidvent")
+    if not p_cfg or not p_cfg.get("sync_secret"):
+        return {"ok": False, "skipped": True, "synced": 0, "reason": "QIDVENT_SYNC_SECRET is not configured."}
+    t_url = p_cfg.get("tenants_sync_url") or (
+        f"{p_cfg['api_base_url'].rstrip('/')}/api/v1/whatsflow-widget/internal-tenants" if p_cfg.get("api_base_url") else ""
+    )
+    return _pull_partner_stores("qidvent", p_cfg["sync_secret"], t_url, label=p_cfg.get("name") or "Qidvent")
+
+
+@app.get("/api/v1/admin/partners", tags=["Partner Connectors"], dependencies=[Depends(auth.require_super_admin)])
+def list_admin_partners() -> list[dict]:
+    """List all multi-store SaaS Partner Connectors registered in PostgreSQL."""
+    ensure_schema_updates()
+    with get_conn() as conn, conn.cursor() as cur:
+        cur.execute(
+            """
+            SELECT p.id, p.slug, p.name, COALESCE(p.api_base_url, ''), COALESCE(p.tenants_sync_url, ''),
+                   COALESCE(p.public_directory_url, ''), COALESCE(p.sync_secret, ''), p.platform_business_id,
+                   COALESCE(p.whatsapp_number, ''), COALESCE(p.status, 'active'), p.created_at,
+                   (SELECT COUNT(*) FROM whatsflow_businesses b
+                    WHERE COALESCE(b.is_platform_bot, FALSE) = FALSE
+                      AND (LOWER(COALESCE(b.partner_slug, '')) = LOWER(p.slug)
+                           OR (LOWER(p.slug) = 'qidvent' AND COALESCE(b.partner_slug, '') = '' AND COALESCE(b.external_store_id, '') <> ''))
+                   ) AS tenant_count
+            FROM whatsflow_partner_platforms p
+            ORDER BY p.id ASC
+            """
+        )
+        rows = cur.fetchall()
+    return [
+        {
+            "id": r[0],
+            "slug": r[1],
+            "name": r[2],
+            "api_base_url": r[3],
+            "tenants_sync_url": r[4],
+            "public_directory_url": r[5],
+            "has_secret": bool(r[6]),
+            "secret_preview": f"{r[6][:6]}...{r[6][-4:]}" if len(r[6] or "") >= 12 else ("set" if r[6] else ""),
+            "platform_business_id": r[7],
+            "whatsapp_number": r[8],
+            "status": r[9],
+            "created_at": r[10].isoformat() if r[10] else None,
+            "tenant_count": int(r[11] or 0),
+        }
+        for r in rows
+    ]
+
+
+@app.post("/api/v1/admin/partners", tags=["Partner Connectors"], dependencies=[Depends(auth.require_super_admin)])
+def create_admin_partner(payload: PartnerConnectorCreateRequest, request: Request) -> dict:
+    """Register ANY new multi-store SaaS Partner Connector in DB with an isolated Platform AI workspace & secret."""
+    ensure_schema_updates()
+    clean_slug = _normalize_partner_slug(payload.slug, payload.name)
+    if clean_slug in ("all", "direct", "admin", "platform"):
+        clean_slug = f"{clean_slug}-saas"
+    gen_secret = (payload.sync_secret or "").strip() or f"wf_part_{secrets.token_urlsafe(24)}"
+    clean_name = payload.name.strip()
+    clean_base = (payload.api_base_url or "").strip().rstrip("/")
+    clean_tenants = (payload.tenants_sync_url or "").strip()
+    clean_dir = (payload.public_directory_url or "").strip()
+    clean_wa = normalize_phone(payload.whatsapp_number) if (payload.whatsapp_number or "").strip() else ""
+    asst_name = (payload.assistant_name or "Lina").strip() or "Lina"
+
+    with get_conn() as conn, conn.cursor() as cur:
+        cur.execute("SELECT 1 FROM whatsflow_partner_platforms WHERE LOWER(slug) = %s LIMIT 1", (clean_slug,))
+        if cur.fetchone():
+            raise HTTPException(status_code=409, detail=f"Partner slug '{clean_slug}' already exists.")
+
+        bot_code = _normalize_store_code(clean_slug.upper()[:16], clean_name)
+        cur.execute(
+            """
+            INSERT INTO whatsflow_businesses (
+                name, industry, welcome_message, ai_tone, assistant_name, business_summary,
+                owner_name, is_platform_bot, store_code, partner_slug, plan_tier, ai_enabled,
+                status, monthly_message_limit, whatsapp_display_number
+            )
+            VALUES (%s, 'software_saas', %s, 'formal', %s, %s, %s, TRUE, %s, %s, 'enterprise', TRUE, 'active', 50000, %s)
+            RETURNING id
+            """,
+            (
+                f"{clean_name} Platform AI",
+                f"Hello! Welcome to {clean_name}. How can I help you today?",
+                asst_name,
+                f"Official onboarding and software assistant for {clean_name}. Answer general plan, setup, and public merchant directory questions cleanly.",
+                f"{clean_name} Admin",
+                bot_code,
+                clean_slug,
+                clean_wa,
+            ),
+        )
+        plat_biz_id = int(cur.fetchone()[0])
+
+        cur.execute(
+            """
+            INSERT INTO whatsflow_partner_platforms (
+                slug, name, api_base_url, tenants_sync_url, public_directory_url,
+                sync_secret, platform_business_id, whatsapp_number, status
+            )
+            VALUES (%s, %s, %s, %s, %s, %s, %s, %s, 'active')
+            RETURNING id, slug, name, api_base_url, tenants_sync_url, public_directory_url,
+                      platform_business_id, whatsapp_number, status, created_at
+            """,
+            (clean_slug, clean_name, clean_base, clean_tenants, clean_dir, gen_secret, plat_biz_id, clean_wa),
+        )
+        p_row = cur.fetchone()
+
+    api_origin = str(request.base_url).rstrip("/")
+    return {
+        "id": p_row[0],
+        "slug": p_row[1],
+        "name": p_row[2],
+        "api_base_url": p_row[3],
+        "tenants_sync_url": p_row[4],
+        "public_directory_url": p_row[5],
+        "platform_business_id": p_row[6],
+        "whatsapp_number": p_row[7],
+        "status": p_row[8],
+        "created_at": p_row[9].isoformat() if p_row[9] else None,
+        "sync_secret": gen_secret,
+        "endpoints": {
+            "sync_url": f"{api_origin}/api/v1/partners/{clean_slug}/sync",
+            "sso_url": f"{api_origin}/api/v1/partners/{clean_slug}/sso",
+            "widget_config_url": f"{api_origin}/api/v1/partners/{clean_slug}/widget/config",
+            "widget_chat_url": f"{api_origin}/api/v1/partners/{clean_slug}/widget/chat",
+        },
+    }
+
+
+@app.patch("/api/v1/admin/partners/{partner_slug}", tags=["Partner Connectors"], dependencies=[Depends(auth.require_super_admin)])
+def update_admin_partner(partner_slug: str, payload: PartnerConnectorUpdateRequest) -> dict:
+    """Update a Partner Connector configuration, pause/activate it, or rotate its secret without touching Render .env."""
+    ensure_schema_updates()
+    clean_slug = _normalize_partner_slug(partner_slug)
+    new_secret = f"wf_part_{secrets.token_urlsafe(24)}" if payload.rotate_secret else None
+    clean_wa = normalize_phone(payload.whatsapp_number) if payload.whatsapp_number is not None and payload.whatsapp_number.strip() else payload.whatsapp_number
+    with get_conn() as conn, conn.cursor() as cur:
+        cur.execute(
+            """
+            UPDATE whatsflow_partner_platforms
+            SET name = COALESCE(NULLIF(%s, ''), name),
+                api_base_url = COALESCE(%s, api_base_url),
+                tenants_sync_url = COALESCE(%s, tenants_sync_url),
+                public_directory_url = COALESCE(%s, public_directory_url),
+                whatsapp_number = COALESCE(%s, whatsapp_number),
+                status = COALESCE(%s, status),
+                sync_secret = COALESCE(%s, sync_secret)
+            WHERE LOWER(slug) = %s
+            RETURNING id, slug, name, COALESCE(api_base_url, ''), COALESCE(tenants_sync_url, ''),
+                      COALESCE(public_directory_url, ''), platform_business_id,
+                      COALESCE(whatsapp_number, ''), COALESCE(status, 'active')
+            """,
+            (
+                (payload.name or "").strip(),
+                payload.api_base_url.strip().rstrip("/") if payload.api_base_url is not None else None,
+                payload.tenants_sync_url.strip() if payload.tenants_sync_url is not None else None,
+                payload.public_directory_url.strip() if payload.public_directory_url is not None else None,
+                clean_wa,
+                payload.status,
+                new_secret,
+                clean_slug,
+            ),
+        )
+        r = cur.fetchone()
+    if not r:
+        raise HTTPException(status_code=404, detail=f"Partner '{clean_slug}' not found.")
+    out = {
+        "id": r[0],
+        "slug": r[1],
+        "name": r[2],
+        "api_base_url": r[3],
+        "tenants_sync_url": r[4],
+        "public_directory_url": r[5],
+        "platform_business_id": r[6],
+        "whatsapp_number": r[7],
+        "status": r[8],
+    }
+    if new_secret:
+        out["sync_secret"] = new_secret
+    return out
+
+
+@app.delete("/api/v1/admin/partners/{partner_slug}", tags=["Partner Connectors"], dependencies=[Depends(auth.require_super_admin)])
+def delete_admin_partner(partner_slug: str) -> dict:
+    """Remove a Partner Connector record from WhatsFlow."""
+    ensure_schema_updates()
+    clean_slug = _normalize_partner_slug(partner_slug)
+    with get_conn() as conn, conn.cursor() as cur:
+        cur.execute("DELETE FROM whatsflow_partner_platforms WHERE LOWER(slug) = %s RETURNING slug", (clean_slug,))
+        row = cur.fetchone()
+    if not row:
+        raise HTTPException(status_code=404, detail=f"Partner '{clean_slug}' not found.")
+    return {"deleted_slug": row[0]}
+
+
+@app.post("/api/v1/admin/partners/{partner_slug}/sync", tags=["Partner Connectors"], dependencies=[Depends(auth.require_super_admin)])
+def trigger_admin_partner_sync(partner_slug: str) -> dict:
+    """Pull tenant workspaces from ANY configured Partner SaaS platform endpoint."""
+    ensure_schema_updates()
+    clean_slug = _normalize_partner_slug(partner_slug)
+    with get_conn() as conn, conn.cursor() as cur:
+        p_cfg = _resolve_partner_config(cur, clean_slug)
+    if not p_cfg:
+        raise HTTPException(status_code=404, detail=f"Partner '{clean_slug}' not found.")
+    t_url = (p_cfg.get("tenants_sync_url") or "").strip() or (
+        f"{p_cfg['api_base_url'].rstrip('/')}/api/v1/whatsflow-widget/internal-tenants" if p_cfg.get("api_base_url") else ""
+    )
+    try:
+        return _pull_partner_stores(clean_slug, p_cfg["sync_secret"], t_url, label=p_cfg.get("name") or clean_slug)
+    except Exception as exc:
+        raise HTTPException(status_code=502, detail=f"Failed syncing from {p_cfg.get('name') or clean_slug}: {exc}") from exc
+
+
+@app.post("/api/v1/partners/{partner_slug}/sync", tags=["Partner Connectors"])
+def sync_partner_store_entitlement(
+    partner_slug: str,
+    payload: QidventSyncRequest,
+    x_partner_secret: Optional[str] = Header(default=None),
+    x_qidvent_sync_secret: Optional[str] = Header(default=None),
+) -> dict:
+    """Generic signed server-to-server webhook for ANY Partner SaaS to provision/update tenant stores."""
+    ensure_schema_updates()
+    clean_slug = _normalize_partner_slug(partner_slug)
+    provided = (x_partner_secret or x_qidvent_sync_secret or "").strip()
+    with get_conn() as conn, conn.cursor() as cur:
+        p_cfg = _resolve_partner_config(cur, clean_slug)
+        if not p_cfg or p_cfg.get("status") != "active":
+            raise HTTPException(status_code=404, detail=f"Partner connector '{clean_slug}' is not active or not registered.")
+        expected = (p_cfg.get("sync_secret") or "").strip()
+        if not expected or not provided or not hmac.compare_digest(provided, expected):
+            raise HTTPException(status_code=401, detail="Invalid partner sync secret.")
+        return _upsert_partner_synced_store(cur, clean_slug, payload)
 
 
 @app.post("/api/v1/admin/sync-qidvent", tags=["Super Admin"], dependencies=[Depends(auth.require_super_admin)])
@@ -2125,13 +2665,19 @@ def sync_qidvent_store_entitlement(
 ) -> dict:
     """Signed server-to-server webhook for Qidvent to provision/update store owners, plans, and AI access."""
     expected = os.getenv("QIDVENT_SYNC_SECRET", "").strip()
-    if not expected:
-        raise HTTPException(status_code=503, detail="QIDVENT_SYNC_SECRET is not configured.")
-    if not x_qidvent_sync_secret or not hmac.compare_digest(x_qidvent_sync_secret.strip(), expected):
-        raise HTTPException(status_code=401, detail="Invalid Qidvent sync secret.")
     ensure_schema_updates()
+    if expected:
+        if not x_qidvent_sync_secret or not hmac.compare_digest(x_qidvent_sync_secret.strip(), expected):
+            raise HTTPException(status_code=401, detail="Invalid Qidvent sync secret.")
+        with get_conn() as conn, conn.cursor() as cur:
+            return _upsert_partner_synced_store(cur, "qidvent", payload)
     with get_conn() as conn, conn.cursor() as cur:
-        return _upsert_qidvent_synced_store(cur, payload)
+        p_cfg = _resolve_partner_config(cur, "qidvent")
+        if not p_cfg or not p_cfg.get("sync_secret"):
+            raise HTTPException(status_code=503, detail="QIDVENT_SYNC_SECRET is not configured.")
+        if not x_qidvent_sync_secret or not hmac.compare_digest(x_qidvent_sync_secret.strip(), p_cfg["sync_secret"]):
+            raise HTTPException(status_code=401, detail="Invalid Qidvent sync secret.")
+        return _upsert_partner_synced_store(cur, "qidvent", payload)
 
 
 def _require_developer_pin_if_set(business_id: int, provided_pin: str | None) -> None:

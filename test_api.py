@@ -2879,6 +2879,166 @@ def test_staff_sync_live_facilities_roles_and_blank_phones():
     assert [r[1] for r in role_inserts] == ["pharmacist", "sales_rep"]
 
 
+def test_multi_partner_saas_connectors_no_env_isolation(monkeypatch):
+    import auth
+
+    monkeypatch.delenv("QIDVENT_SYNC_SECRET", raising=False)
+    admin_tok = auth.create_user_token(1, "founder@whatsflow.ai", "super_admin", "Founder")
+
+    # 1. Super Admin registers a new SaaS partner ("Acme POS") directly in DB without touching Render .env
+    with patch("api.ensure_schema_updates"), patch("api.get_conn") as mock_conn:
+        mock_cur = mock_conn.return_value.__enter__.return_value.cursor.return_value.__enter__.return_value
+        mock_cur.fetchone.side_effect = [
+            None,   # slug does not exist yet
+            (70,),  # INSERT INTO whatsflow_businesses (Platform AI bot for Acme POS) RETURNING id
+            (5, "acmepos", "Acme POS", "https://acmepos.io", "", "", 70, "+447700900999", "active", None),
+        ]
+        create_res = client.post(
+            "/api/v1/admin/partners",
+            json={
+                "name": "Acme POS",
+                "slug": "acmepos",
+                "api_base_url": "https://acmepos.io",
+                "whatsapp_number": "+447700900999",
+            },
+            headers={"Authorization": f"Bearer {admin_tok}"},
+        )
+    assert create_res.status_code == 200
+    c_body = create_res.json()
+    assert c_body["slug"] == "acmepos"
+    assert c_body["platform_business_id"] == 70
+    assert c_body["sync_secret"].startswith("wf_part_")
+    assert "/api/v1/partners/acmepos/sync" in c_body["endpoints"]["sync_url"]
+    assert "/api/v1/partners/acmepos/sso" in c_body["endpoints"]["sso_url"]
+
+    partner_secret = c_body["sync_secret"]
+    acme_partner_row = (
+        5, "acmepos", "Acme POS", "https://acmepos.io", "", "", partner_secret, 70, "+447700900999", "active", None
+    )
+
+    # 2. Wrong partner secret is rejected with 401; valid secret provisions (partner_slug='acmepos', external_store_id='44')
+    with patch("api.ensure_schema_updates"), patch("api.get_conn") as mock_conn:
+        mock_cur = mock_conn.return_value.__enter__.return_value.cursor.return_value.__enter__.return_value
+        mock_cur.fetchone.return_value = acme_partner_row
+        bad_sync = client.post(
+            "/api/v1/partners/acmepos/sync",
+            json={"external_store_id": "44", "store_name": "Acme Store 44", "owner_email": "ops@acme44.uk", "plan_tier": "growth"},
+            headers={"X-Partner-Secret": "wrong_secret"},
+        )
+    assert bad_sync.status_code == 401
+
+    with patch("api.ensure_schema_updates"), patch("api.get_conn") as mock_conn:
+        mock_cur = mock_conn.return_value.__enter__.return_value.cursor.return_value.__enter__.return_value
+        mock_cur.fetchone.side_effect = [
+            acme_partner_row,  # _resolve_partner_config
+            None,              # user lookup
+            (88,),             # INSERT user
+            None,              # business lookup by (partner_slug='acmepos', external_store_id='44')
+            (95, "ACMESTORE44", "growth", True, "active", True),  # INSERT business
+        ]
+        ok_sync = client.post(
+            "/api/v1/partners/acmepos/sync",
+            json={"external_store_id": "44", "store_name": "Acme Store 44", "owner_email": "ops@acme44.uk", "plan_tier": "growth"},
+            headers={"X-Partner-Secret": partner_secret},
+        )
+    assert ok_sync.status_code == 200
+    assert ok_sync.json()["partner_slug"] == "acmepos"
+    assert ok_sync.json()["business_id"] == 95
+
+    # 3. Partner SSO signs in strictly scoped to (partner_slug='acmepos', external_store_id='44')
+    import base64
+    import time as _time
+    claims = {"email": "ops@acme44.uk", "external_store_id": "44", "exp": int(_time.time()) + 300}
+    b64 = base64.urlsafe_b64encode(json.dumps(claims).encode("utf-8")).decode("ascii").rstrip("=")
+    sig = hmac.new(partner_secret.encode("utf-8"), b64.encode("ascii"), hashlib.sha256).hexdigest()
+
+    with patch("api.ensure_schema_updates"), patch("api.get_conn") as mock_conn:
+        mock_cur = mock_conn.return_value.__enter__.return_value.cursor.return_value.__enter__.return_value
+        mock_cur.fetchone.side_effect = [
+            acme_partner_row,
+            (88, "ops@acme44.uk", "Acme Owner", "store_owner", "active"),
+            (2, "active"),
+            (95,),
+        ]
+        mock_cur.fetchall.return_value = [(95, "Acme Store 44", "growth", True, "active", "ACMESTORE44", 88)]
+        sso_res = client.post("/api/v1/partners/acmepos/sso", json={"token": f"{b64}.{sig}"})
+    assert sso_res.status_code == 200
+    assert sso_res.json()["partner_slug"] == "acmepos"
+    assert sso_res.json()["target_business_id"] == 95
+
+    # 4. Partner-scoped widget config & Store AI mode serve ONLY that partner's bots cleanly
+    with patch("api.ensure_schema_updates"), patch("api.get_conn") as mock_conn:
+        mock_cur = mock_conn.return_value.__enter__.return_value.cursor.return_value.__enter__.return_value
+        mock_cur.fetchone.side_effect = [
+            acme_partner_row,
+            (70, "Nova", "Acme POS Platform AI", "+447700900999"),
+        ]
+        w_cfg = client.get("/api/v1/partners/acmepos/widget/config")
+    assert w_cfg.status_code == 200
+    assert w_cfg.json()["partner_slug"] == "acmepos"
+    assert w_cfg.json()["platform_business_id"] == 70
+    assert w_cfg.json()["whatsapp_number"] == "447700900999"
+
+    with patch("api.ensure_schema_updates"), patch("api.get_conn") as mock_conn, patch(
+        "api.handle_widget_chat",
+        return_value={"reply": "Acme Store 44 has 12 units.", "assistant_name": "Nova", "business_name": "Acme Store 44", "store_code": "ACMESTORE44"},
+    ) as mock_hwc:
+        mock_cur = mock_conn.return_value.__enter__.return_value.cursor.return_value.__enter__.return_value
+        mock_cur.fetchone.side_effect = [
+            acme_partner_row,
+            acme_partner_row,
+            (70, "Nova", "Acme POS Platform AI", "+447700900999"),
+            (95, "active", True, ""),
+        ]
+        w_chat = client.post(
+            "/api/v1/partners/acmepos/widget/chat",
+            json={"message": "Stock check?", "mode": "store", "external_store_id": "44"},
+            headers={"X-Partner-Secret": partner_secret},
+        )
+    assert w_chat.status_code == 200
+    assert w_chat.json()["partner_slug"] == "acmepos"
+    mock_hwc.assert_called_once_with(95, "Stock check?", [], "owner")
+
+    # 5. Super Admin can rotate partner secret cleanly without Render .env changes
+    with patch("api.ensure_schema_updates"), patch("api.get_conn") as mock_conn:
+        mock_cur = mock_conn.return_value.__enter__.return_value.cursor.return_value.__enter__.return_value
+        mock_cur.fetchone.return_value = (
+            5, "acmepos", "Acme POS", "https://acmepos.io", "", "", 70, "+447700900999", "active"
+        )
+        rot_res = client.patch(
+            "/api/v1/admin/partners/acmepos",
+            json={"rotate_secret": True},
+            headers={"Authorization": f"Bearer {admin_tok}"},
+        )
+    assert rot_res.status_code == 200
+    assert rot_res.json()["sync_secret"].startswith("wf_part_")
+    assert rot_res.json()["sync_secret"] != partner_secret
+
+    # 6. Legacy /api/v1/widget/chat (mode=store) works via DB partner connector 'qidvent' with ZERO Render .env variables
+    qid_row = (
+        6, "qidvent", "Qidvent", "https://qidvent.com", "", "", "wf_part_qid_db_99", 71, "+2348072178062", "active", None
+    )
+    with patch("api.ensure_schema_updates"), patch("api.get_conn") as mock_conn, patch(
+        "api.handle_widget_chat",
+        return_value={"reply": "You have 14 units.", "assistant_name": "Lina", "business_name": "Jim Marof", "store_code": "JIMMAROF"},
+    ):
+        mock_cur = mock_conn.return_value.__enter__.return_value.cursor.return_value.__enter__.return_value
+        mock_cur.fetchone.side_effect = [
+            (71, "Lina", "Qidvent Platform AI", "+2348072178062"),
+            qid_row,
+            (3, "active", True),
+        ]
+        qid_db_chat = client.post(
+            "/api/v1/widget/chat",
+            json={"message": "Stock check?", "mode": "store", "external_store_id": "3"},
+            headers={"X-Qidvent-Sync-Secret": "wf_part_qid_db_99"},
+        )
+    assert qid_db_chat.status_code == 200
+    assert qid_db_chat.json()["store_code"] == "JIMMAROF"
+
+
+
+
 
 
 

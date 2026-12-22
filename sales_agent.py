@@ -30,20 +30,38 @@ GEN_MODEL = os.getenv("GEMINI_MODEL", "gemini-3.5-flash-lite")
 FALLBACK_MODELS = ["gemini-2.5-flash", "gemini-2.5-flash-lite"]
 
 
-def _query_public_qidvent_stores() -> dict:
-    """Fetch publicly listed Qidvent stores and count owner-hidden stores for Platform AI."""
+def _query_public_partner_stores(partner_slug: str = "") -> dict:
+    """Fetch publicly listed stores for a connected multi-store partner platform and count owner-hidden stores."""
+    clean_slug = (partner_slug or "").strip().lower()
     try:
         with get_conn() as conn, conn.cursor() as cur:
-            cur.execute(
-                """
-                SELECT name, COALESCE(store_code, ''), COALESCE(ai_enabled, TRUE), COALESCE(directory_visible, TRUE)
-                FROM whatsflow_businesses
-                WHERE COALESCE(is_platform_bot, FALSE) = FALSE
-                  AND COALESCE(status, 'active') = 'active'
-                  AND COALESCE(external_store_id, '') <> ''
-                ORDER BY id ASC
-                """
-            )
+            if clean_slug:
+                cur.execute(
+                    """
+                    SELECT name, COALESCE(store_code, ''), COALESCE(ai_enabled, TRUE), COALESCE(directory_visible, TRUE)
+                    FROM whatsflow_businesses
+                    WHERE COALESCE(is_platform_bot, FALSE) = FALSE
+                      AND COALESCE(status, 'active') = 'active'
+                      AND COALESCE(external_store_id, '') <> ''
+                      AND (
+                          LOWER(COALESCE(partner_slug, '')) = %s
+                          OR (%s = 'qidvent' AND COALESCE(partner_slug, '') = '')
+                      )
+                    ORDER BY id ASC
+                    """,
+                    (clean_slug, clean_slug),
+                )
+            else:
+                cur.execute(
+                    """
+                    SELECT name, COALESCE(store_code, ''), COALESCE(ai_enabled, TRUE), COALESCE(directory_visible, TRUE)
+                    FROM whatsflow_businesses
+                    WHERE COALESCE(is_platform_bot, FALSE) = FALSE
+                      AND COALESCE(status, 'active') = 'active'
+                      AND COALESCE(external_store_id, '') <> ''
+                    ORDER BY id ASC
+                    """
+                )
             rows = cur.fetchall()
     except Exception as exc:
         return {"public_stores": [], "public_count": 0, "hidden_count": 0, "error": str(exc)}
@@ -76,8 +94,8 @@ def _query_public_qidvent_stores() -> dict:
 
 
 def list_registered_qidvent_stores() -> dict:
-    """Return publicly listed stores registered on Qidvent and the count of stores hidden by owner privacy."""
-    return _query_public_qidvent_stores()
+    """Backward-compatible wrapper returning publicly listed external partner stores and privacy count."""
+    return _query_public_partner_stores()
 
 TONE_INSTRUCTIONS = {
     "friendly_lagos": (
@@ -341,7 +359,8 @@ def get_chat_context(business_id: int, customer_phone: str, msg_limit: int = 8, 
                    COALESCE(live_api_auth_type, 'x_api_key'),
                    COALESCE(live_api_auth_header, ''),
                    COALESCE(webhook_url, ''),
-                   COALESCE(webhook_secret, '')
+                   COALESCE(webhook_secret, ''),
+                   COALESCE(partner_slug, '')
             FROM whatsflow_businesses
             WHERE id = %s
             """,
@@ -376,6 +395,7 @@ def get_chat_context(business_id: int, customer_phone: str, msg_limit: int = 8, 
             "live_api_auth_header": (b_row[20] or "") if len(b_row) > 20 else "",
             "webhook_url": (b_row[21] or "") if len(b_row) > 21 else "",
             "webhook_secret": (b_row[22] or "") if len(b_row) > 22 else "",
+            "partner_slug": (b_row[23] or "") if len(b_row) > 23 else "",
         }
 
         cur.execute(
@@ -2044,7 +2064,15 @@ def handle_whatsapp_message(
     )
     booking_tools = [check_available_slots, book_appointment, *mcp_tool_list, *visual_tools]
 
-    platform_tools = [list_registered_qidvent_stores] if business.get("is_platform_bot") else []
+    platform_tools = []
+    if business.get("is_platform_bot"):
+        bot_partner_slug = (business.get("partner_slug") or "").strip()
+
+        def list_registered_partner_stores() -> dict:
+            """List public stores or businesses connected to this software platform and privacy-hidden count."""
+            return _query_public_partner_stores(bot_partner_slug)
+
+        platform_tools = [list_registered_partner_stores]
 
     if staff_member:
         active_tools = list(dict.fromkeys([*live_tools, *booking_tools, *platform_tools]))
@@ -2084,11 +2112,11 @@ def handle_whatsapp_message(
     )
 
     platform_bot_rule = (
-        "QIDVENT PLATFORM MODE: You are the official Qidvent software & platform assistant. "
-        "Answer general questions about Qidvent POS/inventory plans, pricing, supported hardware (like Bluetooth printers), and getting started as a store owner. "
-        "If anyone asks to list registered stores or businesses using Qidvent, ALWAYS call list_registered_qidvent_stores(). List only the public_stores returned (including #STORECODE when provided), and if hidden_count > 0, clearly mention the privacy_note that there are more registered stores that cannot be displayed based on store owners' privacy policy. "
-        "You NEVER have access to hidden store names or any individual tenant store's private sales, customers, or staff records. "
-        "If someone wants to reach an active public store on Qidvent, tell them to reply with that store's #STORECODE. "
+        f"PLATFORM ASSISTANT MODE ({business['name']}): You are the official software and onboarding assistant for {business['name']}. "
+        "Answer general questions about platform plans, pricing, supported hardware, features, and getting started as a business owner. "
+        "If anyone asks to list registered stores or businesses on this platform, ALWAYS call list_registered_partner_stores(). List only the public_stores returned (including #STORECODE when provided), and if hidden_count > 0, clearly mention the privacy_note that there are more registered stores that cannot be displayed based on owners' privacy policy. "
+        "You NEVER have access to hidden store names or any individual tenant business's private sales, customers, or staff records. "
+        "If someone wants to reach an active public store on this platform, tell them to reply with that store's #STORECODE."
         if business.get("is_platform_bot")
         else ""
     )
@@ -2492,7 +2520,7 @@ def handle_widget_chat(
                    COALESCE(owner_name, ''), COALESCE(is_platform_bot, FALSE),
                    COALESCE(store_code, ''), COALESCE(live_api_auth_type, 'x_api_key'),
                    COALESCE(live_api_auth_header, ''), COALESCE(webhook_url, ''),
-                   COALESCE(webhook_secret, '')
+                   COALESCE(webhook_secret, ''), COALESCE(partner_slug, '')
             FROM whatsflow_businesses
             WHERE id = %s
             """,
@@ -2528,6 +2556,7 @@ def handle_widget_chat(
         "live_api_auth_header": (b_row[16] or "") if len(b_row) > 16 else "",
         "webhook_url": (b_row[17] or "") if len(b_row) > 17 else "",
         "webhook_secret": (b_row[18] or "") if len(b_row) > 18 else "",
+        "partner_slug": (b_row[19] or "") if len(b_row) > 19 else "",
     }
     widget_cust_perms = (
         [p.strip() for p in cust_perm_row[0].split(",") if p.strip()]
@@ -2546,7 +2575,13 @@ def handle_widget_chat(
 
     tools = []
     if business["is_platform_bot"]:
-        tools.append(list_registered_qidvent_stores)
+        bot_partner_slug = (business.get("partner_slug") or "").strip()
+
+        def list_registered_partner_stores() -> dict:
+            """List public stores or businesses registered on this partner platform and privacy-hidden count."""
+            return _query_public_partner_stores(bot_partner_slug)
+
+        tools.append(list_registered_partner_stores)
     else:
         allowed_widget_sources = (
             live_sources
@@ -2600,8 +2635,8 @@ def handle_widget_chat(
 
     tone_style = TONE_INSTRUCTIONS.get(business["ai_tone"], TONE_INSTRUCTIONS["friendly_lagos"])
     platform_guard = (
-        "You are Qidvent's official software & onboarding AI rep. Help visitors and store users understand Qidvent POS/inventory plans, features, Bluetooth printer compatibility, and WhatsFlow AI. "
-        "If anyone asks to list registered stores or businesses on Qidvent, call list_registered_qidvent_stores() and list public_stores while noting hidden_count privacy stores if > 0. Never invent or expose hidden stores or private store records."
+        f"You are the official software and onboarding AI rep for {business['name']}. Help visitors and users understand plans, features, supported hardware, and WhatsFlow AI automation. "
+        "If anyone asks to list registered stores or businesses on this platform, call list_registered_partner_stores() and list public_stores while noting hidden_count privacy stores if > 0. Never invent or expose hidden stores or private tenant records."
         if business["is_platform_bot"]
         else f"You are {business['assistant_name']}, AI assistant for {business['name']}. Answer based strictly on BUSINESS OVERVIEW, CATALOG, and live store tools if available."
     )

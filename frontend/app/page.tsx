@@ -1938,13 +1938,17 @@ export default function WhatsFlowDashboard() {
   useEffect(() => {
     const params = typeof window !== "undefined" ? new URLSearchParams(window.location.search) : null;
     const ssoToken = params?.get("sso")?.trim();
+    const ssoPartner = params?.get("partner")?.trim();
     if (!ssoToken) {
       void loadBusinesses();
       return;
     }
     (async () => {
       try {
-        const res = await apiFetch("/api/v1/auth/qidvent-sso", {
+        const ssoUrl = ssoPartner
+          ? `/api/v1/partners/${encodeURIComponent(ssoPartner)}/sso`
+          : "/api/v1/auth/qidvent-sso";
+        const res = await apiFetch(ssoUrl, {
           method: "POST",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({ token: ssoToken }),

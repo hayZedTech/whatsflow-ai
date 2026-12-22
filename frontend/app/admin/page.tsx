@@ -19,7 +19,8 @@ interface TenantStore {
   name: string;
   store_code: string;
   external_store_id: string | null;
-  source?: "qidvent" | "direct";
+  partner_slug?: string;
+  source?: string;
   industry?: string;
   plan_tier: "starter" | "growth" | "professional" | "enterprise";
   ai_enabled: boolean;
@@ -34,9 +35,26 @@ interface TenantStore {
   messages_this_month: number;
 }
 
+interface PartnerConnector {
+  id: number;
+  slug: string;
+  name: string;
+  api_base_url: string;
+  tenants_sync_url: string;
+  public_directory_url: string;
+  has_secret: boolean;
+  secret_preview: string;
+  platform_business_id: number | null;
+  whatsapp_number: string;
+  status: "active" | "paused";
+  created_at: string | null;
+  tenant_count: number;
+}
+
 interface PlatformBot {
   id: number;
   name: string;
+  partner_slug?: string;
   assistant_name: string | null;
   welcome_message: string;
   business_summary: string | null;
@@ -78,15 +96,32 @@ export default function SuperAdminPage() {
   const [bootstrapRole, setBootstrapRole] = useState<"super_admin" | "developer">("super_admin");
   const [passcodeInput, setPasscodeInput] = useState("");
 
-  const [activeTab, setActiveTab] = useState<"platform" | "owners" | "tenants">("platform");
+  const [activeTab, setActiveTab] = useState<"platform" | "owners" | "tenants" | "partners">("platform");
   const [notice, setNotice] = useState("");
   const [errorMsg, setErrorMsg] = useState("");
 
   const [platformBot, setPlatformBot] = useState<PlatformBot | null>(null);
+  const [platformBots, setPlatformBots] = useState<PlatformBot[]>([]);
   const [myStores, setMyStores] = useState<MyStoreShortcut[]>([]);
   const [stats, setStats] = useState<AdminStats | null>(null);
   const [users, setUsers] = useState<AdminUser[]>([]);
   const [tenants, setTenants] = useState<TenantStore[]>([]);
+  const [partners, setPartners] = useState<PartnerConnector[]>([]);
+
+  // New Partner Connector form & one-time credential reveal
+  const [partnerName, setPartnerName] = useState("");
+  const [partnerSlugInput, setPartnerSlugInput] = useState("");
+  const [partnerApiBase, setPartnerApiBase] = useState("");
+  const [partnerTenantsUrl, setPartnerTenantsUrl] = useState("");
+  const [partnerWaNumber, setPartnerWaNumber] = useState("");
+  const [creatingPartner, setCreatingPartner] = useState(false);
+  const [revealedPartnerCreds, setRevealedPartnerCreds] = useState<{
+    slug: string;
+    name: string;
+    sync_secret: string;
+    endpoints?: { sync_url?: string; sso_url?: string; widget_config_url?: string; widget_chat_url?: string };
+  } | null>(null);
+  const [syncingPartnerSlug, setSyncingPartnerSlug] = useState<string | null>(null);
 
   // Platform bot form
   const [botName, setBotName] = useState("Platform General AI");
@@ -119,6 +154,23 @@ export default function SuperAdminPage() {
   const [directBizCode, setDirectBizCode] = useState("");
   const [creatingDirectBiz, setCreatingDirectBiz] = useState(false);
 
+  const populateBotForm = useCallback((bot: PlatformBot | null) => {
+    setPlatformBot(bot);
+    if (!bot) return;
+    setBotName(bot.name || "Platform General AI");
+    setBotAssistant(bot.assistant_name || "Lina");
+    setBotOwnerName(bot.owner_name || "Platform Admin");
+    setBotWelcome(bot.welcome_message || "");
+    setBotSummary(bot.business_summary || "");
+    const parsedEsc = (bot.escalation_phone || "")
+      .split(",")
+      .map((s) => s.trim())
+      .filter(Boolean)
+      .slice(0, 5);
+    setBotEscalations(parsedEsc.length > 0 ? parsedEsc : [""]);
+    setBotDisplayNumber(bot.whatsapp_display_number || "");
+  }, []);
+
   const loadAdminData = useCallback(async () => {
     setCheckingAuth(true);
     setErrorMsg("");
@@ -134,34 +186,28 @@ export default function SuperAdminPage() {
       setAuthenticated(true);
       setStats(ovData.stats || null);
       setMyStores(Array.isArray(ovData.my_stores) ? ovData.my_stores : []);
-      const bot: PlatformBot | null = ovData.platform_bot || null;
-      setPlatformBot(bot);
-      if (bot) {
-        setBotName(bot.name || "Platform General AI");
-        setBotAssistant(bot.assistant_name || "Lina");
-        setBotOwnerName(bot.owner_name || "Platform Admin");
-        setBotWelcome(bot.welcome_message || "");
-        setBotSummary(bot.business_summary || "");
-        const parsedEsc = (bot.escalation_phone || "")
-          .split(",")
-          .map((s) => s.trim())
-          .filter(Boolean)
-          .slice(0, 5);
-        setBotEscalations(parsedEsc.length > 0 ? parsedEsc : [""]);
-        setBotDisplayNumber(bot.whatsapp_display_number || "");
-      }
-      const [uRes, tRes] = await Promise.all([
+      const allBots: PlatformBot[] = Array.isArray(ovData.platform_bots)
+        ? ovData.platform_bots
+        : ovData.platform_bot
+        ? [ovData.platform_bot]
+        : [];
+      setPlatformBots(allBots);
+      const bot: PlatformBot | null = allBots[0] || ovData.platform_bot || null;
+      populateBotForm(bot);
+      const [uRes, tRes, pRes] = await Promise.all([
         apiFetch("/api/v1/admin/users"),
         apiFetch("/api/v1/admin/tenants"),
+        apiFetch("/api/v1/admin/partners"),
       ]);
       if (uRes.ok) setUsers(await uRes.json());
       if (tRes.ok) setTenants(await tRes.json());
+      if (pRes.ok) setPartners(await pRes.json());
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : "Failed to load admin console");
     } finally {
       setCheckingAuth(false);
     }
-  }, []);
+  }, [populateBotForm]);
 
   useEffect(() => {
     void loadAdminData();
@@ -331,6 +377,92 @@ export default function SuperAdminPage() {
       setErrorMsg(err instanceof Error ? err.message : "Failed registering business");
     } finally {
       setCreatingDirectBiz(false);
+    }
+  }
+
+  async function handleCreatePartner(e: React.FormEvent) {
+    e.preventDefault();
+    if (!partnerName.trim()) return;
+    setCreatingPartner(true);
+    setErrorMsg("");
+    setNotice("");
+    try {
+      const res = await apiFetch("/api/v1/admin/partners", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          name: partnerName.trim(),
+          slug: partnerSlugInput.trim() || undefined,
+          api_base_url: partnerApiBase.trim() || undefined,
+          tenants_sync_url: partnerTenantsUrl.trim() || undefined,
+          whatsapp_number: partnerWaNumber.trim() || undefined,
+        }),
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.detail || "Failed creating Partner Connector");
+      setPartnerName("");
+      setPartnerSlugInput("");
+      setPartnerApiBase("");
+      setPartnerTenantsUrl("");
+      setPartnerWaNumber("");
+      setRevealedPartnerCreds({
+        slug: data.slug,
+        name: data.name,
+        sync_secret: data.sync_secret,
+        endpoints: data.endpoints,
+      });
+      setNotice(`Registered Partner Connector "${data.name}" (${data.slug}) without any server .env edits.`);
+      await loadAdminData();
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : "Failed creating Partner Connector");
+    } finally {
+      setCreatingPartner(false);
+    }
+  }
+
+  async function handlePartnerAction(
+    slug: string,
+    action: "sync" | "rotate" | "toggle" | "delete",
+    currentStatus?: "active" | "paused"
+  ) {
+    setErrorMsg("");
+    setNotice("");
+    try {
+      if (action === "sync") {
+        setSyncingPartnerSlug(slug);
+        const res = await apiFetch(`/api/v1/admin/partners/${encodeURIComponent(slug)}/sync`, { method: "POST" });
+        const data = await res.json();
+        if (!res.ok) throw new Error(data.detail || "Sync failed");
+        setNotice(data.skipped ? data.reason : `Synced ${data.synced ?? 0} workspace(s) from ${slug}.`);
+      } else if (action === "rotate") {
+        const res = await apiFetch(`/api/v1/admin/partners/${encodeURIComponent(slug)}`, {
+          method: "PATCH",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ rotate_secret: true }),
+        });
+        const data = await res.json();
+        if (!res.ok) throw new Error(data.detail || "Rotate failed");
+        setRevealedPartnerCreds({ slug: data.slug, name: data.name, sync_secret: data.sync_secret });
+        setNotice(`Rotated secret for ${data.name}. Copy the new secret shown above.`);
+      } else if (action === "toggle") {
+        const nextStatus = currentStatus === "active" ? "paused" : "active";
+        const res = await apiFetch(`/api/v1/admin/partners/${encodeURIComponent(slug)}`, {
+          method: "PATCH",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ status: nextStatus }),
+        });
+        if (!res.ok) throw new Error("Failed updating partner status");
+        setNotice(`Partner "${slug}" is now ${nextStatus}.`);
+      } else if (action === "delete") {
+        const res = await apiFetch(`/api/v1/admin/partners/${encodeURIComponent(slug)}`, { method: "DELETE" });
+        if (!res.ok) throw new Error("Failed removing partner");
+        setNotice(`Removed Partner Connector "${slug}".`);
+      }
+      await loadAdminData();
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : "Partner action failed");
+    } finally {
+      setSyncingPartnerSlug(null);
     }
   }
 
@@ -626,6 +758,7 @@ export default function SuperAdminPage() {
           {[
             { id: "platform" as const, label: "Platform General AI" },
             { id: "tenants" as const, label: `All Businesses (${tenants.length})` },
+            { id: "partners" as const, label: `Partner Connectors (${partners.length})` },
             { id: "owners" as const, label: `Users & Admins (${users.length})` },
           ].map((t) => (
             <button
@@ -724,7 +857,8 @@ export default function SuperAdminPage() {
                 </thead>
                 <tbody className="divide-y divide-gray-100 dark:divide-slate-800">
                   {tenants.map((t) => {
-                    const isQidvent = Boolean(t.external_store_id);
+                    const isSyncedPartner = Boolean(t.external_store_id);
+                    const partnerBadge = t.partner_slug || (isSyncedPartner ? "partner" : "Direct");
                     return (
                     <tr key={t.id}>
                       <td className="p-3">
@@ -732,7 +866,7 @@ export default function SuperAdminPage() {
                           #{t.id} {t.name}
                         </div>
                         <div className="text-[11px] text-gray-500 font-mono">
-                          Code: #{t.store_code} {t.industry ? `| ${t.industry}` : ""} {t.external_store_id ? `| Ext ID #${t.external_store_id}` : ""}
+                          Code: #{t.store_code} {t.industry ? `| ${t.industry}` : ""} {t.external_store_id ? `| ${partnerBadge} #${t.external_store_id}` : ""}
                         </div>
                       </td>
                       <td className="p-3">
@@ -742,13 +876,13 @@ export default function SuperAdminPage() {
                       <td className="p-3">
                         <div className="flex flex-wrap items-center gap-1">
                           <span
-                            className={`px-2 py-0.5 rounded-full text-[10px] font-bold ${
-                              isQidvent
+                            className={`px-2 py-0.5 rounded-full text-[10px] font-bold uppercase ${
+                              isSyncedPartner
                                 ? "bg-indigo-100 text-indigo-800 dark:bg-indigo-950/60 dark:text-indigo-200"
                                 : "bg-teal-100 text-teal-800 dark:bg-teal-950/60 dark:text-teal-200"
                             }`}
                           >
-                            {isQidvent ? "Connected Sync" : "Direct"}
+                            {isSyncedPartner ? partnerBadge : "Direct"}
                           </span>
                           <span className="px-2 py-0.5 rounded-full bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-200 uppercase text-[10px] font-bold">
                             {t.plan_tier}
@@ -767,13 +901,13 @@ export default function SuperAdminPage() {
                             ? "Suspended"
                             : t.ai_enabled
                             ? "AI Active"
-                            : isQidvent
+                            : isSyncedPartner
                             ? "Plan Locked"
                             : "AI Disabled"}
                         </span>
                       </td>
                       <td className="p-3">
-                        {!isQidvent ? (
+                        {!isSyncedPartner ? (
                           <span className="px-2.5 py-1 rounded-full text-[11px] font-bold bg-slate-100 text-slate-600 dark:bg-slate-800 dark:text-slate-300">
                             Widget / Direct
                           </span>
@@ -804,7 +938,7 @@ export default function SuperAdminPage() {
                           >
                             Link Owner / #Code
                           </button>
-                          {!isQidvent && (
+                          {!isSyncedPartner && (
                             <button
                               type="button"
                               onClick={() =>
@@ -839,15 +973,14 @@ export default function SuperAdminPage() {
 
             <div className="bg-slate-100/80 dark:bg-slate-900/60 rounded-2xl border border-gray-200 dark:border-slate-800 p-3.5 text-xs text-gray-700 dark:text-slate-300 flex flex-wrap items-center justify-between gap-3">
               <div className="max-w-2xl">
-                <strong>Optional External Platform Sync:</strong> If any clients originate from Qidvent (one of the supported external SaaS connectors), pull their latest plan tiers and entitlements below. Other businesses can connect their own APIs directly inside their workspace Settings.
+                <strong>Multi-Partner SaaS Connectors:</strong> Manage external SaaS platforms and marketplace integrations under <strong>Partner Connectors</strong> with zero server `.env` edits.
               </div>
               <button
                 type="button"
-                disabled={syncingTenants}
-                onClick={() => void handleSyncFromQidvent()}
-                className="px-3 py-1.5 rounded-xl bg-slate-800 hover:bg-slate-700 dark:bg-slate-800 dark:hover:bg-slate-700 disabled:opacity-60 text-white font-bold cursor-pointer whitespace-nowrap"
+                onClick={() => setActiveTab("partners")}
+                className="px-3 py-1.5 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white font-bold cursor-pointer whitespace-nowrap"
               >
-                {syncingTenants ? "Syncing..." : "Pull Qidvent Connector"}
+                Open Partner Connectors
               </button>
             </div>
           </div>
@@ -961,25 +1094,200 @@ export default function SuperAdminPage() {
                 </tbody>
               </table>
             </div>
+          </div>
+        )}
 
-            <div className="bg-slate-100/80 dark:bg-slate-900/60 rounded-2xl border border-gray-200 dark:border-slate-800 p-3.5 text-xs text-gray-700 dark:text-slate-300 flex flex-wrap items-center justify-between gap-3">
-              <div className="max-w-2xl">
-                <strong>Optional External Platform Sync:</strong> If any clients originate from Qidvent (one of the supported external SaaS connectors), pull their latest plan tiers and entitlements below. Other businesses can connect their own APIs directly inside their workspace Settings.
+        {/* TAB 4: MULTI-PARTNER SAAS CONNECTORS */}
+        {activeTab === "partners" && (
+          <div className="space-y-4">
+            <div className="bg-indigo-50 dark:bg-indigo-950/40 rounded-2xl border border-indigo-200 dark:border-indigo-500/30 p-4 text-xs text-indigo-900 dark:text-indigo-200">
+              <strong>Multi-Partner SaaS Connectors (Zero .env Edits Needed):</strong> Connect any external SaaS platform, marketplace, or ERP (POS software, clinic SaaS, booking platforms, e-commerce builders) to provision stores, enable SSO login, and embed a Platform AI + Store Switcher widget directly using database-stored secrets.
+            </div>
+
+            {revealedPartnerCreds && (
+              <div className="rounded-2xl border border-emerald-300 dark:border-emerald-500/50 bg-emerald-50 dark:bg-emerald-950/40 p-4 space-y-2 text-xs">
+                <div className="flex items-center justify-between gap-2">
+                  <strong className="text-emerald-900 dark:text-emerald-200">
+                    Partner Integration Credentials for {revealedPartnerCreds.name} ({revealedPartnerCreds.slug})
+                  </strong>
+                  <button
+                    type="button"
+                    onClick={() => setRevealedPartnerCreds(null)}
+                    className="text-emerald-700 dark:text-emerald-300 font-bold cursor-pointer"
+                  >
+                    Dismiss
+                  </button>
+                </div>
+                <p className="text-emerald-800 dark:text-emerald-200/90">
+                  Share these credentials once with the partner&apos;s server. Nothing needs to be added to WhatsFlow&apos;s Render `.env`.
+                </p>
+                <div className="bg-white dark:bg-slate-900 border border-emerald-200 dark:border-emerald-500/30 rounded-xl p-3 font-mono text-[11px] space-y-1 overflow-x-auto">
+                  <div>PARTNER_SLUG={revealedPartnerCreds.slug}</div>
+                  <div>PARTNER_SECRET={revealedPartnerCreds.sync_secret}</div>
+                  <div>SYNC_ENDPOINT=/api/v1/partners/{revealedPartnerCreds.slug}/sync</div>
+                  <div>SSO_ENDPOINT=/api/v1/partners/{revealedPartnerCreds.slug}/sso</div>
+                  <div>SSO_LAUNCH_URL=https://whatsflow-ai-auto.vercel.app/?sso=&lt;token&gt;&amp;partner={revealedPartnerCreds.slug}</div>
+                  <div>WIDGET_CONFIG=/api/v1/partners/{revealedPartnerCreds.slug}/widget/config</div>
+                  <div>WIDGET_CHAT=/api/v1/partners/{revealedPartnerCreds.slug}/widget/chat</div>
+                </div>
+              </div>
+            )}
+
+            <form
+              onSubmit={handleCreatePartner}
+              className="bg-white dark:bg-slate-900 rounded-2xl border border-gray-200 dark:border-slate-800 p-4 space-y-3"
+            >
+              <div>
+                <h3 className="text-xs font-extrabold uppercase tracking-wide text-gray-800 dark:text-slate-100">
+                  + Register SaaS Partner Connector
+                </h3>
+                <p className="text-[11px] text-gray-500 dark:text-slate-400">
+                  Automatically creates an isolated Platform AI workspace and a signed Partner Secret in Postgres.
+                </p>
+              </div>
+              <div className="grid grid-cols-1 sm:grid-cols-5 gap-2">
+                <input
+                  required
+                  value={partnerName}
+                  onChange={(e) => setPartnerName(e.target.value)}
+                  placeholder="Platform Name (e.g. Acme POS) *"
+                  className="bg-gray-50 dark:bg-slate-800 border border-gray-300 dark:border-slate-700 rounded-xl px-3 py-2 text-xs"
+                />
+                <input
+                  value={partnerSlugInput}
+                  onChange={(e) => setPartnerSlugInput(e.target.value.toLowerCase().replace(/[^a-z0-9-]/g, ""))}
+                  placeholder="Slug (e.g. acmepos)"
+                  className="bg-gray-50 dark:bg-slate-800 border border-gray-300 dark:border-slate-700 rounded-xl px-3 py-2 text-xs font-mono"
+                />
+                <input
+                  value={partnerApiBase}
+                  onChange={(e) => setPartnerApiBase(e.target.value)}
+                  placeholder="Partner Base URL (https://...)"
+                  className="bg-gray-50 dark:bg-slate-800 border border-gray-300 dark:border-slate-700 rounded-xl px-3 py-2 text-xs font-mono"
+                />
+                <input
+                  value={partnerTenantsUrl}
+                  onChange={(e) => setPartnerTenantsUrl(e.target.value)}
+                  placeholder="Tenants Pull URL (Optional)"
+                  className="bg-gray-50 dark:bg-slate-800 border border-gray-300 dark:border-slate-700 rounded-xl px-3 py-2 text-xs font-mono"
+                />
+                <input
+                  value={partnerWaNumber}
+                  onChange={(e) => setPartnerWaNumber(e.target.value)}
+                  placeholder="AI Bot WhatsApp No. (Optional)"
+                  title="Registered Meta WhatsApp AI number for Continue on WhatsApp (not personal escalation number)"
+                  className="bg-gray-50 dark:bg-slate-800 border border-gray-300 dark:border-slate-700 rounded-xl px-3 py-2 text-xs font-mono"
+                />
               </div>
               <button
-                type="button"
-                disabled={syncingTenants}
-                onClick={() => void handleSyncFromQidvent()}
-                className="px-3 py-1.5 rounded-xl bg-slate-800 hover:bg-slate-700 dark:bg-slate-800 dark:hover:bg-slate-700 disabled:opacity-60 text-white font-bold cursor-pointer whitespace-nowrap"
+                type="submit"
+                disabled={creatingPartner}
+                className="bg-indigo-600 hover:bg-indigo-700 text-white rounded-xl px-4 py-2 text-xs font-extrabold cursor-pointer disabled:opacity-50"
               >
-                {syncingTenants ? "Syncing..." : "Pull Qidvent Connector"}
+                {creatingPartner ? "Creating..." : "+ Create Partner Connector & Generate Secret"}
               </button>
+            </form>
+
+            <div className="grid sm:grid-cols-2 gap-3">
+              {partners.length === 0 ? (
+                <div className="sm:col-span-2 bg-white dark:bg-slate-900 rounded-2xl border border-dashed border-gray-300 dark:border-slate-700 p-6 text-center text-xs text-gray-500">
+                  No DB Partner Connectors registered yet. Register any SaaS partner above (including Qidvent if you want to manage its key in DB instead of env).
+                </div>
+              ) : (
+                partners.map((p) => (
+                  <div
+                    key={p.id}
+                    className="bg-white dark:bg-slate-900 rounded-2xl border border-gray-200 dark:border-slate-800 p-4 space-y-2.5"
+                  >
+                    <div className="flex items-start justify-between gap-2">
+                      <div>
+                        <div className="flex items-center gap-2">
+                          <span className="font-extrabold text-sm">{p.name}</span>
+                          <span className="px-2 py-0.5 rounded-full bg-slate-100 dark:bg-slate-800 font-mono text-[10px] font-bold">
+                            {p.slug}
+                          </span>
+                          <span
+                            className={`px-2 py-0.5 rounded-full text-[10px] font-bold uppercase ${
+                              p.status === "active"
+                                ? "bg-emerald-100 text-emerald-800 dark:bg-emerald-950/60 dark:text-emerald-200"
+                                : "bg-amber-100 text-amber-800"
+                            }`}
+                          >
+                            {p.status}
+                          </span>
+                        </div>
+                        <p className="text-[11px] text-gray-500 font-mono mt-0.5">
+                          Secret: {p.secret_preview} | {p.tenant_count} synced store(s)
+                        </p>
+                      </div>
+                    </div>
+                    {p.api_base_url && (
+                      <div className="text-[11px] text-gray-500 truncate">
+                        Base URL: <span className="font-mono">{p.api_base_url}</span>
+                      </div>
+                    )}
+                    <div className="flex flex-wrap gap-1.5 pt-1">
+                      {(p.tenants_sync_url || p.api_base_url) && (
+                        <button
+                          type="button"
+                          disabled={syncingPartnerSlug === p.slug}
+                          onClick={() => void handlePartnerAction(p.slug, "sync")}
+                          className="px-2.5 py-1 rounded-lg bg-indigo-600 text-white text-[11px] font-bold cursor-pointer disabled:opacity-50"
+                        >
+                          {syncingPartnerSlug === p.slug ? "Syncing..." : "Pull Stores"}
+                        </button>
+                      )}
+                      <button
+                        type="button"
+                        onClick={() => void handlePartnerAction(p.slug, "rotate")}
+                        className="px-2.5 py-1 rounded-lg bg-gray-100 dark:bg-slate-800 text-[11px] font-bold cursor-pointer"
+                      >
+                        Rotate Secret
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => void handlePartnerAction(p.slug, "toggle", p.status)}
+                        className="px-2.5 py-1 rounded-lg bg-gray-100 dark:bg-slate-800 text-[11px] font-bold cursor-pointer"
+                      >
+                        {p.status === "active" ? "Pause" : "Activate"}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => void handlePartnerAction(p.slug, "delete")}
+                        className="px-2.5 py-1 rounded-lg bg-rose-50 dark:bg-rose-950/40 text-rose-700 dark:text-rose-300 text-[11px] font-bold cursor-pointer"
+                      >
+                        Delete
+                      </button>
+                    </div>
+                  </div>
+                ))
+              )}
             </div>
           </div>
         )}
 
-        {/* TAB 3: PLATFORM GENERAL AI */}
+        {/* TAB 5: PLATFORM GENERAL AI */}
         {activeTab === "platform" && platformBot && (
+          <div className="space-y-4">
+            {platformBots.length > 1 && (
+              <div className="bg-white dark:bg-slate-900 rounded-2xl border border-gray-200 dark:border-slate-800 p-3 flex flex-wrap items-center gap-2 text-xs">
+                <span className="font-bold text-gray-600 dark:text-slate-300">Configure Assistant:</span>
+                {platformBots.map((pb) => (
+                  <button
+                    key={pb.id}
+                    type="button"
+                    onClick={() => populateBotForm(pb)}
+                    className={`px-3 py-1.5 rounded-xl font-bold cursor-pointer transition ${
+                      platformBot.id === pb.id
+                        ? "bg-indigo-600 text-white"
+                        : "bg-gray-100 dark:bg-slate-800 text-gray-700 dark:text-slate-200"
+                    }`}
+                  >
+                    {pb.name} {pb.partner_slug ? `(${pb.partner_slug})` : ""}
+                  </button>
+                ))}
+              </div>
+            )}
           <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
             <form
               onSubmit={handleSavePlatformBot}
@@ -1136,6 +1444,7 @@ export default function SuperAdminPage() {
                 {savingFaq ? "Indexing..." : "Index Platform FAQ"}
               </button>
             </form>
+          </div>
           </div>
         )}
       </main>

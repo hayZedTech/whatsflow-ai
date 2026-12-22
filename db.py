@@ -358,6 +358,39 @@ def _run_schema_ddl(conn) -> None:
         cur.execute("ALTER TABLE whatsflow_users ADD COLUMN IF NOT EXISTS allowed_store_limit INTEGER NOT NULL DEFAULT 1")
         cur.execute("ALTER TABLE whatsflow_businesses ADD COLUMN IF NOT EXISTS is_platform_bot BOOLEAN NOT NULL DEFAULT FALSE")
         cur.execute("ALTER TABLE whatsflow_businesses ADD COLUMN IF NOT EXISTS external_store_id TEXT DEFAULT NULL")
+        cur.execute("ALTER TABLE whatsflow_businesses ADD COLUMN IF NOT EXISTS partner_slug TEXT DEFAULT ''")
+        cur.execute(
+            """
+            CREATE TABLE IF NOT EXISTS whatsflow_partner_platforms (
+                id SERIAL PRIMARY KEY,
+                slug TEXT UNIQUE NOT NULL,
+                name TEXT NOT NULL,
+                api_base_url TEXT DEFAULT '',
+                tenants_sync_url TEXT DEFAULT '',
+                public_directory_url TEXT DEFAULT '',
+                sync_secret TEXT NOT NULL,
+                platform_business_id INTEGER DEFAULT NULL,
+                whatsapp_number TEXT DEFAULT '',
+                status TEXT NOT NULL DEFAULT 'active',
+                created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+            )
+            """
+        )
+        cur.execute(
+            """
+            UPDATE whatsflow_businesses
+            SET partner_slug = 'qidvent'
+            WHERE COALESCE(partner_slug, '') = ''
+              AND COALESCE(external_store_id, '') <> ''
+            """
+        )
+        cur.execute(
+            """
+            CREATE UNIQUE INDEX IF NOT EXISTS idx_whatsflow_biz_partner_ext
+            ON whatsflow_businesses (LOWER(COALESCE(partner_slug, '')), external_store_id)
+            WHERE external_store_id IS NOT NULL AND external_store_id <> ''
+            """
+        )
         cur.execute("ALTER TABLE whatsflow_businesses ADD COLUMN IF NOT EXISTS store_code TEXT DEFAULT NULL")
         cur.execute("ALTER TABLE whatsflow_businesses ADD COLUMN IF NOT EXISTS plan_tier TEXT NOT NULL DEFAULT 'growth'")
         cur.execute("ALTER TABLE whatsflow_businesses ADD COLUMN IF NOT EXISTS ai_enabled BOOLEAN NOT NULL DEFAULT TRUE")

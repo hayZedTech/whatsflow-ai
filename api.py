@@ -2057,13 +2057,14 @@ def update_admin_user(user_id: int, payload: AdminUserUpdateRequest) -> dict:
 
 
 @app.get("/api/v1/admin/tenants", tags=["Super Admin"], dependencies=[Depends(auth.require_super_admin)])
-def list_admin_tenants() -> list[dict]:
+def list_admin_tenants(refresh: bool = Query(default=False)) -> list[dict]:
     """List tenant stores with high-level metadata only (no private chats or sales details)."""
     ensure_schema_updates()
-    try:
-        _pull_all_qidvent_stores_if_configured()
-    except Exception:
-        pass
+    if refresh:
+        try:
+            _pull_all_qidvent_stores_if_configured()
+        except Exception:
+            pass
     with get_conn() as conn, conn.cursor() as cur:
         cur.execute(
             """

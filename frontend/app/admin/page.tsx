@@ -122,6 +122,7 @@ export default function SuperAdminPage() {
     endpoints?: { sync_url?: string; sso_url?: string; widget_config_url?: string; widget_chat_url?: string };
   } | null>(null);
   const [syncingPartnerSlug, setSyncingPartnerSlug] = useState<string | null>(null);
+  const [togglingTenantId, setTogglingTenantId] = useState<number | null>(null);
 
   // Platform bot form
   const [botName, setBotName] = useState("Platform General AI");
@@ -501,6 +502,7 @@ export default function SuperAdminPage() {
   ) {
     setErrorMsg("");
     setNotice("");
+    setTogglingTenantId(bizId);
     try {
       const res = await apiFetch(`/api/v1/admin/tenants/${bizId}`, {
         method: "PATCH",
@@ -509,11 +511,27 @@ export default function SuperAdminPage() {
       });
       const data = await res.json();
       if (!res.ok) throw new Error(data.detail || "Failed updating tenant");
-      setNotice(`Updated store "${data.name}".`);
+      setTenants((prev) =>
+        prev.map((row) =>
+          row.id === bizId
+            ? {
+                ...row,
+                name: data.name ?? row.name,
+                store_code: data.store_code ?? row.store_code,
+                plan_tier: data.plan_tier ?? row.plan_tier,
+                ai_enabled: typeof data.ai_enabled === "boolean" ? data.ai_enabled : row.ai_enabled,
+                status: data.status ?? row.status,
+              }
+            : row
+        )
+      );
+      setNotice(`Updated store "${data.name}" (${data.status}).`);
       setEditingTenant(null);
       await loadAdminData();
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : "Update failed");
+    } finally {
+      setTogglingTenantId(null);
     }
   }
 
@@ -779,6 +797,29 @@ export default function SuperAdminPage() {
         {/* TAB 2: ALL BUSINESS WORKSPACES */}
         {activeTab === "tenants" && (
           <div className="space-y-4">
+            {partners.some((p) => p.status === "active" && (p.tenants_sync_url || p.api_base_url)) && (
+              <div className="bg-indigo-50/80 dark:bg-indigo-950/30 rounded-2xl border border-indigo-200 dark:border-indigo-900/60 p-3.5 flex flex-wrap items-center justify-between gap-2">
+                <div className="text-xs text-indigo-950 dark:text-indigo-100 font-semibold">
+                  Connected SaaS Platforms: pull latest stores, plans, owner phones, and privacy toggles into WhatsFlow.
+                </div>
+                <div className="flex flex-wrap gap-2">
+                  {partners
+                    .filter((p) => p.status === "active" && (p.tenants_sync_url || p.api_base_url))
+                    .map((p) => (
+                      <button
+                        key={p.slug}
+                        type="button"
+                        disabled={syncingPartnerSlug === p.slug}
+                        onClick={() => void handlePartnerAction(p.slug, "sync")}
+                        className="px-3.5 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-extrabold cursor-pointer disabled:opacity-50"
+                      >
+                        {syncingPartnerSlug === p.slug ? `Syncing ${p.name}...` : `Sync Stores (${p.name})`}
+                      </button>
+                    ))}
+                </div>
+              </div>
+            )}
+
             <form
               onSubmit={handleCreateDirectBusiness}
               className="bg-white dark:bg-slate-900 rounded-2xl border border-gray-200 dark:border-slate-800 p-4 space-y-2.5"
@@ -953,14 +994,21 @@ export default function SuperAdminPage() {
                           )}
                           <button
                             type="button"
+                            disabled={togglingTenantId === t.id}
                             onClick={() =>
                               void handleQuickTenantPatch(t.id, {
                                 status: t.status === "active" ? "suspended" : "active",
                               })
                             }
-                            className="px-2.5 py-1 rounded-lg bg-gray-100 dark:bg-slate-800 font-bold cursor-pointer"
+                            className="px-2.5 py-1 rounded-lg bg-gray-100 dark:bg-slate-800 font-bold cursor-pointer disabled:opacity-50"
                           >
-                            {t.status === "active" ? "Pause" : "Resume"}
+                            {togglingTenantId === t.id
+                              ? t.status === "active"
+                                ? "Pausing..."
+                                : "Resuming..."
+                              : t.status === "active"
+                              ? "Pause"
+                              : "Resume"}
                           </button>
                         </div>
                       </td>
@@ -1234,7 +1282,7 @@ export default function SuperAdminPage() {
                           onClick={() => void handlePartnerAction(p.slug, "sync")}
                           className="px-2.5 py-1 rounded-lg bg-indigo-600 text-white text-[11px] font-bold cursor-pointer disabled:opacity-50"
                         >
-                          {syncingPartnerSlug === p.slug ? "Syncing..." : "Pull Stores"}
+                          {syncingPartnerSlug === p.slug ? "Syncing..." : "Sync Stores"}
                         </button>
                       )}
                       <button

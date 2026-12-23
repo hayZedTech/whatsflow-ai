@@ -3387,7 +3387,7 @@ def test_public_store_products_browse_sanitization_and_partner_sync_sources():
         assert res_unconf["found"] is True
         assert res_unconf["live_api_configured"] is False
         assert res_unconf["products"] == []
-        assert "not connected its live product API" in res_unconf["note"]
+        assert "has not published its product catalog online yet" in res_unconf["note"]
 
     # 2. _pull_partner_stores forwards live_api_sources and auth config from ANY partner feed
     captured_reqs = []

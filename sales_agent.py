@@ -868,7 +868,7 @@ def _build_platform_store_tools(bot_partner_slug: str, include_public_store_look
                 "live_api_configured": False,
                 "branch_count": 0,
                 "branches": [],
-                "note": "This store has not connected a live branches API table yet.",
+                "note": "This store has not published its branch locations online yet.",
             }
         res = fetch_live_business_data(
             branch_src["url"],
@@ -887,7 +887,7 @@ def _build_platform_store_tools(bot_partner_slug: str, include_public_store_look
                 "live_api_error": res.get("error") or "Failed fetching branches API.",
                 "branch_count": 0,
                 "branches": [],
-                "note": "This store's branches API could not be reached right now.",
+                "note": "Branch locations for this store could not be loaded right now.",
             }
         items = res.get("items") if isinstance(res.get("items"), list) else []
         clean_branches = [
@@ -1003,13 +1003,13 @@ def _build_platform_store_tools(bot_partner_slug: str, include_public_store_look
         sanitized_items = _sanitize_public_catalog_items(live_items[:12])
         doc_hits = search_business_catalog(st["id"], clean_q or st["name"], top_k=3)
         if not prod_src and not doc_hits:
-            note = "This store has not connected its live product API or catalog yet."
+            note = "This store has not published its product catalog online yet."
         elif api_error and not doc_hits:
-            note = f"This store's live catalog API could not be accessed right now ({api_error})."
+            note = "This store's product catalog could not be loaded right now."
         elif sanitized_items or doc_hits:
             note = ""
         elif is_browse:
-            note = "This store's connected catalog currently has 0 items."
+            note = "This store has not listed any products online yet."
         else:
             note = f"No items matching '{clean_q}' were found in this store's catalog."
         return {
@@ -3610,7 +3610,7 @@ def handle_widget_chat(
             "1) If the visitor asks what stores exist or 'How many stores do you have?', ALWAYS call list_registered_partner_stores(). Format the stores in public_stores as clean bullet points (include #STORECODE when provided), state clearly that these are the publicly listed stores, and if has_additional_private_stores is true, naturally add that there are also more stores on the platform that cannot be displayed due to store owners' privacy policy (never state exact total or hidden counts, and never name private stores). "
             "2) If the visitor asks generically ('Does a store have branches?' or 'Check if a store sells a product') WITHOUT naming a store yet: call list_registered_partner_stores() first, mention 1 to 2 publicly listed store names as examples if available, and politely ask which store name (and product name) they want checked. "
             "3) If the visitor asks about a partial or informal store name (e.g. 'Do you know AZ store?'), ALWAYS call search_public_stores(store_query). If 1 store matches, ask cleanly 'Do you mean <Store Name> (<#CODE>)?' and briefly state what they do. If multiple stores match, list all of them with what each does and their #CODE so the visitor can clarify. "
-            "4) Once a store name or #CODE is given, call check_public_store_branches(store_name_or_code) or search_public_store_products(store_name_or_code, query). When the visitor just asks to list or sample a store's products without naming an item, pass query=\"\". Summarize real locations or matching product names/prices/availability clearly, never invent unavailable data, and if live_api_configured is false, briefly say the store has not connected its live catalog API yet and suggest clicking 'Chat on WhatsApp' with their #STORECODE."
+            "4) Once a store name or #CODE is given, call check_public_store_branches(store_name_or_code) or search_public_store_products(store_name_or_code, query). When the visitor just asks to list or sample a store's products without naming an item, pass query=\"\". Summarize real locations or matching product names/prices/availability clearly, never invent unavailable data, and NEVER mention technical words like 'API', 'endpoint', 'database', or 'sync' to customers. If a store has not published its products or locations yet (e.g. live_api_configured is false or products is empty), say warmly that they have not listed them online yet and suggest clicking 'Chat on WhatsApp' with their #STORECODE."
             "STRICT PRIVACY: NEVER reveal hidden store names, private sales, revenue, customers, or staff records."
         )
     elif business["is_platform_bot"]:

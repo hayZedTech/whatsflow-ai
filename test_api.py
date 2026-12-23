@@ -3167,6 +3167,22 @@ def test_public_store_partial_search_and_widget_picker():
         multi = sales_agent._search_public_partner_stores("AZ", "qidvent")
         assert [m["name"] for m in multi] == ["AZ Group of Company", "AZ Pharmacy"]
 
+        hg_row = (
+            52, "Hayzed Group of Companies", "HAYZEDGROUPO5945", "", "", "", "[]", "x_api_key", "",
+            "retail", "General merchandise and distribution", True, "",
+        )
+        hv_row = (
+            51, "Hayzed Venture", "HAYZEDVENTUR5938", "", "", "", "[]", "x_api_key", "",
+            "retail", "Electronics store", True, "",
+        )
+        mock_cur.fetchall.return_value = [hv_row, hg_row]
+        exact_hg = sales_agent._search_public_partner_stores("Hayzed Group of Companies", "qidvent")
+        assert [m["name"] for m in exact_hg] == ["Hayzed Group of Companies"]
+        short_hg = sales_agent._search_public_partner_stores("Hayzed Group", "qidvent")
+        assert [m["name"] for m in short_hg] == ["Hayzed Group of Companies"]
+        both_h = sales_agent._search_public_partner_stores("Hayzed", "qidvent")
+        assert [m["name"] for m in both_h] == ["Hayzed Venture", "Hayzed Group of Companies"]
+
 
 def test_live_staff_promotion_auto_refresh_and_owner_phone_sync(monkeypatch):
     import api as api_mod

@@ -285,6 +285,13 @@ def _search_public_partner_stores(
             },
         ))
     scored.sort(key=lambda pair: (-pair[0], pair[1]["id"]))
+    exact_items = [item for sc, item in scored if sc >= 90]
+    if exact_items:
+        return exact_items[:5]
+    strong_items = [item for sc, item in scored if sc >= 70]
+    if len(strong_items) == 1:
+        strong_items[0]["exact_match"] = True
+        return strong_items
     return [item for _, item in scored[:10]]
 
 
@@ -3046,8 +3053,8 @@ def handle_whatsapp_message(
             "PLATFORM CONCIERGE & STORE DIRECTORY RULES: "
             "1) Answer platform plan, feature, hardware, and onboarding questions from BUSINESS OVERVIEW & BUSINESS CATALOG. "
             "2) If asked what stores exist or how many stores are on the platform, call list_registered_partner_stores(). Share ONLY public_stores (with #STORECODE when provided), and add privacy_note if has_additional_private_stores is true (never reveal exact total or hidden counts). "
-            "3) If asked about a partial or unclear store name (e.g. 'Do you know AZ store?'), ALWAYS call search_public_stores(store_query). If 1 store matches, ask clearly 'Do you mean <Store Name> (<#CODE>)?' and state briefly what they do. If multiple match, list all matches with what each does and their #CODE so the visitor can pick cleanly. "
-            "4) If asked about a specific public store's branches or products, call check_public_store_branches() or search_public_store_products() and remind them they can reply with that store's #CODE to chat directly with that store's rep."
+            "3) ONLY if the visitor asks about an unclear or partial store name (e.g. 'Do you know AZ store?') WITHOUT naming the full store/code, call search_public_stores(store_query). If 1 store matches, confirm concisely or answer directly; if multiple match, list them with what each does and their #CODE. NEVER ask to confirm when the user already gave a clear full store name or #CODE. "
+            "4) When a clear store name, full name, or #CODE is given (either in this message or in RECENT CONVERSATION) and they ask for branches or products, IMMEDIATELY call check_public_store_branches() or search_public_store_products() right now in this turn and answer with the result. NEVER reply with 'Let me check' without running the tool, and remind them they can use that store's #CODE on WhatsApp."
         )
     else:
         active_tools = [create_order, escalate_to_owner, *live_tools, *booking_tools, *platform_tools]
@@ -3610,8 +3617,8 @@ def handle_widget_chat(
             "Respond warmly, clearly, and concisely like a real human concierge. "
             "1) If the visitor asks what stores exist or 'How many stores do you have?', ALWAYS call list_registered_partner_stores(). Format the stores in public_stores as clean bullet points (include #STORECODE when provided), state clearly that these are the publicly listed stores, and if has_additional_private_stores is true, naturally add that there are also more stores on the platform that cannot be displayed due to store owners' privacy policy (never state exact total or hidden counts, and never name private stores). "
             "2) If the visitor asks generically ('Does a store have branches?' or 'Check if a store sells a product') WITHOUT naming a store yet: call list_registered_partner_stores() first, mention 1 to 2 publicly listed store names as examples if available, and politely ask which store name (and product name) they want checked. "
-            "3) If the visitor asks about a partial or informal store name (e.g. 'Do you know AZ store?'), ALWAYS call search_public_stores(store_query). If 1 store matches, ask cleanly 'Do you mean <Store Name> (<#CODE>)?' and briefly state what they do. If multiple stores match, list all of them with what each does and their #CODE so the visitor can clarify. "
-            "4) Once a store name or #CODE is given, call check_public_store_branches(store_name_or_code) or search_public_store_products(store_name_or_code, query). When the visitor just asks to list or sample a store's products without naming an item, pass query=\"\". Summarize real locations or matching product names/prices/availability clearly, never invent unavailable data, and NEVER mention technical words like 'API', 'endpoint', 'database', or 'sync' to customers. If a store has not published its products or locations yet (e.g. live_api_configured is false or products is empty), say warmly that they have not listed them online yet and suggest clicking 'Chat on WhatsApp' with their #STORECODE."
+            "3) ONLY if the visitor asks about an unclear or partial store name (e.g. 'Do you know AZ store?') without giving the full store name or #CODE, call search_public_stores(store_query). If 1 store matches, ask cleanly 'Do you mean <Store Name> (<#CODE>)?' and briefly state what they do. If multiple stores match, list all of them with what each does and their #CODE. NEVER ask to confirm a store when the visitor already gave the full store name or #CODE! "
+            "4) Whenever a clear store name or #CODE is given (in this message OR in RECENT WIDGET CHAT) and the visitor asks for branches or products (or clarifies/follows up on their earlier store question), IMMEDIATELY call check_public_store_branches(store_name_or_code) or search_public_store_products(store_name_or_code, query) in this SAME turn and return the actual result right away. When they just ask to list or sample products without naming a specific item, pass query=\"\". CRITICAL: NEVER say 'Let me check...', 'One moment...', or 'Checking now...' without calling the tool and giving the final answer in this exact message. NEVER mention technical words like 'API', 'endpoint', 'database', or 'sync' to customers. If a store has not published its products or locations yet (e.g. live_api_configured is false or products is empty), say warmly that they have not listed them online yet and suggest clicking 'Chat on WhatsApp' with their #STORECODE."
             "STRICT PRIVACY: NEVER reveal hidden store names, private sales, revenue, customers, or staff records."
         )
     elif business["is_platform_bot"]:

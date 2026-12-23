@@ -3426,6 +3426,25 @@ def test_public_store_products_browse_sanitization_and_partner_sync_sources():
     assert captured_reqs[0].live_api_auth_header == "X-Store-Token"
     assert captured_reqs[0].live_api_sources[0].name == "products"
 
+    # 3. Widget chat errors never leak raw SDK exceptions or status codes to customers
+    client = TestClient(api.app)
+    with patch("api.ensure_schema_updates"), \
+         patch("api.auth.check_demo_rate_limit"), \
+         patch("api.get_conn") as mock_w_conn, \
+         patch("api.handle_widget_chat", side_effect=RuntimeError("404 NOT_FOUND models/gemini-2.5-flash-lite secret stack")):
+        w_cur = mock_w_conn.return_value.__enter__.return_value.cursor.return_value.__enter__.return_value
+        w_cur.fetchone.side_effect = [
+            (26, "Qidvent Platform AI", "Lina", "2349031610338", "QIDVENT", "qidvent"),
+        ]
+        err_res = client.post("/api/v1/widget/chat", json={"message": "hello", "mode": "directory"})
+    assert err_res.status_code == 502
+    body = err_res.json()
+    detail = body["detail"]
+    assert "404" not in detail and "gemini-" not in detail and "secret stack" not in detail
+    assert "Chat on WhatsApp" in detail
+    assert "404 NOT_FOUND" in (body.get("debug_error") or "")
+
+
 
 
 

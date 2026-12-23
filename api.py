@@ -16,7 +16,7 @@ import httpx
 from dotenv import load_dotenv
 from fastapi import BackgroundTasks, Depends, FastAPI, File, Form, Header, HTTPException, Query, Request, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import PlainTextResponse, Response, StreamingResponse
+from fastapi.responses import JSONResponse, PlainTextResponse, Response, StreamingResponse
 from pydantic import BaseModel, Field
 import auth
 from catalog_rag import ingest_catalog_pdf, ingest_catalog_text
@@ -1094,6 +1094,18 @@ def login_via_partner_sso(partner_slug: str, payload: QidventSsoRequest) -> dict
     return _verify_partner_sso_and_login(payload.token, p_cfg["sync_secret"], clean_slug)
 
 
+def _ai_error_response(log_tag: str, exc: Exception, user_message: str, status_code: int = 502) -> JSONResponse:
+    raw_err = f"{type(exc).__name__}: {' '.join(str(exc).split())}"[:300]
+    print(f"[{log_tag}] {raw_err}")
+    return JSONResponse(
+        status_code=status_code,
+        content={
+            "detail": user_message,
+            "debug_error": raw_err,
+        },
+    )
+
+
 @app.post("/api/v1/demo/chat", tags=["Public Demo Sandbox"])
 async def demo_sandbox_chat(payload: DemoChatRequest, request: Request) -> dict:
     if auth.get_app_mode() != "demo":
@@ -1108,7 +1120,11 @@ async def demo_sandbox_chat(payload: DemoChatRequest, request: Request) -> dict:
             payload.ai_tone,
         )
     except Exception as exc:
-        raise HTTPException(status_code=502, detail=f"Demo AI failed: {exc}") from exc
+        return _ai_error_response(
+            "DEMO AI ERROR",
+            exc,
+            "I'm having a quick connection hiccup right now. Please try again in a moment.",
+        )
 
 
 def _resolve_widget_whatsapp_digits(cur, return_meta: bool = False) -> tuple:
@@ -1273,7 +1289,11 @@ async def partner_widget_chat_reply(
                 caller_role,
             )
     except Exception as exc:
-        raise HTTPException(status_code=502, detail=f"Widget AI failed: {exc}") from exc
+        return _ai_error_response(
+            "PARTNER WIDGET AI ERROR",
+            exc,
+            "I'm having a quick connection hiccup right now. Please try again in a moment or click 'Chat on WhatsApp' below for instant help.",
+        )
 
     return {
         **out,
@@ -1453,7 +1473,11 @@ async def widget_chat_reply(
                 caller_role,
             )
     except Exception as exc:
-        raise HTTPException(status_code=502, detail=f"Widget AI failed: {exc}") from exc
+        return _ai_error_response(
+            "PARTNER WIDGET AI ERROR",
+            exc,
+            "I'm having a quick connection hiccup right now. Please try again in a moment or click 'Chat on WhatsApp' below for instant help.",
+        )
 
     return {
         **out,
@@ -1516,6 +1540,7 @@ def serve_universal_widget_script(request: Request) -> Response:
       method: 'POST', headers: {{'Content-Type':'application/json'}},
       body: JSON.stringify({{ message: text, history: hist.slice(-8), widget_key: key }})
     }}).then(function(r){{ return r.json(); }}).then(function(res){{
+      if (res && res.debug_error && window.console) {{ console.error('[WhatsFlow Debug]', res.debug_error); }}
       var reply = (res && res.reply) || (res && res.detail) || 'Let me know how else I can help!';
       addMsg('assistant', reply); hist.push({{role:'assistant', content:reply}});
     }}).catch(function(){{ addMsg('assistant', 'Connection is busy right now. Try Chat on WhatsApp below.'); }});
@@ -5246,7 +5271,11 @@ async def _process_turn_request(
     except ValueError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
     except Exception as exc:
-        raise HTTPException(status_code=502, detail=f"Voice AI turn failed: {exc}") from exc
+        return _ai_error_response(
+            "VOICE AI ERROR",
+            exc,
+            "Sorry, I missed that due to a brief connection hiccup. Please say that again.",
+        )
 
 
 @app.post("/api/v1/businesses/{business_id}/voice/turn", tags=["Voice AI"], dependencies=[Depends(require_business_access)])

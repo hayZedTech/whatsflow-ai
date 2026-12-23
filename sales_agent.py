@@ -26,8 +26,9 @@ from payment_providers import build_payment_options
 
 load_dotenv()
 client = genai.Client()
-GEN_MODEL = os.getenv("GEMINI_MODEL", "gemini-3.5-flash-lite")
-FALLBACK_MODELS = ["gemini-2.5-flash", "gemini-2.5-flash-lite"]
+_RAW_GEN_MODEL = os.getenv("GEMINI_MODEL", "gemini-3.5-flash-lite").strip() or "gemini-3.5-flash-lite"
+GEN_MODEL = "gemini-3.5-flash-lite" if _RAW_GEN_MODEL == "gemini-2.5-flash-lite" else _RAW_GEN_MODEL
+FALLBACK_MODELS = ["gemini-3.8-flash", "gemini-3.6-flash", "gemini-2.5-flash"]
 
 
 def _query_public_partner_stores(partner_slug: str = "") -> dict:
@@ -1724,7 +1725,7 @@ def analyze_whatsapp_attachment(
     is_sticker = attachment_kind == "sticker" or clean_mime == "image/webp" or "sticker" in lower_name
     if clean_mime.startswith("image/") or clean_mime == "application/pdf":
         candidate_models = []
-        for m in ["gemini-2.5-flash", GEN_MODEL, *FALLBACK_MODELS]:
+        for m in ["gemini-3.8-flash", GEN_MODEL, *FALLBACK_MODELS]:
             if m and m not in candidate_models:
                 candidate_models.append(m)
         part = types.Part.from_bytes(data=file_bytes, mime_type=clean_mime)
@@ -2981,7 +2982,7 @@ def handle_whatsapp_message(
             'matched_product_name (exact Candidate name or null if none match), '
             'confidence ("high", "medium", "low"), and visual_notes (1-2 concise sentences comparing appearance, shape, connector/model, and packaging).'
         )
-        for m in ["gemini-2.5-flash", GEN_MODEL, *FALLBACK_MODELS]:
+        for m in ["gemini-3.8-flash", GEN_MODEL, *FALLBACK_MODELS]:
             if not m:
                 continue
             try:
@@ -3184,7 +3185,7 @@ def handle_whatsapp_message(
 
     candidate_models: list[str] = []
     preferred_order = (
-        ["gemini-2.5-flash", GEN_MODEL, *FALLBACK_MODELS]
+        ["gemini-3.8-flash", GEN_MODEL, *FALLBACK_MODELS]
         if (is_voice_channel or detected_lang in ("Yoruba", "Igbo", "Hausa", "Nigerian Pidgin"))
         else [GEN_MODEL, *FALLBACK_MODELS]
     )

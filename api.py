@@ -322,6 +322,11 @@ class QidventSyncRequest(BaseModel):
     temp_password: Optional[str] = None
     live_api_key: Optional[str] = None
     live_api_sources: Optional[list[LiveApiSourceItem]] = None
+    live_api_auth_type: Optional[Literal["x_api_key", "bearer", "custom_header", "none"]] = None
+    live_api_auth_header: Optional[str] = None
+    industry: Optional[str] = None
+    business_summary: Optional[str] = None
+    whatsapp_display_number: Optional[str] = None
 
 
 class QidventSsoRequest(BaseModel):
@@ -2352,7 +2357,10 @@ def _upsert_partner_synced_store(cur, partner_slug: str, payload: QidventSyncReq
             SET name = %s, owner_name = %s, owner_user_id = COALESCE(%s, owner_user_id),
                 plan_tier = %s, ai_enabled = %s, directory_visible = %s,
                 status = %s, monthly_message_limit = %s, partner_slug = %s,
-                plan_expires_at = COALESCE(%s::timestamptz, plan_expires_at)
+                plan_expires_at = COALESCE(%s::timestamptz, plan_expires_at),
+                industry = COALESCE(NULLIF(%s, ''), industry),
+                business_summary = COALESCE(NULLIF(%s, ''), business_summary),
+                whatsapp_display_number = COALESCE(NULLIF(%s, ''), whatsapp_display_number)
             WHERE id = %s
             RETURNING id, store_code, plan_tier, ai_enabled, status, directory_visible
             """,
@@ -2367,6 +2375,9 @@ def _upsert_partner_synced_store(cur, partner_slug: str, payload: QidventSyncReq
                 msg_lim,
                 clean_slug,
                 plan_exp_clean,
+                (payload.industry or "").strip(),
+                (payload.business_summary or "").strip(),
+                normalize_phone(payload.whatsapp_display_number) if (payload.whatsapp_display_number or "").strip() else "",
                 biz_id,
             ),
         )
@@ -2378,13 +2389,15 @@ def _upsert_partner_synced_store(cur, partner_slug: str, payload: QidventSyncReq
             INSERT INTO whatsflow_businesses (
                 name, industry, welcome_message, ai_tone, assistant_name, owner_name,
                 owner_user_id, is_platform_bot, store_code, external_store_id, partner_slug,
-                plan_tier, ai_enabled, directory_visible, status, monthly_message_limit, plan_expires_at
+                plan_tier, ai_enabled, directory_visible, status, monthly_message_limit,
+                plan_expires_at, business_summary, whatsapp_display_number
             )
-            VALUES (%s, 'retail', 'Hello! Welcome to our store. How can I help you today?', 'friendly_lagos', 'Lina', %s, %s, FALSE, %s, %s, %s, %s, %s, %s, %s, %s, %s::timestamptz)
+            VALUES (%s, %s, 'Hello! Welcome to our store. How can I help you today?', 'friendly_lagos', 'Lina', %s, %s, FALSE, %s, %s, %s, %s, %s, %s, %s, %s, %s::timestamptz, %s, %s)
             RETURNING id, store_code, plan_tier, ai_enabled, status, directory_visible
             """,
             (
                 payload.store_name.strip(),
+                (payload.industry or "").strip() or "retail",
                 owner_name_clean,
                 user_id,
                 s_code,
@@ -2396,6 +2409,8 @@ def _upsert_partner_synced_store(cur, partner_slug: str, payload: QidventSyncReq
                 payload.status,
                 msg_lim,
                 plan_exp_clean,
+                (payload.business_summary or "").strip(),
+                normalize_phone(payload.whatsapp_display_number) if (payload.whatsapp_display_number or "").strip() else "",
             ),
         )
         res_row = cur.fetchone()
@@ -2409,7 +2424,12 @@ def _upsert_partner_synced_store(cur, partner_slug: str, payload: QidventSyncReq
     owner_phone_clean = normalize_phone(payload.owner_phone) if (payload.owner_phone or "").strip() else ""
     if owner_phone_clean or owner_name_clean:
         _insert_owner_staff_safely(cur, biz_id, owner_name_clean, owner_phone_clean)
-    if payload.live_api_sources is not None or (payload.live_api_key or "").strip():
+    if (
+        payload.live_api_sources is not None
+        or (payload.live_api_key or "").strip()
+        or payload.live_api_auth_type is not None
+        or payload.live_api_auth_header is not None
+    ):
         sources_json = (
             json.dumps([s.model_dump() for s in payload.live_api_sources])
             if payload.live_api_sources is not None
@@ -2419,11 +2439,21 @@ def _upsert_partner_synced_store(cur, partner_slug: str, payload: QidventSyncReq
             """
             UPDATE whatsflow_businesses
             SET live_api_sources = COALESCE(%s, live_api_sources),
-                live_api_key = COALESCE(NULLIF(%s, ''), live_api_key)
+                live_api_key = COALESCE(NULLIF(%s, ''), live_api_key),
+                live_api_auth_type = COALESCE(%s, live_api_auth_type),
+                live_api_auth_header = COALESCE(%s, live_api_auth_header)
             WHERE id = %s
             """,
-            (sources_json, (payload.live_api_key or "").strip(), biz_id),
+            (
+                sources_json,
+                (payload.live_api_key or "").strip(),
+                payload.live_api_auth_type,
+                (payload.live_api_auth_header.strip() if payload.live_api_auth_header is not None else None),
+                biz_id,
+            ),
         )
+        if payload.live_api_sources is not None:
+            _sync_public_read_customer_permissions(cur, biz_id, payload.live_api_sources)
     return {
         "user_id": user_id,
         "business_id": res_row[0],
@@ -2466,6 +2496,21 @@ def _pull_partner_stores(partner_slug: str, secret: str, tenants_url: str, label
             tier_val = str(item.get("plan_tier") or "starter").lower().strip()
             if tier_val not in ("starter", "growth", "professional", "enterprise"):
                 tier_val = "starter"
+            raw_sources = item.get("live_api_sources")
+            parsed_sources = None
+            if isinstance(raw_sources, list):
+                parsed_sources = [
+                    LiveApiSourceItem(
+                        name=str(s.get("name") or "").strip(),
+                        url=str(s.get("url") or "").strip(),
+                        description=(str(s.get("description") or "").strip() or None),
+                        public_read=bool(s.get("public_read", False)),
+                    )
+                    for s in raw_sources
+                    if isinstance(s, dict) and str(s.get("name") or "").strip() and str(s.get("url") or "").strip()
+                ]
+            raw_auth_type = str(item.get("live_api_auth_type") or "").strip().lower()
+            valid_auth_type = raw_auth_type if raw_auth_type in ("x_api_key", "bearer", "custom_header", "none") else None
             req = QidventSyncRequest(
                 external_store_id=str(ext_id),
                 store_name=str(st_name),
@@ -2477,6 +2522,14 @@ def _pull_partner_stores(partner_slug: str, secret: str, tenants_url: str, label
                 directory_visible=bool(item.get("directory_visible", True)),
                 status="active" if item.get("status", "active") == "active" else "suspended",
                 plan_expires_at=(str(item.get("plan_expires_at")) if item.get("plan_expires_at") else None),
+                allowed_store_limit=(int(item["allowed_store_limit"]) if item.get("allowed_store_limit") else None),
+                live_api_key=(str(item.get("live_api_key")).strip() if item.get("live_api_key") else None),
+                live_api_sources=parsed_sources,
+                live_api_auth_type=valid_auth_type,  # type: ignore[arg-type]
+                live_api_auth_header=(str(item.get("live_api_auth_header")).strip() if item.get("live_api_auth_header") is not None else None),
+                industry=(str(item.get("industry")).strip() if item.get("industry") else None),
+                business_summary=(str(item.get("business_summary")).strip() if item.get("business_summary") else None),
+                whatsapp_display_number=(str(item.get("whatsapp_display_number")).strip() if item.get("whatsapp_display_number") else None),
             )
             _upsert_partner_synced_store(cur, clean_slug, req)
             synced += 1

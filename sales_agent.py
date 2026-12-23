@@ -739,6 +739,54 @@ def _fetch_platform_admin_overview(partner_slug: str = "", status_filter: str = 
     }
 
 
+_PUBLIC_BROWSE_TOKENS = frozenset({
+    "all", "any", "some", "product", "products", "item", "items",
+    "catalog", "catalogue", "stock", "inventory", "services", "service",
+    "menu", "list", "lists", "goods", "available", "sell", "selling",
+    "sample", "samples", "example", "examples", "store", "shop",
+})
+
+_HIDDEN_PUBLIC_PRODUCT_KEYS = frozenset({
+    "cost_price",
+    "unit_profit",
+    "profit",
+    "margin",
+    "stock",
+    "total_stock",
+    "available_stock",
+    "branch_stock_breakdown",
+    "stock_breakdown",
+    "quantity",
+    "qty",
+    "stock_count",
+    "reorder_level",
+    "low_stock_threshold",
+    "min_stock",
+})
+
+
+def _sanitize_public_catalog_items(items: list) -> list:
+    """Strip internal cost/profit/exact stock counts from public catalog items while keeping In/Out of Stock."""
+    sanitized = []
+    for item in items:
+        if not isinstance(item, dict):
+            sanitized.append(item)
+            continue
+        clean_item = {k: v for k, v in item.items() if str(k).lower() not in _HIDDEN_PUBLIC_PRODUCT_KEYS}
+        raw_qty = (
+            item.get("stock")
+            if item.get("stock") is not None
+            else (item.get("total_stock") if item.get("total_stock") is not None else item.get("quantity"))
+        )
+        try:
+            if raw_qty is not None and str(raw_qty).strip() != "":
+                clean_item["availability"] = "In Stock" if float(raw_qty) > 0 else "Out of Stock"
+        except (TypeError, ValueError):
+            pass
+        sanitized.append(clean_item)
+    return sanitized
+
+
 def _build_platform_store_tools(bot_partner_slug: str, include_public_store_lookup: bool = True) -> list:
     """Shared directory, partial-name disambiguation, and public store branch/product tools for Chatbox & WhatsApp."""
 
@@ -817,8 +865,10 @@ def _build_platform_store_tools(bot_partner_slug: str, include_public_store_look
                 "found": True,
                 "store_name": st["name"],
                 "store_code": f"#{st['store_code']}" if st["store_code"] else None,
+                "live_api_configured": False,
+                "branch_count": 0,
                 "branches": [],
-                "note": "This store has not published a live branches table yet.",
+                "note": "This store has not connected a live branches API table yet.",
             }
         res = fetch_live_business_data(
             branch_src["url"],
@@ -828,6 +878,17 @@ def _build_platform_store_tools(bot_partner_slug: str, include_public_store_look
             auth_header=st["live_api_auth_header"],
             table_name=branch_src["name"],
         )
+        if not res.get("ok"):
+            return {
+                "found": True,
+                "store_name": st["name"],
+                "store_code": f"#{st['store_code']}" if st["store_code"] else None,
+                "live_api_configured": True,
+                "live_api_error": res.get("error") or "Failed fetching branches API.",
+                "branch_count": 0,
+                "branches": [],
+                "note": "This store's branches API could not be reached right now.",
+            }
         items = res.get("items") if isinstance(res.get("items"), list) else []
         clean_branches = [
             {
@@ -841,6 +902,7 @@ def _build_platform_store_tools(bot_partner_slug: str, include_public_store_look
             "found": True,
             "store_name": st["name"],
             "store_code": f"#{st['store_code']}" if st["store_code"] else None,
+            "live_api_configured": True,
             "branch_count": len(clean_branches),
             "branches": clean_branches,
         }
@@ -870,38 +932,95 @@ def _build_platform_store_tools(bot_partner_slug: str, include_public_store_look
                     "note": "Multiple public stores matched that name. Ask the visitor to confirm which store they meant.",
                 }
             st = matches[0]
+        catalog_table_names = (
+            "products", "items", "services", "catalog", "inventory",
+            "menu", "stock", "goods", "listings", "rooms", "courses",
+        )
         prod_src = next(
             (
                 s for s in st["live_api_sources"]
-                if s["name"].lower() in ("products", "items", "services", "catalog", "inventory", "menu")
+                if s["name"].lower() in catalog_table_names
                 and s["name"].lower() not in SENSITIVE_CUSTOMER_TABLES
             ),
             None,
         )
-        live_items = []
+        if not prod_src:
+            prod_src = next(
+                (
+                    s for s in st["live_api_sources"]
+                    if s.get("public_read")
+                    and s["name"].lower() not in SENSITIVE_CUSTOMER_TABLES
+                    and s["name"].lower() not in FACILITY_SOURCE_NAMES
+                    and s["name"].lower() not in STAFF_SOURCE_NAMES
+                ),
+                None,
+            )
+
+        clean_q = (query or "").strip()
+        q_tokens = [t for t in re.sub(r"[^a-zA-Z0-9\s]", " ", clean_q).lower().split() if t]
+        store_name_l = (st.get("name") or "").lower()
+        is_browse = (not q_tokens) or all(tok in _PUBLIC_BROWSE_TOKENS or tok in store_name_l for tok in q_tokens)
+
+        live_items: list = []
+        api_error: str | None = None
         if prod_src:
+            p_params = {"table": prod_src["name"], "limit": 25}
+            if not is_browse:
+                p_params["search"] = clean_q
+                p_params["q"] = clean_q
             p_res = fetch_live_business_data(
                 prod_src["url"],
                 st["live_api_key"],
-                {"table": prod_src["name"], "search": query, "q": query, "limit": 20},
+                p_params,
                 auth_type=st["live_api_auth_type"],
                 auth_header=st["live_api_auth_header"],
                 table_name=prod_src["name"],
             )
             if p_res.get("ok") and isinstance(p_res.get("items"), list):
-                live_items = p_res["items"][:12]
-        doc_hits = search_business_catalog(st["id"], query or st["name"], top_k=3)
+                live_items = p_res["items"]
+                if not live_items and not is_browse:
+                    broad_res = fetch_live_business_data(
+                        prod_src["url"],
+                        st["live_api_key"],
+                        {"table": prod_src["name"], "limit": 50},
+                        auth_type=st["live_api_auth_type"],
+                        auth_header=st["live_api_auth_header"],
+                        table_name=prod_src["name"],
+                    )
+                    if broad_res.get("ok") and isinstance(broad_res.get("items"), list):
+                        all_rows = broad_res["items"]
+                        filtered = [
+                            row for row in all_rows
+                            if all(
+                                tok in (" ".join(str(v).lower() for v in row.values() if v is not None) if isinstance(row, dict) else str(row).lower())
+                                for tok in q_tokens
+                            )
+                        ]
+                        live_items = filtered
+            elif not p_res.get("ok"):
+                api_error = p_res.get("error") or "Failed fetching live catalog API."
+
+        sanitized_items = _sanitize_public_catalog_items(live_items[:12])
+        doc_hits = search_business_catalog(st["id"], clean_q or st["name"], top_k=3)
+        if not prod_src and not doc_hits:
+            note = "This store has not connected its live product API or catalog yet."
+        elif api_error and not doc_hits:
+            note = f"This store's live catalog API could not be accessed right now ({api_error})."
+        elif sanitized_items or doc_hits:
+            note = ""
+        elif is_browse:
+            note = "This store's connected catalog currently has 0 items."
+        else:
+            note = f"No items matching '{clean_q}' were found in this store's catalog."
         return {
             "found": True,
             "store_name": st["name"],
             "store_code": f"#{st['store_code']}" if st["store_code"] else None,
-            "products": live_items,
+            "live_api_configured": bool(prod_src),
+            "live_api_error": api_error,
+            "products": sanitized_items,
             "catalog_notes": doc_hits,
-            "note": (
-                ""
-                if (live_items or doc_hits)
-                else "No matching items were returned in this store's public catalog yet."
-            ),
+            "note": note,
         }
 
     tools.extend([search_public_stores, check_public_store_branches, search_public_store_products])
@@ -3491,7 +3610,7 @@ def handle_widget_chat(
             "1) If the visitor asks what stores exist or 'How many stores do you have?', ALWAYS call list_registered_partner_stores(). Format the stores in public_stores as clean bullet points (include #STORECODE when provided), state clearly that these are the publicly listed stores, and if has_additional_private_stores is true, naturally add that there are also more stores on the platform that cannot be displayed due to store owners' privacy policy (never state exact total or hidden counts, and never name private stores). "
             "2) If the visitor asks generically ('Does a store have branches?' or 'Check if a store sells a product') WITHOUT naming a store yet: call list_registered_partner_stores() first, mention 1 to 2 publicly listed store names as examples if available, and politely ask which store name (and product name) they want checked. "
             "3) If the visitor asks about a partial or informal store name (e.g. 'Do you know AZ store?'), ALWAYS call search_public_stores(store_query). If 1 store matches, ask cleanly 'Do you mean <Store Name> (<#CODE>)?' and briefly state what they do. If multiple stores match, list all of them with what each does and their #CODE so the visitor can clarify. "
-            "4) Once a store name or #CODE is given, call check_public_store_branches(store_name_or_code) or search_public_store_products(store_name_or_code, query). Summarize real locations or matching product names/prices/stock clearly, never invent unavailable data, and share the store's #STORECODE when available so they can message the store on WhatsApp. "
+            "4) Once a store name or #CODE is given, call check_public_store_branches(store_name_or_code) or search_public_store_products(store_name_or_code, query). When the visitor just asks to list or sample a store's products without naming an item, pass query=\"\". Summarize real locations or matching product names/prices/availability clearly, never invent unavailable data, and if live_api_configured is false, briefly say the store has not connected its live catalog API yet and suggest clicking 'Chat on WhatsApp' with their #STORECODE."
             "STRICT PRIVACY: NEVER reveal hidden store names, private sales, revenue, customers, or staff records."
         )
     elif business["is_platform_bot"]:

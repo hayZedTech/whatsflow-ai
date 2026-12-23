@@ -3335,6 +3335,99 @@ def test_multi_hat_global_mode_platform_admin_and_whatsapp_routing():
     assert "#AZGROUP" in p_out["reply"]
 
 
+def test_public_store_products_browse_sanitization_and_partner_sync_sources():
+    import json
+    import sales_agent
+    import api
+
+    # 1. Generic/store-name queries ('products', 'automobile') skip ?search= filter and sanitize margins/stock
+    tools_list = sales_agent._build_platform_store_tools("saasx", include_public_store_lookup=True)
+    tools_map = {t.__name__: t for t in tools_list}
+
+    sources_json = json.dumps([
+        {"name": "products", "url": "https://partner.example.com/api/products", "description": "Catalog"}
+    ])
+    store_row = (
+        39, "Jim Marof Automobile Hub", "JIMMAROFAUTO2883", "", "", "key_4", sources_json, "x_api_key", "", "retail"
+    )
+    unconfigured_row = (
+        52, "Hayzed Group of Companies", "HAYZEDGROUPO5945", "", "", "", "[]", "x_api_key", "", "retail"
+    )
+
+    seen_params = []
+
+    def _fake_live(url, api_key="", params=None, **kwargs):
+        seen_params.append(dict(params or {}))
+        if (params or {}).get("search"):
+            return {"ok": True, "items": []}
+        return {
+            "ok": True,
+            "items": [
+                {"id": 1, "name": "C6 LED Headlight Bulb", "selling_price": 6500, "cost_price": 4000, "unit_profit": 2500, "stock": 14}
+            ],
+        }
+
+    with patch("sales_agent.get_conn") as mock_conn, \
+         patch("sales_agent.search_business_catalog", return_value=[]), \
+         patch("sales_agent.fetch_live_business_data", side_effect=_fake_live):
+        mock_cur = mock_conn.return_value.__enter__.return_value.cursor.return_value.__enter__.return_value
+        mock_cur.fetchone.side_effect = [store_row, unconfigured_row]
+
+        res = tools_map["search_public_store_products"]("Jim Marof Automobile Hub", "automobile products")
+        assert res["found"] is True
+        assert res["live_api_configured"] is True
+        assert len(res["products"]) == 1
+        item = res["products"][0]
+        assert item["name"] == "C6 LED Headlight Bulb"
+        assert "cost_price" not in item and "unit_profit" not in item and "stock" not in item
+        assert item["availability"] == "In Stock"
+        assert "search" not in seen_params[0]
+
+        res_unconf = tools_map["search_public_store_products"]("Hayzed Group of Companies", "")
+        assert res_unconf["found"] is True
+        assert res_unconf["live_api_configured"] is False
+        assert res_unconf["products"] == []
+        assert "not connected its live product API" in res_unconf["note"]
+
+    # 2. _pull_partner_stores forwards live_api_sources and auth config from ANY partner feed
+    captured_reqs = []
+
+    def _fake_get(url, headers=None, timeout=8.0):
+        return type("Resp", (), {
+            "status_code": 200,
+            "json": staticmethod(lambda: {
+                "stores": [{
+                    "external_store_id": "4",
+                    "store_name": "Demo Partner Store",
+                    "owner_email": "demo@partner.test",
+                    "plan_tier": "enterprise",
+                    "ai_enabled": True,
+                    "directory_visible": True,
+                    "live_api_key": "tok_store_4",
+                    "live_api_auth_type": "custom_header",
+                    "live_api_auth_header": "X-Store-Token",
+                    "live_api_sources": [
+                        {"name": "products", "url": "https://partner.example.com/store/4/products", "public_read": True}
+                    ],
+                }]
+            }),
+        })()
+
+    with patch("api.httpx.get", side_effect=_fake_get), \
+         patch("api.get_conn") as mock_api_conn, \
+         patch("api._upsert_partner_synced_store", side_effect=lambda cur, slug, req: captured_reqs.append(req)):
+        mock_api_conn.return_value.__enter__.return_value.cursor.return_value.__enter__.return_value = object()
+        sync_out = api._pull_partner_stores("saasx", "sec_123", "https://partner.example.com/internal-tenants")
+
+    assert sync_out["ok"] is True and sync_out["synced"] == 1
+    assert len(captured_reqs) == 1
+    assert captured_reqs[0].live_api_key == "tok_store_4"
+    assert captured_reqs[0].live_api_auth_type == "custom_header"
+    assert captured_reqs[0].live_api_auth_header == "X-Store-Token"
+    assert captured_reqs[0].live_api_sources[0].name == "products"
+
+
+
 
 
 

@@ -93,9 +93,198 @@ def _query_public_partner_stores(partner_slug: str = "") -> dict:
     }
 
 
+def _query_public_partner_stores(partner_slug: str = "") -> dict:
+    """Fetch publicly listed stores for a connected multi-store partner platform and count owner-hidden stores."""
+    clean_slug = (partner_slug or "").strip().lower()
+    try:
+        with get_conn() as conn, conn.cursor() as cur:
+            if clean_slug:
+                cur.execute(
+                    """
+                    SELECT id, name, COALESCE(store_code, ''), COALESCE(ai_enabled, TRUE),
+                           COALESCE(directory_visible, TRUE), COALESCE(industry, 'retail'),
+                           COALESCE(business_summary, ''), COALESCE(whatsapp_display_number, '')
+                    FROM whatsflow_businesses
+                    WHERE COALESCE(is_platform_bot, FALSE) = FALSE
+                      AND COALESCE(status, 'active') = 'active'
+                      AND COALESCE(external_store_id, '') <> ''
+                      AND (
+                          LOWER(COALESCE(partner_slug, '')) = %s
+                          OR (%s = 'qidvent' AND COALESCE(partner_slug, '') = '')
+                      )
+                    ORDER BY id ASC
+                    """,
+                    (clean_slug, clean_slug),
+                )
+            else:
+                cur.execute(
+                    """
+                    SELECT id, name, COALESCE(store_code, ''), COALESCE(ai_enabled, TRUE),
+                           COALESCE(directory_visible, TRUE), COALESCE(industry, 'retail'),
+                           COALESCE(business_summary, ''), COALESCE(whatsapp_display_number, '')
+                    FROM whatsflow_businesses
+                    WHERE COALESCE(is_platform_bot, FALSE) = FALSE
+                      AND COALESCE(status, 'active') = 'active'
+                      AND COALESCE(external_store_id, '') <> ''
+                    ORDER BY id ASC
+                    """
+                )
+            rows = cur.fetchall()
+    except Exception as exc:
+        return {"public_stores": [], "public_count": 0, "hidden_count": 0, "error": str(exc)}
+
+    public_stores: list[dict] = []
+    hidden_count = 0
+    for row in rows:
+        if len(row) >= 8:
+            bid, name, code, ai_enabled, dir_visible, industry, summary, wa_disp = row[:8]
+        else:
+            bid = None
+            name, code, ai_enabled, dir_visible = row[:4]
+            industry, summary, wa_disp = "retail", "", ""
+        if dir_visible:
+            wa_digits = "".join(ch for ch in str(wa_disp or "") if ch.isdigit())
+            clean_summary = " ".join(str(summary or "").split())[:160]
+            public_stores.append(
+                {
+                    "business_id": bid,
+                    "store_name": name,
+                    "store_code": f"#{code}" if (code and ai_enabled) else None,
+                    "raw_store_code": code or "",
+                    "industry": industry or "retail",
+                    "what_they_do": clean_summary or f"{industry or 'retail'} store on the platform",
+                    "whatsapp_number": wa_digits or None,
+                    "whatsapp_ai_active": bool(ai_enabled),
+                }
+            )
+        else:
+            hidden_count += 1
+
+    return {
+        "public_stores": public_stores,
+        "public_count": len(public_stores),
+        "hidden_count": hidden_count,
+        "total_registered_stores": len(public_stores) + hidden_count,
+        "privacy_note": (
+            f"There are also {hidden_count} more registered store(s) that cannot be displayed based on the store owners' privacy policy."
+            if hidden_count > 0
+            else ""
+        ),
+    }
+
+
 def list_registered_qidvent_stores() -> dict:
     """Backward-compatible wrapper returning publicly listed external partner stores and privacy count."""
     return _query_public_partner_stores()
+
+
+_STORE_QUERY_STOPWORDS = frozenset({
+    "store", "stores", "shop", "shops", "company", "companies", "enterprise", "enterprises",
+    "ventures", "ltd", "limited", "inc", "corp", "hub", "outlet", "branch", "branches",
+    "the", "a", "an", "of", "for", "and", "do", "you", "know", "about", "is", "there", "any",
+})
+
+
+def _extract_store_search_tokens(raw_query: str) -> list[str]:
+    clean = re.sub(r"[^a-zA-Z0-9\s]", " ", re.sub(r"^[#]+", "", (raw_query or "").strip())).lower()
+    tokens = [t for t in clean.split() if len(t) >= 2 and t not in _STORE_QUERY_STOPWORDS]
+    if not tokens and clean.strip():
+        tokens = [t for t in clean.split() if len(t) >= 2]
+    return tokens[:6]
+
+
+def _search_public_partner_stores(
+    store_query: str,
+    partner_slug: str = "",
+    require_ai_active: bool = False,
+) -> list[dict]:
+    """Search publicly visible (directory_visible=TRUE) stores with partial-name and summary matching."""
+    clean_q = re.sub(r"^[#]+", "", (store_query or "").strip())
+    if not clean_q:
+        return []
+    tokens = _extract_store_search_tokens(clean_q)
+    clean_slug = (partner_slug or "").strip().lower()
+    try:
+        with get_conn() as conn, conn.cursor() as cur:
+            partner_clause = (
+                "AND (LOWER(COALESCE(partner_slug, '')) = %s OR (%s = 'qidvent' AND COALESCE(partner_slug, '') = ''))"
+                if clean_slug
+                else ""
+            )
+            ai_clause = "AND COALESCE(ai_enabled, TRUE) = TRUE" if require_ai_active else ""
+            params: list[object] = [clean_slug, clean_slug] if clean_slug else []
+            cur.execute(
+                f"""
+                SELECT id, name, COALESCE(store_code, ''), COALESCE(live_products_url, ''),
+                       COALESCE(live_sales_url, ''), COALESCE(live_api_key, ''),
+                       COALESCE(live_api_sources, ''), COALESCE(live_api_auth_type, 'x_api_key'),
+                       COALESCE(live_api_auth_header, ''), COALESCE(industry, 'retail'),
+                       COALESCE(business_summary, ''), COALESCE(ai_enabled, TRUE),
+                       COALESCE(whatsapp_display_number, '')
+                FROM whatsflow_businesses
+                WHERE COALESCE(is_platform_bot, FALSE) = FALSE
+                  AND COALESCE(status, 'active') = 'active'
+                  AND COALESCE(directory_visible, TRUE) = TRUE
+                  AND COALESCE(external_store_id, '') <> ''
+                  {ai_clause}
+                  {partner_clause}
+                ORDER BY id ASC
+                """,
+                tuple(params),
+            )
+            rows = cur.fetchall()
+    except Exception:
+        return []
+
+    q_lower = clean_q.lower()
+    scored: list[tuple[int, dict]] = []
+    for r in rows:
+        if not isinstance(r, (list, tuple)) or len(r) < 10 or not isinstance(r[0], int):
+            continue
+        bid, bname, bcode = r[0], str(r[1] or ""), str(r[2] or "")
+        name_l = bname.lower()
+        code_l = bcode.lower()
+        summary_txt = " ".join(str(r[10] or "").split()) if len(r) > 10 else ""
+        summary_l = summary_txt.lower()
+        score = 0
+        if code_l and code_l == q_lower:
+            score = 100
+        elif name_l == q_lower:
+            score = 95
+        elif name_l.startswith(q_lower) or q_lower in name_l:
+            score = 80
+        elif tokens:
+            name_hits = sum(1 for tok in tokens if tok in name_l or (code_l and tok in code_l))
+            if name_hits == len(tokens):
+                score = 70
+            elif name_hits > 0:
+                score = 45 + name_hits * 5
+            else:
+                sum_hits = sum(1 for tok in tokens if tok in summary_l)
+                if sum_hits > 0:
+                    score = 25 + sum_hits * 5
+        if score <= 0:
+            continue
+        wa_digits = "".join(ch for ch in str(r[12] if len(r) > 12 else "") if ch.isdigit())
+        scored.append((
+            score,
+            {
+                "id": bid,
+                "name": bname,
+                "store_code": bcode,
+                "live_api_key": r[5],
+                "live_api_sources": resolve_live_sources(r[6], r[3], r[4]),
+                "live_api_auth_type": r[7] or "x_api_key",
+                "live_api_auth_header": r[8] or "",
+                "industry": r[9] or "retail",
+                "what_they_do": summary_txt[:180] or f"{r[9] or 'retail'} store on the platform",
+                "whatsapp_ai_active": bool(r[11]) if len(r) > 11 else True,
+                "whatsapp_number": wa_digits or None,
+                "exact_match": score >= 90,
+            },
+        ))
+    scored.sort(key=lambda pair: (-pair[0], pair[1]["id"]))
+    return [item for _, item in scored[:10]]
 
 
 def _lookup_public_partner_store(store_query: str, partner_slug: str = "") -> dict | None:
@@ -139,19 +328,584 @@ def _lookup_public_partner_store(store_query: str, partner_slug: str = "") -> di
             )
             r = cur.fetchone()
     except Exception:
-        return None
-    if not r:
-        return None
+        r = None
+    if r:
+        return {
+            "id": r[0],
+            "name": r[1],
+            "store_code": r[2],
+            "live_api_key": r[5],
+            "live_api_sources": resolve_live_sources(r[6], r[3], r[4]),
+            "live_api_auth_type": r[7] or "x_api_key",
+            "live_api_auth_header": r[8] or "",
+            "industry": r[9] or "retail",
+            "exact_match": True,
+        }
+    return None
+
+
+_STAFF_AUTO_SYNC_TS: dict[int, float] = {}
+_STAFF_AUTO_SYNC_LOCK = threading.Lock()
+STAFF_SOURCE_NAMES = (
+    "staff", "staff_members", "employees", "team", "members",
+    "doctors", "nurses", "technicians", "agents", "reps", "personnel", "workers",
+)
+FACILITY_SOURCE_NAMES = (
+    "branches", "facilities", "warehouses", "stores", "locations",
+    "clinics", "offices", "sites", "outlets", "hubs", "depots", "departments",
+)
+
+
+def normalize_synced_phone(raw_phone: str, default_dial_code: str = "") -> str:
+    cleaned = str(raw_phone or "").strip()
+    if not cleaned:
+        return ""
+    if cleaned.startswith("+"):
+        return normalize_phone(cleaned)
+    digits = "".join(ch for ch in cleaned if ch.isdigit())
+    if not digits:
+        return ""
+    if digits.startswith("0") and default_dial_code:
+        local_digits = digits.lstrip("0")
+        return f"{default_dial_code}{local_digits}" if local_digits else ""
+    return normalize_phone(cleaned)
+
+
+def normalize_synced_role(raw_role: object) -> str:
+    if isinstance(raw_role, dict):
+        raw_role = raw_role.get("name") or raw_role.get("title") or raw_role.get("label") or raw_role.get("slug") or ""
+    txt = str(raw_role or "").strip().lower()
+    if not txt:
+        return "cashier"
+    if "super_admin" in txt or "super admin" in txt:
+        return "super_admin"
+    if any(k in txt for k in ("inventory", "warehouse", "stock")):
+        return "inventory_manager"
+    if any(k in txt for k in ("delivery", "rider", "dispatch", "courier", "driver")):
+        return "delivery_agent"
+    if any(k in txt for k in ("sales rep", "sales_rep", "sales agent", "field rep")):
+        return "sales_rep"
+    if "developer" in txt or txt == "dev":
+        return "developer"
+    if "owner" in txt:
+        return "owner"
+    if "manager" in txt:
+        return "manager"
+    if "cashier" in txt:
+        return "cashier"
+    slug = re.sub(r"[^a-z0-9]+", "_", txt).strip("_")
+    return slug or "cashier"
+
+
+def infer_country_dial_code(explicit_code: str, *sample_phones: str) -> str:
+    exp = (explicit_code or "").strip()
+    if exp and exp.lower() != "auto":
+        digits = "".join(ch for ch in exp if ch.isdigit())
+        return f"+{digits}" if digits else ""
+    for raw in sample_phones:
+        for chunk in re.split(r"[,;\n]+", str(raw or "")):
+            cleaned = chunk.strip().replace(" ", "").replace("-", "")
+            if cleaned.startswith("+") and len(cleaned) >= 6:
+                for code in ("+234", "+233", "+254", "+27", "+44", "+91", "+971", "+1"):
+                    if cleaned.startswith(code):
+                        return code
+                m = re.match(r"^\+\d{1,3}", cleaned)
+                if m:
+                    return m.group(0)
+            elif cleaned.isdigit() and 1 <= len(cleaned) <= 4:
+                return f"+{cleaned}"
+    return ""
+
+
+def mark_staff_synced(business_id: int) -> None:
+    with _STAFF_AUTO_SYNC_LOCK:
+        _STAFF_AUTO_SYNC_TS[int(business_id)] = time.time()
+
+
+def _auto_refresh_business_staff_if_due(
+    business_id: int,
+    live_sources: list[dict] | None = None,
+    api_key: str = "",
+    auth_type: str = "x_api_key",
+    auth_header: str = "",
+    escalation_phone: str = "",
+    max_age_sec: int = 120,
+    force: bool = False,
+) -> bool:
+    """Refresh staff roles & branch assignments from a business's Live Staff API automatically on TTL."""
+    if os.getenv("PYTEST_CURRENT_TEST") and not force:
+        return False
+    sources = live_sources or []
+    staff_src = next((s for s in sources if str(s.get("name", "")).lower() in STAFF_SOURCE_NAMES), None)
+    if not staff_src:
+        return False
+    staff_url = str(staff_src.get("url") or "").strip()
+    if not staff_url.startswith(("http://", "https://")):
+        return False
+    now_ts = time.time()
+    with _STAFF_AUTO_SYNC_LOCK:
+        if not force and (now_ts - _STAFF_AUTO_SYNC_TS.get(int(business_id), 0.0)) < max_age_sec:
+            return False
+        _STAFF_AUTO_SYNC_TS[int(business_id)] = now_ts
+
+    branch_src = next((s for s in sources if str(s.get("name", "")).lower() in FACILITY_SOURCE_NAMES), None)
+    branches_url = str(branch_src.get("url") or "").strip() if branch_src else ""
+    facility_by_id: dict[str, str] = {}
+    sample_phones: list[str] = [escalation_phone]
+    if branches_url.startswith(("http://", "https://")):
+        b_res = fetch_live_business_data(
+            branches_url,
+            api_key,
+            {"table": branch_src["name"], "limit": 200},
+            auth_type=auth_type,
+            auth_header=auth_header,
+            table_name=branch_src["name"],
+        )
+        if b_res.get("ok") and isinstance(b_res.get("items"), list):
+            for b in b_res["items"]:
+                if not isinstance(b, dict):
+                    continue
+                b_name = str(
+                    b.get("name") or b.get("branch_name") or b.get("facility_name")
+                    or b.get("warehouse_name") or b.get("store_name") or b.get("location_name")
+                    or b.get("clinic_name") or b.get("site_name") or b.get("title") or ""
+                ).strip()
+                if b_name and b.get("id") is not None:
+                    facility_by_id[str(b.get("id")).strip()] = b_name
+                if b.get("phone"):
+                    sample_phones.append(str(b.get("phone")))
+
+    s_res = fetch_live_business_data(
+        staff_url,
+        api_key,
+        {"table": staff_src["name"], "limit": 250},
+        auth_type=auth_type,
+        auth_header=auth_header,
+        table_name=staff_src["name"],
+    )
+    if not (s_res.get("ok") and isinstance(s_res.get("items"), list)):
+        return False
+
+    dial_code = infer_country_dial_code("", *sample_phones)
+    seen_roles: set[str] = set()
+    with get_conn() as conn, conn.cursor() as cur:
+        for item in s_res["items"]:
+            if not isinstance(item, dict):
+                continue
+            s_name = str(
+                item.get("name") or item.get("full_name") or item.get("staff_name")
+                or item.get("employee_name") or item.get("doctor_name") or item.get("display_name") or ""
+            ).strip()
+            if not s_name:
+                first_n = str(item.get("first_name") or "").strip()
+                last_n = str(item.get("last_name") or "").strip()
+                s_name = f"{first_n} {last_n}".strip()
+            if not s_name:
+                continue
+            raw_phone = str(
+                item.get("whatsapp_number") or item.get("phone") or item.get("phone_number")
+                or item.get("mobile") or item.get("mobile_number") or item.get("tel")
+                or item.get("contact_phone") or item.get("whatsapp") or ""
+            ).strip()
+            norm_p = normalize_synced_phone(raw_phone, dial_code)
+            role_slug = normalize_synced_role(
+                item.get("role") or item.get("job_title") or item.get("title")
+                or item.get("position") or item.get("designation") or item.get("staff_role")
+            )
+            raw_branch = (
+                item.get("branch_name") or item.get("facility_name") or item.get("facility")
+                or item.get("warehouse_name") or item.get("warehouse") or item.get("store_name")
+                or item.get("location_name") or item.get("clinic_name") or item.get("department")
+                or item.get("branch")
+            )
+            if isinstance(raw_branch, dict):
+                raw_branch = raw_branch.get("name") or raw_branch.get("title") or ""
+            branch_lbl = str(raw_branch or "").strip()
+            if not branch_lbl:
+                for id_key in ("branch_id", "facility_id", "warehouse_id", "location_id", "store_id", "clinic_id"):
+                    if item.get(id_key) is not None:
+                        branch_lbl = facility_by_id.get(str(item.get(id_key)).strip(), "")
+                        if branch_lbl:
+                            break
+            seen_roles.add(role_slug)
+
+            existing_row = None
+            if norm_p:
+                cur.execute(
+                    "SELECT id FROM whatsflow_staff WHERE business_id = %s AND phone = %s LIMIT 1",
+                    (business_id, norm_p),
+                )
+                existing_row = cur.fetchone()
+            if not existing_row:
+                cur.execute(
+                    """
+                    SELECT id FROM whatsflow_staff
+                    WHERE business_id = %s AND LOWER(TRIM(full_name)) = LOWER(%s)
+                    LIMIT 1
+                    """,
+                    (business_id, s_name),
+                )
+                existing_row = cur.fetchone()
+            if existing_row:
+                cur.execute(
+                    """
+                    UPDATE whatsflow_staff
+                    SET full_name = %s,
+                        phone = CASE WHEN %s <> '' THEN %s ELSE phone END,
+                        role = %s,
+                        branch_name = CASE WHEN %s <> '' THEN %s ELSE branch_name END
+                    WHERE id = %s AND business_id = %s
+                    """,
+                    (s_name, norm_p, norm_p, role_slug, branch_lbl, branch_lbl, existing_row[0], business_id),
+                )
+            else:
+                cur.execute(
+                    """
+                    INSERT INTO whatsflow_staff (business_id, full_name, phone, role, branch_name)
+                    VALUES (%s, %s, %s, %s, %s)
+                    """,
+                    (business_id, s_name, norm_p, role_slug, branch_lbl),
+                )
+        for role_key in sorted(seen_roles):
+            cur.execute(
+                """
+                INSERT INTO whatsflow_role_permissions (business_id, role, permissions, ai_tone)
+                VALUES (%s, %s, %s, %s)
+                ON CONFLICT (business_id, role) DO NOTHING
+                """,
+                (
+                    business_id,
+                    role_key,
+                    ",".join(DEFAULT_ROLE_PERMISSIONS.get(role_key, ["view_stock_counts"])),
+                    "developer_technical" if role_key == "developer" else "friendly_lagos",
+                ),
+            )
+    return True
+
+
+def get_phone_workspace_hats(cur, phone: str, scoped_gateway_biz_id: int | None = None) -> list[dict]:
+    """Return every active workspace (Platform Bot & Stores) where this phone is registered staff/owner."""
+    norm = normalize_phone(phone)
+    if not norm:
+        return []
+    cur.execute(
+        """
+        SELECT DISTINCT ON (b.id)
+               b.id, b.name, COALESCE(b.store_code, ''), COALESCE(b.is_platform_bot, FALSE),
+               COALESCE(b.partner_slug, ''), LOWER(TRIM(s.role)), COALESCE(s.full_name, ''),
+               COALESCE(s.branch_name, ''), COALESCE(b.external_store_id, ''), COALESCE(b.industry, 'retail')
+        FROM whatsflow_staff s
+        JOIN whatsflow_businesses b ON b.id = s.business_id
+        WHERE s.phone = %s
+          AND s.phone <> ''
+          AND COALESCE(b.status, 'active') = 'active'
+          AND (COALESCE(b.is_platform_bot, FALSE) = TRUE OR COALESCE(b.ai_enabled, TRUE) = TRUE)
+        ORDER BY b.id ASC, s.id ASC
+        """,
+        (norm,),
+    )
+    rows = cur.fetchall()
+    hats: list[dict] = []
+    for r in rows:
+        is_plat = bool(r[3])
+        if scoped_gateway_biz_id is not None and not is_plat and not (r[8] or "").strip():
+            # Non-partner isolated businesses with dedicated numbers stay separate from another gateway
+            if int(r[0]) != int(scoped_gateway_biz_id):
+                continue
+        full_n = (r[6] or "").strip()
+        hats.append(
+            {
+                "business_id": int(r[0]),
+                "name": r[1],
+                "store_code": (r[2] or "").strip(),
+                "is_platform_bot": is_plat,
+                "partner_slug": (r[4] or "").strip(),
+                "role": r[5] or "cashier",
+                "full_name": full_n,
+                "first_name": full_n.split()[0] if full_n else "Boss",
+                "branch_name": (r[7] or "").strip(),
+                "external_store_id": (r[8] or "").strip(),
+                "industry": r[9] or "retail",
+            }
+        )
+    hats.sort(key=lambda h: (0 if h["is_platform_bot"] else 1, h["business_id"]))
+    return hats
+
+
+def build_multi_hat_picker_message(hats: list[dict]) -> str:
+    """Prompt multi-role / multi-store owners & developers to pick a workspace or chat globally."""
+    if not hats:
+        return ""
+    first_name = hats[0].get("first_name") or "Hello"
+    lines = [
+        f"Hello {first_name}! I see your phone number is linked to multiple roles and workspaces. How would you like to chat right now?"
+    ]
+    for h in hats:
+        raw_code = h.get("store_code") or ((h.get("partner_slug") or "PLATFORM").upper() if h.get("is_platform_bot") else f"BIZ{h['business_id']}")
+        role_label = (h.get("role") or "staff").replace("_", " ").title()
+        if h.get("is_platform_bot"):
+            lines.append(f"• #{raw_code} - {role_label} ({h['name']} & Registered Stores Overview)")
+        else:
+            branch_txt = f" - {h['branch_name']}" if h.get("branch_name") else ""
+            lines.append(f"• #{raw_code} - {role_label} ({h['name']}{branch_txt})")
+    lines.append("Reply with a #CODE (or store name) to focus on one workspace, or just ask any question right away to chat across everything you manage!")
+    return "\n".join(lines)
+
+
+def _fetch_platform_admin_overview(partner_slug: str = "", status_filter: str = "all") -> dict:
+    """Fetch platform-wide registered tenant stats (monthly signups, expiring plans, tiers) for verified super admins & developers."""
+    clean_slug = (partner_slug or "").strip().lower()
+    try:
+        with get_conn() as conn, conn.cursor() as cur:
+            partner_clause = (
+                "AND (LOWER(COALESCE(partner_slug, '')) = %s OR (%s = 'qidvent' AND COALESCE(partner_slug, '') = ''))"
+                if clean_slug
+                else ""
+            )
+            params: list[object] = [clean_slug, clean_slug] if clean_slug else []
+            cur.execute(
+                f"""
+                SELECT id, name, COALESCE(store_code, ''), COALESCE(plan_tier, 'starter'),
+                       COALESCE(ai_enabled, FALSE), COALESCE(status, 'active'),
+                       COALESCE(owner_name, ''), created_at, plan_expires_at
+                FROM whatsflow_businesses
+                WHERE COALESCE(is_platform_bot, FALSE) = FALSE
+                  AND COALESCE(external_store_id, '') <> ''
+                  {partner_clause}
+                ORDER BY created_at DESC NULLS LAST, id DESC
+                """,
+                tuple(params),
+            )
+            rows = cur.fetchall()
+    except Exception as exc:
+        return {"ok": False, "error": str(exc)}
+
+    now_utc = datetime.now(timezone.utc)
+    month_start = now_utc.replace(day=1, hour=0, minute=0, second=0, microsecond=0)
+    soon_cutoff = now_utc + timedelta(days=14)
+    by_tier: dict[str, int] = {}
+    registered_this_month: list[dict] = []
+    expiring_soon: list[dict] = []
+    expired_plans: list[dict] = []
+    active_ai_count = 0
+    all_stores_summary: list[dict] = []
+
+    for r in rows:
+        bid, bname, bcode, tier, ai_en, st_status, owner_n, created_at, expires_at = r
+        t_key = (tier or "starter").lower()
+        by_tier[t_key] = by_tier.get(t_key, 0) + 1
+        if st_status == "active" and ai_en:
+            active_ai_count += 1
+        created_iso = created_at.isoformat() if hasattr(created_at, "isoformat") else str(created_at or "")
+        exp_iso = expires_at.isoformat() if hasattr(expires_at, "isoformat") else (str(expires_at) if expires_at else None)
+        if created_at and hasattr(created_at, "tzinfo"):
+            c_aware = created_at if created_at.tzinfo else created_at.replace(tzinfo=timezone.utc)
+            if c_aware >= month_start:
+                registered_this_month.append({"store_name": bname, "store_code": f"#{bcode}" if bcode else None, "plan_tier": t_key, "created_at": created_iso})
+        if expires_at and hasattr(expires_at, "tzinfo"):
+            e_aware = expires_at if expires_at.tzinfo else expires_at.replace(tzinfo=timezone.utc)
+            entry = {"store_name": bname, "store_code": f"#{bcode}" if bcode else None, "plan_tier": t_key, "owner_name": owner_n, "expires_at": exp_iso}
+            if e_aware < now_utc:
+                expired_plans.append(entry)
+            elif e_aware <= soon_cutoff:
+                expiring_soon.append(entry)
+        all_stores_summary.append({
+            "store_name": bname,
+            "store_code": f"#{bcode}" if bcode else None,
+            "plan_tier": t_key,
+            "ai_enabled": bool(ai_en),
+            "status": st_status,
+            "owner_name": owner_n,
+            "expires_at": exp_iso,
+        })
+
     return {
-        "id": r[0],
-        "name": r[1],
-        "store_code": r[2],
-        "live_api_key": r[5],
-        "live_api_sources": resolve_live_sources(r[6], r[3], r[4]),
-        "live_api_auth_type": r[7] or "x_api_key",
-        "live_api_auth_header": r[8] or "",
-        "industry": r[9] or "retail",
+        "ok": True,
+        "status_filter": status_filter,
+        "total_registered_stores": len(rows),
+        "active_ai_stores": active_ai_count,
+        "registered_this_month_count": len(registered_this_month),
+        "registered_this_month": registered_this_month[:20],
+        "by_plan_tier": by_tier,
+        "expiring_soon_14d_count": len(expiring_soon),
+        "expiring_soon_14d": expiring_soon[:20],
+        "expired_count": len(expired_plans),
+        "expired_plans": expired_plans[:20],
+        "stores": all_stores_summary[:25],
+        "renewal_guidance": (
+            "Store owners can renew or upgrade their plan anytime from their Store Settings / Billing page inside the platform, "
+            "or a Platform Super Admin can renew/update their plan directly under Admin -> Plans."
+        ),
     }
+
+
+def _build_platform_store_tools(bot_partner_slug: str, include_public_store_lookup: bool = True) -> list:
+    """Shared directory, partial-name disambiguation, and public store branch/product tools for Chatbox & WhatsApp."""
+
+    def list_registered_partner_stores() -> dict:
+        """List ONLY stores whose owners opted into public directory visibility, plus a general privacy note if private stores exist."""
+        res = _query_public_partner_stores(bot_partner_slug)
+        has_private = int(res.get("hidden_count") or 0) > 0
+        return {
+            "public_stores": res.get("public_stores", []),
+            "has_additional_private_stores": has_private,
+            "privacy_note": (
+                "There are also additional stores on the platform that cannot be displayed due to store owners' privacy policy."
+                if has_private
+                else ""
+            ),
+        }
+
+    tools = [list_registered_partner_stores]
+    if not include_public_store_lookup:
+        return tools
+
+    def search_public_stores(store_query: str) -> dict:
+        """Find publicly listed stores by partial, short, or informal name (e.g. 'AZ store' matches 'AZ Group of Company')."""
+        matches = _search_public_partner_stores(store_query, bot_partner_slug, require_ai_active=False)
+        res_all = _query_public_partner_stores(bot_partner_slug)
+        has_private = int(res_all.get("hidden_count") or 0) > 0
+        clean_matches = [
+            {
+                "store_name": m["name"],
+                "store_code": f"#{m['store_code']}" if m["store_code"] else None,
+                "industry": m["industry"],
+                "what_they_do": m["what_they_do"],
+                "whatsapp_ai_active": m["whatsapp_ai_active"],
+            }
+            for m in matches
+        ]
+        return {
+            "query": store_query,
+            "match_count": len(clean_matches),
+            "matches": clean_matches,
+            "has_additional_private_stores": has_private,
+            "privacy_note": res_all.get("privacy_note", ""),
+        }
+
+    def check_public_store_branches(store_name_or_code: str) -> dict:
+        """Check whether a publicly listed store has branches, warehouses, or locations."""
+        st = _lookup_public_partner_store(store_name_or_code, bot_partner_slug)
+        if not st:
+            matches = _search_public_partner_stores(store_name_or_code, bot_partner_slug, require_ai_active=True)
+            if not matches:
+                return {
+                    "found": False,
+                    "error": "Store was not found in the public directory (it may not exist or the owner hid it for privacy).",
+                }
+            if len(matches) > 1 and not matches[0].get("exact_match"):
+                return {
+                    "found": True,
+                    "ambiguous": True,
+                    "matches": [
+                        {
+                            "store_name": m["name"],
+                            "store_code": f"#{m['store_code']}" if m["store_code"] else None,
+                            "what_they_do": m["what_they_do"],
+                        }
+                        for m in matches
+                    ],
+                    "note": "Multiple public stores matched that name. Ask the visitor to confirm which store they meant.",
+                }
+            st = matches[0]
+        branch_src = next(
+            (s for s in st["live_api_sources"] if s["name"].lower() in FACILITY_SOURCE_NAMES),
+            None,
+        )
+        if not branch_src:
+            return {
+                "found": True,
+                "store_name": st["name"],
+                "store_code": f"#{st['store_code']}" if st["store_code"] else None,
+                "branches": [],
+                "note": "This store has not published a live branches table yet.",
+            }
+        res = fetch_live_business_data(
+            branch_src["url"],
+            st["live_api_key"],
+            {"table": branch_src["name"], "limit": 50},
+            auth_type=st["live_api_auth_type"],
+            auth_header=st["live_api_auth_header"],
+            table_name=branch_src["name"],
+        )
+        items = res.get("items") if isinstance(res.get("items"), list) else []
+        clean_branches = [
+            {
+                "name": b.get("name") or b.get("branch_name") or b.get("facility_name"),
+                "type": b.get("type") or b.get("facility_type") or "branch",
+                "location": b.get("location") or b.get("address") or b.get("city") or "",
+            }
+            for b in items if isinstance(b, dict)
+        ]
+        return {
+            "found": True,
+            "store_name": st["name"],
+            "store_code": f"#{st['store_code']}" if st["store_code"] else None,
+            "branch_count": len(clean_branches),
+            "branches": clean_branches,
+        }
+
+    def search_public_store_products(store_name_or_code: str, query: str = "") -> dict:
+        """Check products, prices, or catalog availability for a publicly listed store only (never private sales or staff)."""
+        st = _lookup_public_partner_store(store_name_or_code, bot_partner_slug)
+        if not st:
+            matches = _search_public_partner_stores(store_name_or_code, bot_partner_slug, require_ai_active=True)
+            if not matches:
+                return {
+                    "found": False,
+                    "error": "Store was not found in the public directory (it may not exist or the owner hid it for privacy).",
+                }
+            if len(matches) > 1 and not matches[0].get("exact_match"):
+                return {
+                    "found": True,
+                    "ambiguous": True,
+                    "matches": [
+                        {
+                            "store_name": m["name"],
+                            "store_code": f"#{m['store_code']}" if m["store_code"] else None,
+                            "what_they_do": m["what_they_do"],
+                        }
+                        for m in matches
+                    ],
+                    "note": "Multiple public stores matched that name. Ask the visitor to confirm which store they meant.",
+                }
+            st = matches[0]
+        prod_src = next(
+            (
+                s for s in st["live_api_sources"]
+                if s["name"].lower() in ("products", "items", "services", "catalog", "inventory", "menu")
+                and s["name"].lower() not in SENSITIVE_CUSTOMER_TABLES
+            ),
+            None,
+        )
+        live_items = []
+        if prod_src:
+            p_res = fetch_live_business_data(
+                prod_src["url"],
+                st["live_api_key"],
+                {"table": prod_src["name"], "search": query, "q": query, "limit": 20},
+                auth_type=st["live_api_auth_type"],
+                auth_header=st["live_api_auth_header"],
+                table_name=prod_src["name"],
+            )
+            if p_res.get("ok") and isinstance(p_res.get("items"), list):
+                live_items = p_res["items"][:12]
+        doc_hits = search_business_catalog(st["id"], query or st["name"], top_k=3)
+        return {
+            "found": True,
+            "store_name": st["name"],
+            "store_code": f"#{st['store_code']}" if st["store_code"] else None,
+            "products": live_items,
+            "catalog_notes": doc_hits,
+            "note": (
+                ""
+                if (live_items or doc_hits)
+                else "No matching items were returned in this store's public catalog yet."
+            ),
+        }
+
+    tools.extend([search_public_stores, check_public_store_branches, search_public_store_products])
+    return tools
 
 TONE_INSTRUCTIONS = {
     "friendly_lagos": (
@@ -454,8 +1208,17 @@ def get_chat_context(business_id: int, customer_phone: str, msg_limit: int = 8, 
             "partner_slug": (b_row[23] or "") if len(b_row) > 23 else "",
         }
 
+        _auto_refresh_business_staff_if_due(
+            business_id,
+            live_sources=live_sources,
+            api_key=business["live_api_key"] or "",
+            auth_type=business["live_api_auth_type"],
+            auth_header=business["live_api_auth_header"],
+            escalation_phone=business["escalation_phone"] or "",
+        )
+
         cur.execute(
-            "SELECT id, full_name, role FROM whatsflow_staff WHERE business_id = %s AND phone = %s AND phone <> '' LIMIT 1",
+            "SELECT id, full_name, role, COALESCE(branch_name, '') FROM whatsflow_staff WHERE business_id = %s AND phone = %s AND phone <> '' LIMIT 1",
             (business_id, customer_phone),
         )
         staff_row = cur.fetchone()
@@ -474,11 +1237,13 @@ def get_chat_context(business_id: int, customer_phone: str, msg_limit: int = 8, 
                 perms = list(DEFAULT_ROLE_PERMISSIONS.get(s_role, DEFAULT_ROLE_PERMISSIONS["cashier"]))
                 role_tone = "developer_technical" if s_role == "developer" else "friendly_lagos"
             s_full = (staff_row[1] or "").strip()
+            s_branch = (staff_row[3] or "").strip() if len(staff_row) > 3 else ""
             staff_member = {
                 "id": staff_row[0],
                 "full_name": s_full,
                 "first_name": s_full.split()[0] if s_full else "Team",
                 "role": s_role,
+                "branch_name": s_branch,
                 "permissions": perms,
                 "ai_tone": role_tone,
             }
@@ -1285,7 +2050,7 @@ def handle_whatsapp_message(
 
     owner_name_clean = (business.get("owner_name") or "").strip()
     can_share_owner = (
-        (staff_member is not None and (staff_member.get("role") == "owner" or "share_owner_name" in staff_perms))
+        (staff_member is not None and (staff_member.get("role") in ("owner", "super_admin", "admin", "developer") or "share_owner_name" in staff_perms))
         or (staff_member is None and "share_owner_name" in customer_perms)
     )
     if can_share_owner and owner_name_clean:
@@ -1300,10 +2065,11 @@ def handle_whatsapp_message(
         owner_context = ""
     persona_name = (business.get("assistant_name") or "").strip()
     if staff_member:
+        branch_ctx = f" assigned to branch/facility '{staff_member['branch_name']}'" if staff_member.get("branch_name") else ""
         persona_rule = (
             f"You are {persona_name or 'the internal operations assistant'} at {business['name']}. "
             f"You are speaking internally with {staff_member['first_name']} ({staff_member['full_name']}), "
-            f"whose role is '{staff_member['role']}'. {owner_context}"
+            f"whose role is '{staff_member['role']}'{branch_ctx}. {owner_context}"
             "Speak to them as a helpful internal teammate/assistant, NEVER as if they are an external customer or buyer. "
         )
     else:
@@ -1568,7 +2334,7 @@ def handle_whatsapp_message(
                         "ok": False,
                         "error": f"Your staff role ({staff_member['role']}) does not have permission to access '{table_name}'.",
                     }
-            elif clean_table not in open_tables and staff_member.get("role") not in ("owner", "developer"):
+            elif clean_table not in open_tables and staff_member.get("role") not in ("owner", "super_admin", "admin", "developer"):
                 if table_perm not in staff_perms:
                     return {
                         "ok": False,
@@ -2121,35 +2887,47 @@ def handle_whatsapp_message(
     booking_tools = [check_available_slots, book_appointment, *mcp_tool_list, *visual_tools]
 
     platform_tools = []
+    is_platform_admin_staff = bool(
+        business.get("is_platform_bot")
+        and staff_member
+        and staff_member.get("role") in ("owner", "super_admin", "developer", "admin")
+    )
     if business.get("is_platform_bot"):
         bot_partner_slug = (business.get("partner_slug") or "").strip()
+        platform_tools = _build_platform_store_tools(bot_partner_slug, include_public_store_lookup=True)
+        if is_platform_admin_staff:
+            def get_platform_admin_overview(status_filter: str = "all") -> dict:
+                """Fetch platform-wide registered store counts, registrations this month, plan breakdown, expiring/expired plans, and renewal steps (Platform Super Admin & Developer only)."""
+                return _fetch_platform_admin_overview(bot_partner_slug, status_filter)
 
-        def list_registered_partner_stores() -> dict:
-            """List ONLY stores whose owners enabled public directory visibility, plus a general privacy note if private stores also exist."""
-            res = _query_public_partner_stores(bot_partner_slug)
-            has_private = int(res.get("hidden_count") or 0) > 0
-            return {
-                "public_stores": res.get("public_stores", []),
-                "has_additional_private_stores": has_private,
-                "privacy_note": (
-                    "There are also additional stores on the platform that cannot be displayed due to store owners' privacy policy."
-                    if has_private
-                    else ""
-                ),
-            }
-
-        platform_tools = [list_registered_partner_stores]
+            platform_tools.append(get_platform_admin_overview)
 
     if staff_member:
         active_tools = list(dict.fromkeys([*live_tools, *booking_tools, *platform_tools]))
+        admin_hint = (
+            "As Platform Super Admin/Developer, ALWAYS call get_platform_admin_overview() when asked about registered store counts, monthly signups, expiring/expired plans, or renewals. "
+            if is_platform_admin_staff
+            else ""
+        )
         tail_rules = (
             f"INTERNAL TEAM ASSISTANT RULES: Address {staff_member['first_name']} directly as an internal colleague/owner. "
             f"NEVER pitch {business['name']} products or services to {staff_member['first_name']} as if they are a customer, "
             "NEVER say 'explore our features anytime you are ready', and NEVER offer to escalate them to a superior or manager. "
+            f"{admin_hint}"
             "If live database tables are configured, ALWAYS call lookup_live_table() or get_store_internal_stats() first so your answer uses live store data rather than only static PDF text. "
             "NEVER add repetitive closing filler like 'Let me know if you would like me to pull up...' or 'Let me know what you would like to check today' on consecutive messages. Answer directly and stop cleanly. "
             "If information is not in the live database or catalog, state that plainly."
             + mcp_note
+        )
+    elif business.get("is_platform_bot"):
+        active_tools = list(dict.fromkeys(platform_tools))
+        prompt_audience = "customer"
+        tail_rules = (
+            "PLATFORM CONCIERGE & STORE DIRECTORY RULES: "
+            "1) Answer platform plan, feature, hardware, and onboarding questions from BUSINESS OVERVIEW & BUSINESS CATALOG. "
+            "2) If asked what stores exist or how many stores are on the platform, call list_registered_partner_stores(). Share ONLY public_stores (with #STORECODE when provided), and add privacy_note if has_additional_private_stores is true (never reveal exact total or hidden counts). "
+            "3) If asked about a partial or unclear store name (e.g. 'Do you know AZ store?'), ALWAYS call search_public_stores(store_query). If 1 store matches, ask clearly 'Do you mean <Store Name> (<#CODE>)?' and state briefly what they do. If multiple match, list all matches with what each does and their #CODE so the visitor can pick cleanly. "
+            "4) If asked about a specific public store's branches or products, call check_public_store_branches() or search_public_store_products() and remind them they can reply with that store's #CODE to chat directly with that store's rep."
         )
     else:
         active_tools = [create_order, escalate_to_owner, *live_tools, *booking_tools, *platform_tools]
@@ -2177,16 +2955,25 @@ def handle_whatsapp_message(
         else ""
     )
 
-    platform_bot_rule = (
-        f"PLATFORM ASSISTANT MODE ({business['name']}): You are the official software and onboarding assistant for {business['name']}. "
-        "Answer general questions about platform plans, pricing, supported hardware, features, and getting started as a business owner. "
-        "If anyone asks which stores use this platform, call list_registered_partner_stores(). ONLY list the stores in public_stores whose owners enabled public visibility (including #STORECODE when provided). "
-        "NEVER disclose exact total registered store counts or how many private stores exist. If has_additional_private_stores is true, simply add that more stores exist on the platform that cannot be displayed due to owners' privacy policy. "
-        "You NEVER have access to hidden store names or any individual tenant business's private sales, customers, or staff records. "
-        "If someone wants to reach an active public store on this platform, tell them to reply with that store's #STORECODE."
-        if business.get("is_platform_bot")
-        else ""
-    )
+    if business.get("is_platform_bot") and is_platform_admin_staff:
+        platform_bot_rule = (
+            f"PLATFORM SUPER ADMIN / DEVELOPER ASSISTANT ({business['name']}): "
+            f"You are assisting {staff_member['full_name']} ({staff_member['role']}) on {business['name']}. "
+            "Use get_platform_admin_overview() whenever asked about total registered stores, signups this month, expiring or expired plans, plan tiers, or renewals. "
+            "Only share private platform-wide tenant metrics with this verified platform admin/developer."
+        )
+    elif business.get("is_platform_bot"):
+        platform_bot_rule = (
+            f"PLATFORM ASSISTANT MODE ({business['name']}): You are the official software and onboarding assistant for {business['name']}. "
+            "Answer general questions about platform plans, pricing, supported hardware, features, and getting started as a business owner. "
+            "If anyone asks which stores use this platform or how many stores you have, call list_registered_partner_stores(). ONLY list the stores in public_stores whose owners enabled public visibility (including #STORECODE when provided). "
+            "NEVER disclose exact total registered store counts or how many private stores exist. If has_additional_private_stores is true, simply add that more stores exist on the platform that cannot be displayed due to owners' privacy policy. "
+            "If anyone asks about a store using a partial or informal name (e.g. 'Do you know AZ store?'), call search_public_stores(store_query) and confirm cleanly ('Do you mean AZ Group of Company (#AZGROUP)?') or list all matches with what they do. "
+            "You NEVER have access to hidden store names or any individual tenant business's private sales, customers, or staff records. "
+            "If someone wants to reach an active public store on this platform, tell them to reply with that store's #STORECODE."
+        )
+    else:
+        platform_bot_rule = ""
 
     system_instruction = (
         f"{platform_bot_rule}"
@@ -2644,114 +3431,7 @@ def handle_widget_chat(
     tools = []
     if business["is_platform_bot"]:
         bot_partner_slug = (business.get("partner_slug") or "").strip()
-
-        def list_registered_partner_stores() -> dict:
-            """List ONLY stores whose owners opted into public listing, with a general privacy note if private stores also exist."""
-            res = _query_public_partner_stores(bot_partner_slug)
-            has_private = int(res.get("hidden_count") or 0) > 0
-            return {
-                "public_stores": res.get("public_stores", []),
-                "has_additional_private_stores": has_private,
-                "privacy_note": (
-                    "There are also additional stores on the platform that cannot be displayed due to store owners' privacy policy."
-                    if has_private
-                    else ""
-                ),
-            }
-
-        tools.append(list_registered_partner_stores)
-        if explorer_mode:
-            def check_public_store_branches(store_name_or_code: str) -> dict:
-                """Check whether a publicly listed store has branches, warehouses, or locations."""
-                st = _lookup_public_partner_store(store_name_or_code, bot_partner_slug)
-                if not st:
-                    return {
-                        "found": False,
-                        "error": "Store was not found in the public directory (it may not exist or the owner hid it for privacy).",
-                    }
-                branch_src = next(
-                    (
-                        s for s in st["live_api_sources"]
-                        if s["name"].lower() in ("branches", "facilities", "warehouses", "stores", "locations", "clinics", "outlets")
-                    ),
-                    None,
-                )
-                if not branch_src:
-                    return {
-                        "found": True,
-                        "store_name": st["name"],
-                        "store_code": f"#{st['store_code']}" if st["store_code"] else None,
-                        "branches": [],
-                        "note": "This store has not published a live branches table yet.",
-                    }
-                res = fetch_live_business_data(
-                    branch_src["url"],
-                    st["live_api_key"],
-                    {"table": branch_src["name"], "limit": 50},
-                    auth_type=st["live_api_auth_type"],
-                    auth_header=st["live_api_auth_header"],
-                    table_name=branch_src["name"],
-                )
-                items = res.get("items") if isinstance(res.get("items"), list) else []
-                clean_branches = [
-                    {
-                        "name": b.get("name") or b.get("branch_name") or b.get("facility_name"),
-                        "type": b.get("type") or b.get("facility_type") or "branch",
-                        "location": b.get("location") or b.get("address") or b.get("city") or "",
-                    }
-                    for b in items if isinstance(b, dict)
-                ]
-                return {
-                    "found": True,
-                    "store_name": st["name"],
-                    "store_code": f"#{st['store_code']}" if st["store_code"] else None,
-                    "branch_count": len(clean_branches),
-                    "branches": clean_branches,
-                }
-
-            def search_public_store_products(store_name_or_code: str, query: str = "") -> dict:
-                """Check products, prices, or catalog availability for a publicly listed store only (never private sales or staff)."""
-                st = _lookup_public_partner_store(store_name_or_code, bot_partner_slug)
-                if not st:
-                    return {
-                        "found": False,
-                        "error": "Store was not found in the public directory (it may not exist or the owner hid it for privacy).",
-                    }
-                prod_src = next(
-                    (
-                        s for s in st["live_api_sources"]
-                        if s["name"].lower() in ("products", "items", "services", "catalog", "inventory", "menu")
-                        and s["name"].lower() not in SENSITIVE_CUSTOMER_TABLES
-                    ),
-                    None,
-                )
-                live_items = []
-                if prod_src:
-                    p_res = fetch_live_business_data(
-                        prod_src["url"],
-                        st["live_api_key"],
-                        {"table": prod_src["name"], "search": query, "q": query, "limit": 20},
-                        auth_type=st["live_api_auth_type"],
-                        auth_header=st["live_api_auth_header"],
-                        table_name=prod_src["name"],
-                    )
-                    if p_res.get("ok") and isinstance(p_res.get("items"), list):
-                        live_items = p_res["items"][:12]
-                doc_hits = search_business_catalog(st["id"], query or st["name"], top_k=3)
-                return {
-                    "found": True,
-                    "store_name": st["name"],
-                    "store_code": f"#{st['store_code']}" if st["store_code"] else None,
-                    "products": live_items,
-                    "catalog_notes": doc_hits,
-                    "note": (
-                        ""
-                        if (live_items or doc_hits)
-                        else "No matching items were returned in this store's public catalog yet."
-                    ),
-                }
-
-            tools.extend([check_public_store_branches, search_public_store_products])
+        tools = _build_platform_store_tools(bot_partner_slug, include_public_store_lookup=explorer_mode)
     else:
         allowed_widget_sources = (
             live_sources
@@ -2808,9 +3488,10 @@ def handle_widget_chat(
         platform_guard = (
             f"You are the Store Finder assistant for {business['name']}. "
             "Respond warmly, clearly, and concisely like a real human concierge. "
-            "1) If the visitor asks what stores exist, 'How many stores do you have?', or clicks 'What stores are on Qidvent?', ALWAYS call list_registered_partner_stores(). Format the stores in public_stores as clean bullet points (include #STORECODE when provided), state clearly that these are the publicly listed stores, and if has_additional_private_stores is true, naturally add that there are also more stores on the platform that cannot be displayed due to store owners' privacy policy (never state exact total or hidden counts, and never name private stores). "
+            "1) If the visitor asks what stores exist or 'How many stores do you have?', ALWAYS call list_registered_partner_stores(). Format the stores in public_stores as clean bullet points (include #STORECODE when provided), state clearly that these are the publicly listed stores, and if has_additional_private_stores is true, naturally add that there are also more stores on the platform that cannot be displayed due to store owners' privacy policy (never state exact total or hidden counts, and never name private stores). "
             "2) If the visitor asks generically ('Does a store have branches?' or 'Check if a store sells a product') WITHOUT naming a store yet: call list_registered_partner_stores() first, mention 1 to 2 publicly listed store names as examples if available, and politely ask which store name (and product name) they want checked. "
-            "3) Once a store name or #CODE is given, call check_public_store_branches(store_name_or_code) or search_public_store_products(store_name_or_code, query). Summarize real locations or matching product names/prices/stock clearly, never invent unavailable data, and share the store's #STORECODE when available so they can message the store on WhatsApp. "
+            "3) If the visitor asks about a partial or informal store name (e.g. 'Do you know AZ store?'), ALWAYS call search_public_stores(store_query). If 1 store matches, ask cleanly 'Do you mean <Store Name> (<#CODE>)?' and briefly state what they do. If multiple stores match, list all of them with what each does and their #CODE so the visitor can clarify. "
+            "4) Once a store name or #CODE is given, call check_public_store_branches(store_name_or_code) or search_public_store_products(store_name_or_code, query). Summarize real locations or matching product names/prices/stock clearly, never invent unavailable data, and share the store's #STORECODE when available so they can message the store on WhatsApp. "
             "STRICT PRIVACY: NEVER reveal hidden store names, private sales, revenue, customers, or staff records."
         )
     elif business["is_platform_bot"]:
@@ -2819,6 +3500,7 @@ def handle_widget_chat(
             "Give direct, structured, practical answers about pricing plans, POS capabilities, Bluetooth thermal printer setup, and WhatsFlow AI onboarding grounded strictly in BUSINESS OVERVIEW and KNOWLEDGE BASE & FAQ MATCHES. "
             "Never invent unconfigured prices; if exact plan pricing is missing from your knowledge base, state the supported tiers concisely and ask one short question about their store size/branches so you can guide them. "
             "If anyone asks about stores using this platform, call list_registered_partner_stores() and share only public_stores (plus privacy_note if private stores exist), never disclosing exact total counts or hidden stores."
+            "If anyone mentions a partial store name, call search_public_stores(store_query) to confirm which public store they mean."
         )
     else:
         platform_guard = f"You are {business['assistant_name']}, AI assistant for {business['name']}. Answer based strictly on BUSINESS OVERVIEW, CATALOG, and live store tools if available."
@@ -2864,5 +3546,202 @@ def handle_widget_chat(
         "reply": (response.text or "").strip() or business["welcome_message"],
         "assistant_name": business["assistant_name"],
         "business_name": business["name"],
-        "store_code": business["store_code"] or ("QIDVENT" if business["is_platform_bot"] else ""),
+        "store_code": business["store_code"] or ((business.get("partner_slug") or "PLATFORM").upper() if business["is_platform_bot"] else ""),
+    }
+
+
+def handle_global_whatsapp_message(
+    primary_biz_id: int,
+    customer_phone: str,
+    incoming_text: str,
+    hats: list[dict],
+    media_data: bytes | None = None,
+    media_mime: str | None = None,
+    media_url: str | None = None,
+    media_name: str | None = None,
+) -> dict:
+    """Global multi-workspace WhatsApp assistant for developers, super admins, and multi-store owners."""
+    customer_phone = normalize_phone(customer_phone)
+    primary_biz, history, _ = get_chat_context(primary_biz_id, customer_phone, 8, 2)
+    if not primary_biz:
+        raise ValueError(f"Primary workspace {primary_biz_id} not found.")
+
+    platform_hats = [h for h in hats if h.get("is_platform_bot")]
+    store_hats = [h for h in hats if not h.get("is_platform_bot")]
+    has_platform_admin = any(h.get("role") in ("owner", "super_admin", "developer", "admin") for h in platform_hats)
+    bot_partner_slug = (platform_hats[0].get("partner_slug") if platform_hats else "") or ""
+
+    def list_my_managed_stores() -> dict:
+        """List ONLY the stores where this user's phone number is registered as owner or staff, along with their role and branch."""
+        return {
+            "managed_stores": [
+                {
+                    "business_id": h["business_id"],
+                    "store_name": h["name"],
+                    "store_code": f"#{h['store_code']}" if h.get("store_code") else None,
+                    "your_role": h["role"],
+                    "your_branch": h.get("branch_name") or "All Branches",
+                }
+                for h in store_hats
+            ]
+        }
+
+    def query_my_managed_store(
+        store_name_or_code: str,
+        table_name: str = "products",
+        query: str = "",
+        branch_name: str = "",
+        limit: int = 50,
+    ) -> dict:
+        """Query live records (sales, products, branches, expenses, staff, etc.) for ONE store that this user actually manages, strictly respecting their role."""
+        clean_q = re.sub(r"^[#]+", "", (store_name_or_code or "").strip()).lower()
+        target_hat = None
+        for h in store_hats:
+            if (
+                (h.get("store_code") and h["store_code"].lower() == clean_q)
+                or h["name"].lower() == clean_q
+                or (clean_q and clean_q in h["name"].lower())
+            ):
+                target_hat = h
+                break
+        if not target_hat and len(store_hats) == 1:
+            target_hat = store_hats[0]
+        if not target_hat:
+            return {
+                "ok": False,
+                "error": "Store not found among your managed workspaces.",
+                "managed_stores": [{"store_name": h["name"], "store_code": f"#{h['store_code']}"} for h in store_hats],
+            }
+
+        target_biz, _, _ = get_chat_context(target_hat["business_id"], customer_phone, 1, 1)
+        if not target_biz:
+            return {"ok": False, "error": "Store could not be loaded."}
+        staff_m = target_biz.get("staff_member")
+        if not staff_m:
+            return {"ok": False, "error": "Access restricted to registered staff of this store."}
+        s_perms = set(staff_m.get("permissions") or [])
+        clean_table = (table_name or "products").strip().lower()
+        table_perm_map = {
+            "sales": "view_daily_sales",
+            "invoices": "view_daily_sales",
+            "orders": "view_daily_sales",
+            "customers": "view_customers",
+            "deliveries": "view_deliveries",
+        }
+        open_tables = {"products", "inventory", "stock", "branches", "stores", "locations", "facilities", "warehouses"}
+        req_perm = table_perm_map.get(clean_table)
+        t_perm = f"table:{clean_table}"
+        if req_perm and req_perm not in s_perms and t_perm not in s_perms:
+            return {"ok": False, "error": f"Your role ({staff_m['role']}) at {target_biz['name']} cannot access '{clean_table}'."}
+        if not req_perm and clean_table not in open_tables and staff_m.get("role") not in ("owner", "super_admin", "admin", "developer") and t_perm not in s_perms:
+            return {"ok": False, "error": f"Your role ({staff_m['role']}) at {target_biz['name']} cannot access '{clean_table}'."}
+
+        srcs = target_biz.get("live_api_sources") or []
+        matched = next((s for s in srcs if s["name"].lower() == clean_table), None)
+        if not matched:
+            return {"ok": False, "error": f"Table '{clean_table}' is not connected for {target_biz['name']}.", "available_tables": [s["name"] for s in srcs]}
+
+        resolved_branch_id = None
+        if branch_name.strip():
+            b_src = next((s for s in srcs if s["name"].lower() in FACILITY_SOURCE_NAMES), None)
+            if b_src:
+                b_res = fetch_live_business_data(
+                    b_src["url"], target_biz["live_api_key"], {"table": b_src["name"], "limit": 50},
+                    auth_type=target_biz["live_api_auth_type"], auth_header=target_biz["live_api_auth_header"], table_name=b_src["name"],
+                )
+                for br in (b_res.get("items") or []):
+                    if isinstance(br, dict) and branch_name.strip().lower() in str(br.get("name") or br.get("branch_name") or br.get("facility_name") or "").lower():
+                        resolved_branch_id = br.get("id")
+                        break
+        res = fetch_live_business_data(
+            matched["url"],
+            target_biz["live_api_key"],
+            {"table": matched["name"], "search": query, "q": query, "branch_id": resolved_branch_id, "limit": min(max(int(limit or 50), 1), 100)},
+            auth_type=target_biz["live_api_auth_type"],
+            auth_header=target_biz["live_api_auth_header"],
+            table_name=matched["name"],
+        )
+        return {"store_name": target_biz["name"], "your_role": staff_m["role"], **res}
+
+    global_tools = [list_my_managed_stores, query_my_managed_store]
+    if platform_hats:
+        global_tools.extend(_build_platform_store_tools(bot_partner_slug, include_public_store_lookup=True))
+    if has_platform_admin:
+        def get_platform_admin_overview(status_filter: str = "all") -> dict:
+            """Fetch platform-wide registered store counts, registrations this month, plan breakdown, expiring/expired plans, and renewal steps."""
+            return _fetch_platform_admin_overview(bot_partner_slug, status_filter)
+
+        global_tools.append(get_platform_admin_overview)
+
+    hats_summary_lines = []
+    for h in hats:
+        code_lbl = h.get("store_code") or ((h.get("partner_slug") or "PLATFORM").upper() if h.get("is_platform_bot") else f"BIZ{h['business_id']}")
+        role_lbl = h["role"].replace("_", " ").title()
+        hats_summary_lines.append(f"- #{code_lbl} | {h['name']} | Role: {role_lbl}" + (f" ({h['branch_name']})" if h.get("branch_name") else ""))
+    hats_text = "\n".join(hats_summary_lines)
+    history_text = "\n".join(f"{'USER' if m['role'] == 'user' else 'ASSISTANT'}: {m['text']}" for m in history) or "None yet."
+    first_turn_note = (
+        "6) Because this is the start of the conversation and the user manages multiple roles/workspaces, AFTER answering their question cleanly, end with a friendly 1-sentence question asking whether they want to continue broadly across everything they manage OR focus on one specific store/workspace (#CODE)."
+        if len(history) == 0
+        else ""
+    )
+    first_name = hats[0].get("first_name") or "Boss"
+    system_instruction = (
+        f"You are the Global Executive & Platform Assistant speaking internally with {first_name}.\n"
+        "The user's phone number holds these verified roles/workspaces:\n"
+        f"{hats_text}\n"
+        "RULES:\n"
+        "1) Answer direct questions smoothly in Global Mode across BOTH platform-level admin questions (ONLY when get_platform_admin_overview is available) AND any stores listed under their managed stores (via list_my_managed_stores / query_my_managed_store).\n"
+        "2) NEVER access or leak private sales, staff, or revenue data of any store that is NOT in the user's managed stores.\n"
+        "3) If the user asks about public stores or partial store names (like 'AZ store'), use list_registered_partner_stores or search_public_stores.\n"
+        "4) Keep replies concise, crisp, and natural (no Markdown pipe tables, no em-dashes, no en-dashes).\n"
+        "5) Mention they can type a #CODE (e.g. #STORECODE) anytime to lock onto one workspace.\n"
+        f"{first_turn_note}"
+    )
+    prompt = (
+        f"RECENT CHAT HISTORY:\n{history_text}\n\n"
+        f"LATEST MESSAGE:\n{incoming_text}"
+    )
+    candidate_models = [m for m in dict.fromkeys([GEN_MODEL, *FALLBACK_MODELS]) if m]
+    response = None
+    last_err: Exception | None = None
+    for idx, model_name in enumerate(candidate_models):
+        try:
+            response = client.models.generate_content(
+                model=model_name,
+                contents=prompt,
+                config=types.GenerateContentConfig(
+                    system_instruction=system_instruction,
+                    tools=global_tools,
+                    temperature=0.2,
+                ),
+            )
+            break
+        except Exception as exc:
+            last_err = exc
+            if not _is_transient_ai_error(exc) or idx == len(candidate_models) - 1:
+                raise
+            time.sleep(0.5)
+    if response is None:
+        raise RuntimeError("AI assistant is temporarily busy right now.") from last_err
+
+    reply_text = (response.text or "").strip() or build_multi_hat_picker_message(hats)
+    reply_ts = save_conversation_turn(
+        primary_biz_id,
+        customer_phone,
+        incoming_text,
+        reply_text,
+        media_data=media_data,
+        media_mime=media_mime,
+        media_url=media_url,
+        media_name=media_name,
+    )
+    return {
+        "business_id": primary_biz_id,
+        "customer_phone": customer_phone,
+        "reply": reply_text,
+        "created_at": reply_ts,
+        "order_created": None,
+        "escalation_alert": None,
+        "global_mode": True,
     }

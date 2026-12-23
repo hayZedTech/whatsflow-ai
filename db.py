@@ -11,6 +11,8 @@ DB_URL = os.environ["DATABASE_URL"]
 
 DEFAULT_ROLE_PERMISSIONS: dict[str, list[str]] = {
     "owner": ["view_stock_counts", "view_daily_sales", "view_inbox_stats", "view_customers", "view_deliveries", "share_owner_name"],
+    "admin": ["view_stock_counts", "view_daily_sales", "view_inbox_stats", "view_customers", "view_deliveries", "share_owner_name"],
+    "super_admin": ["view_stock_counts", "view_daily_sales", "view_inbox_stats", "view_customers", "view_deliveries", "share_owner_name"],
     "developer": ["view_stock_counts", "view_daily_sales", "view_inbox_stats", "view_customers", "view_deliveries", "share_owner_name"],
     "manager": ["view_stock_counts", "view_daily_sales", "view_inbox_stats", "view_customers", "view_deliveries", "share_owner_name"],
     "inventory_manager": ["view_stock_counts", "view_deliveries"],
@@ -403,6 +405,7 @@ def _run_schema_ddl(conn) -> None:
         cur.execute("ALTER TABLE whatsflow_businesses ADD COLUMN IF NOT EXISTS webhook_url TEXT DEFAULT ''")
         cur.execute("ALTER TABLE whatsflow_businesses ADD COLUMN IF NOT EXISTS webhook_secret TEXT DEFAULT ''")
         cur.execute("ALTER TABLE whatsflow_businesses ADD COLUMN IF NOT EXISTS widget_key TEXT DEFAULT ''")
+        cur.execute("ALTER TABLE whatsflow_businesses ADD COLUMN IF NOT EXISTS plan_expires_at TIMESTAMPTZ DEFAULT NULL")
         cur.execute(
             """
             CREATE UNIQUE INDEX IF NOT EXISTS idx_whatsflow_biz_widget_key
@@ -422,10 +425,14 @@ def _run_schema_ddl(conn) -> None:
             CREATE TABLE IF NOT EXISTS whatsflow_phone_routes (
                 customer_phone TEXT PRIMARY KEY,
                 active_business_id INTEGER NOT NULL,
+                route_mode TEXT NOT NULL DEFAULT 'store',
+                partner_slug TEXT DEFAULT '',
                 updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
             )
             """
         )
+        cur.execute("ALTER TABLE whatsflow_phone_routes ADD COLUMN IF NOT EXISTS route_mode TEXT NOT NULL DEFAULT 'store'")
+        cur.execute("ALTER TABLE whatsflow_phone_routes ADD COLUMN IF NOT EXISTS partner_slug TEXT DEFAULT ''")
         # Backfill store_code for existing businesses that lack one
         cur.execute(
             """

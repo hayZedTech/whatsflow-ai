@@ -3143,6 +3143,198 @@ def test_public_store_finder_directory_mode_and_privacy():
     assert "Jim Marof Hose" in out["reply"]
 
 
+def test_public_store_partial_search_and_widget_picker():
+    import sales_agent
+
+    az_row = (
+        41, "AZ Group of Company", "AZGROUP", "", "", "", "[]", "x_api_key", "",
+        "retail", "Wholesale electronics and solar inverters across Lagos", True, "+2348090001122",
+    )
+    az_pharm_row = (
+        42, "AZ Pharmacy", "AZPHARM", "", "", "", "[]", "x_api_key", "",
+        "pharmacy", "Prescription drugs and medical supplies", True, "",
+    )
+    with patch("sales_agent.get_conn") as mock_sa_conn:
+        mock_cur = mock_sa_conn.return_value.__enter__.return_value.cursor.return_value.__enter__.return_value
+        mock_cur.fetchall.return_value = [az_row]
+        matches = sales_agent._search_public_partner_stores("AZ store", "qidvent")
+        assert len(matches) == 1
+        assert matches[0]["name"] == "AZ Group of Company"
+        assert matches[0]["store_code"] == "AZGROUP"
+        assert "solar" in matches[0]["what_they_do"]
+
+        mock_cur.fetchall.return_value = [az_row, az_pharm_row]
+        multi = sales_agent._search_public_partner_stores("AZ", "qidvent")
+        assert [m["name"] for m in multi] == ["AZ Group of Company", "AZ Pharmacy"]
+
+
+def test_live_staff_promotion_auto_refresh_and_owner_phone_sync(monkeypatch):
+    import api as api_mod
+    import sales_agent
+
+    monkeypatch.setenv("QIDVENT_SYNC_SECRET", "sync_secret_99")
+    # 1. Partner store sync stores plan_expires_at and registers owner phone into whatsflow_staff
+    with patch("api.ensure_schema_updates"), patch("api.get_conn") as mock_conn:
+        mock_cur = mock_conn.return_value.__enter__.return_value.cursor.return_value.__enter__.return_value
+        mock_cur.fetchone.side_effect = [
+            None, (88,), None, (70, "AZGROUP", "enterprise", True, "active", True),
+        ]
+        sync_res = client.post(
+            "/api/v1/internal/qidvent-sync",
+            json={
+                "external_store_id": "70",
+                "store_name": "AZ Group of Company",
+                "owner_email": "az@azgroup.com",
+                "owner_name": "Azeez Owner",
+                "owner_phone": "+2348072178062",
+                "plan_tier": "enterprise",
+                "plan_expires_at": "2027-01-10T00:00:00Z",
+            },
+            headers={"X-Qidvent-Sync-Secret": "sync_secret_99"},
+        )
+    assert sync_res.status_code == 200
+    sql_calls = [(c[0][0], c[0][1] if len(c[0]) > 1 else None) for c in mock_cur.execute.call_args_list]
+    assert any("INSERT INTO whatsflow_staff" in sql and args and "+2348072178062" in args for sql, args in sql_calls)
+
+    # 2. Automatic staff role refresh promotes cashier -> manager from Live Staff API cleanly
+    def _fake_live_staff(url, api_key="", params=None, **kwargs):
+        if "branches" in url:
+            return {"ok": True, "items": [{"id": 5, "name": "Ikeja Warehouse", "phone": "+2348091112222"}]}
+        return {
+            "ok": True,
+            "items": [{"name": "Tunde Bello", "phone": "08031234567", "role": "Manager", "branch_id": 5}],
+        }
+
+    with patch("sales_agent.get_conn") as mock_sa_conn, \
+         patch("sales_agent.fetch_live_business_data", side_effect=_fake_live_staff):
+        mock_sa_cur = mock_sa_conn.return_value.__enter__.return_value.cursor.return_value.__enter__.return_value
+        mock_sa_cur.fetchone.side_effect = [(31,)]
+        ok = sales_agent._auto_refresh_business_staff_if_due(
+            70,
+            live_sources=[
+                {"name": "branches", "url": "https://az.com/api/branches"},
+                {"name": "staff", "url": "https://az.com/api/staff"},
+            ],
+            force=True,
+        )
+    assert ok is True
+    sa_calls = [(c[0][0], c[0][1] if len(c[0]) > 1 else None) for c in mock_sa_cur.execute.call_args_list]
+    upd = [args for sql, args in sa_calls if "UPDATE whatsflow_staff" in sql]
+    assert upd and upd[0][0] == "Tunde Bello" and upd[0][1] == "+2348031234567" and upd[0][3] == "manager"
+    assert upd[0][4] == "Ikeja Warehouse"
+
+
+def test_multi_hat_global_mode_platform_admin_and_whatsapp_routing():
+    import api as api_mod
+    import sales_agent
+
+    # 1. Multi-hat prompt & Global routing when phone is Developer on QIDVENT + Owner on JIMMAROF & AZGROUP
+    hats = [
+        {
+            "business_id": 26, "name": "Qidvent Platform AI", "store_code": "QIDVENT",
+            "is_platform_bot": True, "partner_slug": "qidvent", "role": "developer",
+            "full_name": "Azeez Ololade", "first_name": "Azeez", "branch_name": "",
+            "external_store_id": "", "industry": "software_saas",
+        },
+        {
+            "business_id": 3, "name": "Jim Marof", "store_code": "JIMMAROF",
+            "is_platform_bot": False, "partner_slug": "qidvent", "role": "owner",
+            "full_name": "Azeez Ololade", "first_name": "Azeez", "branch_name": "Main Hub",
+            "external_store_id": "10", "industry": "retail",
+        },
+        {
+            "business_id": 70, "name": "AZ Group of Company", "store_code": "AZGROUP",
+            "is_platform_bot": False, "partner_slug": "qidvent", "role": "owner",
+            "full_name": "Azeez Ololade", "first_name": "Azeez", "branch_name": "",
+            "external_store_id": "70", "industry": "retail",
+        },
+    ]
+
+    with patch("api.get_conn") as mock_conn, patch("api.get_phone_workspace_hats", return_value=hats):
+        mock_cur = mock_conn.return_value.__enter__.return_value.cursor.return_value.__enter__.return_value
+        # 1a. Greeting sends full multi-hat picker listing all roles & workspaces
+        mock_cur.fetchone.side_effect = [None]
+        biz_id, picker, g_hats, stripped = api_mod._resolve_inbound_whatsapp_route(
+            mock_cur, 26, True, "+2348072178062", "Hello"
+        )
+        assert picker is not None and "#QIDVENT - Developer" in picker and "#JIMMAROF - Owner" in picker and "#AZGROUP - Owner" in picker
+        assert g_hats is None
+
+        # 1b. Direct question without #CODE enters Global Mode smoothly
+        mock_cur.fetchone.side_effect = [None]
+        biz_id, picker, g_hats, stripped = api_mod._resolve_inbound_whatsapp_route(
+            mock_cur, 26, True, "+2348072178062", "How many stores registered this month?"
+        )
+        assert picker is None and biz_id == 26 and g_hats == hats
+
+        # 1c. Explicit #AZGROUP from Chatbox switches to AZ Group (store 70) and strips #AZGROUP cleanly
+        mock_cur.fetchone.side_effect = [(70,)]
+        biz_id, picker, g_hats, stripped = api_mod._resolve_inbound_whatsapp_route(
+            mock_cur, 26, True, "+2348072178062", "#AZGROUP What products do you have?"
+        )
+        assert biz_id == 70 and picker is None and g_hats is None
+        assert stripped == "What products do you have?"
+
+        # 1d. Dedicated standalone business stays 100% isolated
+        biz_id, picker, g_hats, stripped = api_mod._resolve_inbound_whatsapp_route(
+            mock_cur, 25, False, "+2348011122233", "#AZGROUP #QIDVENT Hello"
+        )
+        assert biz_id == 25 and picker is None and g_hats is None and stripped is None
+
+    # 2. Global Mode handler blocks unowned Store #99 while answering platform + managed stores
+    primary_row = (
+        26, "Qidvent Platform AI", "software_saas", "Welcome!", "developer_technical", "", "bank_transfer", "",
+        "Lina", "Platform summary", "", "human_requested", "", "", "", "[]", "Quadri", True, "QIDVENT",
+        "x_api_key", "", "", "", "qidvent",
+    )
+    def _fake_global_gen(*, model, contents, config):
+        tools_map = {t.__name__: t for t in config.tools}
+        assert "get_platform_admin_overview" in tools_map
+        assert "query_my_managed_store" in tools_map
+        assert "search_public_stores" in tools_map
+        assert "continue broadly across everything they manage" in config.system_instruction.lower()
+
+        unowned = tools_map["query_my_managed_store"]("Secret Unowned Shop", "sales")
+        assert unowned["ok"] is False
+
+        mock_sa_cur.fetchall.return_value = [
+            (70, "AZ Group", "AZGROUP", "enterprise", True, "active", "Azeez", None, None)
+        ]
+        plat_stats = tools_map["get_platform_admin_overview"]()
+        assert plat_stats["ok"] is True and plat_stats["total_registered_stores"] == 1
+        return type("Resp", (), {"text": "1 store is registered on Qidvent. Would you like to continue broadly or focus on one store?"})()
+
+    fake_client = type("FakeClient", (), {"models": type("FakeModels", (), {"generate_content": staticmethod(_fake_global_gen)})()})()
+    with patch("sales_agent.get_conn") as mock_sa_conn, \
+         patch("sales_agent.save_conversation_turn", return_value="2026-12-23T11:30:00Z"), \
+         patch("sales_agent.client", fake_client):
+        mock_sa_cur = mock_sa_conn.return_value.__enter__.return_value.cursor.return_value.__enter__.return_value
+        mock_sa_cur.fetchone.side_effect = [primary_row, (1, "Azeez Ololade", "developer", ""), None, None, None]
+        mock_sa_cur.fetchall.return_value = []
+        g_out = sales_agent.handle_global_whatsapp_message(26, "+2348072178062", "How many stores registered?", hats)
+    assert g_out["global_mode"] is True
+    assert "focus on one store" in g_out["reply"].lower()
+
+    # 3. Platform Bot customer on WhatsApp does NOT get create_order or get_platform_admin_overview
+    def _fake_plat_cust_gen(*, model, contents, config):
+        t_names = {t.__name__ for t in config.tools}
+        assert "create_order" not in t_names
+        assert "get_platform_admin_overview" not in t_names
+        assert "search_public_stores" in t_names
+        return type("Resp", (), {"text": "Do you mean AZ Group of Company (#AZGROUP)?"})()
+
+    fake_cust_client = type("FakeClient", (), {"models": type("FakeModels", (), {"generate_content": staticmethod(_fake_plat_cust_gen)})()})()
+    with patch("sales_agent.get_conn") as mock_sa_conn, \
+         patch("sales_agent.search_business_catalog", return_value=[]), \
+         patch("sales_agent.save_conversation_turn", return_value="2026-12-23T11:31:00Z"), \
+         patch("sales_agent.client", fake_cust_client):
+        mock_sa_cur = mock_sa_conn.return_value.__enter__.return_value.cursor.return_value.__enter__.return_value
+        mock_sa_cur.fetchone.side_effect = [primary_row, None, None, None]
+        mock_sa_cur.fetchall.return_value = []
+        p_out = sales_agent.handle_whatsapp_message(26, "+2348099988877", "Do you know AZ store?")
+    assert "#AZGROUP" in p_out["reply"]
+
+
 
 
 

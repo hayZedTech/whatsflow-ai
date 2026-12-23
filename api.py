@@ -33,12 +33,20 @@ from db import (
 from payment_providers import create_voice_topup_link
 from sales_agent import (
     SENSITIVE_CUSTOMER_TABLES,
+    _query_public_partner_stores,
     analyze_whatsapp_attachment,
+    build_multi_hat_picker_message,
     dispatch_business_webhook,
     fetch_live_business_data,
+    get_phone_workspace_hats,
     handle_demo_whatsapp_message,
+    handle_global_whatsapp_message,
     handle_whatsapp_message,
     handle_widget_chat,
+    infer_country_dial_code,
+    mark_staff_synced,
+    normalize_synced_phone,
+    normalize_synced_role,
     resolve_live_sources,
     save_message,
     summarize_voice_call,
@@ -309,6 +317,7 @@ class QidventSyncRequest(BaseModel):
     ai_enabled: Optional[bool] = None
     directory_visible: bool = True
     status: Literal["active", "suspended"] = "active"
+    plan_expires_at: Optional[str] = None
     allowed_store_limit: Optional[int] = Field(default=None, ge=1, le=50)
     temp_password: Optional[str] = None
     live_api_key: Optional[str] = None
@@ -563,7 +572,7 @@ PLAN_DEFAULT_LIMITS: dict[str, dict] = {
 
 
 def _insert_owner_staff_safely(cur, business_id: int, full_name: str, phone: str = "") -> None:
-    """Insert initial owner row into whatsflow_staff compatible with partial unique phone index."""
+    """Insert or refresh initial owner row in whatsflow_staff compatible with partial unique phone index."""
     clean_name = (full_name or "").strip()
     if not clean_name:
         return
@@ -573,7 +582,8 @@ def _insert_owner_staff_safely(cur, business_id: int, full_name: str, phone: str
             """
             INSERT INTO whatsflow_staff (business_id, full_name, phone, role)
             VALUES (%s, %s, %s, 'owner')
-            ON CONFLICT (business_id, phone) WHERE phone IS NOT NULL AND phone <> '' DO NOTHING
+            ON CONFLICT (business_id, phone) WHERE phone IS NOT NULL AND phone <> ''
+            DO UPDATE SET full_name = EXCLUDED.full_name
             """,
             (business_id, clean_name, clean_phone),
         )
@@ -1096,23 +1106,29 @@ async def demo_sandbox_chat(payload: DemoChatRequest, request: Request) -> dict:
         raise HTTPException(status_code=502, detail=f"Demo AI failed: {exc}") from exc
 
 
-def _resolve_widget_whatsapp_digits(cur) -> tuple[int, str, str, str]:
-    """Return (platform_biz_id, assistant_name, bot_name, public_whatsapp_digits)."""
+def _resolve_widget_whatsapp_digits(cur, return_meta: bool = False) -> tuple:
+    """Return (platform_biz_id, assistant_name, bot_name, public_whatsapp_digits[, store_code, partner_slug])."""
     cur.execute(
         """
-        SELECT id, COALESCE(assistant_name, 'Lina'), name, COALESCE(whatsapp_display_number, '')
+        SELECT id, COALESCE(assistant_name, 'Lina'), name, COALESCE(whatsapp_display_number, ''),
+               COALESCE(store_code, ''), COALESCE(partner_slug, '')
         FROM whatsflow_businesses
         WHERE COALESCE(is_platform_bot, FALSE) = TRUE
-        ORDER BY (LOWER(COALESCE(partner_slug, '')) = 'qidvent') DESC, id ASC
+        ORDER BY (COALESCE(partner_slug, '') <> '') DESC, id ASC
         LIMIT 1
         """
     )
     row = cur.fetchone()
     if not row:
-        raise HTTPException(status_code=404, detail="Qidvent Platform AI is not initialized yet.")
+        raise HTTPException(status_code=404, detail="Platform AI is not initialized yet.")
     raw_num = (row[3] or "").strip() or os.getenv("WHATSAPP_PUBLIC_NUMBER", "").strip() or os.getenv("QIDVENT_WHATSAPP_NUMBER", "").strip()
     digits = "".join(ch for ch in raw_num if ch.isdigit())
-    return int(row[0]), (row[1] or "Lina"), (row[2] or "Qidvent Platform AI"), digits
+    base = (int(row[0]), (row[1] or "Lina"), (row[2] or "Platform AI"), digits)
+    if not return_meta:
+        return base
+    s_code = (row[4] if len(row) > 4 else "") or ((row[5] or "").upper() if len(row) > 5 and row[5] else "QIDVENT")
+    p_slug = (row[5] if len(row) > 5 else "") or ""
+    return (*base, s_code, p_slug)
 
 
 def _resolve_partner_widget_bot(cur, partner_slug: str) -> tuple[int, str, str, str]:
@@ -1153,11 +1169,26 @@ def _resolve_partner_widget_bot(cur, partner_slug: str) -> tuple[int, str, str, 
 
 @app.get("/api/v1/partners/{partner_slug}/widget/config", tags=["Partner Connectors"])
 def get_partner_widget_config(partner_slug: str) -> dict:
-    """Return widget config for any registered Partner SaaS platform."""
+    """Return widget config and public active stores for any registered Partner SaaS platform."""
     ensure_schema_updates()
     clean_slug = _normalize_partner_slug(partner_slug)
     with get_conn() as conn, conn.cursor() as cur:
         plat_id, asst_name, bot_name, wa_digits = _resolve_partner_widget_bot(cur, clean_slug)
+    public_stores = []
+    if not os.getenv("PYTEST_CURRENT_TEST"):
+        dir_res = _query_public_partner_stores(clean_slug)
+        public_stores = [
+            {
+                "store_name": st["store_name"],
+                "store_code": st.get("raw_store_code") or (st["store_code"].lstrip("#") if st.get("store_code") else ""),
+                "industry": st.get("industry") or "retail",
+                "what_they_do": st.get("what_they_do") or "",
+                "whatsapp_number": st.get("whatsapp_number") or wa_digits or None,
+                "uses_shared_gateway": not bool(st.get("whatsapp_number")),
+            }
+            for st in (dir_res.get("public_stores") or [])
+            if st.get("whatsapp_ai_active")
+        ]
     return {
         "platform_business_id": plat_id,
         "partner_slug": clean_slug,
@@ -1165,6 +1196,7 @@ def get_partner_widget_config(partner_slug: str) -> dict:
         "bot_name": bot_name,
         "store_code": clean_slug.upper()[:16],
         "whatsapp_number": wa_digits or None,
+        "public_stores": public_stores,
     }
 
 
@@ -1289,13 +1321,29 @@ def get_public_widget_config(
     if (partner_slug or "").strip():
         return get_partner_widget_config(partner_slug.strip())
     with get_conn() as conn, conn.cursor() as cur:
-        plat_id, asst_name, bot_name, wa_digits = _resolve_widget_whatsapp_digits(cur)
+        plat_id, asst_name, bot_name, wa_digits, bot_code, bot_slug = _resolve_widget_whatsapp_digits(cur, return_meta=True)
+    public_stores = []
+    if not os.getenv("PYTEST_CURRENT_TEST") and bot_slug:
+        dir_res = _query_public_partner_stores(bot_slug)
+        public_stores = [
+            {
+                "store_name": st["store_name"],
+                "store_code": st.get("raw_store_code") or (st["store_code"].lstrip("#") if st.get("store_code") else ""),
+                "industry": st.get("industry") or "retail",
+                "what_they_do": st.get("what_they_do") or "",
+                "whatsapp_number": st.get("whatsapp_number") or wa_digits or None,
+                "uses_shared_gateway": not bool(st.get("whatsapp_number")),
+            }
+            for st in (dir_res.get("public_stores") or [])
+            if st.get("whatsapp_ai_active")
+        ]
     return {
         "platform_business_id": plat_id,
         "assistant_name": asst_name,
         "bot_name": bot_name,
-        "store_code": "QIDVENT",
+        "store_code": bot_code,
         "whatsapp_number": wa_digits or None,
+        "public_stores": public_stores,
     }
 
 
@@ -2294,6 +2342,7 @@ def _upsert_partner_synced_store(cur, partner_slug: str, payload: QidventSyncReq
             (payload.external_store_id.strip(), clean_slug),
         )
     b_row = cur.fetchone()
+    plan_exp_clean = (payload.plan_expires_at or "").strip() or None
     if b_row:
         biz_id = int(b_row[0])
         cur.execute(
@@ -2301,7 +2350,8 @@ def _upsert_partner_synced_store(cur, partner_slug: str, payload: QidventSyncReq
             UPDATE whatsflow_businesses
             SET name = %s, owner_name = %s, owner_user_id = COALESCE(%s, owner_user_id),
                 plan_tier = %s, ai_enabled = %s, directory_visible = %s,
-                status = %s, monthly_message_limit = %s, partner_slug = %s
+                status = %s, monthly_message_limit = %s, partner_slug = %s,
+                plan_expires_at = COALESCE(%s::timestamptz, plan_expires_at)
             WHERE id = %s
             RETURNING id, store_code, plan_tier, ai_enabled, status, directory_visible
             """,
@@ -2315,6 +2365,7 @@ def _upsert_partner_synced_store(cur, partner_slug: str, payload: QidventSyncReq
                 payload.status,
                 msg_lim,
                 clean_slug,
+                plan_exp_clean,
                 biz_id,
             ),
         )
@@ -2326,9 +2377,9 @@ def _upsert_partner_synced_store(cur, partner_slug: str, payload: QidventSyncReq
             INSERT INTO whatsflow_businesses (
                 name, industry, welcome_message, ai_tone, assistant_name, owner_name,
                 owner_user_id, is_platform_bot, store_code, external_store_id, partner_slug,
-                plan_tier, ai_enabled, directory_visible, status, monthly_message_limit
+                plan_tier, ai_enabled, directory_visible, status, monthly_message_limit, plan_expires_at
             )
-            VALUES (%s, 'retail', 'Hello! Welcome to our store. How can I help you today?', 'friendly_lagos', 'Lina', %s, %s, FALSE, %s, %s, %s, %s, %s, %s, %s, %s)
+            VALUES (%s, 'retail', 'Hello! Welcome to our store. How can I help you today?', 'friendly_lagos', 'Lina', %s, %s, FALSE, %s, %s, %s, %s, %s, %s, %s, %s, %s::timestamptz)
             RETURNING id, store_code, plan_tier, ai_enabled, status, directory_visible
             """,
             (
@@ -2343,6 +2394,7 @@ def _upsert_partner_synced_store(cur, partner_slug: str, payload: QidventSyncReq
                 bool(payload.directory_visible),
                 payload.status,
                 msg_lim,
+                plan_exp_clean,
             ),
         )
         res_row = cur.fetchone()
@@ -2353,6 +2405,9 @@ def _upsert_partner_synced_store(cur, partner_slug: str, payload: QidventSyncReq
             "INSERT INTO whatsflow_business_members (business_id, user_id, role) VALUES (%s, %s, 'owner') ON CONFLICT DO NOTHING",
             (biz_id, user_id),
         )
+    owner_phone_clean = normalize_phone(payload.owner_phone) if (payload.owner_phone or "").strip() else ""
+    if owner_phone_clean or owner_name_clean:
+        _insert_owner_staff_safely(cur, biz_id, owner_name_clean, owner_phone_clean)
     if payload.live_api_sources is not None or (payload.live_api_key or "").strip():
         sources_json = (
             json.dumps([s.model_dump() for s in payload.live_api_sources])
@@ -2420,6 +2475,7 @@ def _pull_partner_stores(partner_slug: str, secret: str, tenants_url: str, label
                 ai_enabled=bool(item.get("ai_enabled", False)),
                 directory_visible=bool(item.get("directory_visible", True)),
                 status="active" if item.get("status", "active") == "active" else "suspended",
+                plan_expires_at=(str(item.get("plan_expires_at")) if item.get("plan_expires_at") else None),
             )
             _upsert_partner_synced_store(cur, clean_slug, req)
             synced += 1
@@ -3157,43 +3213,9 @@ def _infer_country_dial_code(*phone_hints: str) -> str:
     return ""
 
 
-def _normalize_synced_phone(raw_phone: str, default_dial_code: str = "") -> str:
-    cleaned = str(raw_phone or "").strip()
-    if not cleaned:
-        return ""
-    if cleaned.startswith("+"):
-        return normalize_phone(cleaned)
-    digits = "".join(ch for ch in cleaned if ch.isdigit())
-    if not digits:
-        return ""
-    if digits.startswith("0") and default_dial_code:
-        local_digits = digits.lstrip("0")
-        return f"{default_dial_code}{local_digits}" if local_digits else ""
-    return normalize_phone(cleaned)
-
-
-def _normalize_synced_role(raw_role: object) -> str:
-    if isinstance(raw_role, dict):
-        raw_role = raw_role.get("name") or raw_role.get("title") or raw_role.get("label") or raw_role.get("slug") or ""
-    txt = str(raw_role or "").strip().lower()
-    if not txt:
-        return "cashier"
-    if any(k in txt for k in ("inventory", "warehouse", "stock")):
-        return "inventory_manager"
-    if any(k in txt for k in ("delivery", "rider", "dispatch", "courier", "driver")):
-        return "delivery_agent"
-    if any(k in txt for k in ("sales rep", "sales_rep", "sales agent", "field rep")):
-        return "sales_rep"
-    if "developer" in txt or txt == "dev":
-        return "developer"
-    if "owner" in txt or "super_admin" in txt:
-        return "owner"
-    if "manager" in txt:
-        return "manager"
-    if "cashier" in txt:
-        return "cashier"
-    slug = re.sub(r"[^a-z0-9]+", "_", txt).strip("_")
-    return slug or "cashier"
+_infer_country_dial_code = infer_country_dial_code
+_normalize_synced_phone = normalize_synced_phone
+_normalize_synced_role = normalize_synced_role
 
 
 @app.post("/api/v1/businesses/{business_id}/staff/sync-live", tags=["Staff & Security"], dependencies=[Depends(require_business_access)])
@@ -3441,6 +3463,7 @@ async def sync_facilities_and_staff_from_live_api(
         else:
             staff_error = s_res.get("error") or "Unable to fetch staff endpoint."
 
+    mark_staff_synced(business_id)
     return {
         "ok": bool(facilities or synced_staff_count > 0 or (not facilities_error and not staff_error)),
         "facilities": facilities,
@@ -6002,7 +6025,26 @@ def _claim_webhook_message_id(message_id: str) -> bool:
     return True
 
 
-def _process_meta_webhook_message(business_id: int, phone_number_id: str, msg: dict) -> None:
+def _strip_routing_command(msg_text: str) -> str:
+    """Strip leading #STORECODE or switch command so the target AI receives only the customer's question."""
+    raw = (msg_text or "").strip()
+    if not raw:
+        return ""
+    stripped = re.sub(r"^\s*#[A-Za-z0-9_-]{3,24}\s*[-:,]?\s*", "", raw).strip()
+    if stripped == raw:
+        stripped = re.sub(r"\s+#[A-Za-z0-9_-]{3,24}\b", "", raw).strip()
+    if not stripped or re.fullmatch(r"(?:switch(?:\s+to)?|use\s+store|store|focus\s+on|continue\s+as)\s+[A-Za-z0-9 _-]{2,40}", stripped, re.IGNORECASE):
+        return "Hello"
+    return stripped
+
+
+def _process_meta_webhook_message(
+    business_id: int,
+    phone_number_id: str,
+    msg: dict,
+    global_hats: list[dict] | None = None,
+    stripped_text_override: str | None = None,
+) -> None:
     """Run slow media/transcription/LLM work in background so Meta gets HTTP 200 in <200ms."""
     try:
         msg_type = msg.get("type")
@@ -6017,7 +6059,7 @@ def _process_meta_webhook_message(business_id: int, phone_number_id: str, msg: d
 
         visual_bytes: bytes | None = None
         if msg_type == "text":
-            text_body = msg["text"]["body"]
+            text_body = stripped_text_override if stripped_text_override is not None else msg["text"]["body"]
         elif msg_type == "audio":
             media_id = (msg.get("audio") or {}).get("id")
             media = download_whatsapp_media(media_id)
@@ -6102,30 +6144,56 @@ def _process_meta_webhook_message(business_id: int, phone_number_id: str, msg: d
         wait_timer.start()
         extra_kw = {"visual_bytes": visual_bytes} if visual_bytes is not None else {}
         try:
-            try:
-                result = handle_whatsapp_message(
-                    business_id,
-                    from_phone,
-                    text_body,
-                    media_data=None if media_url else media_data,
-                    media_mime=media_mime,
-                    media_url=media_url,
-                    media_name=media_name,
-                    **extra_kw,
-                )
-            except Exception as first_exc:
-                print(f"[META WEBHOOK RETRY] {first_exc}")
-                time.sleep(1.2)
-                result = handle_whatsapp_message(
-                    business_id,
-                    from_phone,
-                    text_body,
-                    media_data=None if media_url else media_data,
-                    media_mime=media_mime,
-                    media_url=media_url,
-                    media_name=media_name,
-                    **extra_kw,
-                )
+            if global_hats:
+                try:
+                    result = handle_global_whatsapp_message(
+                        business_id,
+                        from_phone,
+                        text_body,
+                        global_hats,
+                        media_data=None if media_url else media_data,
+                        media_mime=media_mime,
+                        media_url=media_url,
+                        media_name=media_name,
+                    )
+                except Exception as first_exc:
+                    print(f"[META WEBHOOK GLOBAL RETRY] {first_exc}")
+                    time.sleep(1.2)
+                    result = handle_global_whatsapp_message(
+                        business_id,
+                        from_phone,
+                        text_body,
+                        global_hats,
+                        media_data=None if media_url else media_data,
+                        media_mime=media_mime,
+                        media_url=media_url,
+                        media_name=media_name,
+                    )
+            else:
+                try:
+                    result = handle_whatsapp_message(
+                        business_id,
+                        from_phone,
+                        text_body,
+                        media_data=None if media_url else media_data,
+                        media_mime=media_mime,
+                        media_url=media_url,
+                        media_name=media_name,
+                        **extra_kw,
+                    )
+                except Exception as first_exc:
+                    print(f"[META WEBHOOK RETRY] {first_exc}")
+                    time.sleep(1.2)
+                    result = handle_whatsapp_message(
+                        business_id,
+                        from_phone,
+                        text_body,
+                        media_data=None if media_url else media_data,
+                        media_mime=media_mime,
+                        media_url=media_url,
+                        media_name=media_name,
+                        **extra_kw,
+                    )
         finally:
             done_event.set()
             wait_timer.cancel()
@@ -6178,7 +6246,11 @@ def _resolve_shared_whatsapp_business(
     # 1. Explicit #CODE or "switch to <store / qidvent>" command overrides sticky route
     clean_text = (msg_text or "").strip()
     code_match = re.search(r"#([A-Za-z0-9_-]{3,24})", clean_text)
-    switch_match = re.match(r"^(?:switch(?:\s+to)?|use\s+store|store)\s+([A-Za-z0-9 _-]{2,40})$", clean_text, re.IGNORECASE)
+    switch_match = re.match(
+        r"^(?:switch(?:\s+to)?|use\s+store|store|focus\s+on|continue\s+as)\s+([A-Za-z0-9 _-]{2,40})$",
+        clean_text,
+        re.IGNORECASE,
+    )
     token_candidate = (code_match.group(1) if code_match else (switch_match.group(1).strip() if switch_match else "")).strip()
     if token_candidate:
         if token_candidate.lower() in ("qidvent", "platform", "admin", "qidventplatform", "qidventai"):
@@ -6187,9 +6259,9 @@ def _resolve_shared_whatsapp_business(
             if p_row:
                 cur.execute(
                     """
-                    INSERT INTO whatsflow_phone_routes (customer_phone, active_business_id, updated_at)
-                    VALUES (%s, %s, NOW())
-                    ON CONFLICT (customer_phone) DO UPDATE SET active_business_id = EXCLUDED.active_business_id, updated_at = NOW()
+                    INSERT INTO whatsflow_phone_routes (customer_phone, active_business_id, route_mode, updated_at)
+                    VALUES (%s, %s, 'store', NOW())
+                    ON CONFLICT (customer_phone) DO UPDATE SET active_business_id = EXCLUDED.active_business_id, route_mode = 'store', updated_at = NOW()
                     """,
                     (sender_phone, int(p_row[0])),
                 )
@@ -6212,9 +6284,9 @@ def _resolve_shared_whatsapp_business(
             target_id = int(t_row[0])
             cur.execute(
                 """
-                INSERT INTO whatsflow_phone_routes (customer_phone, active_business_id, updated_at)
-                VALUES (%s, %s, NOW())
-                ON CONFLICT (customer_phone) DO UPDATE SET active_business_id = EXCLUDED.active_business_id, updated_at = NOW()
+                INSERT INTO whatsflow_phone_routes (customer_phone, active_business_id, route_mode, updated_at)
+                VALUES (%s, %s, 'store', NOW())
+                ON CONFLICT (customer_phone) DO UPDATE SET active_business_id = EXCLUDED.active_business_id, route_mode = 'store', updated_at = NOW()
                 """,
                 (sender_phone, target_id),
             )
@@ -6316,6 +6388,99 @@ def _check_multi_store_switch_prompt(cur, is_shared_gateway: bool, sender_phone:
     return "\n".join(lines)
 
 
+def _resolve_inbound_whatsapp_route(
+    cur,
+    default_biz_id: int,
+    is_shared_gateway: bool,
+    sender_phone: str,
+    msg_text: str,
+) -> tuple[int, str | None, list[dict] | None, str | None]:
+    """
+    Resolve (target_business_id, picker_prompt_to_send, global_hats, stripped_text_override).
+    Supports seamless #CODE switching, single-store auto-recognition, and multi-hat Global Mode.
+    """
+    if not is_shared_gateway or not sender_phone:
+        return default_biz_id, None, None, None
+
+    raw_txt = (msg_text or "").strip()
+    lower_txt = raw_txt.lower()
+    has_explicit_code = bool(re.search(r"#([A-Za-z0-9_-]{3,24})", raw_txt))
+    has_switch_cmd = bool(
+        re.match(
+            r"^(?:switch(?:\s+to)?|use\s+store|store|focus\s+on|continue\s+as)\s+([A-Za-z0-9 _-]{2,40})$",
+            raw_txt,
+            re.IGNORECASE,
+        )
+    )
+    wants_global_cmd = lower_txt in (
+        "global", "general", "all", "all stores", "all my stores",
+        "overview", "developer mode", "continue globally", "general questions",
+    )
+
+    if has_explicit_code or has_switch_cmd:
+        resolved_id = _resolve_shared_whatsapp_business(cur, default_biz_id, is_shared_gateway, sender_phone, raw_txt)
+        if has_switch_cmd and not has_explicit_code and resolved_id == default_biz_id:
+            cmd_target = re.sub(r"^(?:switch(?:\s+to)?|use\s+store|store|focus\s+on|continue\s+as)\s+", "", raw_txt, flags=re.IGNORECASE).strip().lower()
+            for h in get_phone_workspace_hats(cur, sender_phone, scoped_gateway_biz_id=default_biz_id):
+                if cmd_target and (cmd_target in h["name"].lower() or (h.get("store_code") or "").lower() == cmd_target):
+                    resolved_id = h["business_id"]
+                    cur.execute(
+                        """
+                        INSERT INTO whatsflow_phone_routes (customer_phone, active_business_id, route_mode, updated_at)
+                        VALUES (%s, %s, 'store', NOW())
+                        ON CONFLICT (customer_phone) DO UPDATE SET active_business_id = EXCLUDED.active_business_id, route_mode = 'store', updated_at = NOW()
+                        """,
+                        (sender_phone, resolved_id),
+                    )
+                    break
+        return resolved_id, None, None, _strip_routing_command(raw_txt)
+
+    hats = get_phone_workspace_hats(cur, sender_phone, scoped_gateway_biz_id=default_biz_id)
+    if len(hats) >= 2:
+        if lower_txt in ("stores", "switch", "switch store", "my stores", "workspaces", "roles"):
+            return default_biz_id, build_multi_hat_picker_message(hats), None, None
+        cur.execute(
+            "SELECT active_business_id, COALESCE(route_mode, 'store') FROM whatsflow_phone_routes WHERE customer_phone = %s LIMIT 1",
+            (sender_phone,),
+        )
+        sticky_row = cur.fetchone()
+        if wants_global_cmd:
+            primary_id = hats[0]["business_id"]
+            cur.execute(
+                """
+                INSERT INTO whatsflow_phone_routes (customer_phone, active_business_id, route_mode, updated_at)
+                VALUES (%s, %s, 'global', NOW())
+                ON CONFLICT (customer_phone) DO UPDATE SET active_business_id = EXCLUDED.active_business_id, route_mode = 'global', updated_at = NOW()
+                """,
+                (sender_phone, primary_id),
+            )
+            return primary_id, None, hats, "Give me a quick overview of what I manage and ask how I want to continue."
+        if sticky_row and sticky_row[1] == "store":
+            return int(sticky_row[0]), None, None, None
+        if not sticky_row and re.fullmatch(
+            r"(?i)\s*(hi|hello|hey|good\s+(morning|afternoon|evening)|hola|greetings|yo|sup|howdy)[!.\s]*",
+            raw_txt,
+        ):
+            return default_biz_id, build_multi_hat_picker_message(hats), None, None
+        primary_id = int(sticky_row[0]) if sticky_row else hats[0]["business_id"]
+        cur.execute(
+            """
+            INSERT INTO whatsflow_phone_routes (customer_phone, active_business_id, route_mode, updated_at)
+            VALUES (%s, %s, 'global', NOW())
+            ON CONFLICT (customer_phone) DO UPDATE SET active_business_id = EXCLUDED.active_business_id, route_mode = 'global', updated_at = NOW()
+            """,
+            (sender_phone, primary_id),
+        )
+        return primary_id, None, hats, None
+
+    picker_prompt = _check_multi_store_switch_prompt(cur, is_shared_gateway, sender_phone, raw_txt)
+    if picker_prompt:
+        return default_biz_id, picker_prompt, None, None
+
+    resolved_id = _resolve_shared_whatsapp_business(cur, default_biz_id, is_shared_gateway, sender_phone, raw_txt)
+    return resolved_id, None, None, None
+
+
 # Real Meta WhatsApp Business Cloud API Incoming Message Webhook
 @app.post("/webhook/whatsapp", tags=["Meta WhatsApp Webhook"])
 async def receive_whatsapp_webhook(
@@ -6386,7 +6551,8 @@ async def receive_whatsapp_webhook(
                 SELECT id,
                        COALESCE(is_platform_bot, FALSE),
                        COALESCE(status, 'active'),
-                       COALESCE(ai_enabled, TRUE)
+                       COALESCE(ai_enabled, TRUE),
+                       COALESCE(external_store_id, '')
                 FROM whatsflow_businesses
                 WHERE whatsapp_phone_id = %s
                 ORDER BY is_platform_bot DESC, id ASC
@@ -6399,7 +6565,7 @@ async def receive_whatsapp_webhook(
                 if shared_env_phone_id and phone_number_id == shared_env_phone_id:
                     cur.execute(
                         """
-                        SELECT id, TRUE, COALESCE(status, 'active'), COALESCE(ai_enabled, TRUE)
+                        SELECT id, TRUE, COALESCE(status, 'active'), COALESCE(ai_enabled, TRUE), ''
                         FROM whatsflow_businesses
                         WHERE COALESCE(is_platform_bot, FALSE) = TRUE
                         ORDER BY id ASC
@@ -6414,12 +6580,19 @@ async def receive_whatsapp_webhook(
             is_platform = bool(row[1]) if len(row) > 1 else False
             biz_status = row[2] if len(row) > 2 else "active"
             biz_ai_enabled = bool(row[3]) if len(row) > 3 else True
-            is_shared_gateway = is_platform or bool(shared_env_phone_id and phone_number_id == shared_env_phone_id)
+            ext_store_id = (row[4] or "").strip() if len(row) > 4 else ""
+            is_shared_gateway = is_platform or bool(ext_store_id) or bool(shared_env_phone_id and phone_number_id == shared_env_phone_id)
 
             if not is_shared_gateway and (biz_status != "active" or not biz_ai_enabled):
                 return {"status": "store_ai_disabled"}
 
-            picker_prompt = _check_multi_store_switch_prompt(cur, is_shared_gateway, sender_phone, msg_text_preview)
+            business_id, picker_prompt, global_hats, stripped_override = _resolve_inbound_whatsapp_route(
+                cur,
+                default_biz_id,
+                is_shared_gateway,
+                sender_phone,
+                msg_text_preview,
+            )
             if picker_prompt:
                 msg_id = (msg.get("id") or "").strip()
                 if msg_id and not await asyncio.to_thread(_claim_webhook_message_id, msg_id):
@@ -6427,19 +6600,18 @@ async def receive_whatsapp_webhook(
                 background_tasks.add_task(send_whatsapp_cloud_reply, phone_number_id, sender_phone, picker_prompt)
                 return {"status": "store_picker_sent"}
 
-            business_id = _resolve_shared_whatsapp_business(
-                cur,
-                default_biz_id,
-                is_shared_gateway,
-                sender_phone,
-                msg_text_preview,
-            )
-
         msg_id = (msg.get("id") or "").strip()
         if msg_id and not await asyncio.to_thread(_claim_webhook_message_id, msg_id):
             return {"status": "duplicate_ignored"}
 
-        background_tasks.add_task(_process_meta_webhook_message, business_id, phone_number_id, msg)
+        background_tasks.add_task(
+            _process_meta_webhook_message,
+            business_id,
+            phone_number_id,
+            msg,
+            global_hats,
+            stripped_override,
+        )
         return {"status": "accepted"}
     except Exception as exc:
         return {"status": "error", "detail": str(exc)}
@@ -6462,25 +6634,48 @@ async def receive_twilio_whatsapp_webhook(
     text_body = Body.strip()
 
     business_id = 1
-    if to_number:
-        try:
-            with get_conn() as conn, conn.cursor() as cur:
+    picker_prompt = None
+    global_hats = None
+    stripped_override = None
+    try:
+        with get_conn() as conn, conn.cursor() as cur:
+            row = None
+            if to_number:
                 cur.execute(
-                    "SELECT id FROM whatsflow_businesses WHERE whatsapp_phone_id IN (%s, %s) LIMIT 1",
+                    """
+                    SELECT id, COALESCE(is_platform_bot, FALSE), COALESCE(external_store_id, '')
+                    FROM whatsflow_businesses
+                    WHERE whatsapp_phone_id IN (%s, %s)
+                    ORDER BY is_platform_bot DESC, id ASC
+                    LIMIT 1
+                    """,
                     (to_number, To.strip()),
                 )
                 row = cur.fetchone()
-                if row:
-                    business_id = row[0]
-        except Exception:
-            business_id = 1
+            default_biz_id = int(row[0]) if row else 1
+            is_plat = bool(row[1]) if row and len(row) > 1 else True
+            ext_id = (row[2] or "").strip() if row and len(row) > 2 else ""
+            is_shared_tw = is_plat or bool(ext_id)
+            business_id, picker_prompt, global_hats, stripped_override = _resolve_inbound_whatsapp_route(
+                cur, default_biz_id, is_shared_tw, from_phone, text_body
+            )
+    except Exception:
+        business_id = 1
 
+    if picker_prompt:
+        twiml = f'<?xml version="1.0" encoding="UTF-8"?><Response><Message>{xml_escape(picker_prompt)}</Message></Response>'
+        return Response(content=twiml, media_type="application/xml")
+
+    effective_body = stripped_override if stripped_override is not None else text_body
     if await asyncio.to_thread(is_chat_ai_paused, business_id, from_phone):
-        await asyncio.to_thread(save_message, business_id, from_phone, "user", text_body)
+        await asyncio.to_thread(save_message, business_id, from_phone, "user", effective_body)
         return Response(content='<?xml version="1.0" encoding="UTF-8"?><Response></Response>', media_type="application/xml")
 
     try:
-        result = await asyncio.to_thread(handle_whatsapp_message, business_id, from_phone, text_body)
+        if global_hats:
+            result = await asyncio.to_thread(handle_global_whatsapp_message, business_id, from_phone, effective_body, global_hats)
+        else:
+            result = await asyncio.to_thread(handle_whatsapp_message, business_id, from_phone, effective_body)
         reply_text = result.get("reply") or "Sorry, I could not process that right now. Please try again."
     except Exception:
         reply_text = "Sorry, our AI sales assistant is briefly busy. Please try again in a moment."

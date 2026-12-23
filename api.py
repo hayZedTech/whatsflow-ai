@@ -1503,9 +1503,9 @@ def serve_universal_widget_script(request: Request) -> Response:
   box.style.cssText = 'display:none;flex-direction:column;width:350px;max-width:calc(100vw - 32px);height:470px;max-height:calc(100vh - 100px);background:#fff;border:1px solid #e2e8f0;border-radius:18px;box-shadow:0 20px 50px rgba(15,23,42,.22);overflow:hidden;margin-bottom:10px;';
   box.innerHTML = '<div style="background:#0f172a;color:#fff;padding:12px 14px;display:flex;justify-content:space-between;align-items:center;"><div><div id="wf-title" style="font-weight:700;font-size:14px;">AI Assistant</div><div style="font-size:11px;color:#34d399;">Online</div></div><button id="wf-close" style="background:none;border:none;color:#fff;font-size:18px;cursor:pointer;">&times;</button></div>'
     + '<div id="wf-msgs" style="flex:1;overflow-y:auto;padding:12px;background:#f8fafc;display:flex;flex-direction:column;gap:8px;font-size:13px;"></div>'
-    + '<div style="padding:10px;border-top:1px solid #e2e8f0;background:#fff;display:flex;flex-direction:column;gap:8px;">'
+    + '<div style="padding:12px 10px;border-top:1px solid #e2e8f0;background:#fff;display:flex;flex-direction:column;gap:12px;">'
     + '<form id="wf-form" style="display:flex;gap:6px;margin:0;"><input id="wf-in" placeholder="Ask a question..." style="flex:1;padding:8px 10px;border:1px solid #cbd5e1;border-radius:10px;font-size:13px;outline:none;"/><button type="submit" style="background:#0f172a;color:#fff;border:none;border-radius:10px;padding:8px 12px;font-weight:700;font-size:12px;cursor:pointer;">Send</button></form>'
-    + '<a id="wf-wa" target="_blank" rel="noopener noreferrer" style="display:none;text-align:center;background:#25D366;color:#fff;text-decoration:none;font-weight:700;font-size:12px;padding:8px;border-radius:10px;">Chat on WhatsApp</a></div>';
+    + '<a id="wf-wa" target="_blank" rel="noopener noreferrer" style="display:none;margin-top:2px;text-align:center;background:#25D366;color:#fff;text-decoration:none;font-weight:700;font-size:12px;padding:9px;border-radius:10px;">Chat on WhatsApp</a></div>';
   var btn = document.createElement('button');
   btn.textContent = 'Chat with AI';
   btn.style.cssText = 'background:#0f172a;color:#fff;border:none;border-radius:999px;padding:12px 18px;font-weight:700;font-size:13px;cursor:pointer;box-shadow:0 10px 25px rgba(15,23,42,.25);';

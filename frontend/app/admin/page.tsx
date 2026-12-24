@@ -1449,6 +1449,16 @@ export default function SuperAdminPage() {
                   onConfirm: async () => {
                     clearOwnerToken();
                     setAuthenticated(false);
+                    setAuthStatus(null);
+                    setStats(null);
+                    setTenants([]);
+                    setUsers([]);
+                    setPartners([]);
+                    setHelpRequests([]);
+                    setMyStores([]);
+                    if (typeof window !== "undefined") {
+                      window.location.replace("/");
+                    }
                   },
                 });
               }}

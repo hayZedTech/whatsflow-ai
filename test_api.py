@@ -3496,7 +3496,8 @@ def test_widget_rag_dict_formatting_owner_context_and_url_importer():
         out = sales_agent.handle_widget_chat(26, "who is your owner?", [], "customer", explorer_mode=False)
 
     assert "Quadri Olamilekan" in out["reply"]
-    assert "Owner / Founder: Quadri Olamilekan" in captured_prompt["contents"]
+    assert out["business_name"] == "Platform Rep"
+    assert "Company Founder / Owner of Platform Rep: Quadri Olamilekan" in captured_prompt["contents"]
     assert "[company_faq.txt] Pricing starts at NGN 15,000/month." in captured_prompt["contents"]
 
     # 2. Website URL importer rejects localhost/private IPs and extracts clean text from public HTML
@@ -4024,6 +4025,28 @@ def test_eight_char_password_policy_and_owner_notifications_default_off():
         )
         assert bulk_on.status_code == 200
         assert bulk_on.json()["enabled"] is True
+
+
+def test_business_name_always_used_in_welcome_and_ai_identity():
+    import api
+    import sales_agent
+
+    assert (
+        api._default_welcome_message("Hayzed Group of Companies")
+        == "Hello! Welcome to Hayzed Group of Companies. How can I help you today?"
+    )
+    assert (
+        sales_agent._resolve_welcome_message(
+            "Hello! Welcome to our store. How can I help you today?",
+            "Hayzed Group of Companies",
+        )
+        == "Hello! Welcome to Hayzed Group of Companies. How can I help you today?"
+    )
+    assert (
+        sales_agent._clean_platform_brand_name("Qidvent Platform AI", True)
+        == "Qidvent"
+    )
+
 
 
 

@@ -28,7 +28,34 @@ load_dotenv()
 client = genai.Client()
 _RAW_GEN_MODEL = os.getenv("GEMINI_MODEL", "gemini-3.5-flash-lite").strip() or "gemini-3.5-flash-lite"
 GEN_MODEL = "gemini-3.5-flash-lite" if _RAW_GEN_MODEL == "gemini-2.5-flash-lite" else _RAW_GEN_MODEL
-FALLBACK_MODELS = ["gemini-3.8-flash", "gemini-3.6-flash", "gemini-2.5-flash"]
+FALLBACK_MODELS = ["gemini-3.6-flash", "gemini-3.8-flash", "gemini-2.5-flash"]
+
+
+def _clean_platform_brand_name(name: str, is_platform_bot: bool) -> str:
+    raw = (name or "").strip()
+    if not is_platform_bot or not raw:
+        return raw
+    cleaned = re.sub(r"\s+(?:Platform|General)\s+AI$", "", raw, flags=re.IGNORECASE).strip()
+    cleaned = re.sub(r"\s+AI$", "", cleaned, flags=re.IGNORECASE).strip()
+    return cleaned or raw
+
+
+_GENERIC_WELCOMES = {
+    "",
+    "hello! how can i help you today?",
+    "hello! welcome! how can i help you today?",
+    "hello! welcome to our store. how can i help you today?",
+}
+
+
+def _resolve_welcome_message(raw_welcome: str, brand_name: str) -> str:
+    clean_w = (raw_welcome or "").strip()
+    clean_b = (brand_name or "").strip()
+    if clean_w and clean_w.lower() not in _GENERIC_WELCOMES:
+        return clean_w
+    if clean_b:
+        return f"Hello! Welcome to {clean_b}. How can I help you today?"
+    return clean_w or "Hello! How can I help you today?"
 
 
 def _query_public_partner_stores(partner_slug: str = "") -> dict:
@@ -1600,7 +1627,26 @@ def save_conversation_turn(
 
 def _is_transient_ai_error(exc: Exception) -> bool:
     msg = str(exc).upper()
-    return any(tok in msg for tok in ("503", "UNAVAILABLE", "429", "RESOURCE_EXHAUSTED", "DEADLINE_EXCEEDED", "TIMEOUT", "404", "NOT_FOUND"))
+    return any(
+        tok in msg
+        for tok in (
+            "503",
+            "502",
+            "504",
+            "500",
+            "INTERNAL",
+            "UNAVAILABLE",
+            "OVERLOADED",
+            "429",
+            "RESOURCE_EXHAUSTED",
+            "DEADLINE_EXCEEDED",
+            "TIMEOUT",
+            "CONNECTION",
+            "RESET",
+            "404",
+            "NOT_FOUND",
+        )
+    )
 
 
 def transcribe_whatsapp_audio(audio_bytes: bytes, mime_type: str = "audio/ogg") -> str:
@@ -1892,11 +1938,12 @@ def handle_whatsapp_message(
         if not business:
             raise ValueError(f"Business ID {business_id} not found.")
         staff_info = business.get("staff_member")
-        welcome_msg = (business.get("welcome_message") or "").strip()
+        brand_name = _clean_platform_brand_name(business["name"], bool(business.get("is_platform_bot")))
+        welcome_msg = _resolve_welcome_message(business.get("welcome_message") or "", brand_name)
         if not history and staff_info:
             staff_greeting = (
                 f"Hey {staff_info['first_name']}! Great to hear from you. "
-                f"What would you like to check on {business['name']} today?"
+                f"What would you like to check on {brand_name} today?"
             )
             reply_timestamp = save_conversation_turn(
                 business_id,
@@ -1946,7 +1993,8 @@ def handle_whatsapp_message(
             if not business:
                 raise ValueError(f"Business ID {business_id} not found.")
             catalog_matches = cat_future.result()
-        welcome_msg = (business.get("welcome_message") or "").strip()
+        brand_name = _clean_platform_brand_name(business["name"], bool(business.get("is_platform_bot")))
+        welcome_msg = _resolve_welcome_message(business.get("welcome_message") or "", brand_name)
 
     if re.search(r"\b(link|website|url|download|app|register|sign\s*up|login|plans|pricing|page|join|agent)\b", incoming_text or "", re.IGNORECASE):
         try:
@@ -2234,17 +2282,18 @@ def handle_whatsapp_message(
     if staff_member:
         branch_ctx = f" assigned to branch/facility '{staff_member['branch_name']}'" if staff_member.get("branch_name") else ""
         persona_rule = (
-            f"You are {persona_name or 'the internal operations assistant'} at {business['name']}. "
+            f"You are {persona_name or 'the internal operations assistant'} at {brand_name}. "
             f"You are speaking internally with {staff_member['first_name']} ({staff_member['full_name']}), "
             f"whose role is '{staff_member['role']}'{branch_ctx}. {owner_context}"
             "Speak to them as a helpful internal teammate/assistant, NEVER as if they are an external customer or buyer. "
         )
     else:
         persona_rule = (
-            f"Your name is {persona_name}, and you work on the sales & support team at {business['name']}. {owner_context}"
-            f"If the customer asks your name, introduce yourself naturally as {persona_name}. "
+            f"Your name is {persona_name}, and you work on the sales & support team at {brand_name}. {owner_context}"
+            f"Always represent the exact registered business name '{brand_name}' clearly. "
+            f"If the customer asks your name or who you represent, introduce yourself naturally as {persona_name} from {brand_name}. "
             if persona_name
-            else f"You are a sales representative on the team at {business['name']}. {owner_context}If asked your name, say you are on the {business['name']} sales team. "
+            else f"You are a sales representative on the team at {brand_name}. {owner_context}Always represent '{brand_name}' clearly; if asked your name, say you are on the {brand_name} team. "
         )
     summary_block = (
         f"BUSINESS OVERVIEW & SERVICES:\n{business['business_summary'].strip()}\n\n"
@@ -3124,14 +3173,14 @@ def handle_whatsapp_message(
 
     if business.get("is_platform_bot") and is_platform_admin_staff:
         platform_bot_rule = (
-            f"PLATFORM SUPER ADMIN / DEVELOPER ASSISTANT ({business['name']}): "
-            f"You are assisting {staff_member['full_name']} ({staff_member['role']}) on {business['name']}. "
+            f"PLATFORM SUPER ADMIN / DEVELOPER ASSISTANT ({brand_name}): "
+            f"You are assisting {staff_member['full_name']} ({staff_member['role']}) on {brand_name}. "
             "Use get_platform_admin_overview() whenever asked about total registered stores, signups this month, expiring or expired plans, plan tiers, or renewals. "
             "Only share private platform-wide tenant metrics with this verified platform admin/developer."
         )
     elif business.get("is_platform_bot"):
         platform_bot_rule = (
-            f"PLATFORM ASSISTANT MODE ({business['name']}): You are the official software and onboarding assistant for {business['name']}. "
+            f"PLATFORM ASSISTANT MODE ({brand_name}): You are the official onboarding and support assistant for {brand_name}. "
             "Answer general questions about platform plans, pricing, supported hardware, features, and getting started as a business owner. "
             "If anyone asks which stores use this platform or how many stores you have, call list_registered_partner_stores(). ONLY list the stores in public_stores whose owners enabled public visibility (including #STORECODE when provided). "
             "NEVER disclose exact total registered store counts or how many private stores exist. If has_additional_private_stores is true, simply add that more stores exist on the platform that cannot be displayed due to owners' privacy policy. "
@@ -3145,11 +3194,12 @@ def handle_whatsapp_message(
     system_instruction = (
         f"{platform_bot_rule}"
         f"{persona_rule}"
-        f"Industry: {business['industry']}. TONE: {tone_style} "
+        f"Business Name: {brand_name}. Industry: {business['industry']}. TONE: {tone_style} "
         f"{welcome_rule}"
         f"{voice_channel_rule}"
         "SOUND LIKE A REAL HUMAN ON WHATSAPP: "
         "- Keep replies concise and natural (1 to 3 short sentences max). "
+        f"- ALWAYS represent the registered business name '{brand_name}' accurately instead of generic placeholders like 'our store', 'Support', or unrelated software names. "
         "- Always read RECENT CHAT HISTORY carefully for follow-up context (e.g. if they just asked about a specific product like Jump starters and then ask 'any cheaper/lesser type?', look up options for THAT SAME product first). "
         "- NEVER use Markdown pipe tables (| col | col |) on WhatsApp; when listing receipts or items, use clean bullet lines (e.g. '• 10:11 AM | REC-20261217-3963 | NGN 1,980'). "
         "- Write naturally like a real person texting: NEVER use em-dashes (—), en-dashes (–), or awkward slash-joined phrases (like 'products/services' or 'and/or'). Use normal commas, periods, or 'and'/'or', keeping hyphens only for genuine compound words (like 'walk-in' or 'follow-up'). "
@@ -3705,10 +3755,11 @@ def handle_widget_chat(
 
             tools.append(submit_website_request)
 
+    brand_name = _clean_platform_brand_name(business["name"], bool(business["is_platform_bot"]))
     tone_style = TONE_INSTRUCTIONS.get(business["ai_tone"], TONE_INSTRUCTIONS["friendly_lagos"])
     if business["is_platform_bot"] and explorer_mode:
         platform_guard = (
-            f"You are the Store Finder assistant for {business['name']}. "
+            f"You are {business['assistant_name']}, the Store Finder assistant for {brand_name}. "
             "Respond warmly, clearly, and concisely like a real human concierge. "
             "1) If the visitor asks what stores exist or 'How many stores do you have?', ALWAYS call list_registered_partner_stores(). Format the stores in public_stores as clean bullet points (include #STORECODE when provided), state clearly that these are the publicly listed stores, and if has_additional_private_stores is true, naturally add that there are also more stores on the platform that cannot be displayed due to store owners' privacy policy (never state exact total or hidden counts, and never name private stores). "
             "2) If the visitor asks generically ('Does a store have branches?' or 'Check if a store sells a product') WITHOUT naming a store yet: call list_registered_partner_stores() first, mention 1 to 2 publicly listed store names as examples if available, and politely ask which store name (and product name) they want checked. "
@@ -3718,32 +3769,50 @@ def handle_widget_chat(
         )
     elif business["is_platform_bot"]:
         platform_guard = (
-            f"You are {business['assistant_name']}, the official assistant for {business['name']}. "
-            "Give direct, helpful, grounded answers about the company, owner/leadership (when listed in BUSINESS PROFILE or KNOWLEDGE BASE), pricing plans, product capabilities, onboarding, and setup strictly from BUSINESS PROFILE & OVERVIEW and KNOWLEDGE BASE & FAQ MATCHES. "
+            f"You are {business['assistant_name']}, the official assistant for {brand_name}. "
+            f"Give direct, helpful, grounded answers about {brand_name}, its owner/founder (only the company {brand_name}, never calling it '{brand_name} Platform AI'), pricing plans, product capabilities, onboarding, and setup strictly from BUSINESS PROFILE & OVERVIEW and KNOWLEDGE BASE & FAQ MATCHES. "
             "Never invent unconfigured prices or private facts; if specific details are genuinely missing from your profile and knowledge base, briefly state what you do know and invite them to click 'Chat on WhatsApp' below to reach the team. "
             "If anyone asks about stores using this platform, call list_registered_partner_stores() and share only public_stores (plus privacy_note if private stores exist), never disclosing exact total counts or hidden stores."
             "If anyone mentions a partial store name, call search_public_stores(store_query) to confirm which public store they mean."
         )
     else:
-        platform_guard = f"You are {business['assistant_name']}, AI assistant for {business['name']}. Answer based strictly on BUSINESS PROFILE & OVERVIEW, KNOWLEDGE BASE, and live store tools if available."
+        platform_guard = (
+            f"You are {business['assistant_name']}, the assistant for {brand_name}. "
+            f"Always represent the exact registered business name '{brand_name}' clearly (never replace it with generic labels like 'our store', 'Support', or unrelated software names). "
+            f"When asked your name or who you work for, introduce yourself as {business['assistant_name']} from {brand_name}. "
+            "Answer based strictly on BUSINESS PROFILE & OVERVIEW, KNOWLEDGE BASE, and live store tools if available."
+        )
     can_share_owner = (
         business["is_platform_bot"]
         or caller_role == "owner"
         or "share_owner_name" in widget_cust_perms
     )
-    profile_lines = [f"Name: {business['name']}"]
+    profile_lines = [
+        f"Company / Platform Name: {brand_name}",
+        f"Assistant Name: {business['assistant_name']}",
+    ]
     if can_share_owner and (business.get("owner_name") or "").strip():
-        profile_lines.append(f"Owner / Founder: {business['owner_name'].strip()}")
+        owner_clean = business["owner_name"].strip()
+        if business["is_platform_bot"]:
+            profile_lines.append(
+                f"Company Founder / Owner of {brand_name}: {owner_clean} "
+                f"(Note: {owner_clean} is the founder/owner of {brand_name}, not the AI itself; always say {brand_name}, never '{brand_name} Platform AI')."
+            )
+        else:
+            profile_lines.append(f"Owner / Founder: {owner_clean}")
     if business.get("share_developer_in_ai", True) and (business.get("developer_name") or "").strip():
-        profile_lines.append(f"Software / Platform Developer: {business['developer_name'].strip()}")
+        profile_lines.append(
+            f"AI / Software Developer: {business['developer_name'].strip()} (built the AI software/assistant, separate from the business owner)"
+        )
     if (business.get("support_email") or "").strip():
         profile_lines.append(f"Support Email: {business['support_email'].strip()}")
     if (business.get("escalation_phone") or "").strip():
         profile_lines.append(f"Support Contact: {business['escalation_phone'].strip()}")
+    resolved_widget_welcome = _resolve_welcome_message(business["welcome_message"], brand_name)
     if (business.get("business_summary") or "").strip():
         profile_lines.append(f"Overview: {business['business_summary'].strip()}")
     else:
-        profile_lines.append(f"Welcome Message: {business['welcome_message']}")
+        profile_lines.append(f"Welcome Message: {resolved_widget_welcome}")
     overview_block = "\n".join(profile_lines)
 
     system_instruction = (
@@ -3785,9 +3854,9 @@ def handle_widget_chat(
         raise RuntimeError("AI assistant is temporarily busy right now.") from last_err
 
     return {
-        "reply": (response.text or "").strip() or business["welcome_message"],
+        "reply": (response.text or "").strip() or resolved_widget_welcome,
         "assistant_name": business["assistant_name"],
-        "business_name": business["name"],
+        "business_name": brand_name,
         "store_code": business["store_code"] or ((business.get("partner_slug") or "PLATFORM").upper() if business["is_platform_bot"] else ""),
     }
 

@@ -667,7 +667,7 @@ export default function WhatsFlowDashboard() {
   const [activeTab, setActiveTab] = useState<TabId>("chat");
   const [voiceCallCount, setVoiceCallCount] = useState<number>(0);
   const [businesses, setBusinesses] = useState<Business[]>([]);
-  const [selectedBizId, setSelectedBizId] = useState<number>(1);
+  const [selectedBizId, setSelectedBizId] = useState<number>(0);
   const [analytics, setAnalytics] = useState<Analytics | null>(null);
   const [loadingAnalytics, setLoadingAnalytics] = useState(false);
   const [authStatus, setAuthStatus] = useState<AuthStatus | null>(null);
@@ -915,16 +915,21 @@ export default function WhatsFlowDashboard() {
 
   const isDemoSandbox = authChecked && authStatus ? !authStatus.authenticated && authStatus.app_mode === "demo" : false;
 
+  const hasValidSelectedBiz = useMemo(
+    () => selectedBizId > 0 && businesses.some((b) => b.id === selectedBizId),
+    [selectedBizId, businesses]
+  );
+
   async function loadBusinesses() {
     setLoadingBusinesses(true);
     try {
       const authRes = await apiFetch("/api/v1/auth/status");
       if (!authRes.ok) throw new Error(`HTTP ${authRes.status}`);
       const statusData: AuthStatus = await authRes.json();
-      setAuthStatus(statusData);
-      setAuthChecked(true);
 
       if (!statusData.authenticated) {
+        setAuthStatus(statusData);
+        setSelectedBizId(0);
         setBusinesses([]);
         setOrders([]);
         setCatalogSources([]);
@@ -937,10 +942,13 @@ export default function WhatsFlowDashboard() {
       if (res.status === 401) {
         clearOwnerToken();
         setAuthStatus({ ...statusData, authenticated: false });
+        setSelectedBizId(0);
+        setBusinesses([]);
         return;
       }
       if (!res.ok) throw new Error(`HTTP ${res.status}`);
       const data: Business[] = await res.json();
+      setAuthStatus(statusData);
       setBusinesses(data);
       if (data.length === 0) {
         setSelectedBizId(0);
@@ -2035,6 +2043,7 @@ export default function WhatsFlowDashboard() {
     function handleSessionExpired() {
       clearOwnerToken();
       setAuthStatus((prev) => (prev ? { ...prev, authenticated: false } : prev));
+      setSelectedBizId(0);
       setBusinesses([]);
       setOrders([]);
       setCatalogSources([]);
@@ -2048,16 +2057,16 @@ export default function WhatsFlowDashboard() {
   }, [pushToast]);
 
   useEffect(() => {
-    if (!authChecked || !authStatus?.authenticated || !selectedBizId) return;
+    if (!authChecked || !authStatus?.authenticated || !hasValidSelectedBiz) return;
     setOrderPage(1);
     setStaffTabUnlocked(false);
     setStaffPanelMode("list");
     refreshBusinessData(selectedBizId);
-  }, [selectedBizId, authChecked, authStatus?.authenticated]);
+  }, [selectedBizId, hasValidSelectedBiz, authChecked, authStatus?.authenticated]);
 
   // Auto-sync live WhatsApp threads & active chat silently every 10s when Inbox is visible
   useEffect(() => {
-    if (!authChecked || !authStatus?.authenticated || isDemoSandbox || !selectedBizId || activeTab !== "chat") {
+    if (!authChecked || !authStatus?.authenticated || isDemoSandbox || !hasValidSelectedBiz || activeTab !== "chat") {
       return;
     }
     const timer = setInterval(() => {
@@ -2098,7 +2107,7 @@ export default function WhatsFlowDashboard() {
 
   // Real-time Server-Sent Events (SSE) stream for instant WhatsApp inbox & order updates
   useEffect(() => {
-    if (!authChecked || !authStatus?.authenticated || isDemoSandbox || !selectedBizId || activeTab !== "chat") {
+    if (!authChecked || !authStatus?.authenticated || isDemoSandbox || !hasValidSelectedBiz || activeTab !== "chat") {
       setLiveSseConnected(false);
       return;
     }
@@ -2182,7 +2191,7 @@ export default function WhatsFlowDashboard() {
       controller.abort();
       if (retryTimer) clearTimeout(retryTimer);
     };
-  }, [authChecked, authStatus?.authenticated, isDemoSandbox, selectedBizId, activeTab]);
+  }, [authChecked, authStatus?.authenticated, isDemoSandbox, hasValidSelectedBiz, selectedBizId, activeTab]);
 
   useEffect(() => {
     const biz = businesses.find((b) => b.id === selectedBizId);
@@ -3442,6 +3451,11 @@ export default function WhatsFlowDashboard() {
                           variant: "warning",
                           onConfirm: () => {
                             clearOwnerToken();
+                            setSelectedBizId(0);
+                            setBusinesses([]);
+                            if (typeof window !== "undefined" && window.location.search) {
+                              window.history.replaceState({}, "", "/");
+                            }
                             loadBusinesses();
                             notify("Signed out.", "Signed Out");
                           },
@@ -3468,6 +3482,11 @@ export default function WhatsFlowDashboard() {
                               variant: "warning",
                               onConfirm: () => {
                                 clearOwnerToken();
+                                setSelectedBizId(0);
+                                setBusinesses([]);
+                                if (typeof window !== "undefined" && window.location.search) {
+                                  window.history.replaceState({}, "", "/");
+                                }
                                 loadBusinesses();
                                 notify("Workspace locked.", "Signed Out");
                               },
@@ -3621,6 +3640,11 @@ export default function WhatsFlowDashboard() {
                           variant: "warning",
                           onConfirm: () => {
                             clearOwnerToken();
+                            setSelectedBizId(0);
+                            setBusinesses([]);
+                            if (typeof window !== "undefined" && window.location.search) {
+                              window.history.replaceState({}, "", "/");
+                            }
                             loadBusinesses();
                             notify("Signed out.", "Signed Out");
                           },

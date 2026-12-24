@@ -62,6 +62,33 @@ WHATSAPP_VERIFY_TOKEN = os.getenv("WHATSAPP_VERIFY_TOKEN", "whatsflow_verify_123
 WHATSAPP_ACCESS_TOKEN = os.getenv("WHATSAPP_ACCESS_TOKEN", "").strip()
 PAYSTACK_SECRET_KEY = os.getenv("PAYSTACK_SECRET_KEY", "").strip()
 
+_GENERIC_DEFAULT_WELCOMES = {
+    "",
+    "hello! how can i help you today?",
+    "hello! welcome! how can i help you today?",
+    "hello! welcome to our store. how can i help you today?",
+}
+
+
+def _default_welcome_message(biz_name: str, custom_welcome: Optional[str] = None) -> str:
+    clean_w = (custom_welcome or "").strip()
+    clean_b = (biz_name or "").strip()
+    if clean_w and clean_w.lower() not in _GENERIC_DEFAULT_WELCOMES:
+        return clean_w
+    if clean_b:
+        return f"Hello! Welcome to {clean_b}. How can I help you today?"
+    return clean_w or "Hello! How can I help you today?"
+
+
+def _clean_brand_display_name(name: str, is_platform_bot: bool = False) -> str:
+    raw = (name or "").strip()
+    if not is_platform_bot or not raw:
+        return raw
+    cleaned = re.sub(r"\s+(?:Platform|General)\s+AI$", "", raw, flags=re.IGNORECASE).strip()
+    cleaned = re.sub(r"\s+AI$", "", cleaned, flags=re.IGNORECASE).strip()
+    return cleaned or raw
+
+
 AiTone = Literal["friendly_lagos", "playful", "informal", "formal", "concise", "luxury", "developer_technical"]
 PaymentMode = Literal["bank_transfer", "paystack", "flutterwave", "paystack_and_transfer", "cash_on_delivery"]
 
@@ -1120,7 +1147,8 @@ def register_user(payload: UserRegisterRequest) -> dict:
         )
         row = cur.fetchone()
         if payload.business_name and payload.business_name.strip():
-            s_code = _normalize_store_code(payload.store_code, payload.business_name)
+            biz_clean = payload.business_name.strip()
+            s_code = _normalize_store_code(payload.store_code, biz_clean)
             cur.execute(
                 """
                 INSERT INTO whatsflow_businesses (
@@ -1128,12 +1156,13 @@ def register_user(payload: UserRegisterRequest) -> dict:
                     owner_user_id, is_platform_bot, store_code, external_store_id, plan_tier,
                     ai_enabled, directory_visible, status, monthly_message_limit
                 )
-                VALUES (%s, %s, 'Hello! Welcome! How can I help you today?', 'friendly_lagos', 'Lina', %s, %s, FALSE, %s, NULL, 'growth', FALSE, FALSE, 'pending_approval', 2000)
+                VALUES (%s, %s, %s, 'friendly_lagos', 'Lina', %s, %s, FALSE, %s, NULL, 'growth', FALSE, FALSE, 'pending_approval', 2000)
                 RETURNING id, name, store_code, industry
                 """,
                 (
-                    payload.business_name.strip(),
+                    biz_clean,
                     (payload.industry or "retail").strip() or "retail",
+                    _default_welcome_message(biz_clean),
                     clean_name,
                     row[0],
                     s_code,
@@ -1921,7 +1950,7 @@ def get_partner_widget_config(partner_slug: str) -> dict:
         "platform_business_id": plat_id,
         "partner_slug": clean_slug,
         "assistant_name": asst_name,
-        "bot_name": bot_name,
+        "bot_name": _clean_brand_display_name(bot_name, True),
         "store_code": clean_slug.upper()[:16],
         "whatsapp_number": wa_digits or None,
         "public_stores": public_stores,
@@ -2379,7 +2408,7 @@ def create_business(payload: BusinessCreate, actor: dict = Depends(auth.get_auth
                     payload.name.strip(),
                     payload.industry,
                     payload.whatsapp_phone_id,
-                    payload.welcome_message,
+                    _default_welcome_message(payload.name, payload.welcome_message),
                     payload.ai_tone,
                     format_escalation_phones(payload.escalation_phone),
                     payload.payment_mode,
@@ -2937,10 +2966,11 @@ def create_admin_provisioned_user(
         )
         u_row = cur.fetchone()
         if payload.store_name and payload.store_name.strip():
+            biz_clean = payload.store_name.strip()
             plan_cfg = PLAN_DEFAULT_LIMITS.get(payload.plan_tier, PLAN_DEFAULT_LIMITS["growth"])
             ai_en = payload.ai_enabled if payload.ai_enabled is not None else bool(plan_cfg["ai_enabled"])
             msg_lim = payload.monthly_message_limit if payload.monthly_message_limit is not None else int(plan_cfg["monthly_message_limit"])
-            s_code = _normalize_store_code(payload.store_code, payload.store_name)
+            s_code = _normalize_store_code(payload.store_code, biz_clean)
             cur.execute(
                 """
                 INSERT INTO whatsflow_businesses (
@@ -2948,12 +2978,13 @@ def create_admin_provisioned_user(
                     owner_user_id, is_platform_bot, store_code, external_store_id, plan_tier,
                     ai_enabled, directory_visible, status, monthly_message_limit
                 )
-                VALUES (%s, %s, 'Hello! Welcome! How can I help you today?', 'friendly_lagos', 'Lina', %s, %s, FALSE, %s, %s, %s, %s, %s, 'active', %s)
+                VALUES (%s, %s, %s, 'friendly_lagos', 'Lina', %s, %s, FALSE, %s, %s, %s, %s, %s, 'active', %s)
                 RETURNING id, name, store_code, plan_tier, ai_enabled, status
                 """,
                 (
-                    payload.store_name.strip(),
+                    biz_clean,
                     (payload.industry or "retail").strip() or "retail",
+                    _default_welcome_message(biz_clean),
                     payload.full_name.strip(),
                     u_row[0],
                     s_code,
@@ -3351,12 +3382,13 @@ def create_admin_tenant(payload: AdminTenantCreateRequest) -> dict:
                 owner_user_id, is_platform_bot, store_code, external_store_id, plan_tier,
                 ai_enabled, status, monthly_message_limit
             )
-            VALUES (%s, %s, 'Hello! Welcome to our store. How can I help you today?', 'friendly_lagos', 'Lina', %s, %s, FALSE, %s, %s, %s, %s, %s, %s)
+            VALUES (%s, %s, %s, 'friendly_lagos', 'Lina', %s, %s, FALSE, %s, %s, %s, %s, %s, %s)
             RETURNING id, name, store_code, external_store_id, plan_tier, ai_enabled, status, monthly_message_limit, owner_user_id
             """,
             (
                 payload.name.strip(),
                 payload.industry,
+                _default_welcome_message(payload.name),
                 owner_name_clean or "Store Owner",
                 payload.owner_user_id,
                 s_code,
@@ -3604,12 +3636,13 @@ def _upsert_partner_synced_store(cur, partner_slug: str, payload: QidventSyncReq
                 plan_tier, ai_enabled, directory_visible, status, monthly_message_limit,
                 plan_expires_at, business_summary, whatsapp_display_number
             )
-            VALUES (%s, %s, 'Hello! Welcome to our store. How can I help you today?', 'friendly_lagos', 'Lina', %s, %s, FALSE, %s, %s, %s, %s, %s, %s, %s, %s, %s::timestamptz, %s, %s)
+            VALUES (%s, %s, %s, 'friendly_lagos', 'Lina', %s, %s, FALSE, %s, %s, %s, %s, %s, %s, %s, %s, %s::timestamptz, %s, %s)
             RETURNING id, store_code, plan_tier, ai_enabled, status, directory_visible
             """,
             (
                 payload.store_name.strip(),
                 (payload.industry or "").strip() or "retail",
+                _default_welcome_message(payload.store_name),
                 owner_name_clean,
                 user_id,
                 s_code,
@@ -7731,7 +7764,7 @@ def _check_multi_store_switch_prompt(cur, is_shared_gateway: bool, sender_phone:
         code_tag = f"#{bcode}" if bcode else f"#{_normalize_store_code(None, bname, _bid)}"
         lines.append(f"• {code_tag} - {bname}")
     if has_external:
-        lines.append("• #QIDVENT - Qidvent Platform AI")
+        lines.append("• #QIDVENT - Qidvent")
     return "\n".join(lines)
 
 

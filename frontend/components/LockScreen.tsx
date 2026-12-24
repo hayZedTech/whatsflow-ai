@@ -232,10 +232,10 @@ export default function LockScreen({ isModal = false, onUnlocked, onCloseModal, 
           </div>
           <div>
             <h2 className="text-lg font-extrabold text-gray-900 dark:text-white leading-tight">
-              WhatsFlow AI Portal
+              WhatsFlow AI
             </h2>
             <p className="text-xs text-gray-500 dark:text-slate-300 mt-0.5">
-              Single sign-in for Super Admin, Developers &amp; Store Owners
+              Sign in to manage your WhatsApp AI assistant, catalog &amp; orders
             </p>
           </div>
         </div>
@@ -502,7 +502,7 @@ export default function LockScreen({ isModal = false, onUnlocked, onCloseModal, 
         </div>
         <h3 className="text-lg font-extrabold text-gray-900 dark:text-white">Account Under Review</h3>
         <p className="text-xs text-gray-600 dark:text-slate-300 leading-relaxed">
-          Your email (<span className="font-bold text-gray-900 dark:text-white">{underReviewModal.email}</span>) is confirmed, and your account is currently awaiting Super Admin approval. You will receive an email as soon as your account is approved.
+          Your email (<span className="font-bold text-gray-900 dark:text-white">{underReviewModal.email}</span>) is confirmed, and your account is currently awaiting review and approval. You will receive an email as soon as your account is approved.
         </p>
         <button
           type="button"

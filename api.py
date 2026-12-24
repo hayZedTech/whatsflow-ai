@@ -351,6 +351,7 @@ class AdminUserCreateRequest(BaseModel):
 
 
 class AdminUserUpdateRequest(BaseModel):
+    email: Optional[str] = None
     full_name: Optional[str] = None
     phone: Optional[str] = None
     role: Optional[Literal["store_owner", "owner", "super_admin", "developer"]] = None
@@ -2805,6 +2806,29 @@ def list_admin_users() -> list[dict]:
             """
         )
         rows = cur.fetchall()
+        cur.execute(
+            """
+            SELECT id, owner_user_id, name, COALESCE(store_code, ''), COALESCE(plan_tier, 'starter'),
+                   COALESCE(status, 'active'), COALESCE(ai_enabled, TRUE)
+            FROM whatsflow_businesses
+            WHERE owner_user_id IS NOT NULL AND COALESCE(is_platform_bot, FALSE) = FALSE
+            ORDER BY id DESC
+            """
+        )
+        biz_rows = cur.fetchall()
+    stores_by_owner: dict[int, list[dict]] = {}
+    for br in biz_rows:
+        owner_id = int(br[1])
+        stores_by_owner.setdefault(owner_id, []).append(
+            {
+                "id": br[0],
+                "name": br[2],
+                "store_code": br[3],
+                "plan_tier": br[4],
+                "status": br[5],
+                "ai_enabled": bool(br[6]),
+            }
+        )
     return [
         {
             "id": r[0],
@@ -2814,7 +2838,8 @@ def list_admin_users() -> list[dict]:
             "status": r[4],
             "allowed_store_limit": int(r[5] or 1),
             "created_at": r[6].isoformat() if r[6] else None,
-            "owned_store_count": int(r[7] or 0),
+            "owned_store_count": int(r[7] or len(stores_by_owner.get(int(r[0]), []))),
+            "owned_stores": stores_by_owner.get(int(r[0]), []),
             "email_verified": bool(r[8]) if len(r) > 8 else True,
             "phone": (r[9] or "") if len(r) > 9 else "",
             "created_by_admin": bool(r[10]) if len(r) > 10 else False,
@@ -2914,24 +2939,38 @@ def create_admin_provisioned_user(
 @app.patch("/api/v1/admin/users/{user_id}", tags=["Super Admin"], dependencies=[Depends(auth.require_super_admin)])
 def update_admin_user(user_id: int, payload: AdminUserUpdateRequest) -> dict:
     ensure_schema_updates()
+    clean_email = None
+    if payload.email is not None:
+        candidate = payload.email.strip().lower()
+        if candidate:
+            if "@" not in candidate or "." not in candidate.split("@", 1)[-1]:
+                raise HTTPException(status_code=400, detail="Please enter a valid email address.")
+            clean_email = candidate
     pw_hash = auth.hash_password(payload.password) if payload.password else None
     clean_phone = normalize_phone(payload.phone) if (payload.phone is not None and payload.phone.strip()) else ("" if payload.phone is not None else None)
     with get_conn() as conn, conn.cursor() as cur:
+        if clean_email:
+            cur.execute("SELECT id FROM whatsflow_users WHERE email = %s AND id <> %s", (clean_email, user_id))
+            if cur.fetchone():
+                raise HTTPException(status_code=409, detail="Another account already uses this email address.")
         cur.execute(
             """
             UPDATE whatsflow_users
-            SET full_name = COALESCE(NULLIF(%s, ''), full_name),
+            SET email = COALESCE(%s, email),
+                full_name = COALESCE(NULLIF(%s, ''), full_name),
                 phone = COALESCE(%s, phone),
                 role = COALESCE(%s, role),
                 status = COALESCE(%s, status),
                 email_verified = COALESCE(%s, email_verified),
                 allowed_store_limit = COALESCE(%s, allowed_store_limit),
-                password_hash = COALESCE(%s, password_hash)
+                password_hash = COALESCE(%s, password_hash),
+                token_version = CASE WHEN %s IS NOT NULL THEN COALESCE(token_version, 1) + 1 ELSE token_version END
             WHERE id = %s
             RETURNING id, email, COALESCE(full_name, ''), role, COALESCE(status, 'active'),
-                      COALESCE(allowed_store_limit, 1), COALESCE(email_verified, TRUE), COALESCE(phone, '')
+                      COALESCE(allowed_store_limit, 1), COALESCE(email_verified, TRUE), COALESCE(phone, ''), created_at
             """,
             (
+                clean_email,
                 (payload.full_name or "").strip(),
                 clean_phone,
                 payload.role,
@@ -2939,12 +2978,24 @@ def update_admin_user(user_id: int, payload: AdminUserUpdateRequest) -> dict:
                 payload.email_verified,
                 payload.allowed_store_limit,
                 pw_hash,
+                pw_hash,
                 user_id,
             ),
         )
         row = cur.fetchone()
     if not row:
         raise HTTPException(status_code=404, detail="User not found.")
+    if any(x is not None for x in (clean_email, payload.full_name, payload.phone, pw_hash, payload.role)):
+        try:
+            email_service.send_account_activity_email(
+                row[1],
+                row[2],
+                "Your WhatsFlow AI account was updated by Support",
+                "Account Details Updated",
+                "An administrator updated your account profile or credentials at your request. Contact support if you did not ask for this change.",
+            )
+        except Exception:
+            pass
     return {
         "id": row[0],
         "email": row[1],
@@ -2954,6 +3005,7 @@ def update_admin_user(user_id: int, payload: AdminUserUpdateRequest) -> dict:
         "allowed_store_limit": int(row[5] or 1),
         "email_verified": bool(row[6]),
         "phone": row[7],
+        "created_at": row[8].isoformat() if len(row) > 8 and row[8] else None,
     }
 
 

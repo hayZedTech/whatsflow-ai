@@ -3904,6 +3904,74 @@ def test_account_avatar_cloudinary_upload_and_delete():
         assert mock_conn.called
 
 
+def test_admin_list_users_includes_owned_stores_and_patch_updates_email_details():
+    import auth
+    from datetime import datetime, timezone
+    from unittest.mock import MagicMock
+
+    admin_tok = auth.create_user_token(1, "admin@whatsflow.ai", "super_admin", "Super Admin")
+    created_dt = datetime(2026, 12, 20, 10, 30, tzinfo=timezone.utc)
+
+    with patch("api.ensure_schema_updates"), \
+         patch("api.get_conn") as mock_get_conn, \
+         patch("api.email_service.send_account_activity_email") as mock_mail:
+        mock_conn = MagicMock()
+        mock_cur = MagicMock()
+        mock_conn.__enter__.return_value = mock_conn
+        mock_cur.__enter__.return_value = mock_cur
+        mock_conn.cursor.return_value = mock_cur
+        mock_get_conn.return_value = mock_conn
+
+        mock_cur.fetchall.side_effect = [
+            [(55, "owner@example.com", "Owner Name", "store_owner", "active", 3, created_dt, 2, True, "+2348011112222", 1)],
+            [
+                (10, 55, "Alpha Motors", "ALPHAMOT", "enterprise", "active", True),
+                (11, 55, "Beta Mart", "BETAMART", "growth", "pending_approval", False),
+            ],
+        ]
+        list_res = client.get(
+            "/api/v1/admin/users",
+            headers={"Authorization": f"Bearer {admin_tok}"},
+        )
+        assert list_res.status_code == 200
+        body = list_res.json()
+        assert len(body) == 1
+        assert body[0]["created_at"] == created_dt.isoformat()
+        assert [s["name"] for s in body[0]["owned_stores"]] == ["Alpha Motors", "Beta Mart"]
+
+        # Duplicate email check returns 409
+        mock_cur.fetchone.side_effect = [(99,)]
+        dup_res = client.patch(
+            "/api/v1/admin/users/55",
+            headers={"Authorization": f"Bearer {admin_tok}"},
+            json={"email": "taken@example.com"},
+        )
+        assert dup_res.status_code == 409
+
+        # Updating email, full_name, phone, allowed_store_limit succeeds cleanly
+        mock_cur.fetchone.side_effect = [
+            None,
+            (55, "fixed@example.com", "Fixed Name", "store_owner", "active", 5, True, "+2348099998888", created_dt),
+        ]
+        upd_res = client.patch(
+            "/api/v1/admin/users/55",
+            headers={"Authorization": f"Bearer {admin_tok}"},
+            json={
+                "email": "fixed@example.com",
+                "full_name": "Fixed Name",
+                "phone": "08099998888",
+                "allowed_store_limit": 5,
+            },
+        )
+        assert upd_res.status_code == 200
+        upd_json = upd_res.json()
+        assert upd_json["email"] == "fixed@example.com"
+        assert upd_json["full_name"] == "Fixed Name"
+        assert upd_json["allowed_store_limit"] == 5
+        mock_mail.assert_called_once()
+
+
+
 
 
 

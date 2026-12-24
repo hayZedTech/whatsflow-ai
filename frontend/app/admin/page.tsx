@@ -17,6 +17,15 @@ import {
 } from "../../components/Loaders";
 import { AuthStatus, apiFetch, clearOwnerToken, setOwnerToken } from "../../lib/auth";
 
+interface OwnedStoreSummary {
+  id: number;
+  name: string;
+  store_code: string;
+  plan_tier: string;
+  status: string;
+  ai_enabled: boolean;
+}
+
 interface AdminUser {
   id: number;
   email: string;
@@ -28,6 +37,7 @@ interface AdminUser {
   created_by_admin?: boolean;
   allowed_store_limit: number;
   owned_store_count: number;
+  owned_stores?: OwnedStoreSummary[];
   created_at: string | null;
 }
 
@@ -248,6 +258,27 @@ export default function SuperAdminPage() {
   const [editingTenant, setEditingTenant] = useState<TenantStore | null>(null);
   const [syncingTenants, setSyncingTenants] = useState(false);
 
+  // Super Admin Manage User Account modal, Owned Stores viewer & compact Actions dropdown
+  const [editingUser, setEditingUser] = useState<{
+    id: number;
+    full_name: string;
+    email: string;
+    phone: string;
+    role: string;
+    status: string;
+    email_verified: boolean;
+    allowed_store_limit: number;
+    new_password: string;
+    created_at: string | null;
+  } | null>(null);
+  const [storesModalUser, setStoresModalUser] = useState<AdminUser | null>(null);
+  const [openUserMenu, setOpenUserMenu] = useState<{
+    user: AdminUser;
+    top: number;
+    right: number;
+    openUp: boolean;
+  } | null>(null);
+
   // Direct / Non-Qidvent Business Registration form
   const [directBizName, setDirectBizName] = useState("");
   const [directBizIndustry, setDirectBizIndustry] = useState("retail");
@@ -426,11 +457,15 @@ export default function SuperAdminPage() {
       if (userFilter === "approved" && u.status !== "active") return false;
       if (userFilter === "suspended" && u.status !== "suspended") return false;
       if (!q) return true;
+      const storeMatch = (u.owned_stores || []).some(
+        (s) => s.name.toLowerCase().includes(q) || s.store_code.toLowerCase().includes(q)
+      );
       return (
         u.email.toLowerCase().includes(q) ||
         (u.full_name || "").toLowerCase().includes(q) ||
         (u.phone || "").toLowerCase().includes(q) ||
-        u.role.toLowerCase().includes(q)
+        u.role.toLowerCase().includes(q) ||
+        storeMatch
       );
     });
   }, [users, userSearch, userFilter]);
@@ -1000,9 +1035,72 @@ export default function SuperAdminPage() {
     }
   }
 
+  function getUserStores(u: AdminUser): OwnedStoreSummary[] {
+    if (u.owned_stores && u.owned_stores.length > 0) {
+      return u.owned_stores;
+    }
+    return tenants
+      .filter((t) => t.owner_user_id === u.id)
+      .map((t) => ({
+        id: t.id,
+        name: t.name,
+        store_code: t.store_code,
+        plan_tier: t.plan_tier,
+        status: t.status,
+        ai_enabled: t.ai_enabled,
+      }));
+  }
+
+  function formatCreatedDate(iso: string | null): string {
+    if (!iso) return "Unknown date";
+    const dt = new Date(iso);
+    if (Number.isNaN(dt.getTime())) return "Unknown date";
+    return dt.toLocaleDateString("en-US", { month: "short", day: "numeric", year: "numeric" });
+  }
+
+  function openEditUserModal(u: AdminUser) {
+    setOpenUserMenu(null);
+    setEditingUser({
+      id: u.id,
+      full_name: u.full_name || "",
+      email: u.email,
+      phone: u.phone || "",
+      role: u.role || "store_owner",
+      status: u.status || "active",
+      email_verified: u.email_verified !== false,
+      allowed_store_limit: u.allowed_store_limit || 1,
+      new_password: "",
+      created_at: u.created_at,
+    });
+  }
+
+  function openUserActionsMenu(u: AdminUser, btn: HTMLButtonElement) {
+    if (openUserMenu?.user.id === u.id) {
+      setOpenUserMenu(null);
+      return;
+    }
+    const rect = btn.getBoundingClientRect();
+    const openUp = window.innerHeight - rect.bottom < 250;
+    setOpenUserMenu({
+      user: u,
+      top: openUp ? rect.top - 6 : rect.bottom + 6,
+      right: Math.max(12, window.innerWidth - rect.right),
+      openUp,
+    });
+  }
+
   async function handleUpdateUserPatch(
     userId: number,
-    patch: Partial<{ status: string; allowed_store_limit: number; role: string }>
+    patch: Partial<{
+      email: string;
+      full_name: string;
+      phone: string;
+      status: string;
+      email_verified: boolean;
+      allowed_store_limit: number;
+      role: string;
+      password: string;
+    }>
   ) {
     setErrorMsg("");
     setNotice("");
@@ -1016,6 +1114,7 @@ export default function SuperAdminPage() {
       const data = await res.json();
       if (!res.ok) throw new Error(data.detail || "Failed updating user");
       setNotice(`Updated ${data.email}.`);
+      setEditingUser(null);
       await refreshSection(["users", "overview"]);
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : "Update failed");
@@ -1945,7 +2044,7 @@ export default function SuperAdminPage() {
                     setUserSearch(e.target.value);
                     setUserPage(1);
                   }}
-                  placeholder="Search users by name, email, phone, or role..."
+                  placeholder="Search users by name, email, phone, store name, or role..."
                   className="flex-1 bg-gray-50 dark:bg-slate-800 border border-gray-300 dark:border-slate-700 rounded-xl px-3.5 py-2 text-xs text-gray-900 dark:text-white"
                 />
                 <SectionSyncBadge busy={loadingUsers && users.length > 0} label="Updating users..." />
@@ -1994,6 +2093,7 @@ export default function SuperAdminPage() {
               ) : (
                 paginatedUsers.map((u) => {
                   const verified = u.email_verified !== false;
+                  const stores = getUserStores(u);
                   const statusBadge: MobileCardBadge =
                     u.status === "active"
                       ? { label: "Approved", variant: "emerald" }
@@ -2005,14 +2105,38 @@ export default function SuperAdminPage() {
                       key={u.id}
                       avatar={<span className="text-xs font-black">{(u.full_name || u.email).slice(0, 2).toUpperCase()}</span>}
                       title={u.full_name || u.email}
+                      onTitleClick={() => openEditUserModal(u)}
                       subtitle={u.email}
                       badge={statusBadge}
                       rows={[
                         { label: "Email Status", value: verified ? "Email Confirmed" : "Email Unconfirmed", highlight: !verified },
-                        { label: "Role", value: u.role.toUpperCase() },
-                        { label: "Phone / Stores", value: `${u.phone || "No phone"} · ${u.owned_store_count} store(s)` },
+                        { label: "Role & Phone", value: `${u.role.replace("_", " ").toUpperCase()} · ${u.phone || "No phone"}` },
+                        { label: "Created", value: formatCreatedDate(u.created_at) },
+                        {
+                          label: "Owned Stores",
+                          value:
+                            stores.length > 0 ? (
+                              <button
+                                type="button"
+                                onClick={() => setStoresModalUser(u)}
+                                className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-indigo-50 dark:bg-indigo-950/60 text-indigo-700 dark:text-indigo-200 border border-indigo-200 dark:border-indigo-500/40 text-[11px] font-bold cursor-pointer"
+                              >
+                                <span className="truncate max-w-[165px]">
+                                  {stores.length === 1 ? stores[0].name : `${stores.length} stores (${stores[0].name}...)`}
+                                </span>
+                                <span>&#9662;</span>
+                              </button>
+                            ) : (
+                              <span className="text-gray-400 dark:text-slate-400">No stores yet</span>
+                            ),
+                        },
                       ]}
                       extraActions={[
+                        {
+                          label: "Edit Account",
+                          variant: "secondary" as const,
+                          onClick: () => openEditUserModal(u),
+                        },
                         ...(u.status === "pending_review"
                           ? [
                               {
@@ -2052,7 +2176,7 @@ export default function SuperAdminPage() {
                             ]
                           : []),
                         {
-                          label: "Send Reset",
+                          label: "Reset Password",
                           variant: "secondary" as const,
                           onClick: () => {
                             setAdminConfirmNotes("");
@@ -2105,52 +2229,82 @@ export default function SuperAdminPage() {
               </div>
             </div>
 
-            {/* Desktop (>= 768px): Table + Pagination */}
+            {/* Desktop (>= 768px): Contained Table (Zero Horizontal Scroll) + Pagination */}
             <div className="hidden md:block bg-white dark:bg-slate-900 rounded-2xl border border-gray-200 dark:border-slate-800 overflow-hidden">
               {loadingUsers && users.length === 0 ? (
                 <TableSectionSkeleton rows={4} cols={5} label="Loading user accounts..." />
               ) : (
               <>
-              <div className="overflow-x-auto">
-              <table className="w-full text-left text-xs">
+              <div className="w-full">
+              <table className="w-full table-fixed text-left text-xs">
                 <thead className="bg-gray-50 dark:bg-slate-800/70 text-[11px] uppercase text-gray-500 dark:text-slate-300">
                   <tr>
-                    <th className="p-3">User &amp; Contact</th>
-                    <th className="p-3">Email Verification</th>
-                    <th className="p-3">Role / Stores</th>
-                    <th className="p-3">Account Status</th>
-                    <th className="p-3">Actions</th>
+                    <th className="p-3 w-[32%]">User &amp; Contact</th>
+                    <th className="p-3 w-[16%]">Email Verification</th>
+                    <th className="p-3 w-[22%]">Role / Stores</th>
+                    <th className="p-3 w-[16%]">Account Status</th>
+                    <th className="p-3 w-[14%] text-right">Actions</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-gray-100 dark:divide-slate-800">
                   {paginatedUsers.map((u) => {
                     const verified = u.email_verified !== false;
                     const readyToApprove = verified && u.status === "pending_review";
+                    const stores = getUserStores(u);
+                    const isBusy = actionUserId === u.id;
                     return (
-                    <tr key={u.id} className={readyToApprove ? "bg-emerald-50/40 dark:bg-emerald-950/15" : ""}>
-                      <td className="p-3">
-                        <div className="font-bold text-gray-900 dark:text-white">{u.full_name}</div>
-                        <div className="text-[11px] text-gray-500">{u.email}</div>
-                        {u.phone && <div className="text-[11px] text-gray-400 font-mono">{u.phone}</div>}
+                    <tr key={u.id} className={readyToApprove ? "bg-emerald-50/40 dark:bg-emerald-950/15" : "hover:bg-gray-50/60 dark:hover:bg-slate-800/30"}>
+                      <td className="p-3 align-middle">
+                        <button
+                          type="button"
+                          onClick={() => openEditUserModal(u)}
+                          title="Click to edit user account details"
+                          className="font-bold text-gray-900 dark:text-white hover:text-indigo-600 dark:hover:text-indigo-300 truncate block max-w-full text-left cursor-pointer"
+                        >
+                          {u.full_name || "Unnamed User"}
+                        </button>
+                        <div className="text-[11px] text-gray-500 truncate" title={u.email}>{u.email}</div>
+                        <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 mt-0.5 text-[10px] text-gray-400">
+                          {u.phone && <span className="font-mono truncate">{u.phone}</span>}
+                          <span>Joined {formatCreatedDate(u.created_at)}</span>
+                        </div>
                       </td>
-                      <td className="p-3">
+                      <td className="p-3 align-middle">
                         <span
-                          className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[11px] font-bold border ${
+                          className={`inline-flex items-center px-2.5 py-1 rounded-full text-[11px] font-bold border whitespace-nowrap ${
                             verified
                               ? "bg-sky-50 text-sky-800 border-sky-200 dark:bg-sky-950/60 dark:text-sky-200 dark:border-sky-500/40"
                               : "bg-amber-50 text-amber-800 border-amber-200 dark:bg-amber-950/60 dark:text-amber-200 dark:border-amber-500/40"
                           }`}
                         >
-                          {verified ? "Email Confirmed" : "Email Unconfirmed"}
+                          {verified ? "Confirmed" : "Unconfirmed"}
                         </span>
                       </td>
-                      <td className="p-3">
-                        <div className="uppercase font-bold text-[11px]">{u.role}</div>
-                        <div className="text-[11px] text-gray-500">{u.owned_store_count} store(s)</div>
+                      <td className="p-3 align-middle">
+                        <div className="flex flex-col items-start gap-1 min-w-0">
+                          <span className="uppercase font-bold text-[10px] tracking-wide px-2 py-0.5 rounded bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-200 whitespace-nowrap">
+                            {u.role.replace("_", " ")}
+                          </span>
+                          {stores.length > 0 ? (
+                            <button
+                              type="button"
+                              onClick={() => setStoresModalUser(u)}
+                              title={`Click to view all ${stores.length} store(s)`}
+                              className="inline-flex items-center gap-1 max-w-full px-2 py-0.5 rounded-full bg-indigo-50 hover:bg-indigo-100 dark:bg-indigo-950/50 dark:hover:bg-indigo-900/60 text-indigo-700 dark:text-indigo-200 border border-indigo-200 dark:border-indigo-500/40 text-[11px] font-bold cursor-pointer"
+                            >
+                              <span className="truncate">
+                                {stores.length === 1 ? stores[0].name : `${stores.length} stores (${stores[0].name})`}
+                              </span>
+                              <span className="shrink-0">&#9662;</span>
+                            </button>
+                          ) : (
+                            <span className="text-[11px] text-gray-400">No stores</span>
+                          )}
+                        </div>
                       </td>
-                      <td className="p-3">
+                      <td className="p-3 align-middle">
                         <span
-                          className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[11px] font-bold border ${
+                          className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[11px] font-bold border whitespace-nowrap ${
                             u.status === "active"
                               ? "bg-emerald-100 text-emerald-800 border-emerald-200 dark:bg-emerald-950/60 dark:text-emerald-200 dark:border-emerald-500/40"
                               : u.status === "pending_review"
@@ -2159,7 +2313,7 @@ export default function SuperAdminPage() {
                           }`}
                         >
                           {u.status === "pending_review" && (
-                            <span className="w-1.5 h-1.5 rounded-full bg-amber-600 animate-pulse" />
+                            <span className="w-1.5 h-1.5 rounded-full bg-amber-600 animate-pulse shrink-0" />
                           )}
                           {readyToApprove
                             ? "Ready to Approve"
@@ -2170,94 +2324,25 @@ export default function SuperAdminPage() {
                             : "Suspended"}
                         </span>
                       </td>
-                      <td className="p-3">
-                        <div className="flex flex-wrap gap-1.5">
-                          {u.status === "pending_review" && (
-                            <button
-                              type="button"
-                              onClick={() => {
-                                setAdminConfirmNotes("");
-                                setAdminConfirm({
-                                  title: verified ? `Approve ${u.email}?` : "Approve Account Without Confirmed Email?",
-                                  message: verified
-                                    ? `Approve ${u.email} so they can sign in and notify them via email?`
-                                    : `${u.email} has NOT confirmed their email yet. As Super Admin you can override and approve their account immediately; Email Unconfirmed remains visible until verified.`,
-                                  confirmLabel: verified ? "Approve Account" : "Approve Anyway",
-                                  tone: verified ? "emerald" : "amber",
-                                  onConfirm: async () => handleApproveUser(u),
-                                });
-                              }}
-                              className={`px-2.5 py-1 rounded-lg font-extrabold cursor-pointer ${
-                                verified
-                                  ? "bg-emerald-600 hover:bg-emerald-700 text-white"
-                                  : "bg-amber-500 hover:bg-amber-600 text-white"
-                              }`}
-                            >
-                              {verified ? "Approve" : "Approve Anyway"}
-                            </button>
-                          )}
-                          {!verified && (
-                            <button
-                              type="button"
-                              onClick={() => {
-                                setAdminConfirmNotes("");
-                                setAdminConfirm({
-                                  title: `Mark ${u.email} Verified?`,
-                                  message: `Manually mark ${u.email} as Email Confirmed?`,
-                                  confirmLabel: "Mark Verified",
-                                  tone: "indigo",
-                                  onConfirm: async () => handleMarkUserVerified(u),
-                                });
-                              }}
-                              className="px-2.5 py-1 rounded-lg bg-sky-50 dark:bg-sky-950/50 text-sky-700 dark:text-sky-200 border border-sky-200 dark:border-sky-500/40 font-bold cursor-pointer"
-                            >
-                              Mark Verified
-                            </button>
-                          )}
-                          <button
-                            type="button"
-                            onClick={() => {
-                              setAdminConfirmNotes("");
-                              setAdminConfirm({
-                                title: "Send Password Reset & Temp Credentials?",
-                                message: `Generate temporary login credentials and email a confirmation link strictly to ${u.email}. Their password stays unchanged until they click the confirmation link.`,
-                                confirmLabel: "Send Reset Email",
-                                tone: "indigo",
-                                onConfirm: async () => handleSendUserReset(u),
-                              });
-                            }}
-                            className="px-2.5 py-1 rounded-lg bg-indigo-50 dark:bg-indigo-950/50 text-indigo-700 dark:text-indigo-200 font-bold cursor-pointer"
-                          >
-                            Send Reset
-                          </button>
-                          <button
-                            type="button"
-                            disabled={actionUserId === u.id}
-                            onClick={() => {
-                              const suspending = u.status === "active";
-                              setAdminConfirmNotes("");
-                              setAdminConfirm({
-                                title: suspending ? `Suspend ${u.email}?` : `Activate ${u.email}?`,
-                                message: suspending
-                                  ? `Suspending ${u.email} immediately blocks their sign-in access across WhatsFlow AI.`
-                                  : `Restore active login access for ${u.email}?`,
-                                confirmLabel: suspending ? "Yes, Suspend User" : "Yes, Activate User",
-                                tone: suspending ? "rose" : "emerald",
-                                onConfirm: async () =>
-                                  handleUpdateUserPatch(u.id, {
-                                    status: suspending ? "suspended" : "active",
-                                  }),
-                              });
-                            }}
-                            className="px-2.5 py-1 rounded-lg bg-gray-100 dark:bg-slate-800 font-bold cursor-pointer disabled:opacity-60"
-                          >
-                            <ButtonLoader
-                              busy={actionUserId === u.id}
-                              busyText="Updating..."
-                              idleText={u.status === "active" ? "Suspend" : "Activate"}
-                            />
-                          </button>
-                        </div>
+                      <td className="p-3 align-middle text-right">
+                        <button
+                          type="button"
+                          disabled={isBusy}
+                          onClick={(e) => openUserActionsMenu(u, e.currentTarget)}
+                          className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-[11px] font-extrabold border transition cursor-pointer disabled:opacity-60 whitespace-nowrap ${
+                            openUserMenu?.user.id === u.id
+                              ? "bg-indigo-600 text-white border-indigo-600 shadow-xs"
+                              : u.status === "pending_review"
+                              ? verified
+                                ? "bg-emerald-50 hover:bg-emerald-100 text-emerald-800 border-emerald-300 dark:bg-emerald-950/50 dark:text-emerald-200 dark:border-emerald-500/40"
+                                : "bg-amber-50 hover:bg-amber-100 text-amber-800 border-amber-300 dark:bg-amber-950/50 dark:text-amber-200 dark:border-amber-500/40"
+                              : "bg-white hover:bg-gray-50 dark:bg-slate-800 dark:hover:bg-slate-700 text-gray-800 dark:text-white border-gray-200 dark:border-slate-700"
+                          }`}
+                        >
+                          {isBusy && <Spinner size="xs" />}
+                          <span>{isBusy ? "Working..." : "Actions"}</span>
+                          {!isBusy && <span className="text-[10px]">&#9662;</span>}
+                        </button>
                       </td>
                     </tr>
                     );
@@ -3173,6 +3258,422 @@ export default function SuperAdminPage() {
         onClose={() => setShowAccountModal(false)}
         onUpdated={loadAdminData}
       />
+
+      {openUserMenu && (() => {
+        const u = openUserMenu.user;
+        const verified = u.email_verified !== false;
+        const stores = getUserStores(u);
+        return (
+          <div
+            className="fixed inset-0 z-[70]"
+            onClick={() => setOpenUserMenu(null)}
+          >
+            <div
+              onClick={(e) => e.stopPropagation()}
+              style={{
+                position: "fixed",
+                right: openUserMenu.right,
+                ...(openUserMenu.openUp
+                  ? { bottom: Math.max(12, window.innerHeight - openUserMenu.top) }
+                  : { top: openUserMenu.top }),
+              }}
+              className="w-56 rounded-2xl bg-white dark:bg-slate-900 border border-gray-200 dark:border-slate-700 shadow-2xl p-1.5 space-y-1 animate-modal-pop"
+            >
+              <div className="px-2.5 py-1.5 border-b border-gray-100 dark:border-slate-800">
+                <div className="text-[11px] font-extrabold text-gray-900 dark:text-white truncate">
+                  {u.full_name || u.email}
+                </div>
+                <div className="text-[10px] text-gray-500 truncate">{u.email}</div>
+              </div>
+
+              <button
+                type="button"
+                onClick={() => openEditUserModal(u)}
+                className="w-full text-left px-2.5 py-2 rounded-xl text-xs font-bold text-indigo-700 dark:text-indigo-200 bg-indigo-50/70 hover:bg-indigo-100 dark:bg-indigo-950/50 dark:hover:bg-indigo-900/60 flex items-center justify-between cursor-pointer"
+              >
+                <span>Edit Account Details</span>
+                <span className="text-[10px] opacity-75">Profile / Email</span>
+              </button>
+
+              {stores.length > 0 && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setOpenUserMenu(null);
+                    setStoresModalUser(u);
+                  }}
+                  className="w-full text-left px-2.5 py-2 rounded-xl text-xs font-bold text-sky-700 dark:text-sky-200 bg-sky-50/70 hover:bg-sky-100 dark:bg-sky-950/50 dark:hover:bg-sky-900/60 flex items-center justify-between cursor-pointer"
+                >
+                  <span>View Owned Stores</span>
+                  <span className="px-1.5 py-0.2 rounded-full bg-sky-200/70 dark:bg-sky-800 text-[10px]">
+                    {stores.length}
+                  </span>
+                </button>
+              )}
+
+              {u.status === "pending_review" && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setOpenUserMenu(null);
+                    setAdminConfirmNotes("");
+                    setAdminConfirm({
+                      title: verified ? `Approve ${u.email}?` : "Approve Account Without Confirmed Email?",
+                      message: verified
+                        ? `Approve ${u.email} so they can sign in and notify them via email?`
+                        : `${u.email} has NOT confirmed their email yet. As Super Admin you can override and approve their account immediately; Email Unconfirmed remains visible until verified.`,
+                      confirmLabel: verified ? "Approve Account" : "Approve Anyway",
+                      tone: verified ? "emerald" : "amber",
+                      onConfirm: async () => handleApproveUser(u),
+                    });
+                  }}
+                  className={`w-full text-left px-2.5 py-2 rounded-xl text-xs font-extrabold cursor-pointer ${
+                    verified
+                      ? "bg-emerald-600 hover:bg-emerald-700 text-white"
+                      : "bg-amber-500 hover:bg-amber-600 text-white"
+                  }`}
+                >
+                  {verified ? "Approve Account" : "Approve Anyway (Override)"}
+                </button>
+              )}
+
+              {!verified && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setOpenUserMenu(null);
+                    setAdminConfirmNotes("");
+                    setAdminConfirm({
+                      title: `Mark ${u.email} Verified?`,
+                      message: `Manually mark ${u.email} as Email Confirmed?`,
+                      confirmLabel: "Mark Verified",
+                      tone: "indigo",
+                      onConfirm: async () => handleMarkUserVerified(u),
+                    });
+                  }}
+                  className="w-full text-left px-2.5 py-2 rounded-xl text-xs font-bold bg-sky-50 hover:bg-sky-100 dark:bg-sky-950/50 text-sky-700 dark:text-sky-200 border border-sky-200/70 dark:border-sky-500/30 cursor-pointer"
+                >
+                  Mark Email Verified
+                </button>
+              )}
+
+              <button
+                type="button"
+                onClick={() => {
+                  setOpenUserMenu(null);
+                  setAdminConfirmNotes("");
+                  setAdminConfirm({
+                    title: "Send Password Reset & Temp Credentials?",
+                    message: `Generate temporary login credentials and email a confirmation link strictly to ${u.email}. Their password stays unchanged until they click the confirmation link.`,
+                    confirmLabel: "Send Reset Email",
+                    tone: "indigo",
+                    onConfirm: async () => handleSendUserReset(u),
+                  });
+                }}
+                className="w-full text-left px-2.5 py-2 rounded-xl text-xs font-bold bg-indigo-50/50 hover:bg-indigo-100 dark:bg-indigo-950/40 text-indigo-700 dark:text-indigo-200 cursor-pointer"
+              >
+                Send Password Reset Email
+              </button>
+
+              <button
+                type="button"
+                onClick={() => {
+                  setOpenUserMenu(null);
+                  const suspending = u.status === "active";
+                  setAdminConfirmNotes("");
+                  setAdminConfirm({
+                    title: suspending ? `Suspend ${u.email}?` : `Activate ${u.email}?`,
+                    message: suspending
+                      ? `Suspending ${u.email} immediately blocks their sign-in access across WhatsFlow AI.`
+                      : `Restore active login access for ${u.email}?`,
+                    confirmLabel: suspending ? "Yes, Suspend User" : "Yes, Activate User",
+                    tone: suspending ? "rose" : "emerald",
+                    onConfirm: async () =>
+                      handleUpdateUserPatch(u.id, {
+                        status: suspending ? "suspended" : "active",
+                      }),
+                  });
+                }}
+                className={`w-full text-left px-2.5 py-2 rounded-xl text-xs font-bold cursor-pointer ${
+                  u.status === "active"
+                    ? "bg-rose-50 hover:bg-rose-100 dark:bg-rose-950/50 text-rose-700 dark:text-rose-200"
+                    : "bg-emerald-50 hover:bg-emerald-100 dark:bg-emerald-950/50 text-emerald-700 dark:text-emerald-200"
+                }`}
+              >
+                {u.status === "active" ? "Suspend Account" : "Activate Account"}
+              </button>
+            </div>
+          </div>
+        );
+      })()}
+
+      {storesModalUser && (() => {
+        const stores = getUserStores(storesModalUser);
+        return (
+          <div
+            className="fixed inset-0 z-50 bg-slate-950/70 backdrop-blur-xs flex items-center justify-center p-4"
+            onClick={() => setStoresModalUser(null)}
+          >
+            <div
+              onClick={(e) => e.stopPropagation()}
+              className="w-full max-w-md bg-white dark:bg-slate-900 rounded-2xl border border-gray-200 dark:border-slate-800 p-5 space-y-3.5 shadow-2xl animate-modal-pop"
+            >
+              <div className="flex items-start justify-between gap-2 border-b border-gray-100 dark:border-slate-800 pb-3">
+                <div className="min-w-0">
+                  <h3 className="text-sm font-black text-gray-900 dark:text-white truncate">
+                    Stores Owned by {storesModalUser.full_name || storesModalUser.email}
+                  </h3>
+                  <p className="text-[11px] text-gray-500 truncate">
+                    {storesModalUser.email} · {stores.length} store(s)
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setStoresModalUser(null)}
+                  className="px-2.5 py-1 rounded-lg bg-gray-100 dark:bg-slate-800 text-xs font-bold cursor-pointer"
+                >
+                  Close
+                </button>
+              </div>
+              {stores.length === 0 ? (
+                <p className="text-xs text-gray-500 py-4 text-center">No stores registered under this user yet.</p>
+              ) : (
+                <div className="space-y-2 max-h-72 overflow-y-auto pr-1">
+                  {stores.map((st) => (
+                    <div
+                      key={st.id}
+                      className="rounded-xl border border-gray-200 dark:border-slate-700 bg-gray-50/70 dark:bg-slate-800/50 p-3 flex items-center justify-between gap-2"
+                    >
+                      <div className="min-w-0">
+                        <div className="font-bold text-xs text-gray-900 dark:text-white truncate">
+                          #{st.id} {st.name}
+                        </div>
+                        <div className="flex flex-wrap items-center gap-1.5 mt-1 text-[10px]">
+                          <span className="font-mono font-bold text-indigo-700 dark:text-indigo-300">
+                            #{st.store_code}
+                          </span>
+                          <span className="px-1.5 py-0.5 rounded bg-slate-200/70 dark:bg-slate-700 uppercase font-bold">
+                            {st.plan_tier}
+                          </span>
+                          <span
+                            className={`px-1.5 py-0.5 rounded font-bold ${
+                              st.status === "active" && st.ai_enabled
+                                ? "bg-emerald-100 text-emerald-800 dark:bg-emerald-950/60 dark:text-emerald-200"
+                                : st.status === "pending_approval"
+                                ? "bg-amber-100 text-amber-800 dark:bg-amber-950/60 dark:text-amber-200"
+                                : "bg-rose-100 text-rose-800 dark:bg-rose-950/60 dark:text-rose-200"
+                            }`}
+                          >
+                            {st.status === "active" ? (st.ai_enabled ? "AI Active" : "Paused") : st.status}
+                          </span>
+                        </div>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          const matched = tenants.find((t) => t.id === st.id);
+                          setStoresModalUser(null);
+                          if (matched) {
+                            setActiveTab("tenants");
+                            setEditingTenant(matched);
+                          }
+                        }}
+                        className="px-2.5 py-1.5 rounded-lg bg-indigo-600 hover:bg-indigo-700 text-white text-[11px] font-bold cursor-pointer shrink-0"
+                      >
+                        Manage
+                      </button>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+          </div>
+        );
+      })()}
+
+      {editingUser && (
+        <div
+          className="fixed inset-0 z-50 bg-slate-950/70 backdrop-blur-xs flex items-center justify-center p-4"
+          onClick={() => actionUserId !== editingUser.id && setEditingUser(null)}
+        >
+          <form
+            onSubmit={(e) => {
+              e.preventDefault();
+              void handleUpdateUserPatch(editingUser.id, {
+                full_name: editingUser.full_name.trim(),
+                email: editingUser.email.trim(),
+                phone: editingUser.phone.trim(),
+                role: editingUser.role,
+                status: editingUser.status,
+                email_verified: editingUser.email_verified,
+                allowed_store_limit: Number(editingUser.allowed_store_limit) || 1,
+                ...(editingUser.new_password.trim().length >= 6
+                  ? { password: editingUser.new_password.trim() }
+                  : {}),
+              });
+            }}
+            onClick={(e) => e.stopPropagation()}
+            className="w-full max-w-lg max-h-[90vh] overflow-y-auto bg-white dark:bg-slate-900 rounded-3xl border border-gray-200 dark:border-slate-700 p-5 sm:p-6 space-y-3.5 shadow-2xl animate-modal-pop"
+          >
+            <div className="flex items-start justify-between gap-2 border-b border-gray-100 dark:border-slate-800 pb-3">
+              <div>
+                <h3 className="text-sm font-black text-gray-900 dark:text-white">
+                  Manage Account #{editingUser.id}
+                </h3>
+                <p className="text-[11px] text-gray-500">
+                  Joined {formatCreatedDate(editingUser.created_at)} · Help user update account info or reset credentials
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setEditingUser(null)}
+                className="px-2.5 py-1 rounded-lg bg-gray-100 dark:bg-slate-800 text-xs font-bold cursor-pointer"
+              >
+                Close
+              </button>
+            </div>
+
+            <div className="grid sm:grid-cols-2 gap-3">
+              <div>
+                <label className="block text-[11px] font-bold mb-1">Full Name</label>
+                <input
+                  required
+                  value={editingUser.full_name}
+                  onChange={(e) => setEditingUser({ ...editingUser, full_name: e.target.value })}
+                  className="w-full bg-gray-50 dark:bg-slate-800 border border-gray-300 dark:border-slate-700 rounded-xl px-3 py-2 text-xs"
+                />
+              </div>
+              <div>
+                <label className="block text-[11px] font-bold mb-1">Email Address</label>
+                <input
+                  type="email"
+                  required
+                  value={editingUser.email}
+                  onChange={(e) => setEditingUser({ ...editingUser, email: e.target.value })}
+                  className="w-full bg-gray-50 dark:bg-slate-800 border border-gray-300 dark:border-slate-700 rounded-xl px-3 py-2 text-xs"
+                />
+              </div>
+            </div>
+
+            <div>
+              <label className="block text-[11px] font-bold mb-1">Phone Number</label>
+              <PhoneInput
+                value={editingUser.phone}
+                onChange={(val) => setEditingUser({ ...editingUser, phone: val })}
+                placeholder="800 000 0000"
+                inputClassName="bg-gray-50 dark:bg-slate-800 border border-gray-300 dark:border-slate-700 rounded-xl px-3 py-2 text-xs"
+                selectClassName="bg-gray-50 dark:bg-slate-800 border border-gray-300 dark:border-slate-700 rounded-xl px-2 py-2 text-xs font-semibold shrink-0"
+              />
+            </div>
+
+            <div className="grid sm:grid-cols-3 gap-2.5">
+              <div>
+                <label className="block text-[11px] font-bold mb-1">Role</label>
+                <select
+                  value={editingUser.role}
+                  onChange={(e) => setEditingUser({ ...editingUser, role: e.target.value })}
+                  className="w-full bg-gray-50 dark:bg-slate-800 border border-gray-300 dark:border-slate-700 rounded-xl px-3 py-2 text-xs"
+                >
+                  <option value="store_owner">Store Owner</option>
+                  <option value="developer">Developer</option>
+                  <option value="super_admin">Super Admin</option>
+                </select>
+              </div>
+              <div>
+                <label className="block text-[11px] font-bold mb-1">Account Status</label>
+                <select
+                  value={editingUser.status}
+                  onChange={(e) => setEditingUser({ ...editingUser, status: e.target.value })}
+                  className="w-full bg-gray-50 dark:bg-slate-800 border border-gray-300 dark:border-slate-700 rounded-xl px-3 py-2 text-xs"
+                >
+                  <option value="active">Approved (Active)</option>
+                  <option value="pending_review">Pending Review</option>
+                  <option value="suspended">Suspended</option>
+                </select>
+              </div>
+              <div>
+                <label className="block text-[11px] font-bold mb-1">Max Store Limit</label>
+                <input
+                  type="number"
+                  min={1}
+                  max={50}
+                  value={editingUser.allowed_store_limit}
+                  onChange={(e) =>
+                    setEditingUser({ ...editingUser, allowed_store_limit: Number(e.target.value) || 1 })
+                  }
+                  className="w-full bg-gray-50 dark:bg-slate-800 border border-gray-300 dark:border-slate-700 rounded-xl px-3 py-2 text-xs"
+                />
+              </div>
+            </div>
+
+            <label className="flex items-center gap-2 text-xs font-semibold text-gray-700 dark:text-slate-200 cursor-pointer pt-1">
+              <input
+                type="checkbox"
+                checked={editingUser.email_verified}
+                onChange={(e) => setEditingUser({ ...editingUser, email_verified: e.target.checked })}
+                className="rounded text-indigo-600"
+              />
+              <span>Mark Email Address as Confirmed</span>
+            </label>
+
+            <div className="rounded-2xl border border-indigo-200 dark:border-indigo-500/30 bg-indigo-50/50 dark:bg-indigo-950/25 p-3 space-y-2">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <span className="text-[11px] font-extrabold text-indigo-900 dark:text-indigo-200">
+                  Password Help / Reset
+                </span>
+                <button
+                  type="button"
+                  disabled={actionUserId === editingUser.id}
+                  onClick={() => {
+                    const targetUser = users.find((x) => x.id === editingUser.id);
+                    if (!targetUser) return;
+                    setAdminConfirmNotes("");
+                    setAdminConfirm({
+                      title: "Send Password Reset & Temp Credentials?",
+                      message: `Email temporary login credentials + confirmation link to ${targetUser.email}.`,
+                      confirmLabel: "Send Reset Email",
+                      tone: "indigo",
+                      onConfirm: async () => handleSendUserReset(targetUser),
+                    });
+                  }}
+                  className="px-2.5 py-1 rounded-lg bg-indigo-600 hover:bg-indigo-700 text-white text-[11px] font-bold cursor-pointer disabled:opacity-60"
+                >
+                  Send Reset Link to Email
+                </button>
+              </div>
+              <PasswordInput
+                minLength={6}
+                value={editingUser.new_password}
+                onChange={(e) => setEditingUser({ ...editingUser, new_password: e.target.value })}
+                placeholder="Or set a new password directly (min 6 chars, optional)"
+                className="w-full bg-white dark:bg-slate-900 border border-gray-300 dark:border-slate-700 rounded-xl px-3 py-2 text-xs"
+              />
+            </div>
+
+            <div className="flex justify-end gap-2 pt-1">
+              <button
+                type="button"
+                disabled={actionUserId === editingUser.id}
+                onClick={() => setEditingUser(null)}
+                className="px-3.5 py-2 rounded-xl bg-gray-100 dark:bg-slate-800 text-xs font-bold cursor-pointer"
+              >
+                Cancel
+              </button>
+              <button
+                type="submit"
+                disabled={actionUserId === editingUser.id}
+                className="px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-extrabold cursor-pointer disabled:opacity-60"
+              >
+                <ButtonLoader
+                  busy={actionUserId === editingUser.id}
+                  busyText="Saving Account..."
+                  idleText="Save Account Updates"
+                />
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
 
       {adminConfirm && (
         <div

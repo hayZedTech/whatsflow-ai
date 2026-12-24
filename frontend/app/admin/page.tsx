@@ -247,7 +247,9 @@ export default function SuperAdminPage() {
   const [botPdfFile, setBotPdfFile] = useState<File | null>(null);
   const [importingBotKnowledge, setImportingBotKnowledge] = useState(false);
 
-  // Add Admin / Developer Login form
+  // Add Admin / Developer Login modal
+  const [showAddUserModal, setShowAddUserModal] = useState(false);
+  const [openUserFilterMenu, setOpenUserFilterMenu] = useState(false);
   const [newOwnerEmail, setNewOwnerEmail] = useState("");
   const [newOwnerName, setNewOwnerName] = useState("");
   const [newOwnerPassword, setNewOwnerPassword] = useState("");
@@ -740,6 +742,7 @@ export default function SuperAdminPage() {
       setNewOwnerName("");
       setNewOwnerPhone("");
       setNewOwnerPassword("");
+      setShowAddUserModal(false);
       setNotice(`Added ${data.user.email} (${data.user.role}) - active immediately.`);
       await refreshSection(["users", "overview"]);
     } catch (err) {
@@ -1975,112 +1978,98 @@ export default function SuperAdminPage() {
         {/* TAB 3: PLATFORM ADMINS & SYNCED USERS */}
         {activeTab === "owners" && (
           <div className="space-y-4">
-            <form
-              onSubmit={handleCreateUser}
-              className="bg-white dark:bg-slate-900 rounded-2xl border border-gray-200 dark:border-slate-800 p-4 sm:p-5 space-y-3"
-            >
-              <div>
-                <h2 className="text-sm font-extrabold">Add Super Admin, Developer, or Business Owner Login</h2>
-                <p className="text-xs text-gray-500 dark:text-slate-400">
-                  Add team logins (Developer / Super Admin) or Direct Business Owners. Qidvent store owners also sync automatically when active.
-                </p>
-              </div>
-              <div className="grid grid-cols-1 sm:grid-cols-6 gap-2.5">
-                <input
-                  type="email"
-                  required
-                  value={newOwnerEmail}
-                  onChange={(e) => setNewOwnerEmail(e.target.value)}
-                  placeholder="Email Address *"
-                  className="bg-gray-50 dark:bg-slate-800 border border-gray-300 dark:border-slate-700 rounded-xl px-3 py-2 text-xs"
-                />
-                <input
-                  required
-                  value={newOwnerName}
-                  onChange={(e) => setNewOwnerName(e.target.value)}
-                  placeholder="Full Name *"
-                  className="bg-gray-50 dark:bg-slate-800 border border-gray-300 dark:border-slate-700 rounded-xl px-3 py-2 text-xs"
-                />
-                <PhoneInput
-                  value={newOwnerPhone}
-                  onChange={(val) => setNewOwnerPhone(val)}
-                  placeholder="Phone (Optional)"
-                  inputClassName="bg-gray-50 dark:bg-slate-800 border border-gray-300 dark:border-slate-700 rounded-xl px-2.5 py-2 text-xs"
-                  selectClassName="bg-gray-50 dark:bg-slate-800 border border-gray-300 dark:border-slate-700 rounded-xl px-1.5 py-2 text-[11px] font-semibold shrink-0"
-                />
-                <PasswordInput
-                  required
-                  minLength={6}
-                  value={newOwnerPassword}
-                  onChange={(e) => setNewOwnerPassword(e.target.value)}
-                  placeholder="Password (min 6) *"
-                  className="w-full bg-gray-50 dark:bg-slate-800 border border-gray-300 dark:border-slate-700 rounded-xl px-3 py-2 text-xs"
-                />
-                <select
-                  value={newOwnerRole}
-                  onChange={(e) => setNewOwnerRole(e.target.value as "super_admin" | "developer" | "store_owner")}
-                  className="bg-gray-50 dark:bg-slate-800 border border-gray-300 dark:border-slate-700 rounded-xl px-3 py-2 text-xs"
-                >
-                  <option value="store_owner">Direct Business Owner</option>
-                  <option value="developer">Developer</option>
-                  <option value="super_admin">Super Admin</option>
-                </select>
-                <button
-                  type="submit"
-                  disabled={creatingUser}
-                  className="bg-indigo-600 hover:bg-indigo-700 text-white rounded-xl px-4 py-2 text-xs font-extrabold cursor-pointer disabled:opacity-60"
-                >
-                  <ButtonLoader busy={creatingUser} busyText="Adding..." idleText="+ Add User" />
-                </button>
-              </div>
-            </form>
-
-            {/* Users Search & Interactive Status Chips */}
-            <div className="bg-white dark:bg-slate-900 rounded-2xl border border-gray-200 dark:border-slate-800 p-3.5 space-y-3">
-              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
-                <input
-                  value={userSearch}
-                  onChange={(e) => {
-                    setUserSearch(e.target.value);
-                    setUserPage(1);
-                  }}
-                  placeholder="Search users by name, email, phone, store name, or role..."
-                  className="flex-1 bg-gray-50 dark:bg-slate-800 border border-gray-300 dark:border-slate-700 rounded-xl px-3.5 py-2 text-xs text-gray-900 dark:text-white"
-                />
-                <SectionSyncBadge busy={loadingUsers && users.length > 0} label="Updating users..." />
-              </div>
-              <div className="flex flex-wrap gap-2">
-                {[
-                  { id: "all" as const, label: "All Users", count: userCounts.all, activeCls: "bg-slate-900 text-white ring-2 ring-slate-400", idleCls: "bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-200 border-slate-200 dark:border-slate-700" },
-                  { id: "ready_to_approve" as const, label: "Ready to Approve", count: userCounts.ready_to_approve, activeCls: "bg-emerald-600 text-white ring-2 ring-emerald-300", idleCls: "bg-emerald-50 dark:bg-emerald-950/50 text-emerald-800 dark:text-emerald-200 border-emerald-200 dark:border-emerald-500/40" },
-                  { id: "email_confirmed" as const, label: "Email Confirmed", count: userCounts.email_confirmed, activeCls: "bg-sky-600 text-white ring-2 ring-sky-300", idleCls: "bg-sky-50 dark:bg-sky-950/50 text-sky-800 dark:text-sky-200 border-sky-200 dark:border-sky-500/40" },
-                  { id: "unconfirmed_email" as const, label: "Unconfirmed Email", count: userCounts.unconfirmed_email, activeCls: "bg-amber-500 text-white ring-2 ring-amber-300", idleCls: "bg-amber-50 dark:bg-amber-950/50 text-amber-800 dark:text-amber-200 border-amber-200 dark:border-amber-500/40" },
-                  { id: "pending_review" as const, label: "Pending Approval", count: userCounts.pending_review, activeCls: "bg-yellow-500 text-slate-950 ring-2 ring-yellow-300", idleCls: "bg-yellow-50 dark:bg-yellow-950/40 text-yellow-800 dark:text-yellow-200 border-yellow-200 dark:border-yellow-500/40" },
-                  { id: "approved" as const, label: "Approved", count: userCounts.approved, activeCls: "bg-teal-600 text-white ring-2 ring-teal-300", idleCls: "bg-teal-50 dark:bg-teal-950/50 text-teal-800 dark:text-teal-200 border-teal-200 dark:border-teal-500/40" },
-                  { id: "suspended" as const, label: "Suspended", count: userCounts.suspended, activeCls: "bg-rose-600 text-white ring-2 ring-rose-300", idleCls: "bg-rose-50 dark:bg-rose-950/50 text-rose-800 dark:text-rose-200 border-rose-200 dark:border-rose-500/40" },
-                ].map((chip) => {
-                  const isActive = userFilter === chip.id;
-                  return (
-                    <button
-                      key={chip.id}
-                      type="button"
-                      onClick={() => {
-                        setUserFilter(chip.id);
+            {/* Compact Toolbar: Search + Status Filter Dropdown + Add User Modal Trigger */}
+            {(() => {
+              const filterOptions = [
+                { id: "all" as const, label: "All Users", count: userCounts.all, dot: "bg-slate-600", pillCls: "bg-slate-100 text-slate-800 border-slate-300 dark:bg-slate-800 dark:text-slate-100 dark:border-slate-700" },
+                { id: "ready_to_approve" as const, label: "Ready to Approve", count: userCounts.ready_to_approve, dot: "bg-emerald-500", pillCls: "bg-emerald-50 text-emerald-800 border-emerald-300 dark:bg-emerald-950/60 dark:text-emerald-200 dark:border-emerald-500/40" },
+                { id: "email_confirmed" as const, label: "Email Confirmed", count: userCounts.email_confirmed, dot: "bg-sky-500", pillCls: "bg-sky-50 text-sky-800 border-sky-300 dark:bg-sky-950/60 dark:text-sky-200 dark:border-sky-500/40" },
+                { id: "unconfirmed_email" as const, label: "Unconfirmed Email", count: userCounts.unconfirmed_email, dot: "bg-amber-500", pillCls: "bg-amber-50 text-amber-800 border-amber-300 dark:bg-amber-950/60 dark:text-amber-200 dark:border-amber-500/40" },
+                { id: "pending_review" as const, label: "Pending Approval", count: userCounts.pending_review, dot: "bg-yellow-500", pillCls: "bg-yellow-50 text-yellow-900 border-yellow-300 dark:bg-yellow-950/50 dark:text-yellow-200 dark:border-yellow-500/40" },
+                { id: "approved" as const, label: "Approved", count: userCounts.approved, dot: "bg-teal-500", pillCls: "bg-teal-50 text-teal-800 border-teal-300 dark:bg-teal-950/60 dark:text-teal-200 dark:border-teal-500/40" },
+                { id: "suspended" as const, label: "Suspended", count: userCounts.suspended, dot: "bg-rose-500", pillCls: "bg-rose-50 text-rose-800 border-rose-300 dark:bg-rose-950/60 dark:text-rose-200 dark:border-rose-500/40" },
+              ];
+              const activeOpt = filterOptions.find((o) => o.id === userFilter) || filterOptions[0];
+              return (
+                <div className="bg-white dark:bg-slate-900 rounded-2xl border border-gray-200 dark:border-slate-800 p-3.5">
+                  <div className="flex flex-col sm:flex-row sm:items-center gap-2.5">
+                    <input
+                      value={userSearch}
+                      onChange={(e) => {
+                        setUserSearch(e.target.value);
                         setUserPage(1);
                       }}
-                      className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full text-xs font-extrabold border transition-all cursor-pointer ${
-                        isActive ? `${chip.activeCls} scale-[1.03] shadow-sm border-transparent` : `${chip.idleCls} hover:opacity-90`
-                      }`}
-                    >
-                      <span>{chip.label}</span>
-                      <span className={`px-1.5 py-0.2 rounded-full text-[10px] ${isActive ? "bg-white/25 text-white" : "bg-black/10 dark:bg-white/10"}`}>
-                        {chip.count}
-                      </span>
-                    </button>
-                  );
-                })}
-              </div>
-            </div>
+                      placeholder="Search users by name, email, phone, store name, or role..."
+                      className="flex-1 bg-gray-50 dark:bg-slate-800 border border-gray-300 dark:border-slate-700 rounded-xl px-3.5 py-2 text-xs text-gray-900 dark:text-white"
+                    />
+                    <div className="flex flex-wrap items-center gap-2 shrink-0">
+                      <SectionSyncBadge busy={loadingUsers && users.length > 0} label="Updating users..." />
+
+                      {/* Status Filter Dropdown */}
+                      <div className="relative">
+                        <button
+                          type="button"
+                          onClick={() => setOpenUserFilterMenu((v) => !v)}
+                          className={`inline-flex items-center gap-2 px-3 py-2 rounded-xl text-xs font-extrabold border cursor-pointer transition whitespace-nowrap ${activeOpt.pillCls}`}
+                        >
+                          <span className={`w-2 h-2 rounded-full ${activeOpt.dot}`} />
+                          <span>{activeOpt.label}</span>
+                          <span className="px-1.5 py-0.2 rounded-full bg-black/10 dark:bg-white/15 text-[10px]">
+                            {activeOpt.count}
+                          </span>
+                          <span className="text-[10px]">&#9662;</span>
+                        </button>
+                        {openUserFilterMenu && (
+                          <>
+                            <div
+                              className="fixed inset-0 z-40"
+                              onClick={() => setOpenUserFilterMenu(false)}
+                            />
+                            <div className="absolute right-0 mt-1.5 w-60 rounded-2xl bg-white dark:bg-slate-900 border border-gray-200 dark:border-slate-700 shadow-2xl p-1.5 space-y-1 z-50 animate-modal-pop">
+                              {filterOptions.map((opt) => {
+                                const selected = userFilter === opt.id;
+                                return (
+                                  <button
+                                    key={opt.id}
+                                    type="button"
+                                    onClick={() => {
+                                      setUserFilter(opt.id);
+                                      setUserPage(1);
+                                      setOpenUserFilterMenu(false);
+                                    }}
+                                    className={`w-full flex items-center justify-between gap-2 px-2.5 py-2 rounded-xl text-xs font-bold cursor-pointer transition ${
+                                      selected
+                                        ? `${opt.pillCls} border`
+                                        : "hover:bg-gray-50 dark:hover:bg-slate-800 text-gray-800 dark:text-slate-200"
+                                    }`}
+                                  >
+                                    <span className="inline-flex items-center gap-2">
+                                      <span className={`w-2 h-2 rounded-full ${opt.dot}`} />
+                                      <span>{opt.label}</span>
+                                    </span>
+                                    <span className="px-1.5 py-0.2 rounded-full bg-black/10 dark:bg-white/10 text-[10px] font-extrabold">
+                                      {opt.count}
+                                    </span>
+                                  </button>
+                                );
+                              })}
+                            </div>
+                          </>
+                        )}
+                      </div>
+
+                      <button
+                        type="button"
+                        onClick={() => setShowAddUserModal(true)}
+                        className="px-3.5 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-extrabold cursor-pointer shadow-xs whitespace-nowrap"
+                      >
+                        + Add User
+                      </button>
+                    </div>
+                  </div>
+                </div>
+              );
+            })()}
 
             {/* Mobile (< 768px): 3-Tier Cards */}
             <div className="block md:hidden space-y-3">
@@ -3669,6 +3658,117 @@ export default function SuperAdminPage() {
                   busyText="Saving Account..."
                   idleText="Save Account Updates"
                 />
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
+
+      {showAddUserModal && (
+        <div
+          className="fixed inset-0 z-50 bg-slate-950/70 backdrop-blur-xs flex items-center justify-center p-4"
+          onClick={() => !creatingUser && setShowAddUserModal(false)}
+        >
+          <form
+            onSubmit={handleCreateUser}
+            onClick={(e) => e.stopPropagation()}
+            className="w-full max-w-lg max-h-[90vh] overflow-y-auto bg-white dark:bg-slate-900 rounded-3xl border border-gray-200 dark:border-slate-700 p-5 sm:p-6 space-y-3.5 shadow-2xl animate-modal-pop"
+          >
+            <div className="flex items-start justify-between gap-2 border-b border-gray-100 dark:border-slate-800 pb-3">
+              <div>
+                <h3 className="text-sm font-black text-gray-900 dark:text-white">
+                  Add New User Account
+                </h3>
+                <p className="text-[11px] text-gray-500 dark:text-slate-400">
+                  Add team logins (Developer / Super Admin) or Direct Business Owners. Accounts added by Super Admin are active immediately.
+                </p>
+              </div>
+              <button
+                type="button"
+                disabled={creatingUser}
+                onClick={() => setShowAddUserModal(false)}
+                className="px-2.5 py-1 rounded-lg bg-gray-100 dark:bg-slate-800 text-xs font-bold cursor-pointer"
+              >
+                Close
+              </button>
+            </div>
+
+            <div className="grid sm:grid-cols-2 gap-3">
+              <div>
+                <label className="block text-[11px] font-bold mb-1">Full Name *</label>
+                <input
+                  required
+                  value={newOwnerName}
+                  onChange={(e) => setNewOwnerName(e.target.value)}
+                  placeholder="Full Name *"
+                  className="w-full bg-gray-50 dark:bg-slate-800 border border-gray-300 dark:border-slate-700 rounded-xl px-3 py-2 text-xs"
+                />
+              </div>
+              <div>
+                <label className="block text-[11px] font-bold mb-1">Email Address *</label>
+                <input
+                  type="email"
+                  required
+                  value={newOwnerEmail}
+                  onChange={(e) => setNewOwnerEmail(e.target.value)}
+                  placeholder="Email Address *"
+                  className="w-full bg-gray-50 dark:bg-slate-800 border border-gray-300 dark:border-slate-700 rounded-xl px-3 py-2 text-xs"
+                />
+              </div>
+            </div>
+
+            <div>
+              <label className="block text-[11px] font-bold mb-1">Phone Number (Optional)</label>
+              <PhoneInput
+                value={newOwnerPhone}
+                onChange={(val) => setNewOwnerPhone(val)}
+                placeholder="800 000 0000"
+                inputClassName="bg-gray-50 dark:bg-slate-800 border border-gray-300 dark:border-slate-700 rounded-xl px-3 py-2 text-xs"
+                selectClassName="bg-gray-50 dark:bg-slate-800 border border-gray-300 dark:border-slate-700 rounded-xl px-2 py-2 text-xs font-semibold shrink-0"
+              />
+            </div>
+
+            <div className="grid sm:grid-cols-2 gap-3">
+              <div>
+                <label className="block text-[11px] font-bold mb-1">Password (min 6) *</label>
+                <PasswordInput
+                  required
+                  minLength={6}
+                  value={newOwnerPassword}
+                  onChange={(e) => setNewOwnerPassword(e.target.value)}
+                  placeholder="Password (min 6) *"
+                  className="w-full bg-gray-50 dark:bg-slate-800 border border-gray-300 dark:border-slate-700 rounded-xl px-3 py-2 text-xs"
+                />
+              </div>
+              <div>
+                <label className="block text-[11px] font-bold mb-1">Role *</label>
+                <select
+                  value={newOwnerRole}
+                  onChange={(e) => setNewOwnerRole(e.target.value as "super_admin" | "developer" | "store_owner")}
+                  className="w-full bg-gray-50 dark:bg-slate-800 border border-gray-300 dark:border-slate-700 rounded-xl px-3 py-2 text-xs"
+                >
+                  <option value="store_owner">Direct Business Owner</option>
+                  <option value="developer">Developer</option>
+                  <option value="super_admin">Super Admin</option>
+                </select>
+              </div>
+            </div>
+
+            <div className="flex justify-end gap-2 pt-1">
+              <button
+                type="button"
+                disabled={creatingUser}
+                onClick={() => setShowAddUserModal(false)}
+                className="px-3.5 py-2 rounded-xl bg-gray-100 dark:bg-slate-800 text-xs font-bold cursor-pointer"
+              >
+                Cancel
+              </button>
+              <button
+                type="submit"
+                disabled={creatingUser}
+                className="px-4 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-extrabold cursor-pointer disabled:opacity-60"
+              >
+                <ButtonLoader busy={creatingUser} busyText="Adding User..." idleText="+ Add User" />
               </button>
             </div>
           </form>

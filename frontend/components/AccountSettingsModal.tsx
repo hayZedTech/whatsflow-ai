@@ -484,15 +484,15 @@ export default function AccountSettingsModal({ open, onClose, onUpdated }: Accou
               />
               <PasswordInput
                 required
-                minLength={6}
+                minLength={8}
                 value={newPassword}
                 onChange={(e) => setNewPassword(e.target.value)}
-                placeholder="New password (min 6 chars)"
+                placeholder="New password (min 8 chars)"
                 className="w-full bg-gray-50 dark:bg-slate-800 border border-gray-300 dark:border-slate-700 rounded-xl px-3 py-2 text-xs text-gray-900 dark:text-white"
               />
               <PasswordInput
                 required
-                minLength={6}
+                minLength={8}
                 value={confirmPassword}
                 onChange={(e) => setConfirmPassword(e.target.value)}
                 placeholder="Confirm new password"

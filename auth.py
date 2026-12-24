@@ -78,9 +78,19 @@ DEFAULT_NOTIFICATION_PREFS: dict[str, bool] = {
     "notify_setup_help": True,
 }
 
+OWNER_DEFAULT_NOTIFICATION_PREFS: dict[str, bool] = {
+    key: False for key in DEFAULT_NOTIFICATION_PREFS
+}
 
-def parse_notification_prefs(raw: object) -> dict[str, bool]:
-    prefs = dict(DEFAULT_NOTIFICATION_PREFS)
+
+def default_notification_prefs(role: str | None = None) -> dict[str, bool]:
+    if (role or "").strip().lower() in SUPER_ADMIN_ROLES:
+        return dict(DEFAULT_NOTIFICATION_PREFS)
+    return dict(OWNER_DEFAULT_NOTIFICATION_PREFS)
+
+
+def parse_notification_prefs(raw: object, role: str | None = "super_admin") -> dict[str, bool]:
+    prefs = default_notification_prefs(role)
     parsed = None
     if isinstance(raw, dict):
         parsed = raw

@@ -3609,9 +3609,10 @@ def test_signup_email_verification_review_and_super_admin_override(monkeypatch):
         assert "under review" in review_login.json()["detail"].lower()
 
         # 4. Super Admin can approve even an UNCONFIRMED account (no backend safeguard blocking override)
+        #    When owner alerts are OFF by default, approval does not send unwanted email; when enabled, it sends cleanly.
         admin_tok = auth.create_user_token(1, "admin@whatsflow.ai", "super_admin", "Super Admin")
         mock_cur.fetchone.side_effect = [
-            (55, "newuser@example.com", "New Owner", "store_owner", "active", False),
+            (55, "newuser@example.com", "New Owner", "store_owner", "active", False, "{}"),
         ]
         ovr_res = client.post(
             "/api/v1/admin/users/55/approve",
@@ -3620,6 +3621,16 @@ def test_signup_email_verification_review_and_super_admin_override(monkeypatch):
         assert ovr_res.status_code == 200
         assert ovr_res.json()["status"] == "active"
         assert ovr_res.json()["email_verified"] is False
+        assert len(sent_approved) == 0
+
+        mock_cur.fetchone.side_effect = [
+            (55, "newuser@example.com", "New Owner", "store_owner", "active", False, '{"notify_business_approved": true}'),
+        ]
+        ovr_mail_res = client.post(
+            "/api/v1/admin/users/55/approve",
+            headers={"Authorization": f"Bearer {admin_tok}"},
+        )
+        assert ovr_mail_res.status_code == 200
         assert len(sent_approved) == 1
 
         # 5. Approved 0-business owner can log in and receives Brevo login security alert
@@ -3693,10 +3704,10 @@ def test_owner_pending_business_escalate_admin_approve_and_setup_help():
         assert esc_res.json()["approval_escalated"] is True
         assert mock_notify_admins.call_count >= 1
 
-        # 3. Super Admin approves business -> status=active, ai_enabled=True, emails owner
+        # 3. Super Admin approves business -> status=active, ai_enabled=True, emails owner when alerts enabled
         mock_cur.fetchone.side_effect = [
             (70, "Pending Store", "PENDING70", 55, "growth", True, "active"),
-            ("newuser@example.com", "New Owner", "{}"),
+            ("newuser@example.com", "New Owner", '{"notify_business_approved": true}', "store_owner"),
         ]
         app_res = client.post(
             "/api/v1/admin/tenants/70/approve",
@@ -3968,7 +3979,52 @@ def test_admin_list_users_includes_owned_stores_and_patch_updates_email_details(
         assert upd_json["email"] == "fixed@example.com"
         assert upd_json["full_name"] == "Fixed Name"
         assert upd_json["allowed_store_limit"] == 5
-        mock_mail.assert_called_once()
+        assert mock_mail.call_count == 0
+
+
+def test_eight_char_password_policy_and_owner_notifications_default_off():
+    import auth
+    from unittest.mock import MagicMock
+
+    assert auth.parse_notification_prefs("{}", role="super_admin")["notify_login"] is True
+    assert auth.parse_notification_prefs("{}", role="developer")["notify_account_security"] is True
+    assert auth.parse_notification_prefs("{}", role="store_owner")["notify_login"] is False
+    assert auth.parse_notification_prefs('{"notify_login": true}', role="store_owner")["notify_login"] is True
+
+    # Passwords shorter than 8 characters are rejected cleanly
+    short_reg = client.post(
+        "/api/v1/auth/register",
+        json={"email": "short@example.com", "password": "pass123", "full_name": "Short Pass"},
+    )
+    assert short_reg.status_code == 422
+
+    admin_tok = auth.create_user_token(1, "admin@whatsflow.ai", "super_admin", "Super Admin")
+    with patch("api.ensure_schema_updates"), patch("api.get_conn") as mock_get_conn:
+        mock_conn = MagicMock()
+        mock_cur = MagicMock()
+        mock_conn.__enter__.return_value = mock_conn
+        mock_cur.__enter__.return_value = mock_cur
+        mock_conn.cursor.return_value = mock_cur
+        mock_cur.rowcount = 8
+        mock_get_conn.return_value = mock_conn
+
+        bulk_off = client.post(
+            "/api/v1/admin/users/bulk-notifications",
+            headers={"Authorization": f"Bearer {admin_tok}"},
+            json={"enabled": False},
+        )
+        assert bulk_off.status_code == 200
+        assert bulk_off.json()["enabled"] is False
+        assert bulk_off.json()["updated_count"] == 8
+
+        bulk_on = client.post(
+            "/api/v1/admin/users/bulk-notifications",
+            headers={"Authorization": f"Bearer {admin_tok}"},
+            json={"enabled": True},
+        )
+        assert bulk_on.status_code == 200
+        assert bulk_on.json()["enabled"] is True
+
 
 
 

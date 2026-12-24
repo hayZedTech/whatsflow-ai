@@ -403,10 +403,16 @@ export default function LockScreen({ isModal = false, onUnlocked, onCloseModal, 
             </div>
             <PasswordInput
               required={view !== "reset"}
-              minLength={view === "signin" ? 1 : 6}
+              minLength={view === "signin" ? 1 : 8}
               value={password}
               onChange={(e) => setPassword(e.target.value)}
-              placeholder={view === "reset" ? "Enter new password (min 6 chars)..." : "Enter password..."}
+              placeholder={
+                view === "reset"
+                  ? "Enter new password (min 8 chars)..."
+                  : view === "signup" || view === "bootstrap"
+                  ? "Enter password (min 8 chars)..."
+                  : "Enter password..."
+              }
               className="w-full bg-gray-50 dark:bg-slate-800 border border-gray-300 dark:border-slate-700 text-gray-900 dark:text-white rounded-xl px-3.5 py-2.5 text-sm focus:outline-none focus:ring-2 focus:ring-emerald-500"
             />
           </div>
@@ -419,7 +425,7 @@ export default function LockScreen({ isModal = false, onUnlocked, onCloseModal, 
             </label>
             <PasswordInput
               required={view === "signup"}
-              minLength={view === "signup" ? 6 : undefined}
+              minLength={view === "signup" ? 8 : undefined}
               value={confirmPassword}
               onChange={(e) => setConfirmPassword(e.target.value)}
               placeholder="Re-enter password..."

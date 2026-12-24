@@ -252,7 +252,7 @@ class AuthLoginRequest(BaseModel):
 
 class UserRegisterRequest(BaseModel):
     email: str = Field(..., min_length=4)
-    password: str = Field(..., min_length=6)
+    password: str = Field(..., min_length=8)
     confirm_password: Optional[str] = None
     full_name: str = Field(..., min_length=2)
     phone: str = Field(default="")
@@ -275,7 +275,7 @@ class ForgotPasswordRequest(BaseModel):
 
 class ResetPasswordRequest(BaseModel):
     token: str = Field(..., min_length=8)
-    new_password: Optional[str] = Field(default=None, min_length=6)
+    new_password: Optional[str] = Field(default=None, min_length=8)
     confirm_password: Optional[str] = None
 
 
@@ -291,8 +291,8 @@ class AccountEmailChangeRequest(BaseModel):
 
 class AccountPasswordChangeRequest(BaseModel):
     current_password: str = Field(..., min_length=1)
-    new_password: str = Field(..., min_length=6)
-    confirm_password: str = Field(..., min_length=6)
+    new_password: str = Field(..., min_length=8)
+    confirm_password: str = Field(..., min_length=8)
 
 
 class NotificationPrefsUpdateRequest(BaseModel):
@@ -303,6 +303,10 @@ class NotificationPrefsUpdateRequest(BaseModel):
     notify_phone_changes: Optional[bool] = None
     notify_account_security: Optional[bool] = None
     notify_setup_help: Optional[bool] = None
+
+
+class AdminBulkNotificationsRequest(BaseModel):
+    enabled: bool
 
 
 class SetupHelpCreateRequest(BaseModel):
@@ -317,7 +321,7 @@ class SetupHelpUpdateRequest(BaseModel):
 
 
 class AdminPasswordResetRequest(BaseModel):
-    temp_password: Optional[str] = Field(default=None, min_length=6)
+    temp_password: Optional[str] = Field(default=None, min_length=8)
 
 
 class UserLoginEmailRequest(BaseModel):
@@ -329,14 +333,14 @@ class UserLoginEmailRequest(BaseModel):
 class AdminBootstrapRequest(BaseModel):
     passcode: str = Field(..., min_length=1)
     email: str = Field(..., min_length=4)
-    password: str = Field(..., min_length=6)
+    password: str = Field(..., min_length=8)
     full_name: str = Field(..., min_length=2)
     role: Literal["super_admin", "developer"] = "super_admin"
 
 
 class AdminUserCreateRequest(BaseModel):
     email: str = Field(..., min_length=4)
-    password: str = Field(..., min_length=6)
+    password: str = Field(..., min_length=8)
     full_name: str = Field(..., min_length=2)
     phone: str = Field(default="")
     role: Literal["store_owner", "super_admin", "developer"] = "store_owner"
@@ -358,7 +362,7 @@ class AdminUserUpdateRequest(BaseModel):
     status: Optional[Literal["active", "pending_review", "suspended"]] = None
     email_verified: Optional[bool] = None
     allowed_store_limit: Optional[int] = Field(default=None, ge=1, le=50)
-    password: Optional[str] = Field(default=None, min_length=6)
+    password: Optional[str] = Field(default=None, min_length=8)
 
 
 class AdminTenantCreateRequest(BaseModel):
@@ -960,7 +964,7 @@ def _notify_admins(subject: str, headline: str, details: list[str], pref_key: st
             )
             rows = cur.fetchall()
         for em, fname, raw_prefs in rows:
-            prefs = auth.parse_notification_prefs(raw_prefs)
+            prefs = auth.parse_notification_prefs(raw_prefs, role="super_admin")
             if prefs.get(pref_key, True):
                 email_service.send_admin_notification_email(em, fname, subject, headline, details)
     except Exception:
@@ -973,14 +977,15 @@ def _notify_user_event(user_id: int | None, pref_key: str, subject: str, headlin
     try:
         with get_conn() as conn, conn.cursor() as cur:
             cur.execute(
-                "SELECT email, COALESCE(full_name, ''), COALESCE(notification_prefs, '{}') FROM whatsflow_users WHERE id = %s",
+                "SELECT email, COALESCE(full_name, ''), COALESCE(notification_prefs, '{}'), COALESCE(role, 'store_owner') FROM whatsflow_users WHERE id = %s",
                 (int(user_id),),
             )
             row = cur.fetchone()
         if not row:
             return
-        prefs = auth.parse_notification_prefs(row[2])
-        if prefs.get(pref_key, True):
+        u_role = row[3] if len(row) > 3 else "store_owner"
+        prefs = auth.parse_notification_prefs(row[2], role=u_role)
+        if prefs.get(pref_key, False):
             email_service.send_account_activity_email(row[0], row[1], subject, headline, message)
     except Exception:
         pass
@@ -1024,7 +1029,10 @@ def get_auth_status(authorization: Optional[str] = Header(default=None)) -> dict
                 "can_create_store": summary["can_create_store"],
                 "email_verified": bool(u_extra[0]) if u_extra else True,
                 "phone": (u_extra[1] or "") if u_extra else "",
-                "notification_prefs": auth.parse_notification_prefs(u_extra[2] if u_extra else "{}"),
+                "notification_prefs": auth.parse_notification_prefs(
+                    u_extra[2] if u_extra else "{}",
+                    role=str(actor.get("role") or "store_owner"),
+                ),
                 "status": (u_extra[3] or "active") if u_extra else "active",
                 "avatar_url": (u_extra[4] or None) if (u_extra and len(u_extra) > 4) else None,
             }
@@ -1095,12 +1103,20 @@ def register_user(payload: UserRegisterRequest) -> dict:
             """
             INSERT INTO whatsflow_users (
                 email, full_name, phone, password_hash, role, status,
-                allowed_store_limit, email_verified, email_verify_token_hash, email_verify_expires_at
+                allowed_store_limit, email_verified, email_verify_token_hash, email_verify_expires_at,
+                notification_prefs
             )
-            VALUES (%s, %s, %s, %s, 'store_owner', 'pending_review', 5, FALSE, %s, NOW() + INTERVAL '24 hours')
+            VALUES (%s, %s, %s, %s, 'store_owner', 'pending_review', 5, FALSE, %s, NOW() + INTERVAL '24 hours', %s)
             RETURNING id, email, full_name, role
             """,
-            (clean_email, clean_name, clean_phone, pw_hash, verify_hash),
+            (
+                clean_email,
+                clean_name,
+                clean_phone,
+                pw_hash,
+                verify_hash,
+                json.dumps(auth.default_notification_prefs("store_owner")),
+            ),
         )
         row = cur.fetchone()
         if payload.business_name and payload.business_name.strip():
@@ -1257,7 +1273,8 @@ def reset_password_confirm(payload: ResetPasswordRequest) -> dict:
     with get_conn() as conn, conn.cursor() as cur:
         cur.execute(
             """
-            SELECT id, email, COALESCE(full_name, ''), COALESCE(pending_password_hash, ''), COALESCE(notification_prefs, '{}')
+            SELECT id, email, COALESCE(full_name, ''), COALESCE(pending_password_hash, ''),
+                   COALESCE(notification_prefs, '{}'), COALESCE(role, 'store_owner')
             FROM whatsflow_users
             WHERE reset_token_hash = %s
               AND (reset_expires_at IS NULL OR reset_expires_at > NOW())
@@ -1287,8 +1304,9 @@ def reset_password_confirm(payload: ResetPasswordRequest) -> dict:
             """,
             (final_hash, row[0]),
         )
-    prefs = auth.parse_notification_prefs(row[4])
-    if prefs.get("notify_account_security", True):
+    u_role = row[5] if len(row) > 5 else "store_owner"
+    prefs = auth.parse_notification_prefs(row[4], role=u_role)
+    if prefs.get("notify_account_security", False):
         email_service.send_account_activity_email(
             row[1],
             row[2],
@@ -1325,7 +1343,7 @@ def login_with_email(payload: UserLoginEmailRequest, request: Request) -> dict:
     allowed_store_limit = int(row[6] or 1) if len(row) > 6 else 1
     email_verified = bool(row[7]) if len(row) > 7 else True
     user_phone = (row[8] or "") if len(row) > 8 else ""
-    notif_prefs = auth.parse_notification_prefs(row[9] if len(row) > 9 else "{}")
+    notif_prefs = auth.parse_notification_prefs(row[9] if len(row) > 9 else "{}", role=user_role)
     token_ver = int(row[10] or 1) if len(row) > 10 else 1
     avatar_url = (row[11] or None) if len(row) > 11 else None
 
@@ -1379,7 +1397,7 @@ def login_with_email(payload: UserLoginEmailRequest, request: Request) -> dict:
         raise HTTPException(status_code=403, detail=locked_detail)
 
     token = auth.create_user_token(user_id, email, user_role, full_name or "", token_version=token_ver)
-    if notif_prefs.get("notify_login", True):
+    if notif_prefs.get("notify_login", False):
         ip_addr = request.client.host if request.client else "unknown"
         ts_now = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M UTC")
         email_service.send_login_alert_email(
@@ -1452,7 +1470,7 @@ def get_my_account(actor: dict = Depends(auth.get_auth_actor)) -> dict:
         "status": row[6],
         "pending_email": row[7] or None,
         "is_super_admin": str(row[4] or "").lower() in auth.SUPER_ADMIN_ROLES,
-        "notification_prefs": auth.parse_notification_prefs(row[8]),
+        "notification_prefs": auth.parse_notification_prefs(row[8], role=str(row[4] or "store_owner")),
         "avatar_url": (row[9] or None) if len(row) > 9 else None,
     }
 
@@ -1471,15 +1489,15 @@ def update_my_profile(payload: AccountProfileUpdateRequest, actor: dict = Depend
             UPDATE whatsflow_users
             SET full_name = %s, phone = %s
             WHERE id = %s
-            RETURNING email, full_name, phone, COALESCE(notification_prefs, '{}')
+            RETURNING email, full_name, phone, COALESCE(notification_prefs, '{}'), COALESCE(role, 'store_owner')
             """,
             (clean_name, clean_phone, uid),
         )
         row = cur.fetchone()
     if not row:
         raise HTTPException(status_code=404, detail="Account not found.")
-    prefs = auth.parse_notification_prefs(row[3])
-    if prefs.get("notify_account_security", True):
+    prefs = auth.parse_notification_prefs(row[3], role=row[4] if len(row) > 4 else "store_owner")
+    if prefs.get("notify_account_security", False):
         email_service.send_account_activity_email(
             row[0],
             row[1],
@@ -1594,8 +1612,8 @@ def change_my_password(payload: AccountPasswordChangeRequest, actor: dict = Depe
             (new_hash, uid),
         )
         new_tv = int((cur.fetchone() or [1])[0] or 1)
-    prefs = auth.parse_notification_prefs(row[4])
-    if prefs.get("notify_account_security", True):
+    prefs = auth.parse_notification_prefs(row[4], role=row[3] if len(row) > 3 else "store_owner")
+    if prefs.get("notify_account_security", False):
         email_service.send_account_activity_email(
             row[0],
             row[1],
@@ -1614,11 +1632,12 @@ def update_my_notification_prefs(payload: NotificationPrefsUpdateRequest, actor:
         raise HTTPException(status_code=400, detail="Sign in with your email account to customize email alerts.")
     ensure_schema_updates()
     with get_conn() as conn, conn.cursor() as cur:
-        cur.execute("SELECT COALESCE(notification_prefs, '{}') FROM whatsflow_users WHERE id = %s", (uid,))
+        cur.execute("SELECT COALESCE(notification_prefs, '{}'), COALESCE(role, 'store_owner') FROM whatsflow_users WHERE id = %s", (uid,))
         row = cur.fetchone()
         if not row:
             raise HTTPException(status_code=404, detail="Account not found.")
-        current = auth.parse_notification_prefs(row[0])
+        u_role = row[1] if len(row) > 1 else "store_owner"
+        current = auth.parse_notification_prefs(row[0], role=u_role)
         for k, val in payload.model_dump(exclude_none=True).items():
             if k in current:
                 current[k] = bool(val)
@@ -2398,11 +2417,11 @@ def create_business(payload: BusinessCreate, actor: dict = Depends(auth.get_auth
     if not is_admin_creator and uid is not None and not os.getenv("PYTEST_CURRENT_TEST"):
         try:
             with get_conn() as conn, conn.cursor() as cur:
-                cur.execute("SELECT email, COALESCE(full_name, ''), COALESCE(notification_prefs, '{}') FROM whatsflow_users WHERE id = %s", (uid,))
+                cur.execute("SELECT email, COALESCE(full_name, ''), COALESCE(notification_prefs, '{}'), COALESCE(role, 'store_owner') FROM whatsflow_users WHERE id = %s", (uid,))
                 u_r = cur.fetchone()
             if u_r:
-                prefs = auth.parse_notification_prefs(u_r[2])
-                if prefs.get("notify_new_business", True):
+                prefs = auth.parse_notification_prefs(u_r[2], role=u_r[3] if len(u_r) > 3 else "store_owner")
+                if prefs.get("notify_new_business", False):
                     email_service.send_new_business_email(u_r[0], u_r[1], out["name"], out.get("store_code") or "", True)
         except Exception:
             pass
@@ -2570,10 +2589,10 @@ def add_business_member(business_id: int, payload: BusinessMemberAddRequest) -> 
         cur.execute("SELECT id, email, COALESCE(full_name, '') FROM whatsflow_users WHERE email = %s", (clean_email,))
         u = cur.fetchone()
         if not u:
-            if not payload.password or len(payload.password) < 6:
+            if not payload.password or len(payload.password) < 8:
                 raise HTTPException(
                     status_code=404,
-                    detail="User not found. Provide an initial password (6+ chars) to create their staff account.",
+                    detail="User not found. Provide an initial password (8+ chars) to create their staff account.",
                 )
             pw_hash = auth.hash_password(payload.password)
             c_name = (payload.full_name or "").strip() or clean_email.split("@", 1)[0]
@@ -2800,7 +2819,8 @@ def list_admin_users() -> list[dict]:
             SELECT u.id, u.email, COALESCE(u.full_name, ''), u.role, COALESCE(u.status, 'active'),
                    COALESCE(u.allowed_store_limit, 1), u.created_at,
                    (SELECT COUNT(*) FROM whatsflow_businesses b WHERE b.owner_user_id = u.id AND COALESCE(b.is_platform_bot, FALSE) = FALSE) AS store_count,
-                   COALESCE(u.email_verified, TRUE), COALESCE(u.phone, ''), u.created_by_user_id
+                   COALESCE(u.email_verified, TRUE), COALESCE(u.phone, ''), u.created_by_user_id,
+                   COALESCE(u.notification_prefs, '{}')
             FROM whatsflow_users u
             ORDER BY u.id DESC
             """
@@ -2843,9 +2863,39 @@ def list_admin_users() -> list[dict]:
             "email_verified": bool(r[8]) if len(r) > 8 else True,
             "phone": (r[9] or "") if len(r) > 9 else "",
             "created_by_admin": bool(r[10]) if len(r) > 10 else False,
+            "notifications_enabled": any(
+                auth.parse_notification_prefs(r[11] if len(r) > 11 else "{}", role=str(r[3] or "store_owner")).values()
+            ),
         }
         for r in rows
     ]
+
+
+@app.post("/api/v1/admin/users/bulk-notifications", tags=["Super Admin"], dependencies=[Depends(auth.require_super_admin)])
+def admin_bulk_toggle_owner_notifications(payload: AdminBulkNotificationsRequest) -> dict:
+    """Super Admin toggles email notifications ON or OFF for all non-admin store owner accounts at once."""
+    ensure_schema_updates()
+    prefs_map = {k: bool(payload.enabled) for k in auth.DEFAULT_NOTIFICATION_PREFS}
+    with get_conn() as conn, conn.cursor() as cur:
+        cur.execute(
+            """
+            UPDATE whatsflow_users
+            SET notification_prefs = %s
+            WHERE LOWER(COALESCE(role, 'store_owner')) NOT IN ('super_admin', 'developer')
+            """,
+            (json.dumps(prefs_map),),
+        )
+        updated_count = cur.rowcount or 0
+    return {
+        "ok": True,
+        "enabled": bool(payload.enabled),
+        "updated_count": int(updated_count),
+        "message": (
+            f"Turned email notifications ON for {updated_count} store owner account(s)."
+            if payload.enabled
+            else f"Turned email notifications OFF for {updated_count} store owner account(s). Super Admin & Developer alerts stay unchanged."
+        ),
+    }
 
 
 @app.post("/api/v1/admin/users", tags=["Super Admin"], dependencies=[Depends(auth.require_super_admin)])
@@ -2870,11 +2920,20 @@ def create_admin_provisioned_user(
             raise HTTPException(status_code=409, detail="An account with this email already exists.")
         cur.execute(
             """
-            INSERT INTO whatsflow_users (email, full_name, phone, password_hash, role, status, email_verified, created_by_user_id, allowed_store_limit)
-            VALUES (%s, %s, %s, %s, %s, 'active', TRUE, %s, %s)
+            INSERT INTO whatsflow_users (email, full_name, phone, password_hash, role, status, email_verified, created_by_user_id, allowed_store_limit, notification_prefs)
+            VALUES (%s, %s, %s, %s, %s, 'active', TRUE, %s, %s, %s)
             RETURNING id, email, full_name, role, status, allowed_store_limit, created_at
             """,
-            (clean_email, payload.full_name.strip(), clean_phone, pw_hash, payload.role, creator_id, payload.allowed_store_limit),
+            (
+                clean_email,
+                payload.full_name.strip(),
+                clean_phone,
+                pw_hash,
+                payload.role,
+                creator_id,
+                payload.allowed_store_limit,
+                json.dumps(auth.default_notification_prefs(payload.role)),
+            ),
         )
         u_row = cur.fetchone()
         if payload.store_name and payload.store_name.strip():
@@ -2919,7 +2978,9 @@ def create_admin_provisioned_user(
                     "ai_enabled": bool(st_row[4]),
                     "status": st_row[5],
                 }
-    email_service.send_account_approved_email(clean_email, payload.full_name.strip())
+    prefs = auth.default_notification_prefs(payload.role)
+    if prefs.get("notify_business_approved", False):
+        email_service.send_account_approved_email(clean_email, payload.full_name.strip())
     return {
         "user": {
             "id": u_row[0],
@@ -2967,7 +3028,8 @@ def update_admin_user(user_id: int, payload: AdminUserUpdateRequest) -> dict:
                 token_version = CASE WHEN %s IS NOT NULL THEN COALESCE(token_version, 1) + 1 ELSE token_version END
             WHERE id = %s
             RETURNING id, email, COALESCE(full_name, ''), role, COALESCE(status, 'active'),
-                      COALESCE(allowed_store_limit, 1), COALESCE(email_verified, TRUE), COALESCE(phone, ''), created_at
+                      COALESCE(allowed_store_limit, 1), COALESCE(email_verified, TRUE), COALESCE(phone, ''),
+                      created_at, COALESCE(notification_prefs, '{}')
             """,
             (
                 clean_email,
@@ -2985,7 +3047,8 @@ def update_admin_user(user_id: int, payload: AdminUserUpdateRequest) -> dict:
         row = cur.fetchone()
     if not row:
         raise HTTPException(status_code=404, detail="User not found.")
-    if any(x is not None for x in (clean_email, payload.full_name, payload.phone, pw_hash, payload.role)):
+    u_prefs = auth.parse_notification_prefs(row[9] if len(row) > 9 else "{}", role=row[3])
+    if any(x is not None for x in (clean_email, payload.full_name, payload.phone, pw_hash, payload.role)) and u_prefs.get("notify_account_security", False):
         try:
             email_service.send_account_activity_email(
                 row[1],
@@ -3019,14 +3082,16 @@ def approve_admin_user(user_id: int) -> dict:
             UPDATE whatsflow_users
             SET status = 'active'
             WHERE id = %s
-            RETURNING id, email, COALESCE(full_name, ''), role, status, COALESCE(email_verified, TRUE)
+            RETURNING id, email, COALESCE(full_name, ''), role, status, COALESCE(email_verified, TRUE), COALESCE(notification_prefs, '{}')
             """,
             (user_id,),
         )
         row = cur.fetchone()
     if not row:
         raise HTTPException(status_code=404, detail="User not found.")
-    email_service.send_account_approved_email(row[1], row[2])
+    u_prefs = auth.parse_notification_prefs(row[6] if len(row) > 6 else "{}", role=row[3])
+    if u_prefs.get("notify_business_approved", False):
+        email_service.send_account_approved_email(row[1], row[2])
     return {
         "id": row[0],
         "email": row[1],
@@ -3167,11 +3232,11 @@ def approve_admin_tenant(business_id: int) -> dict:
             raise HTTPException(status_code=404, detail="Business not found.")
         owner_uid = r[3]
         if owner_uid:
-            cur.execute("SELECT email, COALESCE(full_name, ''), COALESCE(notification_prefs, '{}') FROM whatsflow_users WHERE id = %s", (owner_uid,))
+            cur.execute("SELECT email, COALESCE(full_name, ''), COALESCE(notification_prefs, '{}'), COALESCE(role, 'store_owner') FROM whatsflow_users WHERE id = %s", (owner_uid,))
             u_r = cur.fetchone()
             if u_r:
-                prefs = auth.parse_notification_prefs(u_r[2])
-                if prefs.get("notify_business_approved", True):
+                prefs = auth.parse_notification_prefs(u_r[2], role=u_r[3] if len(u_r) > 3 else "store_owner")
+                if prefs.get("notify_business_approved", False):
                     email_service.send_business_approved_email(u_r[0], u_r[1], r[1], r[2])
     return {
         "id": r[0],

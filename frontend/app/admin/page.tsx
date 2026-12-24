@@ -38,6 +38,7 @@ interface AdminUser {
   allowed_store_limit: number;
   owned_store_count: number;
   owned_stores?: OwnedStoreSummary[];
+  notifications_enabled?: boolean;
   created_at: string | null;
 }
 
@@ -255,6 +256,7 @@ export default function SuperAdminPage() {
   const [newOwnerPassword, setNewOwnerPassword] = useState("");
   const [newOwnerRole, setNewOwnerRole] = useState<"super_admin" | "developer" | "store_owner">("developer");
   const [creatingUser, setCreatingUser] = useState(false);
+  const [togglingBulkNotifs, setTogglingBulkNotifs] = useState(false);
 
   // Inline Legacy Store Link / Code Edit modal
   const [editingTenant, setEditingTenant] = useState<TenantStore | null>(null);
@@ -1092,6 +1094,32 @@ export default function SuperAdminPage() {
     });
   }
 
+  async function handleToggleBulkOwnerNotifications(enable: boolean) {
+    setErrorMsg("");
+    setNotice("");
+    setTogglingBulkNotifs(true);
+    try {
+      const res = await apiFetch("/api/v1/admin/users/bulk-notifications", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ enabled: enable }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(data.detail || "Failed updating owner email notifications");
+      setNotice(
+        data.message ||
+          (enable
+            ? "Owner email notifications turned ON."
+            : "Owner email notifications turned OFF.")
+      );
+      await refreshSection(["users"]);
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : "Failed toggling notifications");
+    } finally {
+      setTogglingBulkNotifs(false);
+    }
+  }
+
   async function handleUpdateUserPatch(
     userId: number,
     patch: Partial<{
@@ -1305,8 +1333,10 @@ export default function SuperAdminPage() {
                   <label className="block text-xs font-bold text-gray-700 dark:text-slate-200 mb-1">Password</label>
                   <PasswordInput
                     required
+                    minLength={authMode === "bootstrap" ? 8 : 1}
                     value={loginPassword}
                     onChange={(e) => setLoginPassword(e.target.value)}
+                    placeholder={authMode === "bootstrap" ? "Password (min 8 chars)" : "Enter password"}
                     className="w-full bg-gray-50 dark:bg-slate-800 border border-gray-300 dark:border-slate-700 rounded-xl px-3.5 py-2.5 text-sm text-gray-900 dark:text-white"
                   />
                 </div>
@@ -1990,8 +2020,14 @@ export default function SuperAdminPage() {
                 { id: "suspended" as const, label: "Suspended", count: userCounts.suspended, dot: "bg-rose-500", pillCls: "bg-rose-50 text-rose-800 border-rose-300 dark:bg-rose-950/60 dark:text-rose-200 dark:border-rose-500/40" },
               ];
               const activeOpt = filterOptions.find((o) => o.id === userFilter) || filterOptions[0];
+              const nonAdminUsers = users.filter(
+                (u) => !["super_admin", "developer"].includes((u.role || "").toLowerCase())
+              );
+              const enabledOwnersCount = nonAdminUsers.filter((u) => u.notifications_enabled).length;
+              const allOwnersEnabled = nonAdminUsers.length > 0 && enabledOwnersCount === nonAdminUsers.length;
+              const anyOwnersEnabled = enabledOwnersCount > 0;
               return (
-                <div className="bg-white dark:bg-slate-900 rounded-2xl border border-gray-200 dark:border-slate-800 p-3.5">
+                <div className="bg-white dark:bg-slate-900 rounded-2xl border border-gray-200 dark:border-slate-800 p-3.5 space-y-2.5">
                   <div className="flex flex-col sm:flex-row sm:items-center gap-2.5">
                     <input
                       value={userSearch}
@@ -2066,6 +2102,61 @@ export default function SuperAdminPage() {
                         + Add User
                       </button>
                     </div>
+                  </div>
+
+                  {/* Global Store Owner Email Notifications Master Toggle */}
+                  <div className="flex flex-wrap items-center justify-between gap-2.5 pt-2.5 border-t border-dashed border-gray-200 dark:border-slate-800 text-xs">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <span className="font-extrabold text-gray-800 dark:text-slate-100">
+                        Store Owner Email Alerts:
+                      </span>
+                      <span
+                        className={`px-2 py-0.5 rounded-full text-[11px] font-bold border ${
+                          allOwnersEnabled
+                            ? "bg-emerald-50 text-emerald-800 border-emerald-200 dark:bg-emerald-950/60 dark:text-emerald-200 dark:border-emerald-500/40"
+                            : anyOwnersEnabled
+                            ? "bg-amber-50 text-amber-800 border-amber-200 dark:bg-amber-950/60 dark:text-amber-200 dark:border-amber-500/40"
+                            : "bg-slate-100 text-slate-700 border-slate-200 dark:bg-slate-800 dark:text-slate-200 dark:border-slate-700"
+                        }`}
+                      >
+                        {enabledOwnersCount} / {nonAdminUsers.length} ON
+                      </span>
+                      <span className="text-[11px] text-gray-500 dark:text-slate-400">
+                        Super Admin &amp; Developer alerts stay unchanged. Owners can still override inside My Account.
+                      </span>
+                    </div>
+                    <button
+                      type="button"
+                      disabled={togglingBulkNotifs || nonAdminUsers.length === 0}
+                      onClick={() => {
+                        const turnOn = !allOwnersEnabled;
+                        setAdminConfirmNotes("");
+                        setAdminConfirm({
+                          title: turnOn
+                            ? "Enable Email Alerts for All Store Owners?"
+                            : "Disable Email Alerts for All Store Owners?",
+                          message: turnOn
+                            ? `Turn Brevo email notifications ON for all ${nonAdminUsers.length} store owner account(s)? Super Admin and Developer settings will stay untouched.`
+                            : `Turn Brevo email notifications OFF for all ${nonAdminUsers.length} store owner account(s) while testing? Individual accounts can still turn alerts ON inside My Account -> Email Alerts.`,
+                          confirmLabel: turnOn ? "Turn All ON" : "Turn All OFF",
+                          tone: turnOn ? "emerald" : "amber",
+                          onConfirm: async () => handleToggleBulkOwnerNotifications(turnOn),
+                        });
+                      }}
+                      className={`inline-flex items-center gap-2 px-3 py-1.5 rounded-xl text-[11px] font-extrabold border transition cursor-pointer disabled:opacity-60 whitespace-nowrap ${
+                        allOwnersEnabled
+                          ? "bg-amber-50 hover:bg-amber-100 text-amber-800 border-amber-300 dark:bg-amber-950/50 dark:text-amber-200 dark:border-amber-500/40"
+                          : "bg-emerald-600 hover:bg-emerald-700 text-white border-emerald-600"
+                      }`}
+                    >
+                      {togglingBulkNotifs ? (
+                        <ButtonLoader busy busyText="Updating..." idleText="" />
+                      ) : allOwnersEnabled ? (
+                        "Turn All Owner Alerts OFF"
+                      ) : (
+                        "Turn All Owner Alerts ON"
+                      )}
+                    </button>
                   </div>
                 </div>
               );
@@ -3496,7 +3587,7 @@ export default function SuperAdminPage() {
                 status: editingUser.status,
                 email_verified: editingUser.email_verified,
                 allowed_store_limit: Number(editingUser.allowed_store_limit) || 1,
-                ...(editingUser.new_password.trim().length >= 6
+                ...(editingUser.new_password.trim().length >= 8
                   ? { password: editingUser.new_password.trim() }
                   : {}),
               });
@@ -3631,10 +3722,10 @@ export default function SuperAdminPage() {
                 </button>
               </div>
               <PasswordInput
-                minLength={6}
+                minLength={8}
                 value={editingUser.new_password}
                 onChange={(e) => setEditingUser({ ...editingUser, new_password: e.target.value })}
-                placeholder="Or set a new password directly (min 6 chars, optional)"
+                placeholder="Or set a new password directly (min 8 chars, optional)"
                 className="w-full bg-white dark:bg-slate-900 border border-gray-300 dark:border-slate-700 rounded-xl px-3 py-2 text-xs"
               />
             </div>
@@ -3730,13 +3821,13 @@ export default function SuperAdminPage() {
 
             <div className="grid sm:grid-cols-2 gap-3">
               <div>
-                <label className="block text-[11px] font-bold mb-1">Password (min 6) *</label>
+                <label className="block text-[11px] font-bold mb-1">Password (min 8) *</label>
                 <PasswordInput
                   required
-                  minLength={6}
+                  minLength={8}
                   value={newOwnerPassword}
                   onChange={(e) => setNewOwnerPassword(e.target.value)}
-                  placeholder="Password (min 6) *"
+                  placeholder="Password (min 8) *"
                   className="w-full bg-gray-50 dark:bg-slate-800 border border-gray-300 dark:border-slate-700 rounded-xl px-3 py-2 text-xs"
                 />
               </div>

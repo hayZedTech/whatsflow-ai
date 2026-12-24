@@ -4,15 +4,29 @@ const OWNER_TOKEN_KEY = "whatsflow_owner_token";
 
 export type AppMode = "private" | "demo" | "open_local";
 
+export interface NotificationPrefs {
+  notify_login: boolean;
+  notify_new_business: boolean;
+  notify_business_approved: boolean;
+  notify_api_changes: boolean;
+  notify_phone_changes: boolean;
+  notify_account_security: boolean;
+  notify_setup_help: boolean;
+}
+
 export interface AuthUser {
   id: number;
   email: string;
   full_name: string;
+  phone?: string;
   role: string;
+  status?: string;
+  email_verified?: boolean;
   is_super_admin?: boolean;
   allowed_store_limit?: number;
   owned_store_count?: number;
   can_create_store?: boolean;
+  notification_prefs?: NotificationPrefs;
 }
 
 export interface AuthStatus {
@@ -21,6 +35,14 @@ export interface AuthStatus {
   authenticated: boolean;
   demo_available: boolean;
   is_super_admin?: boolean;
+  has_super_admin?: boolean;
+  admin_whatsapp_number?: string | null;
+  platform_info?: {
+    developer_name?: string | null;
+    support_email?: string | null;
+    support_whatsapp?: string | null;
+    share_developer_in_ai?: boolean;
+  } | null;
   user?: AuthUser | null;
 }
 

@@ -10,6 +10,7 @@ import secrets
 import threading
 import time
 from collections import defaultdict
+from datetime import datetime, timedelta, timezone
 from typing import Literal, Optional
 from xml.sax.saxutils import escape as xml_escape
 import httpx
@@ -19,8 +20,9 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse, PlainTextResponse, Response, StreamingResponse
 from pydantic import BaseModel, Field
 import auth
-from catalog_rag import ingest_catalog_pdf, ingest_catalog_text
+from catalog_rag import ingest_catalog_pdf, ingest_catalog_text, ingest_catalog_url
 from cloudinary_storage import upload_to_cloudinary
+import email_service
 from db import (
     DEFAULT_ROLE_PERMISSIONS,
     MAX_ESCALATION_PHONES,
@@ -156,6 +158,9 @@ class BusinessCreate(BaseModel):
     owner_phone: Optional[str] = None
     store_code: Optional[str] = None
     whatsapp_display_number: Optional[str] = None
+    developer_name: Optional[str] = None
+    support_email: Optional[str] = None
+    share_developer_in_ai: Optional[bool] = None
 
 
 class WidgetChatRequest(BaseModel):
@@ -194,6 +199,9 @@ class BusinessSettingsUpdate(BaseModel):
     owner_phone: Optional[str] = None
     store_code: Optional[str] = None
     whatsapp_display_number: Optional[str] = None
+    developer_name: Optional[str] = None
+    support_email: Optional[str] = None
+    share_developer_in_ai: Optional[bool] = None
 
 
 class AiToggleRequest(BaseModel):
@@ -209,6 +217,12 @@ class RenameChatRequest(BaseModel):
 class CatalogTextRequest(BaseModel):
     filename: str = "price_list.txt"
     raw_text: str = Field(..., min_length=10)
+
+
+class CatalogUrlRequest(BaseModel):
+    url: str = Field(..., min_length=8)
+    filename: Optional[str] = None
+    follow_links: bool = True
 
 
 class EscalationLearnRequest(BaseModel):
@@ -239,10 +253,71 @@ class AuthLoginRequest(BaseModel):
 class UserRegisterRequest(BaseModel):
     email: str = Field(..., min_length=4)
     password: str = Field(..., min_length=6)
-    full_name: str = Field(default="")
+    confirm_password: Optional[str] = None
+    full_name: str = Field(..., min_length=2)
+    phone: str = Field(default="")
     business_name: Optional[str] = None
     industry: str = "retail"
     store_code: Optional[str] = None
+
+
+class VerifyTokenRequest(BaseModel):
+    token: str = Field(..., min_length=8)
+
+
+class ResendVerificationRequest(BaseModel):
+    email: str = Field(..., min_length=4)
+
+
+class ForgotPasswordRequest(BaseModel):
+    email: str = Field(..., min_length=4)
+
+
+class ResetPasswordRequest(BaseModel):
+    token: str = Field(..., min_length=8)
+    new_password: Optional[str] = Field(default=None, min_length=6)
+    confirm_password: Optional[str] = None
+
+
+class AccountProfileUpdateRequest(BaseModel):
+    full_name: str = Field(..., min_length=2)
+    phone: str = Field(default="")
+
+
+class AccountEmailChangeRequest(BaseModel):
+    new_email: str = Field(..., min_length=4)
+    current_password: str = Field(..., min_length=1)
+
+
+class AccountPasswordChangeRequest(BaseModel):
+    current_password: str = Field(..., min_length=1)
+    new_password: str = Field(..., min_length=6)
+    confirm_password: str = Field(..., min_length=6)
+
+
+class NotificationPrefsUpdateRequest(BaseModel):
+    notify_login: Optional[bool] = None
+    notify_new_business: Optional[bool] = None
+    notify_business_approved: Optional[bool] = None
+    notify_api_changes: Optional[bool] = None
+    notify_phone_changes: Optional[bool] = None
+    notify_account_security: Optional[bool] = None
+    notify_setup_help: Optional[bool] = None
+
+
+class SetupHelpCreateRequest(BaseModel):
+    topic: Literal["whatsapp_setup", "live_apis", "knowledge_base", "account_help", "general"] = "general"
+    message: str = Field(..., min_length=5, max_length=1000)
+    allow_admin_access: bool = True
+
+
+class SetupHelpUpdateRequest(BaseModel):
+    status: Optional[Literal["open", "in_progress", "resolved"]] = None
+    admin_notes: Optional[str] = None
+
+
+class AdminPasswordResetRequest(BaseModel):
+    temp_password: Optional[str] = Field(default=None, min_length=6)
 
 
 class UserLoginEmailRequest(BaseModel):
@@ -263,8 +338,9 @@ class AdminUserCreateRequest(BaseModel):
     email: str = Field(..., min_length=4)
     password: str = Field(..., min_length=6)
     full_name: str = Field(..., min_length=2)
+    phone: str = Field(default="")
     role: Literal["store_owner", "super_admin", "developer"] = "store_owner"
-    allowed_store_limit: int = Field(default=1, ge=1, le=50)
+    allowed_store_limit: int = Field(default=5, ge=1, le=50)
     store_name: Optional[str] = None
     industry: str = "retail"
     store_code: Optional[str] = None
@@ -276,8 +352,10 @@ class AdminUserCreateRequest(BaseModel):
 
 class AdminUserUpdateRequest(BaseModel):
     full_name: Optional[str] = None
+    phone: Optional[str] = None
     role: Optional[Literal["store_owner", "owner", "super_admin", "developer"]] = None
-    status: Optional[Literal["active", "suspended"]] = None
+    status: Optional[Literal["active", "pending_review", "suspended"]] = None
+    email_verified: Optional[bool] = None
     allowed_store_limit: Optional[int] = Field(default=None, ge=1, le=50)
     password: Optional[str] = Field(default=None, min_length=6)
 
@@ -292,7 +370,7 @@ class AdminTenantCreateRequest(BaseModel):
     external_store_id: Optional[str] = None
     plan_tier: Literal["starter", "growth", "professional", "enterprise"] = "growth"
     ai_enabled: Optional[bool] = None
-    status: Literal["active", "suspended"] = "active"
+    status: Literal["active", "pending_approval", "suspended"] = "active"
     monthly_message_limit: Optional[int] = Field(default=None, ge=0, le=1000000)
 
 
@@ -303,7 +381,7 @@ class AdminTenantUpdateRequest(BaseModel):
     external_store_id: Optional[str] = None
     plan_tier: Optional[Literal["starter", "growth", "professional", "enterprise"]] = None
     ai_enabled: Optional[bool] = None
-    status: Optional[Literal["active", "suspended"]] = None
+    status: Optional[Literal["active", "pending_approval", "suspended"]] = None
     monthly_message_limit: Optional[int] = Field(default=None, ge=0, le=1000000)
 
 
@@ -660,6 +738,8 @@ def _assert_actor_business_access(business_id: int, actor: dict) -> None:
     uid = actor.get("user_id")
     if uid is None:
         return
+    actor_role = str(actor.get("role") or "").lower()
+    is_admin = actor_role in auth.SUPER_ADMIN_ROLES
     with get_conn() as conn, conn.cursor() as cur:
         cur.execute(
             """
@@ -683,13 +763,14 @@ def _assert_actor_business_access(business_id: int, actor: dict) -> None:
         raise HTTPException(status_code=404, detail="Business not found.")
     owner_uid, is_platform_bot, biz_status, ai_enabled, plan_tier, is_member = row[:6]
     ext_store_id = row[6] if len(row) > 6 else ""
-    actor_role = str(actor.get("role") or "").lower()
-    if is_platform_bot:
-        if actor_role not in auth.SUPER_ADMIN_ROLES:
-            raise HTTPException(status_code=403, detail="Super Admin or Developer access required for Platform AI.")
+    if is_admin:
         return
+    if is_platform_bot:
+        raise HTTPException(status_code=403, detail="Super Admin or Developer access required for Platform AI.")
     if owner_uid != uid and not is_member:
         raise HTTPException(status_code=403, detail="You do not have permission to access this business.")
+    if biz_status == "pending_approval":
+        return
     if biz_status != "active" or not ai_enabled:
         detail_msg = (
             "WhatsFlow AI is disabled or not included in this store's current Qidvent plan. Please upgrade in Qidvent Settings."
@@ -764,6 +845,7 @@ def _load_accessible_stores_summary(uid: int) -> dict:
         for r in rows
     ]
     active_ai_stores = [s for s in all_stores if s["status"] == "active" and s["ai_enabled"]]
+    pending_stores = [s for s in all_stores if s["status"] == "pending_approval"]
     owned_count = sum(1 for s in all_stores if s["is_owner"])
     return {
         "user_status": user_status,
@@ -773,7 +855,134 @@ def _load_accessible_stores_summary(uid: int) -> dict:
         "has_external_sync": any(s["is_external_sync"] for s in all_stores),
         "all_stores": all_stores,
         "active_ai_stores": active_ai_stores,
+        "pending_stores": pending_stores,
     }
+
+
+def _get_admin_whatsapp_contact(cur=None) -> str:
+    env_num = (
+        os.getenv("WHATSAPP_PUBLIC_NUMBER", "").strip()
+        or os.getenv("ADMIN_WHATSAPP_NUMBER", "").strip()
+    )
+    if env_num:
+        return "".join(ch for ch in env_num if ch.isdigit())
+    try:
+        def _query(c):
+            c.execute(
+                """
+                SELECT COALESCE(whatsapp_display_number, ''), COALESCE(escalation_phone, '')
+                FROM whatsflow_businesses
+                WHERE COALESCE(is_platform_bot, FALSE) = TRUE
+                ORDER BY id ASC LIMIT 1
+                """
+            )
+            return c.fetchone()
+        if cur is not None:
+            row = _query(cur)
+        else:
+            with get_conn() as conn, conn.cursor() as c:
+                row = _query(c)
+        if row:
+            raw = (row[0] or "").strip() or ((row[1] or "").split(",")[0].strip())
+            return "".join(ch for ch in raw if ch.isdigit())
+    except Exception:
+        pass
+    return ""
+
+
+def _load_platform_developer_info(cur=None, admin_wa: str = "") -> dict:
+    """Resolve configurable platform developer & support credits dynamically from DB or env (never hardcoded per-tenant)."""
+    dev_name = os.getenv("WHATSFLOW_DEVELOPER_NAME", "").strip()
+    supp_email = os.getenv("WHATSFLOW_SUPPORT_EMAIL", "").strip()
+    share_in_ai = True
+    if not os.getenv("PYTEST_CURRENT_TEST"):
+        try:
+            def _q(c):
+                c.execute(
+                    """
+                    SELECT COALESCE(developer_name, ''), COALESCE(support_email, ''),
+                           COALESCE(share_developer_in_ai, TRUE), COALESCE(owner_name, '')
+                    FROM whatsflow_businesses
+                    WHERE COALESCE(is_platform_bot, FALSE) = TRUE
+                    ORDER BY id ASC LIMIT 1
+                    """
+                )
+                bot_r = c.fetchone()
+                c.execute(
+                    """
+                    SELECT COALESCE(full_name, ''), COALESCE(email, '')
+                    FROM whatsflow_users
+                    WHERE role = 'developer' AND COALESCE(status, 'active') = 'active'
+                    ORDER BY id ASC LIMIT 1
+                    """
+                )
+                user_r = c.fetchone()
+                return bot_r, user_r
+
+            if cur is not None:
+                bot_r, user_r = _q(cur)
+            else:
+                with get_conn() as conn, conn.cursor() as c:
+                    bot_r, user_r = _q(c)
+            if bot_r:
+                if (bot_r[0] or "").strip():
+                    dev_name = bot_r[0].strip()
+                if (bot_r[1] or "").strip():
+                    supp_email = bot_r[1].strip()
+                share_in_ai = bool(bot_r[2])
+            if not dev_name and user_r and (user_r[0] or "").strip():
+                dev_name = user_r[0].strip()
+            if not supp_email and user_r and (user_r[1] or "").strip():
+                supp_email = user_r[1].strip()
+        except Exception:
+            pass
+    return {
+        "developer_name": dev_name or None,
+        "support_email": supp_email or None,
+        "support_whatsapp": admin_wa or None,
+        "share_developer_in_ai": share_in_ai,
+    }
+
+
+def _notify_admins(subject: str, headline: str, details: list[str], pref_key: str = "notify_setup_help") -> None:
+    if os.getenv("PYTEST_CURRENT_TEST"):
+        return
+    try:
+        with get_conn() as conn, conn.cursor() as cur:
+            cur.execute(
+                """
+                SELECT email, COALESCE(full_name, ''), COALESCE(notification_prefs, '{}')
+                FROM whatsflow_users
+                WHERE role IN ('super_admin', 'developer')
+                  AND COALESCE(status, 'active') = 'active'
+                """
+            )
+            rows = cur.fetchall()
+        for em, fname, raw_prefs in rows:
+            prefs = auth.parse_notification_prefs(raw_prefs)
+            if prefs.get(pref_key, True):
+                email_service.send_admin_notification_email(em, fname, subject, headline, details)
+    except Exception:
+        pass
+
+
+def _notify_user_event(user_id: int | None, pref_key: str, subject: str, headline: str, message: str) -> None:
+    if not user_id or os.getenv("PYTEST_CURRENT_TEST"):
+        return
+    try:
+        with get_conn() as conn, conn.cursor() as cur:
+            cur.execute(
+                "SELECT email, COALESCE(full_name, ''), COALESCE(notification_prefs, '{}') FROM whatsflow_users WHERE id = %s",
+                (int(user_id),),
+            )
+            row = cur.fetchone()
+        if not row:
+            return
+        prefs = auth.parse_notification_prefs(row[2])
+        if prefs.get(pref_key, True):
+            email_service.send_account_activity_email(row[0], row[1], subject, headline, message)
+    except Exception:
+        pass
 
 
 @app.get("/api/v1/auth/status", tags=["Auth"])
@@ -782,13 +991,39 @@ def get_auth_status(authorization: Optional[str] = Header(default=None)) -> dict
     actor = auth.get_auth_actor(authorization)
     uid = actor.get("user_id")
     store_meta = None
+    admin_wa = ""
+    has_super_admin = True
+    platform_info = _load_platform_developer_info()
+    if not os.getenv("PYTEST_CURRENT_TEST"):
+        try:
+            with get_conn() as conn, conn.cursor() as cur:
+                admin_wa = _get_admin_whatsapp_contact(cur)
+                platform_info = _load_platform_developer_info(cur, admin_wa=admin_wa)
+                cur.execute("SELECT COUNT(*) FROM whatsflow_users WHERE role IN ('super_admin', 'developer')")
+                has_super_admin = int((cur.fetchone() or [0])[0] or 0) > 0
+        except Exception:
+            pass
     if uid is not None:
         try:
             summary = _load_accessible_stores_summary(uid)
+            with get_conn() as conn, conn.cursor() as cur:
+                cur.execute(
+                    """
+                    SELECT COALESCE(email_verified, TRUE), COALESCE(phone, ''),
+                           COALESCE(notification_prefs, '{}'), COALESCE(status, 'active')
+                    FROM whatsflow_users WHERE id = %s
+                    """,
+                    (uid,),
+                )
+                u_extra = cur.fetchone()
             store_meta = {
                 "allowed_store_limit": summary["allowed_store_limit"],
                 "owned_store_count": summary["owned_store_count"],
                 "can_create_store": summary["can_create_store"],
+                "email_verified": bool(u_extra[0]) if u_extra else True,
+                "phone": (u_extra[1] or "") if u_extra else "",
+                "notification_prefs": auth.parse_notification_prefs(u_extra[2] if u_extra else "{}"),
+                "status": (u_extra[3] or "active") if u_extra else "active",
             }
         except Exception:
             store_meta = None
@@ -810,6 +1045,9 @@ def get_auth_status(authorization: Optional[str] = Header(default=None)) -> dict
         "authenticated": auth.is_owner_authenticated(authorization),
         "demo_available": mode == "demo",
         "is_super_admin": auth.is_super_admin_actor(actor) if auth.is_owner_authenticated(authorization) else False,
+        "has_super_admin": has_super_admin,
+        "admin_whatsapp_number": admin_wa or None,
+        "platform_info": platform_info,
         "user": user_info,
     }
 
@@ -828,18 +1066,23 @@ def owner_login(payload: AuthLoginRequest, request: Request) -> dict:
 
 @app.post("/api/v1/auth/register", tags=["Auth"])
 def register_user(payload: UserRegisterRequest) -> dict:
-    """Self-registration for direct standalone businesses when ALLOW_PUBLIC_REGISTER=true."""
-    if os.getenv("ALLOW_PUBLIC_REGISTER", "false").strip().lower() != "true":
+    """Self-registration for new users (separate from creating a business). Sends email verification via Brevo."""
+    if os.getenv("ALLOW_PUBLIC_REGISTER", "true").strip().lower() == "false":
         raise HTTPException(
             status_code=403,
-            detail="Public self-registration is currently invite-only. Contact your WhatsFlow administrator to provision your business account.",
+            detail="Public self-registration is currently disabled. Contact your WhatsFlow administrator.",
         )
     ensure_schema_updates()
     clean_email = payload.email.strip().lower()
     if "@" not in clean_email or "." not in clean_email.split("@", 1)[-1]:
         raise HTTPException(status_code=400, detail="Please enter a valid email address.")
+    if payload.confirm_password is not None and payload.password != payload.confirm_password:
+        raise HTTPException(status_code=400, detail="Password and Confirm Password do not match.")
     pw_hash = auth.hash_password(payload.password)
     clean_name = payload.full_name.strip() or clean_email.split("@", 1)[0]
+    clean_phone = normalize_phone(payload.phone) if (payload.phone or "").strip() else ""
+    raw_verify_token = auth.generate_url_token()
+    verify_hash = auth.hash_url_token(raw_verify_token)
     created_business = None
     with get_conn() as conn, conn.cursor() as cur:
         cur.execute("SELECT id FROM whatsflow_users WHERE email = %s", (clean_email,))
@@ -847,11 +1090,14 @@ def register_user(payload: UserRegisterRequest) -> dict:
             raise HTTPException(status_code=409, detail="An account with this email already exists.")
         cur.execute(
             """
-            INSERT INTO whatsflow_users (email, full_name, password_hash, role, status, allowed_store_limit)
-            VALUES (%s, %s, %s, 'store_owner', 'active', 1)
+            INSERT INTO whatsflow_users (
+                email, full_name, phone, password_hash, role, status,
+                allowed_store_limit, email_verified, email_verify_token_hash, email_verify_expires_at
+            )
+            VALUES (%s, %s, %s, %s, 'store_owner', 'pending_review', 5, FALSE, %s, NOW() + INTERVAL '24 hours')
             RETURNING id, email, full_name, role
             """,
-            (clean_email, clean_name, pw_hash),
+            (clean_email, clean_name, clean_phone, pw_hash, verify_hash),
         )
         row = cur.fetchone()
         if payload.business_name and payload.business_name.strip():
@@ -863,7 +1109,7 @@ def register_user(payload: UserRegisterRequest) -> dict:
                     owner_user_id, is_platform_bot, store_code, external_store_id, plan_tier,
                     ai_enabled, directory_visible, status, monthly_message_limit
                 )
-                VALUES (%s, %s, 'Hello! Welcome! How can I help you today?', 'friendly_lagos', 'Lina', %s, %s, FALSE, %s, NULL, 'growth', TRUE, FALSE, 'active', 2000)
+                VALUES (%s, %s, 'Hello! Welcome! How can I help you today?', 'friendly_lagos', 'Lina', %s, %s, FALSE, %s, NULL, 'growth', FALSE, FALSE, 'pending_approval', 2000)
                 RETURNING id, name, store_code, industry
                 """,
                 (
@@ -880,27 +1126,188 @@ def register_user(payload: UserRegisterRequest) -> dict:
                     "INSERT INTO whatsflow_business_members (business_id, user_id, role) VALUES (%s, %s, 'owner') ON CONFLICT DO NOTHING",
                     (b_row[0], row[0]),
                 )
-                created_business = {"id": b_row[0], "name": b_row[1], "store_code": b_row[2], "industry": b_row[3]}
-    token = auth.create_user_token(row[0], row[1], row[3], row[2] or "")
+                created_business = {"id": b_row[0], "name": b_row[1], "store_code": b_row[2], "industry": b_row[3], "status": "pending_approval"}
+    email_service.send_verification_email(clean_email, clean_name, raw_verify_token)
+    _notify_admins(
+        f"New WhatsFlow Signup: {clean_name}",
+        "New Account Registered",
+        [
+            f"Name: <strong>{clean_name}</strong>",
+            f"Email: <strong>{clean_email}</strong> (awaiting email confirmation)",
+        ],
+    )
     return {
-        "token": token,
-        "authenticated": True,
+        "authenticated": False,
+        "email_verification_required": True,
+        "under_review": True,
         "app_mode": auth.get_app_mode(),
-        "user": {"id": row[0], "email": row[1], "full_name": row[2], "role": row[3]},
+        "user": {
+            "id": row[0],
+            "email": row[1],
+            "full_name": row[2],
+            "role": row[3],
+            "status": "pending_review",
+            "email_verified": False,
+        },
         "business": created_business,
+        "message": "Account created! Please check your email and confirm your email address before Administration reviews and approves your account.",
     }
 
 
+@app.post("/api/v1/auth/verify-email", tags=["Auth"])
+def verify_email_token(payload: VerifyTokenRequest) -> dict:
+    ensure_schema_updates()
+    tok_hash = auth.hash_url_token(payload.token)
+    with get_conn() as conn, conn.cursor() as cur:
+        cur.execute(
+            """
+            SELECT id, email, COALESCE(full_name, ''), COALESCE(status, 'pending_review')
+            FROM whatsflow_users
+            WHERE email_verify_token_hash = %s
+              AND (email_verify_expires_at IS NULL OR email_verify_expires_at > NOW())
+            LIMIT 1
+            """,
+            (tok_hash,),
+        )
+        row = cur.fetchone()
+        if not row:
+            raise HTTPException(status_code=400, detail="Verification link is invalid or expired. Please request a new confirmation email.")
+        cur.execute(
+            """
+            UPDATE whatsflow_users
+            SET email_verified = TRUE, email_verify_token_hash = NULL, email_verify_expires_at = NULL
+            WHERE id = %s
+            """,
+            (row[0],),
+        )
+    if row[3] == "pending_review":
+        _notify_admins(
+            f"Email Confirmed & Ready for Approval: {row[2] or row[1]}",
+            "Account Ready for Review",
+            [
+                f"User <strong>{row[2] or row[1]}</strong> ({row[1]}) confirmed their email address and is ready for approval in the Admin Console.",
+            ],
+        )
+    return {
+        "verified": True,
+        "under_review": row[3] == "pending_review",
+        "status": row[3],
+        "email": row[1],
+        "message": (
+            "Your email is confirmed and your account is currently under review. You will receive an email as soon as Administration approves it."
+            if row[3] == "pending_review"
+            else "Your email is verified and your account is active. You can sign in now."
+        ),
+    }
+
+
+@app.post("/api/v1/auth/resend-verification", tags=["Auth"])
+def resend_verification_email(payload: ResendVerificationRequest) -> dict:
+    ensure_schema_updates()
+    clean_email = payload.email.strip().lower()
+    raw_token = auth.generate_url_token()
+    tok_hash = auth.hash_url_token(raw_token)
+    with get_conn() as conn, conn.cursor() as cur:
+        cur.execute(
+            """
+            UPDATE whatsflow_users
+            SET email_verify_token_hash = %s, email_verify_expires_at = NOW() + INTERVAL '24 hours'
+            WHERE email = %s AND COALESCE(email_verified, TRUE) = FALSE
+            RETURNING id, COALESCE(full_name, '')
+            """,
+            (tok_hash, clean_email),
+        )
+        row = cur.fetchone()
+    if row:
+        email_service.send_verification_email(clean_email, row[1], raw_token)
+    return {"ok": True, "message": "If this account is awaiting email confirmation, a fresh confirmation link has been sent."}
+
+
+@app.post("/api/v1/auth/forgot-password", tags=["Auth"])
+def forgot_password(payload: ForgotPasswordRequest) -> dict:
+    ensure_schema_updates()
+    clean_email = payload.email.strip().lower()
+    raw_token = auth.generate_url_token()
+    tok_hash = auth.hash_url_token(raw_token)
+    with get_conn() as conn, conn.cursor() as cur:
+        cur.execute(
+            """
+            UPDATE whatsflow_users
+            SET reset_token_hash = %s, reset_expires_at = NOW() + INTERVAL '1 hour'
+            WHERE email = %s AND COALESCE(status, 'active') <> 'suspended'
+            RETURNING id, COALESCE(full_name, '')
+            """,
+            (tok_hash, clean_email),
+        )
+        row = cur.fetchone()
+    if row:
+        email_service.send_password_reset_email(clean_email, row[1], raw_token)
+    return {"ok": True, "message": "If that email exists on WhatsFlow AI, password reset instructions have been sent."}
+
+
+@app.post("/api/v1/auth/reset-password", tags=["Auth"])
+def reset_password_confirm(payload: ResetPasswordRequest) -> dict:
+    ensure_schema_updates()
+    if payload.new_password and payload.confirm_password is not None and payload.new_password != payload.confirm_password:
+        raise HTTPException(status_code=400, detail="Passwords do not match.")
+    tok_hash = auth.hash_url_token(payload.token)
+    with get_conn() as conn, conn.cursor() as cur:
+        cur.execute(
+            """
+            SELECT id, email, COALESCE(full_name, ''), COALESCE(pending_password_hash, ''), COALESCE(notification_prefs, '{}')
+            FROM whatsflow_users
+            WHERE reset_token_hash = %s
+              AND (reset_expires_at IS NULL OR reset_expires_at > NOW())
+            LIMIT 1
+            """,
+            (tok_hash,),
+        )
+        row = cur.fetchone()
+        if not row:
+            raise HTTPException(status_code=400, detail="Reset link is invalid or expired. Request a new password reset.")
+        if payload.new_password:
+            final_hash = auth.hash_password(payload.new_password)
+        elif row[3]:
+            final_hash = row[3]
+        else:
+            raise HTTPException(status_code=400, detail="Please enter a new password.")
+        cur.execute(
+            """
+            UPDATE whatsflow_users
+            SET password_hash = %s,
+                pending_password_hash = NULL,
+                reset_token_hash = NULL,
+                reset_expires_at = NULL,
+                email_verified = TRUE,
+                token_version = COALESCE(token_version, 1) + 1
+            WHERE id = %s
+            """,
+            (final_hash, row[0]),
+        )
+    prefs = auth.parse_notification_prefs(row[4])
+    if prefs.get("notify_account_security", True):
+        email_service.send_account_activity_email(
+            row[1],
+            row[2],
+            "WhatsFlow AI password updated",
+            "Password Reset Confirmed",
+            "Your WhatsFlow AI password has been updated cleanly after email confirmation. You can now sign in.",
+        )
+    return {"ok": True, "message": "Password updated cleanly. You can now sign in with your new password."}
+
+
 @app.post("/api/v1/auth/login-email", tags=["Auth"])
-def login_with_email(payload: UserLoginEmailRequest) -> dict:
-    """Sign in to either the Store Owner portal (/) or Super Admin/Developer portal (/admin)."""
+def login_with_email(payload: UserLoginEmailRequest, request: Request) -> dict:
+    """Single Sign-In endpoint supporting Super Admin, Developer, and Store Owners."""
     ensure_schema_updates()
     clean_email = payload.email.strip().lower()
     with get_conn() as conn, conn.cursor() as cur:
         cur.execute(
             """
             SELECT id, email, full_name, password_hash, role,
-                   COALESCE(status, 'active'), COALESCE(allowed_store_limit, 1)
+                   COALESCE(status, 'active'), COALESCE(allowed_store_limit, 1),
+                   COALESCE(email_verified, TRUE), COALESCE(phone, ''),
+                   COALESCE(notification_prefs, '{}'), COALESCE(token_version, 1)
             FROM whatsflow_users
             WHERE email = %s
             """,
@@ -912,51 +1319,71 @@ def login_with_email(payload: UserLoginEmailRequest) -> dict:
     user_id, email, full_name, _pw, user_role = row[0], row[1], row[2], row[3], row[4]
     user_status = row[5] if len(row) > 5 else "active"
     allowed_store_limit = int(row[6] or 1) if len(row) > 6 else 1
-    if user_status != "active":
+    email_verified = bool(row[7]) if len(row) > 7 else True
+    user_phone = (row[8] or "") if len(row) > 8 else ""
+    notif_prefs = auth.parse_notification_prefs(row[9] if len(row) > 9 else "{}")
+    token_ver = int(row[10] or 1) if len(row) > 10 else 1
+
+    if user_status == "suspended":
         raise HTTPException(status_code=403, detail="This account has been suspended by administration.")
+    if user_status == "pending_review":
+        if not email_verified:
+            return JSONResponse(
+                status_code=403,
+                content={
+                    "detail": "Please confirm your email address first so Administration can approve your account.",
+                    "code": "EMAIL_UNVERIFIED",
+                    "email": email,
+                    "email_verified": False,
+                },
+            )
+        return JSONResponse(
+            status_code=403,
+            content={
+                "detail": "Your email is confirmed and your account is currently under review. You will receive an email once Administration approves it.",
+                "code": "UNDER_REVIEW",
+                "email": email,
+                "email_verified": True,
+            },
+        )
+    if user_status != "active":
+        raise HTTPException(status_code=403, detail="This account is not active right now.")
 
     role_lower = str(user_role or "").lower()
     is_admin = role_lower in auth.SUPER_ADMIN_ROLES
 
-    if payload.portal == "admin":
-        if not is_admin:
-            raise HTTPException(
-                status_code=403,
-                detail="Access denied. Only Super Admin or Developer accounts can sign in to /admin.",
-            )
-        token = auth.create_user_token(user_id, email, user_role, full_name or "")
-        return {
-            "token": token,
-            "authenticated": True,
-            "app_mode": auth.get_app_mode(),
-            "is_super_admin": True,
-            "user": {
-                "id": user_id,
-                "email": email,
-                "full_name": full_name,
-                "role": user_role,
-                "is_super_admin": True,
-                "allowed_store_limit": allowed_store_limit,
-            },
-        }
+    if payload.portal == "admin" and not is_admin:
+        raise HTTPException(
+            status_code=403,
+            detail="Access denied. Only Super Admin or Developer accounts can sign in to /admin.",
+        )
 
     summary = _load_accessible_stores_summary(user_id)
-    if not is_admin:
-        if not summary["all_stores"]:
-            if allowed_store_limit <= 0:
-                raise HTTPException(
-                    status_code=403,
-                    detail="No active AI-enabled business is linked to your account. Please upgrade your plan or contact your administrator.",
-                )
-        elif not summary["active_ai_stores"]:
-            locked_detail = (
-                "Your current Qidvent plan does not include WhatsFlow AI access (or AI access is disabled). Please upgrade your plan in Qidvent Settings to unlock AI."
-                if summary.get("has_external_sync")
-                else "AI access is not included or is currently disabled for your business. Please upgrade your plan or contact your WhatsFlow administrator."
-            )
-            raise HTTPException(status_code=403, detail=locked_detail)
+    if (
+        payload.portal != "admin"
+        and not is_admin
+        and summary["all_stores"]
+        and not summary["active_ai_stores"]
+        and not summary["pending_stores"]
+    ):
+        locked_detail = (
+            "Your current Qidvent plan does not include WhatsFlow AI access (or AI access is disabled). Please upgrade your plan in Qidvent Settings to unlock AI."
+            if summary.get("has_external_sync")
+            else "AI access is not included or is currently disabled for your business. Please upgrade your plan or contact your WhatsFlow administrator."
+        )
+        raise HTTPException(status_code=403, detail=locked_detail)
 
-    token = auth.create_user_token(user_id, email, user_role, full_name or "")
+    token = auth.create_user_token(user_id, email, user_role, full_name or "", token_version=token_ver)
+    if notif_prefs.get("notify_login", True):
+        ip_addr = request.client.host if request.client else "unknown"
+        ts_now = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M UTC")
+        email_service.send_login_alert_email(
+            email,
+            full_name or email,
+            "Super Admin / Developer" if is_admin else "Store Owner",
+            ip_addr,
+            ts_now,
+        )
     return {
         "token": token,
         "authenticated": True,
@@ -966,13 +1393,228 @@ def login_with_email(payload: UserLoginEmailRequest) -> dict:
             "id": user_id,
             "email": email,
             "full_name": full_name,
+            "phone": user_phone,
             "role": user_role,
+            "status": user_status,
+            "email_verified": email_verified,
             "is_super_admin": is_admin,
-            "allowed_store_limit": summary["allowed_store_limit"],
+            "allowed_store_limit": summary["allowed_store_limit"] if not is_admin else max(50, summary["allowed_store_limit"]),
             "owned_store_count": summary["owned_store_count"],
-            "can_create_store": summary["can_create_store"],
+            "can_create_store": True if is_admin else summary["can_create_store"],
+            "notification_prefs": notif_prefs,
         },
     }
+
+
+@app.get("/api/v1/account/me", tags=["Account"], dependencies=[Depends(auth.require_owner)])
+def get_my_account(actor: dict = Depends(auth.get_auth_actor)) -> dict:
+    uid = actor.get("user_id")
+    if uid is None:
+        return {
+            "is_master": True,
+            "email": "master-admin",
+            "full_name": "Master Administrator",
+            "phone": "",
+            "role": "super_admin",
+            "email_verified": True,
+            "status": "active",
+            "notification_prefs": dict(auth.DEFAULT_NOTIFICATION_PREFS),
+        }
+    ensure_schema_updates()
+    with get_conn() as conn, conn.cursor() as cur:
+        cur.execute(
+            """
+            SELECT id, email, COALESCE(full_name, ''), COALESCE(phone, ''), role,
+                   COALESCE(email_verified, TRUE), COALESCE(status, 'active'),
+                   COALESCE(pending_email, ''), COALESCE(notification_prefs, '{}')
+            FROM whatsflow_users WHERE id = %s
+            """,
+            (uid,),
+        )
+        row = cur.fetchone()
+    if not row:
+        raise HTTPException(status_code=404, detail="Account not found.")
+    return {
+        "id": row[0],
+        "email": row[1],
+        "full_name": row[2],
+        "phone": row[3],
+        "role": row[4],
+        "email_verified": bool(row[5]),
+        "status": row[6],
+        "pending_email": row[7] or None,
+        "is_super_admin": str(row[4] or "").lower() in auth.SUPER_ADMIN_ROLES,
+        "notification_prefs": auth.parse_notification_prefs(row[8]),
+    }
+
+
+@app.patch("/api/v1/account/profile", tags=["Account"], dependencies=[Depends(auth.require_owner)])
+def update_my_profile(payload: AccountProfileUpdateRequest, actor: dict = Depends(auth.get_auth_actor)) -> dict:
+    uid = actor.get("user_id")
+    if uid is None:
+        raise HTTPException(status_code=400, detail="Sign in with your email account to edit profile details.")
+    ensure_schema_updates()
+    clean_name = payload.full_name.strip()
+    clean_phone = normalize_phone(payload.phone) if (payload.phone or "").strip() else ""
+    with get_conn() as conn, conn.cursor() as cur:
+        cur.execute(
+            """
+            UPDATE whatsflow_users
+            SET full_name = %s, phone = %s
+            WHERE id = %s
+            RETURNING email, full_name, phone, COALESCE(notification_prefs, '{}')
+            """,
+            (clean_name, clean_phone, uid),
+        )
+        row = cur.fetchone()
+    if not row:
+        raise HTTPException(status_code=404, detail="Account not found.")
+    prefs = auth.parse_notification_prefs(row[3])
+    if prefs.get("notify_account_security", True):
+        email_service.send_account_activity_email(
+            row[0],
+            row[1],
+            "WhatsFlow AI profile updated",
+            "Account Profile Updated",
+            f"Your profile details were updated cleanly (Name: {row[1]}, Phone: {row[2] or 'None'}).",
+        )
+    return {"full_name": row[1], "phone": row[2], "email": row[0]}
+
+
+@app.post("/api/v1/account/email-change", tags=["Account"], dependencies=[Depends(auth.require_owner)])
+def request_email_change(payload: AccountEmailChangeRequest, actor: dict = Depends(auth.get_auth_actor)) -> dict:
+    uid = actor.get("user_id")
+    if uid is None:
+        raise HTTPException(status_code=400, detail="Sign in with your email account to change email.")
+    ensure_schema_updates()
+    new_email = payload.new_email.strip().lower()
+    if "@" not in new_email or "." not in new_email.split("@", 1)[-1]:
+        raise HTTPException(status_code=400, detail="Please enter a valid new email address.")
+    raw_token = auth.generate_url_token()
+    tok_hash = auth.hash_url_token(raw_token)
+    with get_conn() as conn, conn.cursor() as cur:
+        cur.execute("SELECT email, COALESCE(full_name, ''), password_hash FROM whatsflow_users WHERE id = %s", (uid,))
+        u_row = cur.fetchone()
+        if not u_row or not auth.verify_password(payload.current_password, u_row[2]):
+            raise HTTPException(status_code=401, detail="Current password is incorrect.")
+        if u_row[0].lower() == new_email:
+            raise HTTPException(status_code=400, detail="That is already your current email address.")
+        cur.execute("SELECT id FROM whatsflow_users WHERE email = %s AND id <> %s", (new_email, uid))
+        if cur.fetchone():
+            raise HTTPException(status_code=409, detail="Another account is already using this email.")
+        cur.execute(
+            """
+            UPDATE whatsflow_users
+            SET pending_email = %s, email_change_token_hash = %s, email_change_expires_at = NOW() + INTERVAL '24 hours'
+            WHERE id = %s
+            """,
+            (new_email, tok_hash, uid),
+        )
+    email_service.send_email_change_confirmation(new_email, u_row[1], raw_token)
+    return {"ok": True, "pending_email": new_email, "message": f"Confirmation link sent to {new_email}. Click it to complete your email change."}
+
+
+@app.post("/api/v1/auth/confirm-email-change", tags=["Auth"])
+def confirm_email_change(payload: VerifyTokenRequest) -> dict:
+    ensure_schema_updates()
+    tok_hash = auth.hash_url_token(payload.token)
+    with get_conn() as conn, conn.cursor() as cur:
+        cur.execute(
+            """
+            SELECT id, email, COALESCE(full_name, ''), pending_email, role, COALESCE(token_version, 1)
+            FROM whatsflow_users
+            WHERE email_change_token_hash = %s
+              AND pending_email IS NOT NULL
+              AND (email_change_expires_at IS NULL OR email_change_expires_at > NOW())
+            LIMIT 1
+            """,
+            (tok_hash,),
+        )
+        row = cur.fetchone()
+        if not row:
+            raise HTTPException(status_code=400, detail="Email change confirmation link is invalid or expired.")
+        new_email = row[3].strip().lower()
+        cur.execute("SELECT id FROM whatsflow_users WHERE email = %s AND id <> %s", (new_email, row[0]))
+        if cur.fetchone():
+            raise HTTPException(status_code=409, detail="That email address was just claimed by another account.")
+        cur.execute(
+            """
+            UPDATE whatsflow_users
+            SET email = %s, pending_email = NULL, email_change_token_hash = NULL,
+                email_change_expires_at = NULL, email_verified = TRUE
+            WHERE id = %s
+            """,
+            (new_email, row[0]),
+        )
+    email_service.send_account_activity_email(
+        row[1],
+        row[2],
+        "WhatsFlow AI email address changed",
+        "Email Address Updated",
+        f"Your WhatsFlow AI login email was changed from {row[1]} to {new_email}.",
+    )
+    email_service.send_account_activity_email(
+        new_email,
+        row[2],
+        "WhatsFlow AI email confirmed",
+        "New Login Email Active",
+        f"Your WhatsFlow AI account now uses {new_email}.",
+    )
+    return {"ok": True, "email": new_email, "message": f"Email updated to {new_email} cleanly."}
+
+
+@app.patch("/api/v1/account/password", tags=["Account"], dependencies=[Depends(auth.require_owner)])
+def change_my_password(payload: AccountPasswordChangeRequest, actor: dict = Depends(auth.get_auth_actor)) -> dict:
+    uid = actor.get("user_id")
+    if uid is None:
+        raise HTTPException(status_code=400, detail="Sign in with your email account to change password.")
+    if payload.new_password != payload.confirm_password:
+        raise HTTPException(status_code=400, detail="New Password and Confirm Password do not match.")
+    ensure_schema_updates()
+    with get_conn() as conn, conn.cursor() as cur:
+        cur.execute(
+            "SELECT email, COALESCE(full_name, ''), password_hash, role, COALESCE(notification_prefs, '{}') FROM whatsflow_users WHERE id = %s",
+            (uid,),
+        )
+        row = cur.fetchone()
+        if not row or not auth.verify_password(payload.current_password, row[2]):
+            raise HTTPException(status_code=401, detail="Current password is incorrect.")
+        new_hash = auth.hash_password(payload.new_password)
+        cur.execute(
+            "UPDATE whatsflow_users SET password_hash = %s, token_version = COALESCE(token_version, 1) + 1 WHERE id = %s RETURNING token_version",
+            (new_hash, uid),
+        )
+        new_tv = int((cur.fetchone() or [1])[0] or 1)
+    prefs = auth.parse_notification_prefs(row[4])
+    if prefs.get("notify_account_security", True):
+        email_service.send_account_activity_email(
+            row[0],
+            row[1],
+            "WhatsFlow AI password changed",
+            "Password Changed",
+            "Your WhatsFlow AI account password was updated cleanly. If this wasn't you, reset your password immediately.",
+        )
+    fresh_token = auth.create_user_token(uid, row[0], row[3], row[1], token_version=new_tv)
+    return {"ok": True, "token": fresh_token, "message": "Password changed cleanly."}
+
+
+@app.patch("/api/v1/account/notifications", tags=["Account"], dependencies=[Depends(auth.require_owner)])
+def update_my_notification_prefs(payload: NotificationPrefsUpdateRequest, actor: dict = Depends(auth.get_auth_actor)) -> dict:
+    uid = actor.get("user_id")
+    if uid is None:
+        raise HTTPException(status_code=400, detail="Sign in with your email account to customize email alerts.")
+    ensure_schema_updates()
+    with get_conn() as conn, conn.cursor() as cur:
+        cur.execute("SELECT COALESCE(notification_prefs, '{}') FROM whatsflow_users WHERE id = %s", (uid,))
+        row = cur.fetchone()
+        if not row:
+            raise HTTPException(status_code=404, detail="Account not found.")
+        current = auth.parse_notification_prefs(row[0])
+        for k, val in payload.model_dump(exclude_none=True).items():
+            if k in current:
+                current[k] = bool(val)
+        cur.execute("UPDATE whatsflow_users SET notification_prefs = %s WHERE id = %s", (json.dumps(current), uid))
+    return {"ok": True, "notification_prefs": current}
 
 
 def _verify_partner_sso_and_login(
@@ -1585,8 +2227,6 @@ def list_businesses(actor: dict = Depends(auth.get_auth_actor)) -> list[dict]:
                        COALESCE(widget_key, '')
                 FROM whatsflow_businesses
                 WHERE COALESCE(is_platform_bot, FALSE) = FALSE
-                  AND COALESCE(status, 'active') = 'active'
-                  AND COALESCE(ai_enabled, TRUE) = TRUE
                   AND (
                       owner_user_id = %s
                       OR id IN (SELECT business_id FROM whatsflow_business_members WHERE user_id = %s)
@@ -1657,10 +2297,13 @@ def create_business(payload: BusinessCreate, actor: dict = Depends(auth.get_auth
         if payload.live_api_sources is not None
         else None
     )
+    is_admin_creator = bool(actor.get("is_master")) or auth.is_super_admin_actor(actor)
+    init_status = "active" if is_admin_creator else "pending_approval"
+    init_ai_enabled = True if is_admin_creator else False
     desired_code = _normalize_store_code(payload.store_code, payload.name)
     sql = """
         INSERT INTO whatsflow_businesses (name, industry, whatsapp_phone_id, welcome_message, ai_tone, escalation_phone, payment_mode, bank_details, assistant_name, business_summary, escalation_stages, owner_user_id, live_products_url, live_sales_url, live_api_key, live_api_sources, owner_name, store_code, plan_tier, ai_enabled, status, is_platform_bot)
-        VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, 'growth', TRUE, 'active', FALSE)
+        VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, 'growth', %s, %s, FALSE)
         RETURNING id, name, industry, whatsapp_phone_id, welcome_message, ai_tone, escalation_phone, payment_mode, bank_details, created_at, COALESCE(assistant_name, ''), COALESCE(business_summary, ''), COALESCE(escalation_stages, 'serious_buyer,urgent_or_complaint,human_requested'), COALESCE(auto_remind_hours, 0), COALESCE(live_products_url, ''), COALESCE(live_sales_url, ''), live_api_key, COALESCE(live_api_sources, ''), staff_pin_hash, developer_pin_hash, COALESCE(owner_name, ''), COALESCE(store_code, ''), COALESCE(plan_tier, 'growth'), COALESCE(ai_enabled, TRUE), COALESCE(status, 'active'), COALESCE(is_platform_bot, FALSE), COALESCE(external_store_id, ''), COALESCE(monthly_message_limit, 2000)
     """
     try:
@@ -1686,6 +2329,8 @@ def create_business(payload: BusinessCreate, actor: dict = Depends(auth.get_auth
                     sources_json,
                     owner_clean,
                     desired_code,
+                    init_ai_enabled,
+                    init_status,
                 ),
             )
             r = cur.fetchone()
@@ -1703,7 +2348,141 @@ def create_business(payload: BusinessCreate, actor: dict = Depends(auth.get_auth
                 _insert_owner_staff_safely(cur, r[0], owner_clean, owner_phone_clean)
     except Exception as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
-    return _serialize_business_row(r)
+    out = _serialize_business_row(r)
+    if not is_admin_creator and uid is not None and not os.getenv("PYTEST_CURRENT_TEST"):
+        try:
+            with get_conn() as conn, conn.cursor() as cur:
+                cur.execute("SELECT email, COALESCE(full_name, ''), COALESCE(notification_prefs, '{}') FROM whatsflow_users WHERE id = %s", (uid,))
+                u_r = cur.fetchone()
+            if u_r:
+                prefs = auth.parse_notification_prefs(u_r[2])
+                if prefs.get("notify_new_business", True):
+                    email_service.send_new_business_email(u_r[0], u_r[1], out["name"], out.get("store_code") or "", True)
+        except Exception:
+            pass
+        _notify_admins(
+            f"New Business Pending Approval: {out['name']}",
+            "New Business Pending Review",
+            [
+                f"Business: <strong>{out['name']}</strong> (#{out.get('store_code') or ''})",
+                f"Owner: <strong>{owner_clean}</strong>",
+                "Open Super Admin -> All Businesses to review and approve.",
+            ],
+            pref_key="notify_new_business",
+        )
+    return out
+
+
+@app.post("/api/v1/businesses/{business_id}/escalate-approval", tags=["Businesses"], dependencies=[Depends(require_business_access)])
+def escalate_business_approval(business_id: int, actor: dict = Depends(auth.get_auth_actor)) -> dict:
+    """Owner pings Super Admin via AI Escalation & Brevo email to speed up pending business approval."""
+    ensure_schema_updates()
+    with get_conn() as conn, conn.cursor() as cur:
+        cur.execute(
+            """
+            UPDATE whatsflow_businesses
+            SET approval_escalated = TRUE, approval_escalated_at = NOW()
+            WHERE id = %s
+            RETURNING id, name, COALESCE(store_code, ''), COALESCE(owner_name, ''), COALESCE(status, 'active')
+            """,
+            (business_id,),
+        )
+        b_row = cur.fetchone()
+        admin_wa = _get_admin_whatsapp_contact(cur)
+    if not b_row:
+        raise HTTPException(status_code=404, detail="Business not found.")
+    _notify_admins(
+        f"URGENT Approval Request: {b_row[1]} (#{b_row[2]})",
+        "Fast-Track Business Approval Requested",
+        [
+            f"Owner <strong>{b_row[3] or actor.get('full_name') or 'Owner'}</strong> created <strong>{b_row[1]}</strong> (#{b_row[2]}) and requested immediate review/approval.",
+            "Sign in to Super Admin -> Businesses to approve right away.",
+        ],
+        pref_key="notify_setup_help",
+    )
+    wa_msg = f"Hello Admin, I just created my business '{b_row[1]}' (#{b_row[2]}) on WhatsFlow AI and would like approval."
+    wa_url = f"https://wa.me/{admin_wa}?text={wa_msg.replace(' ', '%20')}" if admin_wa else None
+    return {
+        "ok": True,
+        "business_id": b_row[0],
+        "status": b_row[4],
+        "approval_escalated": True,
+        "admin_whatsapp_url": wa_url,
+        "message": "Approval escalation sent to Administration.",
+    }
+
+
+@app.post("/api/v1/businesses/{business_id}/request-help", tags=["Businesses"], dependencies=[Depends(require_business_access)])
+def request_setup_help(
+    business_id: int,
+    payload: SetupHelpCreateRequest,
+    actor: dict = Depends(auth.get_auth_actor),
+) -> dict:
+    """Owner asks Super Admin / Developer for help configuring Phone ID, APIs, Knowledge Base, or Account."""
+    ensure_schema_updates()
+    uid = int(actor.get("user_id") or 0)
+    with get_conn() as conn, conn.cursor() as cur:
+        cur.execute("SELECT name, COALESCE(store_code, ''), COALESCE(owner_name, '') FROM whatsflow_businesses WHERE id = %s", (business_id,))
+        b_row = cur.fetchone()
+        if not b_row:
+            raise HTTPException(status_code=404, detail="Business not found.")
+        cur.execute(
+            """
+            INSERT INTO whatsflow_setup_requests (business_id, requester_user_id, topic, message, allow_admin_access, status)
+            VALUES (%s, %s, %s, %s, %s, 'open')
+            RETURNING id, topic, message, allow_admin_access, status, created_at
+            """,
+            (business_id, uid, payload.topic, payload.message.strip(), bool(payload.allow_admin_access)),
+        )
+        req_row = cur.fetchone()
+    _notify_admins(
+        f"Setup Help Requested: {b_row[0]} (#{b_row[1]})",
+        "Store Owner Requested Setup Assistance",
+        [
+            f"Business: <strong>{b_row[0]}</strong> (#{b_row[1]})",
+            f"Topic: <strong>{payload.topic}</strong>",
+            f"Message: {payload.message.strip()}",
+        ],
+        pref_key="notify_setup_help",
+    )
+    return {
+        "id": req_row[0],
+        "business_id": business_id,
+        "topic": req_row[1],
+        "message": req_row[2],
+        "allow_admin_access": bool(req_row[3]),
+        "status": req_row[4],
+        "created_at": req_row[5].isoformat() if req_row[5] else None,
+    }
+
+
+@app.get("/api/v1/businesses/{business_id}/setup-requests", tags=["Businesses"], dependencies=[Depends(require_business_access)])
+def list_business_setup_requests(business_id: int) -> list[dict]:
+    ensure_schema_updates()
+    with get_conn() as conn, conn.cursor() as cur:
+        cur.execute(
+            """
+            SELECT id, topic, message, allow_admin_access, status, COALESCE(admin_notes, ''), created_at, updated_at
+            FROM whatsflow_setup_requests
+            WHERE business_id = %s
+            ORDER BY id DESC LIMIT 20
+            """,
+            (business_id,),
+        )
+        rows = cur.fetchall()
+    return [
+        {
+            "id": r[0],
+            "topic": r[1],
+            "message": r[2],
+            "allow_admin_access": bool(r[3]),
+            "status": r[4],
+            "admin_notes": r[5],
+            "created_at": r[6].isoformat() if r[6] else None,
+            "updated_at": r[7].isoformat() if r[7] else None,
+        }
+        for r in rows
+    ]
 
 
 @app.get("/api/v1/businesses/{business_id}/members", tags=["Team"], dependencies=[Depends(require_business_access)])
@@ -1834,8 +2613,8 @@ def bootstrap_super_admin(payload: AdminBootstrapRequest) -> dict:
             raise HTTPException(status_code=409, detail="Email is already registered.")
         cur.execute(
             """
-            INSERT INTO whatsflow_users (email, full_name, password_hash, role, status, allowed_store_limit)
-            VALUES (%s, %s, %s, %s, 'active', 10)
+            INSERT INTO whatsflow_users (email, full_name, password_hash, role, status, email_verified, allowed_store_limit)
+            VALUES (%s, %s, %s, %s, 'active', TRUE, 50)
             RETURNING id, email, full_name, role
             """,
             (clean_email, payload.full_name.strip(), pw_hash, payload.role),
@@ -1873,7 +2652,9 @@ def get_admin_overview(actor: dict = Depends(auth.get_auth_actor)) -> dict:
                    COALESCE(monthly_message_limit, 50000), COALESCE(whatsapp_display_number, ''),
                    COALESCE(live_api_auth_type, 'x_api_key'), COALESCE(live_api_auth_header, ''),
                    COALESCE(webhook_url, ''), COALESCE(webhook_secret, ''),
-                   COALESCE(widget_key, ''), COALESCE(partner_slug, '')
+                   COALESCE(widget_key, ''), COALESCE(partner_slug, ''),
+                   COALESCE(developer_name, ''), COALESCE(support_email, ''),
+                   COALESCE(share_developer_in_ai, TRUE)
             FROM whatsflow_businesses
             WHERE COALESCE(is_platform_bot, FALSE) = TRUE
             ORDER BY id ASC
@@ -1918,7 +2699,13 @@ def get_admin_overview(actor: dict = Depends(auth.get_auth_actor)) -> dict:
                 for s in cur.fetchall()
             ]
     serialized_bots = [
-        {**_serialize_business_row(br), "partner_slug": (br[34] or "") if len(br) > 34 else ""}
+        {
+            **_serialize_business_row(br),
+            "partner_slug": (br[34] or "") if len(br) > 34 else "",
+            "developer_name": (br[35] or "") if len(br) > 35 else "",
+            "support_email": (br[36] or "") if len(br) > 36 else "",
+            "share_developer_in_ai": bool(br[37]) if len(br) > 37 else True,
+        }
         for br in plat_rows
     ]
     return {
@@ -1943,7 +2730,8 @@ def list_admin_users() -> list[dict]:
             """
             SELECT u.id, u.email, COALESCE(u.full_name, ''), u.role, COALESCE(u.status, 'active'),
                    COALESCE(u.allowed_store_limit, 1), u.created_at,
-                   (SELECT COUNT(*) FROM whatsflow_businesses b WHERE b.owner_user_id = u.id AND COALESCE(b.is_platform_bot, FALSE) = FALSE) AS store_count
+                   (SELECT COUNT(*) FROM whatsflow_businesses b WHERE b.owner_user_id = u.id AND COALESCE(b.is_platform_bot, FALSE) = FALSE) AS store_count,
+                   COALESCE(u.email_verified, TRUE), COALESCE(u.phone, ''), u.created_by_user_id
             FROM whatsflow_users u
             ORDER BY u.id DESC
             """
@@ -1959,6 +2747,9 @@ def list_admin_users() -> list[dict]:
             "allowed_store_limit": int(r[5] or 1),
             "created_at": r[6].isoformat() if r[6] else None,
             "owned_store_count": int(r[7] or 0),
+            "email_verified": bool(r[8]) if len(r) > 8 else True,
+            "phone": (r[9] or "") if len(r) > 9 else "",
+            "created_by_admin": bool(r[10]) if len(r) > 10 else False,
         }
         for r in rows
     ]
@@ -1969,7 +2760,7 @@ def create_admin_provisioned_user(
     payload: AdminUserCreateRequest,
     actor: dict = Depends(auth.get_auth_actor),
 ) -> dict:
-    """Super Admin or Developer provisions a Store Owner (with optional initial store) or team admin."""
+    """Super Admin or Developer provisions a Store Owner (immediately verified & active, zero pending) or team admin."""
     ensure_schema_updates()
     clean_email = payload.email.strip().lower()
     if "@" not in clean_email or "." not in clean_email.split("@", 1)[-1]:
@@ -1978,6 +2769,7 @@ def create_admin_provisioned_user(
         raise HTTPException(status_code=403, detail="Only Super Admin can create another Super Admin or Developer user.")
     pw_hash = auth.hash_password(payload.password)
     creator_id = actor.get("user_id")
+    clean_phone = normalize_phone(payload.phone) if (payload.phone or "").strip() else ""
     created_store = None
     with get_conn() as conn, conn.cursor() as cur:
         cur.execute("SELECT id FROM whatsflow_users WHERE email = %s", (clean_email,))
@@ -1985,11 +2777,11 @@ def create_admin_provisioned_user(
             raise HTTPException(status_code=409, detail="An account with this email already exists.")
         cur.execute(
             """
-            INSERT INTO whatsflow_users (email, full_name, password_hash, role, status, created_by_user_id, allowed_store_limit)
-            VALUES (%s, %s, %s, %s, 'active', %s, %s)
+            INSERT INTO whatsflow_users (email, full_name, phone, password_hash, role, status, email_verified, created_by_user_id, allowed_store_limit)
+            VALUES (%s, %s, %s, %s, %s, 'active', TRUE, %s, %s)
             RETURNING id, email, full_name, role, status, allowed_store_limit, created_at
             """,
-            (clean_email, payload.full_name.strip(), pw_hash, payload.role, creator_id, payload.allowed_store_limit),
+            (clean_email, payload.full_name.strip(), clean_phone, pw_hash, payload.role, creator_id, payload.allowed_store_limit),
         )
         u_row = cur.fetchone()
         if payload.store_name and payload.store_name.strip():
@@ -2034,6 +2826,7 @@ def create_admin_provisioned_user(
                     "ai_enabled": bool(st_row[4]),
                     "status": st_row[5],
                 }
+    email_service.send_account_approved_email(clean_email, payload.full_name.strip())
     return {
         "user": {
             "id": u_row[0],
@@ -2041,6 +2834,8 @@ def create_admin_provisioned_user(
             "full_name": u_row[2],
             "role": u_row[3],
             "status": u_row[4],
+            "email_verified": True,
+            "phone": clean_phone,
             "allowed_store_limit": int(u_row[5] or 1),
             "created_at": u_row[6].isoformat() if u_row[6] else None,
         },
@@ -2052,22 +2847,28 @@ def create_admin_provisioned_user(
 def update_admin_user(user_id: int, payload: AdminUserUpdateRequest) -> dict:
     ensure_schema_updates()
     pw_hash = auth.hash_password(payload.password) if payload.password else None
+    clean_phone = normalize_phone(payload.phone) if (payload.phone is not None and payload.phone.strip()) else ("" if payload.phone is not None else None)
     with get_conn() as conn, conn.cursor() as cur:
         cur.execute(
             """
             UPDATE whatsflow_users
             SET full_name = COALESCE(NULLIF(%s, ''), full_name),
+                phone = COALESCE(%s, phone),
                 role = COALESCE(%s, role),
                 status = COALESCE(%s, status),
+                email_verified = COALESCE(%s, email_verified),
                 allowed_store_limit = COALESCE(%s, allowed_store_limit),
                 password_hash = COALESCE(%s, password_hash)
             WHERE id = %s
-            RETURNING id, email, COALESCE(full_name, ''), role, COALESCE(status, 'active'), COALESCE(allowed_store_limit, 1)
+            RETURNING id, email, COALESCE(full_name, ''), role, COALESCE(status, 'active'),
+                      COALESCE(allowed_store_limit, 1), COALESCE(email_verified, TRUE), COALESCE(phone, '')
             """,
             (
                 (payload.full_name or "").strip(),
+                clean_phone,
                 payload.role,
                 payload.status,
+                payload.email_verified,
                 payload.allowed_store_limit,
                 pw_hash,
                 user_id,
@@ -2083,6 +2884,85 @@ def update_admin_user(user_id: int, payload: AdminUserUpdateRequest) -> dict:
         "role": row[3],
         "status": row[4],
         "allowed_store_limit": int(row[5] or 1),
+        "email_verified": bool(row[6]),
+        "phone": row[7],
+    }
+
+
+@app.post("/api/v1/admin/users/{user_id}/approve", tags=["Super Admin"], dependencies=[Depends(auth.require_super_admin)])
+def approve_admin_user(user_id: int) -> dict:
+    """Super Admin approves a user account (works for both confirmed and unconfirmed emails — no backend block)."""
+    ensure_schema_updates()
+    with get_conn() as conn, conn.cursor() as cur:
+        cur.execute(
+            """
+            UPDATE whatsflow_users
+            SET status = 'active'
+            WHERE id = %s
+            RETURNING id, email, COALESCE(full_name, ''), role, status, COALESCE(email_verified, TRUE)
+            """,
+            (user_id,),
+        )
+        row = cur.fetchone()
+    if not row:
+        raise HTTPException(status_code=404, detail="User not found.")
+    email_service.send_account_approved_email(row[1], row[2])
+    return {
+        "id": row[0],
+        "email": row[1],
+        "full_name": row[2],
+        "role": row[3],
+        "status": row[4],
+        "email_verified": bool(row[5]),
+    }
+
+
+@app.post("/api/v1/admin/users/{user_id}/mark-verified", tags=["Super Admin"], dependencies=[Depends(auth.require_super_admin)])
+def admin_mark_user_email_verified(user_id: int) -> dict:
+    ensure_schema_updates()
+    with get_conn() as conn, conn.cursor() as cur:
+        cur.execute(
+            """
+            UPDATE whatsflow_users
+            SET email_verified = TRUE, email_verify_token_hash = NULL, email_verify_expires_at = NULL
+            WHERE id = %s
+            RETURNING id, email, COALESCE(status, 'active'), email_verified
+            """,
+            (user_id,),
+        )
+        row = cur.fetchone()
+    if not row:
+        raise HTTPException(status_code=404, detail="User not found.")
+    return {"id": row[0], "email": row[1], "status": row[2], "email_verified": bool(row[3])}
+
+
+@app.post("/api/v1/admin/users/{user_id}/send-reset", tags=["Super Admin"], dependencies=[Depends(auth.require_super_admin)])
+def admin_send_password_reset(user_id: int, payload: Optional[AdminPasswordResetRequest] = None) -> dict:
+    """Admin-assisted password reset: sends temporary password + email confirmation link strictly to user's inbox."""
+    ensure_schema_updates()
+    raw_token = auth.generate_url_token()
+    tok_hash = auth.hash_url_token(raw_token)
+    temp_pw = (payload.temp_password.strip() if (payload and payload.temp_password) else secrets.token_urlsafe(9))
+    pending_hash = auth.hash_password(temp_pw)
+    with get_conn() as conn, conn.cursor() as cur:
+        cur.execute(
+            """
+            UPDATE whatsflow_users
+            SET reset_token_hash = %s, reset_expires_at = NOW() + INTERVAL '24 hours', pending_password_hash = %s
+            WHERE id = %s
+            RETURNING id, email, COALESCE(full_name, '')
+            """,
+            (tok_hash, pending_hash, user_id),
+        )
+        row = cur.fetchone()
+    if not row:
+        raise HTTPException(status_code=404, detail="User not found.")
+    email_service.send_password_reset_email(row[1], row[2], raw_token, temp_password=temp_pw, admin_initiated=True)
+    return {
+        "ok": True,
+        "id": row[0],
+        "email": row[1],
+        "message": f"Password reset confirmation and temporary credentials sent to {row[1]}. User must click the email link to activate it.",
     }
 
 
@@ -2108,7 +2988,10 @@ def list_admin_tenants(refresh: bool = Query(default=False)) -> list[dict]:
                    b.created_at,
                    COALESCE(b.directory_visible, TRUE) AS directory_visible,
                    COALESCE(b.industry, 'retail') AS industry,
-                   COALESCE(b.partner_slug, '') AS partner_slug
+                   COALESCE(b.partner_slug, '') AS partner_slug,
+                   COALESCE(b.approval_escalated, FALSE) AS approval_escalated,
+                   b.approval_escalated_at,
+                   (SELECT COUNT(*) FROM whatsflow_setup_requests sr WHERE sr.business_id = b.id AND sr.status <> 'resolved') AS open_help_requests
             FROM whatsflow_businesses b
             LEFT JOIN whatsflow_users u ON u.id = b.owner_user_id
             WHERE COALESCE(b.is_platform_bot, FALSE) = FALSE
@@ -2137,9 +3020,128 @@ def list_admin_tenants(refresh: bool = Query(default=False)) -> list[dict]:
             "created_at": r[14].isoformat() if r[14] else None,
             "directory_visible": bool(r[15]) if len(r) > 15 else True,
             "industry": r[16] if len(r) > 16 else "retail",
+            "approval_escalated": bool(r[18]) if len(r) > 18 else False,
+            "approval_escalated_at": r[19].isoformat() if (len(r) > 19 and r[19]) else None,
+            "open_help_requests": int(r[20] or 0) if len(r) > 20 else 0,
         }
         for r in rows
     ]
+
+
+@app.post("/api/v1/admin/tenants/{business_id}/approve", tags=["Super Admin"], dependencies=[Depends(auth.require_super_admin)])
+def approve_admin_tenant(business_id: int) -> dict:
+    """Super Admin approves a pending business immediately, enables AI, and emails the owner."""
+    ensure_schema_updates()
+    with get_conn() as conn, conn.cursor() as cur:
+        cur.execute(
+            """
+            UPDATE whatsflow_businesses
+            SET status = 'active', ai_enabled = TRUE, approval_escalated = FALSE
+            WHERE id = %s AND COALESCE(is_platform_bot, FALSE) = FALSE
+            RETURNING id, name, COALESCE(store_code, ''), owner_user_id, plan_tier, ai_enabled, status
+            """,
+            (business_id,),
+        )
+        r = cur.fetchone()
+        if not r:
+            raise HTTPException(status_code=404, detail="Business not found.")
+        owner_uid = r[3]
+        if owner_uid:
+            cur.execute("SELECT email, COALESCE(full_name, ''), COALESCE(notification_prefs, '{}') FROM whatsflow_users WHERE id = %s", (owner_uid,))
+            u_r = cur.fetchone()
+            if u_r:
+                prefs = auth.parse_notification_prefs(u_r[2])
+                if prefs.get("notify_business_approved", True):
+                    email_service.send_business_approved_email(u_r[0], u_r[1], r[1], r[2])
+    return {
+        "id": r[0],
+        "name": r[1],
+        "store_code": r[2],
+        "owner_user_id": r[3],
+        "plan_tier": r[4],
+        "ai_enabled": bool(r[5]),
+        "status": r[6],
+    }
+
+
+@app.get("/api/v1/admin/help-requests", tags=["Super Admin"], dependencies=[Depends(auth.require_super_admin)])
+def list_admin_help_requests() -> list[dict]:
+    ensure_schema_updates()
+    with get_conn() as conn, conn.cursor() as cur:
+        cur.execute(
+            """
+            SELECT sr.id, sr.business_id, b.name, COALESCE(b.store_code, ''),
+                   sr.requester_user_id, COALESCE(u.email, ''), COALESCE(u.full_name, ''),
+                   sr.topic, sr.message, sr.allow_admin_access, sr.status,
+                   COALESCE(sr.admin_notes, ''), sr.created_at, sr.updated_at
+            FROM whatsflow_setup_requests sr
+            LEFT JOIN whatsflow_businesses b ON b.id = sr.business_id
+            LEFT JOIN whatsflow_users u ON u.id = sr.requester_user_id
+            ORDER BY (sr.status = 'open') DESC, sr.id DESC
+            """
+        )
+        rows = cur.fetchall()
+    return [
+        {
+            "id": r[0],
+            "business_id": r[1],
+            "business_name": r[2] or f"Store #{r[1]}",
+            "store_code": r[3],
+            "requester_user_id": r[4],
+            "requester_email": r[5],
+            "requester_name": r[6],
+            "topic": r[7],
+            "message": r[8],
+            "allow_admin_access": bool(r[9]),
+            "status": r[10],
+            "admin_notes": r[11],
+            "created_at": r[12].isoformat() if r[12] else None,
+            "updated_at": r[13].isoformat() if r[13] else None,
+        }
+        for r in rows
+    ]
+
+
+@app.patch("/api/v1/admin/help-requests/{req_id}", tags=["Super Admin"], dependencies=[Depends(auth.require_super_admin)])
+def update_admin_help_request(
+    req_id: int,
+    payload: SetupHelpUpdateRequest,
+    actor: dict = Depends(auth.get_auth_actor),
+) -> dict:
+    ensure_schema_updates()
+    admin_uid = actor.get("user_id")
+    with get_conn() as conn, conn.cursor() as cur:
+        cur.execute(
+            """
+            UPDATE whatsflow_setup_requests
+            SET status = COALESCE(%s, status),
+                admin_notes = COALESCE(%s, admin_notes),
+                resolved_by_user_id = CASE WHEN %s = 'resolved' THEN %s ELSE resolved_by_user_id END,
+                updated_at = NOW()
+            WHERE id = %s
+            RETURNING id, business_id, requester_user_id, topic, status, COALESCE(admin_notes, ''), updated_at
+            """,
+            (payload.status, payload.admin_notes, payload.status, admin_uid, req_id),
+        )
+        row = cur.fetchone()
+    if not row:
+        raise HTTPException(status_code=404, detail="Setup help request not found.")
+    if row[4] == "resolved":
+        _notify_user_event(
+            row[2],
+            "notify_setup_help",
+            "WhatsFlow AI setup assistance completed",
+            "Your Setup Request Was Resolved",
+            f"Administration updated your request ({row[3]}). Notes: {row[5] or 'Setup completed.'}",
+        )
+    return {
+        "id": row[0],
+        "business_id": row[1],
+        "topic": row[3],
+        "status": row[4],
+        "admin_notes": row[5],
+        "updated_at": row[6].isoformat() if row[6] else None,
+    }
 
 
 @app.post("/api/v1/admin/tenants", tags=["Super Admin"], dependencies=[Depends(auth.require_super_admin)])
@@ -3014,11 +4016,56 @@ def update_business_settings(business_id: int, payload: BusinessSettingsUpdate) 
             owner_clean = (payload.owner_name or "").strip()
             if r and len(owner_clean) >= 2:
                 _insert_owner_staff_safely(cur, business_id, owner_clean, "")
+            if r and (
+                payload.developer_name is not None
+                or payload.support_email is not None
+                or payload.share_developer_in_ai is not None
+            ):
+                cur.execute(
+                    """
+                    UPDATE whatsflow_businesses
+                    SET developer_name = COALESCE(%s, developer_name),
+                        support_email = COALESCE(%s, support_email),
+                        share_developer_in_ai = COALESCE(%s, share_developer_in_ai)
+                    WHERE id = %s
+                    """,
+                    (
+                        payload.developer_name.strip() if payload.developer_name is not None else None,
+                        payload.support_email.strip().lower() if payload.support_email is not None else None,
+                        payload.share_developer_in_ai,
+                        business_id,
+                    ),
+                )
     except Exception as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     if not r:
         raise HTTPException(status_code=404, detail="Business not found.")
-    return _serialize_business_row(r)
+    serialized = _serialize_business_row(r)
+    if not os.getenv("PYTEST_CURRENT_TEST"):
+        try:
+            with get_conn() as conn, conn.cursor() as cur:
+                cur.execute("SELECT owner_user_id FROM whatsflow_businesses WHERE id = %s", (business_id,))
+                o_row = cur.fetchone()
+            owner_uid = o_row[0] if o_row else None
+            if (payload.whatsapp_phone_id or "").strip() or (payload.whatsapp_display_number is not None and payload.whatsapp_display_number.strip()):
+                _notify_user_event(
+                    owner_uid,
+                    "notify_phone_changes",
+                    f"WhatsApp Number updated for {serialized['name']}",
+                    "WhatsApp Phone Number ID / Display Number Updated",
+                    f"Your WhatsApp connection settings for {serialized['name']} were just updated cleanly.",
+                )
+            if payload.live_api_sources is not None or (payload.live_api_key or "").strip():
+                _notify_user_event(
+                    owner_uid,
+                    "notify_api_changes",
+                    f"Live Database APIs updated for {serialized['name']}",
+                    "Live Database API Configuration Updated",
+                    f"Live Database API endpoints were saved for {serialized['name']}.",
+                )
+        except Exception:
+            pass
+    return serialized
 
 
 @app.patch("/api/v1/businesses/{business_id}/live-api", tags=["Businesses"], dependencies=[Depends(require_business_access)])
@@ -3051,6 +4098,21 @@ def update_business_live_api(business_id: int, payload: LiveApiConfigUpdate) -> 
             _sync_public_read_customer_permissions(cur, business_id, payload.live_api_sources)
     if not r:
         raise HTTPException(status_code=404, detail="Business not found.")
+    if not os.getenv("PYTEST_CURRENT_TEST"):
+        try:
+            with get_conn() as conn, conn.cursor() as cur:
+                cur.execute("SELECT owner_user_id, name FROM whatsflow_businesses WHERE id = %s", (business_id,))
+                o_row = cur.fetchone()
+            if o_row and o_row[0]:
+                _notify_user_event(
+                    o_row[0],
+                    "notify_api_changes",
+                    f"Live Database APIs updated for {o_row[1]}",
+                    "Live Database API Endpoints Saved",
+                    f"{len(payload.live_api_sources)} Live Database API table(s) were saved for {o_row[1]}.",
+                )
+        except Exception:
+            pass
     return {
         "id": r[0],
         "has_live_api_key": bool(r[1]),
@@ -3839,6 +4901,23 @@ async def upload_catalog_pdf(business_id: int, file: UploadFile = File(...)) -> 
         return await asyncio.to_thread(ingest_catalog_pdf, business_id, pdf_bytes, file.filename)
     except Exception as exc:
         raise HTTPException(status_code=503, detail=str(exc)) from exc
+
+
+@app.post("/api/v1/businesses/{business_id}/catalog/url", tags=["Catalog"], dependencies=[Depends(require_business_access)])
+async def upload_catalog_url(business_id: int, payload: CatalogUrlRequest) -> dict:
+    try:
+        return await asyncio.to_thread(
+            ingest_catalog_url,
+            business_id,
+            payload.url,
+            payload.follow_links,
+            3,
+            payload.filename,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except Exception as exc:
+        raise HTTPException(status_code=503, detail=f"Could not import website right now: {exc}") from exc
 
 
 @app.get("/api/v1/businesses/{business_id}/conversations", tags=["WhatsApp Chat"], dependencies=[Depends(require_business_access)])

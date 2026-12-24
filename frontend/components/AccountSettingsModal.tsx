@@ -1,0 +1,407 @@
+"use client";
+
+import React, { useEffect, useState } from "react";
+import { apiFetch, NotificationPrefs, setOwnerToken } from "../lib/auth";
+
+interface AccountSettingsModalProps {
+  open: boolean;
+  onClose: () => void;
+  onUpdated?: () => Promise<void> | void;
+}
+
+const DEFAULT_PREFS: NotificationPrefs = {
+  notify_login: true,
+  notify_new_business: true,
+  notify_business_approved: true,
+  notify_api_changes: true,
+  notify_phone_changes: true,
+  notify_account_security: true,
+  notify_setup_help: true,
+};
+
+const PREF_ITEMS: { key: keyof NotificationPrefs; label: string; desc: string }[] = [
+  { key: "notify_login", label: "Login Security Alerts", desc: "Receive an email every time your account signs in." },
+  { key: "notify_new_business", label: "New Business Registered", desc: "Alerts when a new business workspace is created." },
+  { key: "notify_business_approved", label: "Approvals & Activations", desc: "Notify when an account or business is approved." },
+  { key: "notify_api_changes", label: "API Connected / Updated", desc: "Notify whenever Live Database APIs are saved or updated." },
+  { key: "notify_phone_changes", label: "WhatsApp Number ID Changes", desc: "Notify when WhatsApp Phone ID or display number changes." },
+  { key: "notify_account_security", label: "Profile, Email & Password Alerts", desc: "Notify when account details or password are updated." },
+  { key: "notify_setup_help", label: "Setup Help & Escalation Alerts", desc: "Alerts for approval nudges and setup assistance tickets." },
+];
+
+export default function AccountSettingsModal({ open, onClose, onUpdated }: AccountSettingsModalProps) {
+  const [tab, setTab] = useState<"profile" | "security" | "notifications">("profile");
+  const [loading, setLoading] = useState(false);
+  const [saving, setSaving] = useState(false);
+  const [notice, setNotice] = useState("");
+  const [error, setError] = useState("");
+
+  const [email, setEmail] = useState("");
+  const [pendingEmail, setPendingEmail] = useState<string | null>(null);
+  const [fullName, setFullName] = useState("");
+  const [phone, setPhone] = useState("");
+  const [role, setRole] = useState("");
+  const [emailVerified, setEmailVerified] = useState(true);
+  const [isMaster, setIsMaster] = useState(false);
+
+  const [newEmail, setNewEmail] = useState("");
+  const [emailCurrentPassword, setEmailCurrentPassword] = useState("");
+
+  const [currentPassword, setCurrentPassword] = useState("");
+  const [newPassword, setNewPassword] = useState("");
+  const [confirmPassword, setConfirmPassword] = useState("");
+
+  const [prefs, setPrefs] = useState<NotificationPrefs>(DEFAULT_PREFS);
+
+  useEffect(() => {
+    if (!open) return;
+    let active = true;
+    setLoading(true);
+    setNotice("");
+    setError("");
+    apiFetch("/api/v1/account/me")
+      .then(async (res) => {
+        if (!res.ok) throw new Error("Failed loading account");
+        return res.json();
+      })
+      .then((d) => {
+        if (!active) return;
+        setEmail(d.email || "");
+        setPendingEmail(d.pending_email || null);
+        setFullName(d.full_name || "");
+        setPhone(d.phone || "");
+        setRole(d.role || "");
+        setEmailVerified(Boolean(d.email_verified));
+        setIsMaster(Boolean(d.is_master));
+        if (d.notification_prefs) setPrefs({ ...DEFAULT_PREFS, ...d.notification_prefs });
+      })
+      .catch((err) => {
+        if (active) setError(err instanceof Error ? err.message : "Could not load account.");
+      })
+      .finally(() => {
+        if (active) setLoading(false);
+      });
+    return () => {
+      active = false;
+    };
+  }, [open]);
+
+  if (!open) return null;
+
+  async function saveProfile(e: React.FormEvent) {
+    e.preventDefault();
+    setSaving(true);
+    setNotice("");
+    setError("");
+    try {
+      const res = await apiFetch("/api/v1/account/profile", {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ full_name: fullName.trim(), phone: phone.trim() }),
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.detail || "Failed saving profile.");
+      setNotice("Profile details updated cleanly.");
+      if (onUpdated) await onUpdated();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Save failed");
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  async function requestEmailChange(e: React.FormEvent) {
+    e.preventDefault();
+    setSaving(true);
+    setNotice("");
+    setError("");
+    try {
+      const res = await apiFetch("/api/v1/account/email-change", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ new_email: newEmail.trim(), current_password: emailCurrentPassword }),
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.detail || "Email change request failed.");
+      setPendingEmail(data.pending_email);
+      setNewEmail("");
+      setEmailCurrentPassword("");
+      setNotice(data.message || "Confirmation email sent to your new address.");
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Failed requesting email change.");
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  async function savePassword(e: React.FormEvent) {
+    e.preventDefault();
+    if (newPassword !== confirmPassword) {
+      setError("New Password and Confirm Password do not match.");
+      return;
+    }
+    setSaving(true);
+    setNotice("");
+    setError("");
+    try {
+      const res = await apiFetch("/api/v1/account/password", {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          current_password: currentPassword,
+          new_password: newPassword,
+          confirm_password: confirmPassword,
+        }),
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.detail || "Failed changing password.");
+      if (data.token) setOwnerToken(data.token);
+      setCurrentPassword("");
+      setNewPassword("");
+      setConfirmPassword("");
+      setNotice("Password changed cleanly.");
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Password change failed.");
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  async function togglePref(key: keyof NotificationPrefs) {
+    const nextVal = !prefs[key];
+    const nextPrefs = { ...prefs, [key]: nextVal };
+    setPrefs(nextPrefs);
+    setNotice("");
+    setError("");
+    try {
+      const res = await apiFetch("/api/v1/account/notifications", {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ [key]: nextVal }),
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.detail || "Could not update preference.");
+      if (data.notification_prefs) setPrefs({ ...DEFAULT_PREFS, ...data.notification_prefs });
+      setNotice("Notification preference saved.");
+      if (onUpdated) await onUpdated();
+    } catch (err) {
+      setPrefs(prefs);
+      setError(err instanceof Error ? err.message : "Update failed");
+    }
+  }
+
+  return (
+    <div className="fixed inset-0 z-50 bg-slate-950/70 backdrop-blur-xs flex items-center justify-center p-4" onClick={onClose}>
+      <div
+        className="w-full max-w-lg max-h-[90vh] overflow-y-auto bg-white dark:bg-slate-900 rounded-3xl border border-gray-200 dark:border-slate-700 shadow-2xl p-5 sm:p-6 space-y-4"
+        onClick={(e) => e.stopPropagation()}
+      >
+        <div className="flex items-start justify-between gap-3 border-b border-gray-100 dark:border-slate-800 pb-3">
+          <div>
+            <div className="flex items-center gap-2 flex-wrap">
+              <h2 className="text-base font-extrabold text-gray-900 dark:text-white">My Account &amp; Email Alerts</h2>
+              <span className="px-2 py-0.5 rounded-full text-[10px] font-bold uppercase bg-indigo-50 text-indigo-700 border border-indigo-200 dark:bg-indigo-500/20 dark:text-indigo-200 dark:border-indigo-500/40">
+                {role.replace("_", " ") || "Account"}
+              </span>
+              <span
+                className={`px-2 py-0.5 rounded-full text-[10px] font-bold border ${
+                  emailVerified
+                    ? "bg-emerald-50 text-emerald-700 border-emerald-200 dark:bg-emerald-500/20 dark:text-emerald-200"
+                    : "bg-amber-50 text-amber-700 border-amber-200 dark:bg-amber-500/20 dark:text-amber-200"
+                }`}
+              >
+                {emailVerified ? "Email Confirmed" : "Email Unconfirmed"}
+              </span>
+            </div>
+            <p className="text-xs text-gray-500 dark:text-slate-400 mt-0.5">{email}</p>
+          </div>
+          <button
+            type="button"
+            onClick={onClose}
+            className="text-gray-400 hover:text-gray-700 dark:hover:text-white text-xl font-bold px-2 cursor-pointer"
+          >
+            &times;
+          </button>
+        </div>
+
+        <div className="grid grid-cols-3 gap-1.5 bg-gray-100 dark:bg-slate-800 p-1 rounded-2xl text-xs font-bold">
+          {[
+            { id: "profile" as const, label: "Profile" },
+            { id: "security" as const, label: "Email & Password" },
+            { id: "notifications" as const, label: "Email Alerts" },
+          ].map((t) => (
+            <button
+              key={t.id}
+              type="button"
+              onClick={() => {
+                setTab(t.id);
+                setNotice("");
+                setError("");
+              }}
+              className={`py-2 px-2 rounded-xl transition-all active:scale-95 cursor-pointer ${
+                tab === t.id
+                  ? "bg-white dark:bg-slate-900 text-emerald-700 dark:text-emerald-300 shadow-xs"
+                  : "text-gray-600 dark:text-slate-300"
+              }`}
+            >
+              {t.label}
+            </button>
+          ))}
+        </div>
+
+        {notice && (
+          <div className="rounded-xl bg-emerald-50 dark:bg-emerald-950/60 border border-emerald-200 dark:border-emerald-500/40 px-3.5 py-2 text-xs font-semibold text-emerald-800 dark:text-emerald-200">
+            {notice}
+          </div>
+        )}
+        {error && (
+          <div className="rounded-xl bg-rose-50 dark:bg-rose-950/60 border border-rose-200 dark:border-rose-500/40 px-3.5 py-2 text-xs font-semibold text-rose-800 dark:text-rose-200">
+            {error}
+          </div>
+        )}
+
+        {loading ? (
+          <div className="py-8 text-center text-xs text-gray-500">Loading account details...</div>
+        ) : isMaster ? (
+          <div className="rounded-2xl bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-500/40 p-4 text-xs text-amber-900 dark:text-amber-200">
+            You are signed in via Master Passcode. Create or sign in with your personal Super Admin email account in Admin Console to manage email alerts, password, and profile settings.
+          </div>
+        ) : tab === "profile" ? (
+          <form onSubmit={saveProfile} className="space-y-3">
+            <div>
+              <label className="block text-xs font-bold text-gray-700 dark:text-slate-200 mb-1">Full Name</label>
+              <input
+                required
+                minLength={2}
+                value={fullName}
+                onChange={(e) => setFullName(e.target.value)}
+                className="w-full bg-gray-50 dark:bg-slate-800 border border-gray-300 dark:border-slate-700 rounded-xl px-3.5 py-2 text-sm text-gray-900 dark:text-white"
+              />
+            </div>
+            <div>
+              <label className="block text-xs font-bold text-gray-700 dark:text-slate-200 mb-1">Phone Number</label>
+              <input
+                value={phone}
+                onChange={(e) => setPhone(e.target.value)}
+                placeholder="+23480..."
+                className="w-full bg-gray-50 dark:bg-slate-800 border border-gray-300 dark:border-slate-700 rounded-xl px-3.5 py-2 text-sm text-gray-900 dark:text-white"
+              />
+            </div>
+            <button
+              type="submit"
+              disabled={saving}
+              className="w-full bg-emerald-600 hover:bg-emerald-700 text-white py-2.5 rounded-xl text-xs font-extrabold transition-all active:scale-95 disabled:opacity-50 cursor-pointer"
+            >
+              {saving ? "Saving..." : "Save Profile Details"}
+            </button>
+          </form>
+        ) : tab === "security" ? (
+          <div className="space-y-5">
+            <form onSubmit={requestEmailChange} className="space-y-2.5 rounded-2xl border border-gray-200 dark:border-slate-800 p-3.5">
+              <div className="text-xs font-extrabold text-gray-900 dark:text-white">Change Email Address</div>
+              {pendingEmail && (
+                <div className="text-[11px] font-semibold text-amber-700 dark:text-amber-300">
+                  Pending confirmation for: {pendingEmail}. Check that inbox to complete change.
+                </div>
+              )}
+              <input
+                type="email"
+                required
+                value={newEmail}
+                onChange={(e) => setNewEmail(e.target.value)}
+                placeholder="New email address"
+                className="w-full bg-gray-50 dark:bg-slate-800 border border-gray-300 dark:border-slate-700 rounded-xl px-3 py-2 text-xs text-gray-900 dark:text-white"
+              />
+              <input
+                type="password"
+                required
+                value={emailCurrentPassword}
+                onChange={(e) => setEmailCurrentPassword(e.target.value)}
+                placeholder="Current password to confirm"
+                className="w-full bg-gray-50 dark:bg-slate-800 border border-gray-300 dark:border-slate-700 rounded-xl px-3 py-2 text-xs text-gray-900 dark:text-white"
+              />
+              <button
+                type="submit"
+                disabled={saving}
+                className="px-4 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-extrabold transition-all active:scale-95 cursor-pointer disabled:opacity-50"
+              >
+                Send Confirmation to New Email
+              </button>
+            </form>
+
+            <form onSubmit={savePassword} className="space-y-2.5 rounded-2xl border border-gray-200 dark:border-slate-800 p-3.5">
+              <div className="text-xs font-extrabold text-gray-900 dark:text-white">Change Password</div>
+              <input
+                type="password"
+                required
+                value={currentPassword}
+                onChange={(e) => setCurrentPassword(e.target.value)}
+                placeholder="Current password"
+                className="w-full bg-gray-50 dark:bg-slate-800 border border-gray-300 dark:border-slate-700 rounded-xl px-3 py-2 text-xs text-gray-900 dark:text-white"
+              />
+              <input
+                type="password"
+                required
+                minLength={6}
+                value={newPassword}
+                onChange={(e) => setNewPassword(e.target.value)}
+                placeholder="New password (min 6 chars)"
+                className="w-full bg-gray-50 dark:bg-slate-800 border border-gray-300 dark:border-slate-700 rounded-xl px-3 py-2 text-xs text-gray-900 dark:text-white"
+              />
+              <input
+                type="password"
+                required
+                minLength={6}
+                value={confirmPassword}
+                onChange={(e) => setConfirmPassword(e.target.value)}
+                placeholder="Confirm new password"
+                className="w-full bg-gray-50 dark:bg-slate-800 border border-gray-300 dark:border-slate-700 rounded-xl px-3 py-2 text-xs text-gray-900 dark:text-white"
+              />
+              <button
+                type="submit"
+                disabled={saving}
+                className="px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-extrabold transition-all active:scale-95 cursor-pointer disabled:opacity-50"
+              >
+                Update Password
+              </button>
+            </form>
+          </div>
+        ) : (
+          <div className="space-y-2.5">
+            <p className="text-[11px] text-gray-500 dark:text-slate-400">
+              Choose which Brevo email notifications you receive. Verification and password reset emails stay active for account security.
+            </p>
+            {PREF_ITEMS.map((item) => {
+              const on = prefs[item.key];
+              return (
+                <div
+                  key={item.key}
+                  className="flex items-center justify-between gap-3 rounded-2xl border border-gray-200 dark:border-slate-800 bg-gray-50/70 dark:bg-slate-800/50 p-3"
+                >
+                  <div className="min-w-0">
+                    <div className="text-xs font-bold text-gray-900 dark:text-white">{item.label}</div>
+                    <div className="text-[11px] text-gray-500 dark:text-slate-400">{item.desc}</div>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => void togglePref(item.key)}
+                    aria-pressed={on}
+                    className={`relative inline-flex h-6 w-11 shrink-0 items-center rounded-full transition-colors duration-200 cursor-pointer ${
+                      on ? "bg-emerald-600" : "bg-gray-300 dark:bg-slate-700"
+                    }`}
+                  >
+                    <span
+                      className={`inline-block h-4 w-4 transform rounded-full bg-white shadow transition-transform duration-200 ${
+                        on ? "translate-x-6" : "translate-x-1"
+                      }`}
+                    />
+                  </button>
+                </div>
+              );
+            })}
+          </div>
+        )}
+      </div>
+    </div>
+  );
+}

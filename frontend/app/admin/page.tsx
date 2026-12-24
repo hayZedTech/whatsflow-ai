@@ -1,14 +1,21 @@
 "use client";
 
-import React, { useCallback, useEffect, useState } from "react";
-import { apiFetch, clearOwnerToken, setOwnerToken } from "../../lib/auth";
+import React, { useCallback, useEffect, useMemo, useState } from "react";
+import ResponsiveMobileCard, { MobileCardBadge } from "../../components/ResponsiveMobileCard";
+import Pagination from "../../components/Pagination";
+import AccountSettingsModal from "../../components/AccountSettingsModal";
+import LockScreen from "../../components/LockScreen";
+import { AuthStatus, apiFetch, clearOwnerToken, setOwnerToken } from "../../lib/auth";
 
 interface AdminUser {
   id: number;
   email: string;
   full_name: string;
+  phone?: string;
   role: string;
   status: string;
+  email_verified?: boolean;
+  created_by_admin?: boolean;
   allowed_store_limit: number;
   owned_store_count: number;
   created_at: string | null;
@@ -25,7 +32,10 @@ interface TenantStore {
   plan_tier: "starter" | "growth" | "professional" | "enterprise";
   ai_enabled: boolean;
   directory_visible?: boolean;
-  status: "active" | "suspended";
+  status: "active" | "suspended" | "pending_approval";
+  approval_escalated?: boolean;
+  approval_escalated_at?: string | null;
+  open_help_requests?: number;
   monthly_message_limit: number;
   owner_user_id: number | null;
   owner_email: string | null;
@@ -33,6 +43,23 @@ interface TenantStore {
   has_dedicated_phone: boolean;
   staff_count: number;
   messages_this_month: number;
+}
+
+interface SetupHelpRequest {
+  id: number;
+  business_id: number;
+  business_name: string;
+  store_code: string;
+  requester_user_id: number | null;
+  requester_email: string;
+  requester_name: string;
+  topic: string;
+  message: string;
+  allow_admin_access: boolean;
+  status: "open" | "in_progress" | "resolved";
+  admin_notes: string;
+  created_at: string | null;
+  updated_at: string | null;
 }
 
 interface PartnerConnector {
@@ -63,6 +90,9 @@ interface PlatformBot {
   store_code: string | null;
   has_whatsapp_phone?: boolean;
   whatsapp_display_number?: string | null;
+  developer_name?: string;
+  support_email?: string;
+  share_developer_in_ai?: boolean;
 }
 
 interface MyStoreShortcut {
@@ -82,6 +112,14 @@ interface AdminStats {
   messages_this_month: number;
 }
 
+interface BotCatalogSource {
+  filename: string;
+  chunk_count: number;
+  updated_at: string | null;
+  preview: string;
+  source_url?: string | null;
+}
+
 export default function SuperAdminPage() {
   const [authMode, setAuthMode] = useState<"signin" | "bootstrap" | "passcode">("signin");
   const [authenticated, setAuthenticated] = useState(false);
@@ -96,7 +134,10 @@ export default function SuperAdminPage() {
   const [bootstrapRole, setBootstrapRole] = useState<"super_admin" | "developer">("super_admin");
   const [passcodeInput, setPasscodeInput] = useState("");
 
-  const [activeTab, setActiveTab] = useState<"platform" | "owners" | "tenants" | "partners">("platform");
+  const [activeTab, setActiveTab] = useState<"platform" | "owners" | "tenants" | "partners" | "help">("platform");
+  const [authStatus, setAuthStatus] = useState<AuthStatus | null>(null);
+  const [showAccountModal, setShowAccountModal] = useState(false);
+  const [showPasscodeFallback, setShowPasscodeFallback] = useState(false);
   const [notice, setNotice] = useState("");
   const [errorMsg, setErrorMsg] = useState("");
 
@@ -107,6 +148,37 @@ export default function SuperAdminPage() {
   const [users, setUsers] = useState<AdminUser[]>([]);
   const [tenants, setTenants] = useState<TenantStore[]>([]);
   const [partners, setPartners] = useState<PartnerConnector[]>([]);
+  const [helpRequests, setHelpRequests] = useState<SetupHelpRequest[]>([]);
+
+  // Dual-view search, vibrant filter chips & pagination states
+  const [userSearch, setUserSearch] = useState("");
+  const [userFilter, setUserFilter] = useState<
+    "all" | "ready_to_approve" | "email_confirmed" | "unconfirmed_email" | "pending_review" | "approved" | "suspended"
+  >("all");
+  const [userPage, setUserPage] = useState(1);
+  const [userPageSize, setUserPageSize] = useState(10);
+
+  const [tenantSearch, setTenantSearch] = useState("");
+  const [tenantFilter, setTenantFilter] = useState<"all" | "pending_approval" | "escalated" | "active" | "paused">("all");
+  const [tenantPage, setTenantPage] = useState(1);
+  const [tenantPageSize, setTenantPageSize] = useState(10);
+
+  const [helpSearch, setHelpSearch] = useState("");
+  const [helpFilter, setHelpFilter] = useState<"all" | "open" | "in_progress" | "resolved">("all");
+  const [helpPage, setHelpPage] = useState(1);
+  const [helpPageSize, setHelpPageSize] = useState(10);
+
+  const [newOwnerPhone, setNewOwnerPhone] = useState("");
+  const [adminConfirm, setAdminConfirm] = useState<{
+    title: string;
+    message: string;
+    confirmLabel: string;
+    tone: "amber" | "indigo" | "emerald";
+    requireNotes?: boolean;
+    onConfirm: (notes: string) => Promise<void>;
+  } | null>(null);
+  const [adminConfirmNotes, setAdminConfirmNotes] = useState("");
+  const [adminConfirmBusy, setAdminConfirmBusy] = useState(false);
 
   // New Partner Connector form & one-time credential reveal
   const [partnerName, setPartnerName] = useState("");
@@ -133,9 +205,18 @@ export default function SuperAdminPage() {
   const [botEscalations, setBotEscalations] = useState<string[]>([""]);
   const [botSharedPhoneId, setBotSharedPhoneId] = useState("");
   const [botDisplayNumber, setBotDisplayNumber] = useState("");
+  const [botDeveloperName, setBotDeveloperName] = useState("");
+  const [botSupportEmail, setBotSupportEmail] = useState("");
+  const [botShareDevInAi, setBotShareDevInAi] = useState(true);
   const [savingBot, setSavingBot] = useState(false);
+  const [faqFilename, setFaqFilename] = useState("platform_faq.txt");
   const [faqText, setFaqText] = useState("");
   const [savingFaq, setSavingFaq] = useState(false);
+  const [botCatalogSources, setBotCatalogSources] = useState<BotCatalogSource[]>([]);
+  const [botWebUrl, setBotWebUrl] = useState("");
+  const [botWebFollow, setBotWebFollow] = useState(true);
+  const [botPdfFile, setBotPdfFile] = useState<File | null>(null);
+  const [importingBotKnowledge, setImportingBotKnowledge] = useState(false);
 
   // Add Admin / Developer Login form
   const [newOwnerEmail, setNewOwnerEmail] = useState("");
@@ -155,9 +236,24 @@ export default function SuperAdminPage() {
   const [directBizCode, setDirectBizCode] = useState("");
   const [creatingDirectBiz, setCreatingDirectBiz] = useState(false);
 
+  const loadBotCatalog = useCallback(async (botId: number) => {
+    try {
+      const res = await apiFetch(`/api/v1/businesses/${botId}/catalog`);
+      if (res.ok) {
+        const list = await res.json();
+        setBotCatalogSources(Array.isArray(list) ? list : []);
+      }
+    } catch {
+      // non-fatal
+    }
+  }, []);
+
   const populateBotForm = useCallback((bot: PlatformBot | null) => {
     setPlatformBot(bot);
-    if (!bot) return;
+    if (!bot) {
+      setBotCatalogSources([]);
+      return;
+    }
     setBotName(bot.name || "Platform General AI");
     setBotAssistant(bot.assistant_name || "Lina");
     setBotOwnerName(bot.owner_name || "Platform Admin");
@@ -170,13 +266,23 @@ export default function SuperAdminPage() {
       .slice(0, 5);
     setBotEscalations(parsedEsc.length > 0 ? parsedEsc : [""]);
     setBotDisplayNumber(bot.whatsapp_display_number || "");
-  }, []);
+    setBotDeveloperName(bot.developer_name || "");
+    setBotSupportEmail(bot.support_email || "");
+    setBotShareDevInAi(bot.share_developer_in_ai !== false);
+    void loadBotCatalog(bot.id);
+  }, [loadBotCatalog]);
 
   const loadAdminData = useCallback(async () => {
     setCheckingAuth(true);
     setErrorMsg("");
     try {
-      const ovRes = await apiFetch("/api/v1/admin/overview");
+      const [statusRes, ovRes] = await Promise.all([
+        apiFetch("/api/v1/auth/status"),
+        apiFetch("/api/v1/admin/overview"),
+      ]);
+      if (statusRes.ok) {
+        setAuthStatus(await statusRes.json());
+      }
       if (ovRes.status === 401 || ovRes.status === 403) {
         setAuthenticated(false);
         setCheckingAuth(false);
@@ -185,6 +291,7 @@ export default function SuperAdminPage() {
       if (!ovRes.ok) throw new Error(`Failed loading admin overview (HTTP ${ovRes.status})`);
       const ovData = await ovRes.json();
       setAuthenticated(true);
+      setShowPasscodeFallback(false);
       setStats(ovData.stats || null);
       setMyStores(Array.isArray(ovData.my_stores) ? ovData.my_stores : []);
       const allBots: PlatformBot[] = Array.isArray(ovData.platform_bots)
@@ -195,20 +302,133 @@ export default function SuperAdminPage() {
       setPlatformBots(allBots);
       const bot: PlatformBot | null = allBots[0] || ovData.platform_bot || null;
       populateBotForm(bot);
-      const [uRes, tRes, pRes] = await Promise.all([
+      const [uRes, tRes, pRes, hRes] = await Promise.all([
         apiFetch("/api/v1/admin/users"),
         apiFetch("/api/v1/admin/tenants"),
         apiFetch("/api/v1/admin/partners"),
+        apiFetch("/api/v1/admin/help-requests"),
       ]);
       if (uRes.ok) setUsers(await uRes.json());
       if (tRes.ok) setTenants(await tRes.json());
       if (pRes.ok) setPartners(await pRes.json());
+      if (hRes.ok) setHelpRequests(await hRes.json());
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : "Failed to load admin console");
     } finally {
       setCheckingAuth(false);
     }
   }, [populateBotForm]);
+
+  const userCounts = useMemo(() => {
+    const counts = {
+      all: users.length,
+      ready_to_approve: 0,
+      email_confirmed: 0,
+      unconfirmed_email: 0,
+      pending_review: 0,
+      approved: 0,
+      suspended: 0,
+    };
+    for (const u of users) {
+      const verified = u.email_verified !== false;
+      if (verified) counts.email_confirmed += 1;
+      else counts.unconfirmed_email += 1;
+      if (u.status === "pending_review") counts.pending_review += 1;
+      if (u.status === "active") counts.approved += 1;
+      if (u.status === "suspended") counts.suspended += 1;
+      if (verified && u.status === "pending_review") counts.ready_to_approve += 1;
+    }
+    return counts;
+  }, [users]);
+
+  const filteredUsers = useMemo(() => {
+    const q = userSearch.trim().toLowerCase();
+    return users.filter((u) => {
+      const verified = u.email_verified !== false;
+      if (userFilter === "ready_to_approve" && !(verified && u.status === "pending_review")) return false;
+      if (userFilter === "email_confirmed" && !verified) return false;
+      if (userFilter === "unconfirmed_email" && verified) return false;
+      if (userFilter === "pending_review" && u.status !== "pending_review") return false;
+      if (userFilter === "approved" && u.status !== "active") return false;
+      if (userFilter === "suspended" && u.status !== "suspended") return false;
+      if (!q) return true;
+      return (
+        u.email.toLowerCase().includes(q) ||
+        (u.full_name || "").toLowerCase().includes(q) ||
+        (u.phone || "").toLowerCase().includes(q) ||
+        u.role.toLowerCase().includes(q)
+      );
+    });
+  }, [users, userSearch, userFilter]);
+
+  const paginatedUsers = useMemo(() => {
+    const start = (userPage - 1) * userPageSize;
+    return filteredUsers.slice(start, start + userPageSize);
+  }, [filteredUsers, userPage, userPageSize]);
+
+  const tenantCounts = useMemo(() => {
+    const counts = { all: tenants.length, pending_approval: 0, escalated: 0, active: 0, paused: 0 };
+    for (const t of tenants) {
+      if (t.status === "pending_approval") counts.pending_approval += 1;
+      if (t.approval_escalated && t.status === "pending_approval") counts.escalated += 1;
+      if (t.status === "active" && t.ai_enabled) counts.active += 1;
+      if (t.status === "suspended" || (t.status === "active" && !t.ai_enabled)) counts.paused += 1;
+    }
+    return counts;
+  }, [tenants]);
+
+  const filteredTenants = useMemo(() => {
+    const q = tenantSearch.trim().toLowerCase();
+    return tenants.filter((t) => {
+      if (tenantFilter === "pending_approval" && t.status !== "pending_approval") return false;
+      if (tenantFilter === "escalated" && !(t.approval_escalated && t.status === "pending_approval")) return false;
+      if (tenantFilter === "active" && !(t.status === "active" && t.ai_enabled)) return false;
+      if (tenantFilter === "paused" && !(t.status === "suspended" || (t.status === "active" && !t.ai_enabled))) return false;
+      if (!q) return true;
+      return (
+        t.name.toLowerCase().includes(q) ||
+        (t.store_code || "").toLowerCase().includes(q) ||
+        (t.owner_name || "").toLowerCase().includes(q) ||
+        (t.owner_email || "").toLowerCase().includes(q) ||
+        (t.industry || "").toLowerCase().includes(q)
+      );
+    });
+  }, [tenants, tenantSearch, tenantFilter]);
+
+  const paginatedTenants = useMemo(() => {
+    const start = (tenantPage - 1) * tenantPageSize;
+    return filteredTenants.slice(start, start + tenantPageSize);
+  }, [filteredTenants, tenantPage, tenantPageSize]);
+
+  const helpCounts = useMemo(() => {
+    const counts = { all: helpRequests.length, open: 0, in_progress: 0, resolved: 0 };
+    for (const r of helpRequests) {
+      if (r.status === "open") counts.open += 1;
+      else if (r.status === "in_progress") counts.in_progress += 1;
+      else if (r.status === "resolved") counts.resolved += 1;
+    }
+    return counts;
+  }, [helpRequests]);
+
+  const filteredHelp = useMemo(() => {
+    const q = helpSearch.trim().toLowerCase();
+    return helpRequests.filter((r) => {
+      if (helpFilter !== "all" && r.status !== helpFilter) return false;
+      if (!q) return true;
+      return (
+        r.business_name.toLowerCase().includes(q) ||
+        r.requester_email.toLowerCase().includes(q) ||
+        r.requester_name.toLowerCase().includes(q) ||
+        r.topic.toLowerCase().includes(q) ||
+        r.message.toLowerCase().includes(q)
+      );
+    });
+  }, [helpRequests, helpSearch, helpFilter]);
+
+  const paginatedHelp = useMemo(() => {
+    const start = (helpPage - 1) * helpPageSize;
+    return filteredHelp.slice(start, start + helpPageSize);
+  }, [filteredHelp, helpPage, helpPageSize]);
 
   useEffect(() => {
     void loadAdminData();
@@ -281,6 +501,9 @@ export default function SuperAdminPage() {
           assistant_name: botAssistant.trim() || "Lina",
           owner_name: botOwnerName.trim() || "Platform Admin",
           business_summary: botSummary.trim() || null,
+          developer_name: botDeveloperName.trim(),
+          support_email: botSupportEmail.trim(),
+          share_developer_in_ai: botShareDevInAi,
         }),
       });
       const data = await res.json();
@@ -302,19 +525,83 @@ export default function SuperAdminPage() {
     setNotice("");
     setErrorMsg("");
     try {
+      const targetName = faqFilename.trim() || "platform_faq.txt";
       const res = await apiFetch(`/api/v1/businesses/${platformBot.id}/catalog/text`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ filename: "platform_faq.txt", raw_text: faqText.trim() }),
+        body: JSON.stringify({ filename: targetName, raw_text: faqText.trim() }),
       });
       const data = await res.json();
       if (!res.ok) throw new Error(data.detail || "Failed saving Platform FAQ");
       setFaqText("");
-      setNotice("Platform FAQ knowledge updated cleanly.");
+      await loadBotCatalog(platformBot.id);
+      setNotice(`Indexed "${data.filename}" (${data.chunks_stored} chunks) for ${platformBot.name}.`);
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : "Upload failed");
     } finally {
       setSavingFaq(false);
+    }
+  }
+
+  async function handleImportPlatformUrl(e: React.FormEvent) {
+    e.preventDefault();
+    if (!platformBot || !botWebUrl.trim()) return;
+    setImportingBotKnowledge(true);
+    setNotice("");
+    setErrorMsg("");
+    try {
+      const res = await apiFetch(`/api/v1/businesses/${platformBot.id}/catalog/url`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ url: botWebUrl.trim(), follow_links: botWebFollow }),
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.detail || "Website import failed");
+      setBotWebUrl("");
+      await loadBotCatalog(platformBot.id);
+      setNotice(`Imported ${data.pages_indexed?.length || 1} page(s) (${data.chunks_stored} chunks) for ${platformBot.name}.`);
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : "Website import failed");
+    } finally {
+      setImportingBotKnowledge(false);
+    }
+  }
+
+  async function handleUploadPlatformPdf(e: React.FormEvent) {
+    e.preventDefault();
+    if (!platformBot || !botPdfFile) return;
+    setImportingBotKnowledge(true);
+    setNotice("");
+    setErrorMsg("");
+    try {
+      const fd = new FormData();
+      fd.append("file", botPdfFile);
+      const res = await apiFetch(`/api/v1/businesses/${platformBot.id}/catalog/pdf`, { method: "POST", body: fd });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.detail || "PDF upload failed");
+      setBotPdfFile(null);
+      await loadBotCatalog(platformBot.id);
+      setNotice(`Uploaded PDF "${data.filename}" (${data.chunks_stored} chunks) for ${platformBot.name}.`);
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : "PDF upload failed");
+    } finally {
+      setImportingBotKnowledge(false);
+    }
+  }
+
+  async function handleDeletePlatformSource(filename: string) {
+    if (!platformBot) return;
+    setNotice("");
+    setErrorMsg("");
+    try {
+      const res = await apiFetch(`/api/v1/businesses/${platformBot.id}/catalog/${encodeURIComponent(filename)}`, {
+        method: "DELETE",
+      });
+      if (!res.ok) throw new Error("Failed removing knowledge source");
+      setBotCatalogSources((prev) => prev.filter((s) => s.filename !== filename));
+      setNotice(`Removed "${filename}" from ${platformBot.name}.`);
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : "Delete failed");
     }
   }
 
@@ -330,6 +617,7 @@ export default function SuperAdminPage() {
         body: JSON.stringify({
           email: newOwnerEmail.trim(),
           full_name: newOwnerName.trim(),
+          phone: newOwnerPhone.trim() || undefined,
           password: newOwnerPassword,
           role: newOwnerRole,
         }),
@@ -338,13 +626,98 @@ export default function SuperAdminPage() {
       if (!res.ok) throw new Error(data.detail || "Failed creating user");
       setNewOwnerEmail("");
       setNewOwnerName("");
+      setNewOwnerPhone("");
       setNewOwnerPassword("");
-      setNotice(`Added ${data.user.email} (${data.user.role}).`);
+      setNotice(`Added ${data.user.email} (${data.user.role}) - active immediately.`);
       await loadAdminData();
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : "Create failed");
     } finally {
       setCreatingUser(false);
+    }
+  }
+
+  async function handleApproveUser(user: AdminUser) {
+    setErrorMsg("");
+    setNotice("");
+    try {
+      const res = await apiFetch(`/api/v1/admin/users/${user.id}/approve`, { method: "POST" });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(data.detail || "Failed approving user");
+      setNotice(
+        user.email_verified === false
+          ? `Approved ${user.email} via Super Admin override (email still marked Unconfirmed).`
+          : `Approved ${user.email} and emailed activation notice.`
+      );
+      await loadAdminData();
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : "Approval failed");
+    }
+  }
+
+  async function handleMarkUserVerified(user: AdminUser) {
+    setErrorMsg("");
+    setNotice("");
+    try {
+      const res = await apiFetch(`/api/v1/admin/users/${user.id}/mark-verified`, { method: "POST" });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(data.detail || "Failed marking email verified");
+      setNotice(`Marked ${user.email} as Email Confirmed.`);
+      await loadAdminData();
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : "Update failed");
+    }
+  }
+
+  async function handleSendUserReset(user: AdminUser) {
+    setErrorMsg("");
+    setNotice("");
+    try {
+      const res = await apiFetch(`/api/v1/admin/users/${user.id}/send-reset`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({}),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(data.detail || "Failed sending password reset");
+      setNotice(data.message || `Password reset confirmation sent to ${user.email}.`);
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : "Reset failed");
+    }
+  }
+
+  async function handleApproveTenant(t: TenantStore) {
+    setErrorMsg("");
+    setNotice("");
+    setTogglingTenantId(t.id);
+    try {
+      const res = await apiFetch(`/api/v1/admin/tenants/${t.id}/approve`, { method: "POST" });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(data.detail || "Failed approving business");
+      setNotice(`Approved "${t.name}" (#${t.store_code}) and activated AI.`);
+      await loadAdminData();
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : "Approval failed");
+    } finally {
+      setTogglingTenantId(null);
+    }
+  }
+
+  async function handleUpdateHelpRequest(reqId: number, status: "open" | "in_progress" | "resolved", adminNotes?: string) {
+    setErrorMsg("");
+    setNotice("");
+    try {
+      const res = await apiFetch(`/api/v1/admin/help-requests/${reqId}`, {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ status, admin_notes: adminNotes }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(data.detail || "Failed updating help request");
+      setNotice(`Help request #${reqId} marked ${status.replace("_", " ")}.`);
+      await loadAdminData();
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : "Failed updating request");
     }
   }
 
@@ -565,6 +938,30 @@ export default function SuperAdminPage() {
   }
 
   if (!authenticated) {
+    if (!showPasscodeFallback) {
+      return (
+        <div className="relative">
+          <LockScreen
+            authStatus={authStatus}
+            onUnlocked={async () => {
+              await loadAdminData();
+            }}
+          />
+          <div className="fixed bottom-4 right-4 z-50">
+            <button
+              type="button"
+              onClick={() => {
+                setAuthMode("passcode");
+                setShowPasscodeFallback(true);
+              }}
+              className="px-3 py-1.5 rounded-xl bg-slate-900/90 hover:bg-slate-800 text-slate-300 border border-slate-700 text-[11px] font-bold shadow-lg cursor-pointer"
+            >
+              Server Passcode Login
+            </button>
+          </div>
+        </div>
+      );
+    }
     return (
       <div className="min-h-screen bg-slate-950 text-white flex items-center justify-center p-4">
         <div className="w-full max-w-md bg-slate-900 border border-slate-800 rounded-3xl p-6 sm:p-7 space-y-5 shadow-2xl">
@@ -691,6 +1088,13 @@ export default function SuperAdminPage() {
             >
               {authBusy ? "Authenticating..." : authMode === "bootstrap" ? "Create Super Admin" : "Enter Admin Console"}
             </button>
+            <button
+              type="button"
+              onClick={() => setShowPasscodeFallback(false)}
+              className="w-full py-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-200 font-bold text-xs cursor-pointer"
+            >
+              Use Standard Email Login &amp; Password Reset
+            </button>
             <div className="text-center pt-1">
               <a href="/" className="text-xs text-slate-400 hover:text-white">
                 &larr; Back to Store Owner Portal
@@ -712,23 +1116,29 @@ export default function SuperAdminPage() {
             </span>
             <h1 className="text-lg font-black">WhatsFlow AI Super Admin &amp; Developer Console</h1>
           </div>
-          <div className="flex items-center gap-2">
-            {myStores.length > 0 && (
+          <div className="flex flex-wrap items-center gap-2">
+            {myStores.length > 0 ? (
               <a
-                href="/"
+                href={`/?biz=${myStores[0].id}`}
                 className="px-3 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold"
               >
                 Switch to My Store ({myStores[0].name})
               </a>
-            )}
-            {myStores.length === 0 && (
+            ) : (
               <a
                 href="/"
                 className="px-3 py-1.5 rounded-xl bg-gray-100 dark:bg-slate-800 text-xs font-bold border border-gray-200 dark:border-slate-700"
               >
-                Business Portal
+                Owner Dashboard
               </a>
             )}
+            <button
+              type="button"
+              onClick={() => setShowAccountModal(true)}
+              className="px-3 py-1.5 rounded-xl bg-indigo-50 dark:bg-indigo-950/60 text-indigo-700 dark:text-indigo-200 border border-indigo-200 dark:border-indigo-500/40 text-xs font-bold cursor-pointer"
+            >
+              My Account &amp; Alerts
+            </button>
             <button
               type="button"
               onClick={() => {
@@ -774,22 +1184,28 @@ export default function SuperAdminPage() {
 
         <div className="flex flex-wrap gap-2">
           {[
-            { id: "platform" as const, label: "Platform General AI" },
-            { id: "tenants" as const, label: `All Businesses (${tenants.length})` },
-            { id: "partners" as const, label: `Partner Connectors (${partners.length})` },
-            { id: "owners" as const, label: `Users & Admins (${users.length})` },
+            { id: "platform" as const, label: "Platform General AI", badge: 0 },
+            { id: "tenants" as const, label: `All Businesses (${tenants.length})`, badge: tenantCounts.pending_approval },
+            { id: "owners" as const, label: `Users & Signups (${users.length})`, badge: userCounts.pending_review },
+            { id: "help" as const, label: `Setup Help (${helpRequests.length})`, badge: helpCounts.open },
+            { id: "partners" as const, label: `Partner Connectors (${partners.length})`, badge: 0 },
           ].map((t) => (
             <button
               key={t.id}
               type="button"
               onClick={() => setActiveTab(t.id)}
-              className={`px-4 py-2 rounded-xl text-xs font-extrabold cursor-pointer transition ${
+              className={`px-4 py-2 rounded-xl text-xs font-extrabold cursor-pointer transition inline-flex items-center gap-2 ${
                 activeTab === t.id
-                  ? "bg-indigo-600 text-white"
-                  : "bg-white dark:bg-slate-900 border border-gray-200 dark:border-slate-800 text-gray-700 dark:text-slate-200"
+                  ? "bg-indigo-600 text-white shadow-sm"
+                  : "bg-white dark:bg-slate-900 border border-gray-200 dark:border-slate-800 text-gray-700 dark:text-slate-200 hover:border-indigo-300"
               }`}
             >
-              {t.label}
+              <span>{t.label}</span>
+              {t.badge > 0 && (
+                <span className="px-1.5 py-0.5 rounded-full text-[10px] font-black bg-amber-400 text-amber-950">
+                  {t.badge}
+                </span>
+              )}
             </button>
           ))}
         </div>
@@ -883,28 +1299,158 @@ export default function SuperAdminPage() {
               </div>
             </form>
 
-            <div className="bg-white dark:bg-slate-900 rounded-2xl border border-gray-200 dark:border-slate-800 overflow-x-auto">
+            {/* Search + Interactive Status Filter Chips */}
+            <div className="bg-white dark:bg-slate-900 rounded-2xl border border-gray-200 dark:border-slate-800 p-3.5 space-y-3">
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
+                <input
+                  value={tenantSearch}
+                  onChange={(e) => {
+                    setTenantSearch(e.target.value);
+                    setTenantPage(1);
+                  }}
+                  placeholder="Search businesses by name, #code, owner email, or industry..."
+                  className="flex-1 bg-gray-50 dark:bg-slate-800 border border-gray-300 dark:border-slate-700 rounded-xl px-3.5 py-2 text-xs text-gray-900 dark:text-white"
+                />
+              </div>
+              <div className="flex flex-wrap gap-2">
+                {[
+                  { id: "all" as const, label: "All", count: tenantCounts.all, activeCls: "bg-slate-900 text-white ring-2 ring-slate-400", idleCls: "bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-200 border-slate-200 dark:border-slate-700" },
+                  { id: "pending_approval" as const, label: "Pending Approval", count: tenantCounts.pending_approval, activeCls: "bg-amber-500 text-white ring-2 ring-amber-300", idleCls: "bg-amber-50 dark:bg-amber-950/50 text-amber-800 dark:text-amber-200 border-amber-200 dark:border-amber-500/40" },
+                  { id: "escalated" as const, label: "Escalated", count: tenantCounts.escalated, activeCls: "bg-rose-600 text-white ring-2 ring-rose-300", idleCls: "bg-rose-50 dark:bg-rose-950/50 text-rose-800 dark:text-rose-200 border-rose-200 dark:border-rose-500/40" },
+                  { id: "active" as const, label: "Active", count: tenantCounts.active, activeCls: "bg-emerald-600 text-white ring-2 ring-emerald-300", idleCls: "bg-emerald-50 dark:bg-emerald-950/50 text-emerald-800 dark:text-emerald-200 border-emerald-200 dark:border-emerald-500/40" },
+                  { id: "paused" as const, label: "Paused / Locked", count: tenantCounts.paused, activeCls: "bg-purple-600 text-white ring-2 ring-purple-300", idleCls: "bg-purple-50 dark:bg-purple-950/50 text-purple-800 dark:text-purple-200 border-purple-200 dark:border-purple-500/40" },
+                ].map((chip) => {
+                  const isActive = tenantFilter === chip.id;
+                  return (
+                    <button
+                      key={chip.id}
+                      type="button"
+                      onClick={() => {
+                        setTenantFilter(chip.id);
+                        setTenantPage(1);
+                      }}
+                      className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full text-xs font-extrabold border transition-all cursor-pointer ${
+                        isActive ? `${chip.activeCls} scale-[1.03] shadow-sm border-transparent` : `${chip.idleCls} hover:opacity-90`
+                      }`}
+                    >
+                      <span>{chip.label}</span>
+                      <span className={`px-1.5 py-0.2 rounded-full text-[10px] ${isActive ? "bg-white/25 text-white" : "bg-black/10 dark:bg-white/10"}`}>
+                        {chip.count}
+                      </span>
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+
+            {/* Mobile (< 768px): 3-Tier Cards */}
+            <div className="block md:hidden space-y-3">
+              {paginatedTenants.length === 0 ? (
+                <div className="bg-white dark:bg-slate-900 rounded-2xl border border-dashed border-gray-300 dark:border-slate-700 p-6 text-center text-xs text-gray-500">
+                  No businesses match this filter.
+                </div>
+              ) : (
+                paginatedTenants.map((t) => {
+                  const isSyncedPartner = Boolean(t.external_store_id);
+                  const badge: MobileCardBadge =
+                    t.status === "pending_approval"
+                      ? { label: t.approval_escalated ? "Escalated Review" : "Pending Approval", variant: "amber" }
+                      : t.status !== "active"
+                      ? { label: "Suspended", variant: "red" }
+                      : t.ai_enabled
+                      ? { label: "AI Active", variant: "emerald" }
+                      : { label: isSyncedPartner ? "Plan Locked" : "AI Disabled", variant: "purple" };
+                  return (
+                    <ResponsiveMobileCard
+                      key={t.id}
+                      avatar={<span className="text-xs font-black">#{t.id}</span>}
+                      title={t.name}
+                      subtitle={`#${t.store_code}${t.industry ? ` · ${t.industry}` : ""}`}
+                      badge={badge}
+                      rows={[
+                        { label: "Owner", value: t.owner_name || t.owner_email || "Unclaimed" },
+                        { label: "Plan / Source", value: `${t.plan_tier} (${isSyncedPartner ? t.partner_slug || "partner" : "Direct"})` },
+                        { label: "Usage (Month)", value: `${t.messages_this_month} msgs · ${t.staff_count} staff` },
+                      ]}
+                      extraActions={[
+                        ...(t.status === "pending_approval"
+                          ? [
+                              {
+                                label: "Approve Now",
+                                variant: "primary" as const,
+                                onClick: () => void handleApproveTenant(t),
+                              },
+                            ]
+                          : []),
+                        {
+                          label: "Open Store",
+                          variant: "secondary" as const,
+                          onClick: () => {
+                            window.location.href = `/?biz=${t.id}`;
+                          },
+                        },
+                        {
+                          label: "Edit",
+                          variant: "secondary" as const,
+                          onClick: () => setEditingTenant(t),
+                        },
+                        {
+                          label: t.status === "active" ? "Pause" : "Resume",
+                          variant: "warning" as const,
+                          onClick: () =>
+                            void handleQuickTenantPatch(t.id, {
+                              status: t.status === "active" ? "suspended" : "active",
+                            }),
+                        },
+                      ]}
+                    />
+                  );
+                })
+              )}
+              <div className="rounded-2xl overflow-hidden border border-gray-200 dark:border-slate-800">
+                <Pagination
+                  currentPage={tenantPage}
+                  totalItems={filteredTenants.length}
+                  pageSize={tenantPageSize}
+                  onPageChange={setTenantPage}
+                  onPageSizeChange={(sz) => {
+                    setTenantPageSize(sz);
+                    setTenantPage(1);
+                  }}
+                  itemName="businesses"
+                />
+              </div>
+            </div>
+
+            {/* Desktop (>= 768px): Standard Table + Pagination */}
+            <div className="hidden md:block bg-white dark:bg-slate-900 rounded-2xl border border-gray-200 dark:border-slate-800 overflow-hidden">
+              <div className="overflow-x-auto">
               <table className="w-full text-left text-xs">
                 <thead className="bg-gray-50 dark:bg-slate-800/70 text-[11px] uppercase text-gray-500 dark:text-slate-300">
                   <tr>
                     <th className="p-3">Business &amp; #Code</th>
                     <th className="p-3">Owner</th>
                     <th className="p-3">Source / Plan</th>
-                    <th className="p-3">AI Eligibility</th>
+                    <th className="p-3">Approval &amp; AI Status</th>
                     <th className="p-3">Directory</th>
                     <th className="p-3">Usage (Mo)</th>
                     <th className="p-3">Actions</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-gray-100 dark:divide-slate-800">
-                  {tenants.map((t) => {
+                  {paginatedTenants.map((t) => {
                     const isSyncedPartner = Boolean(t.external_store_id);
                     const partnerBadge = t.partner_slug || (isSyncedPartner ? "partner" : "Direct");
                     return (
-                    <tr key={t.id}>
+                    <tr key={t.id} className={t.status === "pending_approval" ? "bg-amber-50/40 dark:bg-amber-950/15" : ""}>
                       <td className="p-3">
-                        <div className="font-bold text-gray-900 dark:text-white">
-                          #{t.id} {t.name}
+                        <div className="font-bold text-gray-900 dark:text-white flex items-center gap-1.5">
+                          <span>#{t.id} {t.name}</span>
+                          {t.approval_escalated && t.status === "pending_approval" && (
+                            <span className="px-1.5 py-0.5 rounded-full text-[10px] font-black bg-rose-100 text-rose-800 border border-rose-200">
+                              Escalated
+                            </span>
+                          )}
                         </div>
                         <div className="text-[11px] text-gray-500 font-mono">
                           Code: #{t.store_code} {t.industry ? `| ${t.industry}` : ""} {t.external_store_id ? `| ${partnerBadge} #${t.external_store_id}` : ""}
@@ -932,13 +1478,22 @@ export default function SuperAdminPage() {
                       </td>
                       <td className="p-3">
                         <span
-                          className={`px-2.5 py-1 rounded-full text-[11px] font-bold ${
-                            t.ai_enabled && t.status === "active"
-                              ? "bg-emerald-100 text-emerald-800 dark:bg-emerald-950/60 dark:text-emerald-200"
-                              : "bg-rose-100 text-rose-800 dark:bg-rose-950/60 dark:text-rose-200"
+                          className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[11px] font-bold border ${
+                            t.status === "pending_approval"
+                              ? "bg-amber-100 text-amber-900 border-amber-300 dark:bg-amber-950/60 dark:text-amber-200 dark:border-amber-500/40"
+                              : t.status !== "active"
+                              ? "bg-rose-100 text-rose-800 border-rose-200 dark:bg-rose-950/60 dark:text-rose-200 dark:border-rose-500/40"
+                              : t.ai_enabled
+                              ? "bg-emerald-100 text-emerald-800 border-emerald-200 dark:bg-emerald-950/60 dark:text-emerald-200 dark:border-emerald-500/40"
+                              : "bg-purple-100 text-purple-800 border-purple-200 dark:bg-purple-950/60 dark:text-purple-200 dark:border-purple-500/40"
                           }`}
                         >
-                          {t.status !== "active"
+                          {t.status === "pending_approval" && (
+                            <span className="w-1.5 h-1.5 rounded-full bg-amber-600 animate-pulse" />
+                          )}
+                          {t.status === "pending_approval"
+                            ? "Pending Approval"
+                            : t.status !== "active"
                             ? "Suspended"
                             : t.ai_enabled
                             ? "AI Active"
@@ -972,14 +1527,30 @@ export default function SuperAdminPage() {
                       </td>
                       <td className="p-3">
                         <div className="flex flex-wrap gap-1.5">
+                          {t.status === "pending_approval" && (
+                            <button
+                              type="button"
+                              disabled={togglingTenantId === t.id}
+                              onClick={() => void handleApproveTenant(t)}
+                              className="px-2.5 py-1 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white font-extrabold cursor-pointer disabled:opacity-50"
+                            >
+                              Approve Now
+                            </button>
+                          )}
+                          <a
+                            href={`/?biz=${t.id}`}
+                            className="px-2.5 py-1 rounded-lg bg-sky-50 dark:bg-sky-950/50 text-sky-700 dark:text-sky-200 border border-sky-200 dark:border-sky-500/40 font-bold"
+                          >
+                            Open Store
+                          </a>
                           <button
                             type="button"
                             onClick={() => setEditingTenant(t)}
                             className="px-2.5 py-1 rounded-lg bg-indigo-50 dark:bg-indigo-950/50 text-indigo-700 dark:text-indigo-200 font-bold cursor-pointer"
                           >
-                            Link Owner / #Code
+                            Edit
                           </button>
-                          {!isSyncedPartner && (
+                          {!isSyncedPartner && t.status === "active" && (
                             <button
                               type="button"
                               onClick={() =>
@@ -1017,6 +1588,18 @@ export default function SuperAdminPage() {
                   })}
                 </tbody>
               </table>
+              </div>
+              <Pagination
+                currentPage={tenantPage}
+                totalItems={filteredTenants.length}
+                pageSize={tenantPageSize}
+                onPageChange={setTenantPage}
+                onPageSizeChange={(sz) => {
+                  setTenantPageSize(sz);
+                  setTenantPage(1);
+                }}
+                itemName="businesses"
+              />
             </div>
 
             <div className="bg-slate-100/80 dark:bg-slate-900/60 rounded-2xl border border-gray-200 dark:border-slate-800 p-3.5 text-xs text-gray-700 dark:text-slate-300 flex flex-wrap items-center justify-between gap-3">
@@ -1047,7 +1630,7 @@ export default function SuperAdminPage() {
                   Add team logins (Developer / Super Admin) or Direct Business Owners. Qidvent store owners also sync automatically when active.
                 </p>
               </div>
-              <div className="grid grid-cols-1 sm:grid-cols-5 gap-2.5">
+              <div className="grid grid-cols-1 sm:grid-cols-6 gap-2.5">
                 <input
                   type="email"
                   required
@@ -1064,6 +1647,12 @@ export default function SuperAdminPage() {
                   className="bg-gray-50 dark:bg-slate-800 border border-gray-300 dark:border-slate-700 rounded-xl px-3 py-2 text-xs"
                 />
                 <input
+                  value={newOwnerPhone}
+                  onChange={(e) => setNewOwnerPhone(e.target.value)}
+                  placeholder="Phone (Optional)"
+                  className="bg-gray-50 dark:bg-slate-800 border border-gray-300 dark:border-slate-700 rounded-xl px-3 py-2 text-xs"
+                />
+                <input
                   type="password"
                   required
                   minLength={6}
@@ -1077,9 +1666,9 @@ export default function SuperAdminPage() {
                   onChange={(e) => setNewOwnerRole(e.target.value as "super_admin" | "developer" | "store_owner")}
                   className="bg-gray-50 dark:bg-slate-800 border border-gray-300 dark:border-slate-700 rounded-xl px-3 py-2 text-xs"
                 >
+                  <option value="store_owner">Direct Business Owner</option>
                   <option value="developer">Developer</option>
                   <option value="super_admin">Super Admin</option>
-                  <option value="store_owner">Direct Business Owner</option>
                 </select>
                 <button
                   type="submit"
@@ -1091,56 +1680,518 @@ export default function SuperAdminPage() {
               </div>
             </form>
 
-            <div className="bg-white dark:bg-slate-900 rounded-2xl border border-gray-200 dark:border-slate-800 overflow-x-auto">
+            {/* Users Search & Interactive Status Chips */}
+            <div className="bg-white dark:bg-slate-900 rounded-2xl border border-gray-200 dark:border-slate-800 p-3.5 space-y-3">
+              <input
+                value={userSearch}
+                onChange={(e) => {
+                  setUserSearch(e.target.value);
+                  setUserPage(1);
+                }}
+                placeholder="Search users by name, email, phone, or role..."
+                className="w-full bg-gray-50 dark:bg-slate-800 border border-gray-300 dark:border-slate-700 rounded-xl px-3.5 py-2 text-xs text-gray-900 dark:text-white"
+              />
+              <div className="flex flex-wrap gap-2">
+                {[
+                  { id: "all" as const, label: "All Users", count: userCounts.all, activeCls: "bg-slate-900 text-white ring-2 ring-slate-400", idleCls: "bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-200 border-slate-200 dark:border-slate-700" },
+                  { id: "ready_to_approve" as const, label: "Ready to Approve", count: userCounts.ready_to_approve, activeCls: "bg-emerald-600 text-white ring-2 ring-emerald-300", idleCls: "bg-emerald-50 dark:bg-emerald-950/50 text-emerald-800 dark:text-emerald-200 border-emerald-200 dark:border-emerald-500/40" },
+                  { id: "email_confirmed" as const, label: "Email Confirmed", count: userCounts.email_confirmed, activeCls: "bg-sky-600 text-white ring-2 ring-sky-300", idleCls: "bg-sky-50 dark:bg-sky-950/50 text-sky-800 dark:text-sky-200 border-sky-200 dark:border-sky-500/40" },
+                  { id: "unconfirmed_email" as const, label: "Unconfirmed Email", count: userCounts.unconfirmed_email, activeCls: "bg-amber-500 text-white ring-2 ring-amber-300", idleCls: "bg-amber-50 dark:bg-amber-950/50 text-amber-800 dark:text-amber-200 border-amber-200 dark:border-amber-500/40" },
+                  { id: "pending_review" as const, label: "Pending Approval", count: userCounts.pending_review, activeCls: "bg-yellow-500 text-slate-950 ring-2 ring-yellow-300", idleCls: "bg-yellow-50 dark:bg-yellow-950/40 text-yellow-800 dark:text-yellow-200 border-yellow-200 dark:border-yellow-500/40" },
+                  { id: "approved" as const, label: "Approved", count: userCounts.approved, activeCls: "bg-teal-600 text-white ring-2 ring-teal-300", idleCls: "bg-teal-50 dark:bg-teal-950/50 text-teal-800 dark:text-teal-200 border-teal-200 dark:border-teal-500/40" },
+                  { id: "suspended" as const, label: "Suspended", count: userCounts.suspended, activeCls: "bg-rose-600 text-white ring-2 ring-rose-300", idleCls: "bg-rose-50 dark:bg-rose-950/50 text-rose-800 dark:text-rose-200 border-rose-200 dark:border-rose-500/40" },
+                ].map((chip) => {
+                  const isActive = userFilter === chip.id;
+                  return (
+                    <button
+                      key={chip.id}
+                      type="button"
+                      onClick={() => {
+                        setUserFilter(chip.id);
+                        setUserPage(1);
+                      }}
+                      className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full text-xs font-extrabold border transition-all cursor-pointer ${
+                        isActive ? `${chip.activeCls} scale-[1.03] shadow-sm border-transparent` : `${chip.idleCls} hover:opacity-90`
+                      }`}
+                    >
+                      <span>{chip.label}</span>
+                      <span className={`px-1.5 py-0.2 rounded-full text-[10px] ${isActive ? "bg-white/25 text-white" : "bg-black/10 dark:bg-white/10"}`}>
+                        {chip.count}
+                      </span>
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+
+            {/* Mobile (< 768px): 3-Tier Cards */}
+            <div className="block md:hidden space-y-3">
+              {paginatedUsers.length === 0 ? (
+                <div className="bg-white dark:bg-slate-900 rounded-2xl border border-dashed border-gray-300 dark:border-slate-700 p-6 text-center text-xs text-gray-500">
+                  No users match this filter.
+                </div>
+              ) : (
+                paginatedUsers.map((u) => {
+                  const verified = u.email_verified !== false;
+                  const statusBadge: MobileCardBadge =
+                    u.status === "active"
+                      ? { label: "Approved", variant: "emerald" }
+                      : u.status === "pending_review"
+                      ? { label: verified ? "Ready to Approve" : "Pending (Unconfirmed)", variant: "amber" }
+                      : { label: "Suspended", variant: "red" };
+                  return (
+                    <ResponsiveMobileCard
+                      key={u.id}
+                      avatar={<span className="text-xs font-black">{(u.full_name || u.email).slice(0, 2).toUpperCase()}</span>}
+                      title={u.full_name || u.email}
+                      subtitle={u.email}
+                      badge={statusBadge}
+                      rows={[
+                        { label: "Email Status", value: verified ? "Email Confirmed" : "Email Unconfirmed", highlight: !verified },
+                        { label: "Role", value: u.role.toUpperCase() },
+                        { label: "Phone / Stores", value: `${u.phone || "No phone"} · ${u.owned_store_count} store(s)` },
+                      ]}
+                      extraActions={[
+                        ...(u.status === "pending_review"
+                          ? [
+                              {
+                                label: verified ? "Approve" : "Approve Anyway",
+                                variant: (verified ? "primary" : "warning") as "primary" | "warning",
+                                onClick: () => {
+                                  if (verified) {
+                                    void handleApproveUser(u);
+                                  } else {
+                                    setAdminConfirmNotes("");
+                                    setAdminConfirm({
+                                      title: "Approve Account Without Confirmed Email?",
+                                      message: `${u.email} has NOT confirmed their email yet. As Super Admin you can override and activate their account now; their Email Unconfirmed badge stays visible until verified.`,
+                                      confirmLabel: "Approve Anyway",
+                                      tone: "amber",
+                                      onConfirm: async () => handleApproveUser(u),
+                                    });
+                                  }
+                                },
+                              },
+                            ]
+                          : []),
+                        ...(!verified
+                          ? [
+                              {
+                                label: "Mark Verified",
+                                variant: "secondary" as const,
+                                onClick: () => void handleMarkUserVerified(u),
+                              },
+                            ]
+                          : []),
+                        {
+                          label: "Send Reset",
+                          variant: "secondary" as const,
+                          onClick: () => {
+                            setAdminConfirmNotes("");
+                            setAdminConfirm({
+                              title: "Send Password Reset & Temp Credentials?",
+                              message: `A temporary password and confirmation link will be emailed directly to ${u.email}. The new password only takes effect when they confirm from their email.`,
+                              confirmLabel: "Send Reset Email",
+                              tone: "indigo",
+                              onConfirm: async () => handleSendUserReset(u),
+                            });
+                          },
+                        },
+                        {
+                          label: u.status === "active" ? "Suspend" : "Activate",
+                          variant: "danger" as const,
+                          onClick: () =>
+                            void handleUpdateUserPatch(u.id, {
+                              status: u.status === "active" ? "suspended" : "active",
+                            }),
+                        },
+                      ]}
+                    />
+                  );
+                })
+              )}
+              <div className="rounded-2xl overflow-hidden border border-gray-200 dark:border-slate-800">
+                <Pagination
+                  currentPage={userPage}
+                  totalItems={filteredUsers.length}
+                  pageSize={userPageSize}
+                  onPageChange={setUserPage}
+                  onPageSizeChange={(sz) => {
+                    setUserPageSize(sz);
+                    setUserPage(1);
+                  }}
+                  itemName="users"
+                />
+              </div>
+            </div>
+
+            {/* Desktop (>= 768px): Table + Pagination */}
+            <div className="hidden md:block bg-white dark:bg-slate-900 rounded-2xl border border-gray-200 dark:border-slate-800 overflow-hidden">
+              <div className="overflow-x-auto">
               <table className="w-full text-left text-xs">
                 <thead className="bg-gray-50 dark:bg-slate-800/70 text-[11px] uppercase text-gray-500 dark:text-slate-300">
                   <tr>
-                    <th className="p-3">User</th>
-                    <th className="p-3">Role</th>
-                    <th className="p-3">Linked Stores</th>
-                    <th className="p-3">Status</th>
+                    <th className="p-3">User &amp; Contact</th>
+                    <th className="p-3">Email Verification</th>
+                    <th className="p-3">Role / Stores</th>
+                    <th className="p-3">Account Status</th>
                     <th className="p-3">Actions</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-gray-100 dark:divide-slate-800">
-                  {users.map((u) => (
-                    <tr key={u.id}>
+                  {paginatedUsers.map((u) => {
+                    const verified = u.email_verified !== false;
+                    const readyToApprove = verified && u.status === "pending_review";
+                    return (
+                    <tr key={u.id} className={readyToApprove ? "bg-emerald-50/40 dark:bg-emerald-950/15" : ""}>
                       <td className="p-3">
-                        <div className="font-bold">{u.full_name}</div>
+                        <div className="font-bold text-gray-900 dark:text-white">{u.full_name}</div>
                         <div className="text-[11px] text-gray-500">{u.email}</div>
-                      </td>
-                      <td className="p-3 uppercase font-bold text-[11px]">{u.role}</td>
-                      <td className="p-3">
-                        {u.owned_store_count} store(s)
+                        {u.phone && <div className="text-[11px] text-gray-400 font-mono">{u.phone}</div>}
                       </td>
                       <td className="p-3">
                         <span
-                          className={`px-2 py-0.5 rounded-full text-[11px] font-bold ${
-                            u.status === "active"
-                              ? "bg-emerald-100 text-emerald-800 dark:bg-emerald-950/60 dark:text-emerald-200"
-                              : "bg-rose-100 text-rose-800"
+                          className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[11px] font-bold border ${
+                            verified
+                              ? "bg-sky-50 text-sky-800 border-sky-200 dark:bg-sky-950/60 dark:text-sky-200 dark:border-sky-500/40"
+                              : "bg-amber-50 text-amber-800 border-amber-200 dark:bg-amber-950/60 dark:text-amber-200 dark:border-amber-500/40"
                           }`}
                         >
-                          {u.status}
+                          {verified ? "Email Confirmed" : "Email Unconfirmed"}
                         </span>
                       </td>
-                      <td className="p-3 flex gap-1.5">
-                        <button
-                          type="button"
-                          onClick={() =>
-                            void handleUpdateUserPatch(u.id, {
-                              status: u.status === "active" ? "suspended" : "active",
-                            })
-                          }
-                          className="px-2.5 py-1 rounded-lg bg-gray-100 dark:bg-slate-800 font-bold cursor-pointer"
+                      <td className="p-3">
+                        <div className="uppercase font-bold text-[11px]">{u.role}</div>
+                        <div className="text-[11px] text-gray-500">{u.owned_store_count} store(s)</div>
+                      </td>
+                      <td className="p-3">
+                        <span
+                          className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[11px] font-bold border ${
+                            u.status === "active"
+                              ? "bg-emerald-100 text-emerald-800 border-emerald-200 dark:bg-emerald-950/60 dark:text-emerald-200 dark:border-emerald-500/40"
+                              : u.status === "pending_review"
+                              ? "bg-yellow-100 text-yellow-900 border-yellow-300 dark:bg-yellow-950/50 dark:text-yellow-200 dark:border-yellow-500/40"
+                              : "bg-rose-100 text-rose-800 border-rose-200 dark:bg-rose-950/60 dark:text-rose-200 dark:border-rose-500/40"
+                          }`}
                         >
-                          {u.status === "active" ? "Suspend" : "Activate"}
-                        </button>
+                          {u.status === "pending_review" && (
+                            <span className="w-1.5 h-1.5 rounded-full bg-amber-600 animate-pulse" />
+                          )}
+                          {readyToApprove
+                            ? "Ready to Approve"
+                            : u.status === "pending_review"
+                            ? "Pending Review"
+                            : u.status === "active"
+                            ? "Approved"
+                            : "Suspended"}
+                        </span>
+                      </td>
+                      <td className="p-3">
+                        <div className="flex flex-wrap gap-1.5">
+                          {u.status === "pending_review" && (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                if (verified) {
+                                  void handleApproveUser(u);
+                                } else {
+                                  setAdminConfirmNotes("");
+                                  setAdminConfirm({
+                                    title: "Approve Account Without Confirmed Email?",
+                                    message: `${u.email} has NOT confirmed their email yet. As Super Admin you can override and approve their account immediately; Email Unconfirmed remains visible until verified.`,
+                                    confirmLabel: "Approve Anyway",
+                                    tone: "amber",
+                                    onConfirm: async () => handleApproveUser(u),
+                                  });
+                                }
+                              }}
+                              className={`px-2.5 py-1 rounded-lg font-extrabold cursor-pointer ${
+                                verified
+                                  ? "bg-emerald-600 hover:bg-emerald-700 text-white"
+                                  : "bg-amber-500 hover:bg-amber-600 text-white"
+                              }`}
+                            >
+                              {verified ? "Approve" : "Approve Anyway"}
+                            </button>
+                          )}
+                          {!verified && (
+                            <button
+                              type="button"
+                              onClick={() => void handleMarkUserVerified(u)}
+                              className="px-2.5 py-1 rounded-lg bg-sky-50 dark:bg-sky-950/50 text-sky-700 dark:text-sky-200 border border-sky-200 dark:border-sky-500/40 font-bold cursor-pointer"
+                            >
+                              Mark Verified
+                            </button>
+                          )}
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setAdminConfirmNotes("");
+                              setAdminConfirm({
+                                title: "Send Password Reset & Temp Credentials?",
+                                message: `Generate temporary login credentials and email a confirmation link strictly to ${u.email}. Their password stays unchanged until they click the confirmation link.`,
+                                confirmLabel: "Send Reset Email",
+                                tone: "indigo",
+                                onConfirm: async () => handleSendUserReset(u),
+                              });
+                            }}
+                            className="px-2.5 py-1 rounded-lg bg-indigo-50 dark:bg-indigo-950/50 text-indigo-700 dark:text-indigo-200 font-bold cursor-pointer"
+                          >
+                            Send Reset
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() =>
+                              void handleUpdateUserPatch(u.id, {
+                                status: u.status === "active" ? "suspended" : "active",
+                              })
+                            }
+                            className="px-2.5 py-1 rounded-lg bg-gray-100 dark:bg-slate-800 font-bold cursor-pointer"
+                          >
+                            {u.status === "active" ? "Suspend" : "Activate"}
+                          </button>
+                        </div>
                       </td>
                     </tr>
-                  ))}
+                    );
+                  })}
                 </tbody>
               </table>
+              </div>
+              <Pagination
+                currentPage={userPage}
+                totalItems={filteredUsers.length}
+                pageSize={userPageSize}
+                onPageChange={setUserPage}
+                onPageSizeChange={(sz) => {
+                  setUserPageSize(sz);
+                  setUserPage(1);
+                }}
+                itemName="users"
+              />
+            </div>
+          </div>
+        )}
+
+        {/* TAB: SETUP HELP REQUESTS */}
+        {activeTab === "help" && (
+          <div className="space-y-4">
+            <div className="bg-white dark:bg-slate-900 rounded-2xl border border-gray-200 dark:border-slate-800 p-3.5 space-y-3">
+              <input
+                value={helpSearch}
+                onChange={(e) => {
+                  setHelpSearch(e.target.value);
+                  setHelpPage(1);
+                }}
+                placeholder="Search help requests by store, requester email, topic, or message..."
+                className="w-full bg-gray-50 dark:bg-slate-800 border border-gray-300 dark:border-slate-700 rounded-xl px-3.5 py-2 text-xs text-gray-900 dark:text-white"
+              />
+              <div className="flex flex-wrap gap-2">
+                {[
+                  { id: "all" as const, label: "All Requests", count: helpCounts.all, activeCls: "bg-slate-900 text-white ring-2 ring-slate-400", idleCls: "bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-200 border-slate-200 dark:border-slate-700" },
+                  { id: "open" as const, label: "Open", count: helpCounts.open, activeCls: "bg-amber-500 text-white ring-2 ring-amber-300", idleCls: "bg-amber-50 dark:bg-amber-950/50 text-amber-800 dark:text-amber-200 border-amber-200 dark:border-amber-500/40" },
+                  { id: "in_progress" as const, label: "In Progress", count: helpCounts.in_progress, activeCls: "bg-sky-600 text-white ring-2 ring-sky-300", idleCls: "bg-sky-50 dark:bg-sky-950/50 text-sky-800 dark:text-sky-200 border-sky-200 dark:border-sky-500/40" },
+                  { id: "resolved" as const, label: "Resolved", count: helpCounts.resolved, activeCls: "bg-emerald-600 text-white ring-2 ring-emerald-300", idleCls: "bg-emerald-50 dark:bg-emerald-950/50 text-emerald-800 dark:text-emerald-200 border-emerald-200 dark:border-emerald-500/40" },
+                ].map((chip) => {
+                  const isActive = helpFilter === chip.id;
+                  return (
+                    <button
+                      key={chip.id}
+                      type="button"
+                      onClick={() => {
+                        setHelpFilter(chip.id);
+                        setHelpPage(1);
+                      }}
+                      className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full text-xs font-extrabold border transition-all cursor-pointer ${
+                        isActive ? `${chip.activeCls} scale-[1.03] shadow-sm border-transparent` : `${chip.idleCls} hover:opacity-90`
+                      }`}
+                    >
+                      <span>{chip.label}</span>
+                      <span className={`px-1.5 py-0.2 rounded-full text-[10px] ${isActive ? "bg-white/25 text-white" : "bg-black/10 dark:bg-white/10"}`}>
+                        {chip.count}
+                      </span>
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+
+            {/* Mobile (< 768px): 3-Tier Cards */}
+            <div className="block md:hidden space-y-3">
+              {paginatedHelp.length === 0 ? (
+                <div className="bg-white dark:bg-slate-900 rounded-2xl border border-dashed border-gray-300 dark:border-slate-700 p-6 text-center text-xs text-gray-500">
+                  No setup help requests found.
+                </div>
+              ) : (
+                paginatedHelp.map((req) => (
+                  <ResponsiveMobileCard
+                    key={req.id}
+                    avatar={<span className="text-xs font-black">#{req.id}</span>}
+                    title={`${req.business_name} - ${req.topic}`}
+                    subtitle={req.requester_email}
+                    badge={{
+                      label: req.status.replace("_", " "),
+                      variant: req.status === "resolved" ? "emerald" : req.status === "in_progress" ? "blue" : "amber",
+                    }}
+                    rows={[
+                      { label: "Requester", value: req.requester_name || req.requester_email },
+                      { label: "Admin Access", value: req.allow_admin_access ? "Authorized" : "Guidance Only" },
+                      { label: "Details", value: req.message },
+                    ]}
+                    extraActions={[
+                      {
+                        label: "Open Store",
+                        variant: "primary",
+                        onClick: () => {
+                          window.location.href = `/?biz=${req.business_id}`;
+                        },
+                      },
+                      ...(req.status !== "in_progress"
+                        ? [
+                            {
+                              label: "In Progress",
+                              variant: "secondary" as const,
+                              onClick: () => void handleUpdateHelpRequest(req.id, "in_progress"),
+                            },
+                          ]
+                        : []),
+                      ...(req.status !== "resolved"
+                        ? [
+                            {
+                              label: "Resolve",
+                              variant: "primary" as const,
+                              onClick: () => {
+                                setAdminConfirmNotes(req.admin_notes || "");
+                                setAdminConfirm({
+                                  title: `Mark Setup Request #${req.id} Resolved`,
+                                  message: `Send an email summary back to ${req.requester_email} letting them know their setup request for ${req.business_name} is complete.`,
+                                  confirmLabel: "Mark Resolved",
+                                  tone: "emerald",
+                                  requireNotes: true,
+                                  onConfirm: async (notes) => handleUpdateHelpRequest(req.id, "resolved", notes),
+                                });
+                              },
+                            },
+                          ]
+                        : []),
+                    ]}
+                  />
+                ))
+              )}
+              <div className="rounded-2xl overflow-hidden border border-gray-200 dark:border-slate-800">
+                <Pagination
+                  currentPage={helpPage}
+                  totalItems={filteredHelp.length}
+                  pageSize={helpPageSize}
+                  onPageChange={setHelpPage}
+                  onPageSizeChange={(sz) => {
+                    setHelpPageSize(sz);
+                    setHelpPage(1);
+                  }}
+                  itemName="requests"
+                />
+              </div>
+            </div>
+
+            {/* Desktop (>= 768px): Table + Pagination */}
+            <div className="hidden md:block bg-white dark:bg-slate-900 rounded-2xl border border-gray-200 dark:border-slate-800 overflow-hidden">
+              <div className="overflow-x-auto">
+                <table className="w-full text-left text-xs">
+                  <thead className="bg-gray-50 dark:bg-slate-800/70 text-[11px] uppercase text-gray-500 dark:text-slate-300">
+                    <tr>
+                      <th className="p-3">Business &amp; Topic</th>
+                      <th className="p-3">Requester</th>
+                      <th className="p-3">Message</th>
+                      <th className="p-3">Status</th>
+                      <th className="p-3">Actions</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-gray-100 dark:divide-slate-800">
+                    {paginatedHelp.map((req) => (
+                      <tr key={req.id}>
+                        <td className="p-3">
+                          <div className="font-bold text-gray-900 dark:text-white">{req.business_name}</div>
+                          <div className="text-[11px] text-indigo-600 dark:text-indigo-300 font-semibold">{req.topic}</div>
+                        </td>
+                        <td className="p-3">
+                          <div className="font-semibold">{req.requester_name || "Owner"}</div>
+                          <div className="text-[11px] text-gray-500">{req.requester_email}</div>
+                        </td>
+                        <td className="p-3 max-w-sm">
+                          <p className="text-gray-700 dark:text-slate-200 line-clamp-2">{req.message}</p>
+                          {req.admin_notes && (
+                            <p className="text-[11px] text-emerald-700 dark:text-emerald-300 mt-1">
+                              Note: {req.admin_notes}
+                            </p>
+                          )}
+                        </td>
+                        <td className="p-3">
+                          <span
+                            className={`px-2.5 py-1 rounded-full text-[11px] font-bold capitalize border ${
+                              req.status === "resolved"
+                                ? "bg-emerald-100 text-emerald-800 border-emerald-200 dark:bg-emerald-950/60 dark:text-emerald-200"
+                                : req.status === "in_progress"
+                                ? "bg-sky-100 text-sky-800 border-sky-200 dark:bg-sky-950/60 dark:text-sky-200"
+                                : "bg-amber-100 text-amber-800 border-amber-200 dark:bg-amber-950/60 dark:text-amber-200"
+                            }`}
+                          >
+                            {req.status.replace("_", " ")}
+                          </span>
+                        </td>
+                        <td className="p-3">
+                          <div className="flex flex-wrap gap-1.5">
+                            <a
+                              href={`/?biz=${req.business_id}`}
+                              className="px-2.5 py-1 rounded-lg bg-sky-50 dark:bg-sky-950/50 text-sky-700 dark:text-sky-200 border border-sky-200 font-bold"
+                            >
+                              Open Store to Assist
+                            </a>
+                            {req.status !== "in_progress" && req.status !== "resolved" && (
+                              <button
+                                type="button"
+                                onClick={() => void handleUpdateHelpRequest(req.id, "in_progress")}
+                                className="px-2.5 py-1 rounded-lg bg-gray-100 dark:bg-slate-800 font-bold cursor-pointer"
+                              >
+                                In Progress
+                              </button>
+                            )}
+                            {req.status !== "resolved" && (
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setAdminConfirmNotes(req.admin_notes || "");
+                                  setAdminConfirm({
+                                    title: `Resolve Request #${req.id}`,
+                                    message: `Mark ${req.business_name}'s help request resolved and email ${req.requester_email}.`,
+                                    confirmLabel: "Mark Resolved",
+                                    tone: "emerald",
+                                    requireNotes: true,
+                                    onConfirm: async (notes) => handleUpdateHelpRequest(req.id, "resolved", notes),
+                                  });
+                                }}
+                                className="px-2.5 py-1 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white font-bold cursor-pointer"
+                              >
+                                Resolve
+                              </button>
+                            )}
+                          </div>
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+              <Pagination
+                currentPage={helpPage}
+                totalItems={filteredHelp.length}
+                pageSize={helpPageSize}
+                onPageChange={setHelpPage}
+                onPageSizeChange={(sz) => {
+                  setHelpPageSize(sz);
+                  setHelpPage(1);
+                }}
+                itemName="requests"
+              />
             </div>
           </div>
         )}
@@ -1460,38 +2511,174 @@ export default function SuperAdminPage() {
                   />
                 </div>
               </div>
-              <button
-                type="submit"
-                disabled={savingBot}
-                className="px-4 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-extrabold cursor-pointer disabled:opacity-50"
-              >
-                {savingBot ? "Saving..." : "Save Platform AI"}
-              </button>
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                <div>
+                  <label className="block text-[11px] font-semibold mb-1">
+                    Software / Platform Developer Name
+                  </label>
+                  <input
+                    value={botDeveloperName}
+                    onChange={(e) => setBotDeveloperName(e.target.value)}
+                    placeholder="Shown in Help Center & AI responses"
+                    className="w-full bg-gray-50 dark:bg-slate-800 border border-gray-300 dark:border-slate-700 rounded-xl px-3 py-2 text-xs"
+                  />
+                </div>
+                <div>
+                  <label className="block text-[11px] font-semibold mb-1">
+                    Platform Support Email
+                  </label>
+                  <input
+                    type="email"
+                    value={botSupportEmail}
+                    onChange={(e) => setBotSupportEmail(e.target.value)}
+                    placeholder="support@example.com"
+                    className="w-full bg-gray-50 dark:bg-slate-800 border border-gray-300 dark:border-slate-700 rounded-xl px-3 py-2 text-xs"
+                  />
+                </div>
+              </div>
+              <label className="inline-flex items-center gap-2 text-[11px] text-gray-600 dark:text-slate-300 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={botShareDevInAi}
+                  onChange={(e) => setBotShareDevInAi(e.target.checked)}
+                  className="rounded text-indigo-600"
+                />
+                <span>Allow AI assistant &amp; Help Center to share Developer Name publicly</span>
+              </label>
+              <div>
+                <button
+                  type="submit"
+                  disabled={savingBot}
+                  className="px-4 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-extrabold cursor-pointer disabled:opacity-50"
+                >
+                  {savingBot ? "Saving..." : "Save Platform AI"}
+                </button>
+              </div>
             </form>
 
-            <form
-              onSubmit={handleUploadPlatformFaq}
-              className="bg-white dark:bg-slate-900 rounded-2xl border border-gray-200 dark:border-slate-800 p-4 sm:p-5 space-y-3"
-            >
-              <h2 className="text-sm font-extrabold">Add Platform Pricing &amp; Onboarding FAQ</h2>
-              <p className="text-xs text-gray-500 dark:text-slate-400">
-                Paste pricing plans, setup instructions, or FAQs here for prospects chatting on WhatsApp.
-              </p>
-              <textarea
-                rows={10}
-                value={faqText}
-                onChange={(e) => setFaqText(e.target.value)}
-                placeholder="Example: Starter Plan ($29/mo or NGN 10,000/mo)... Growth Plan includes AI & Webhook automation..."
-                className="w-full bg-gray-50 dark:bg-slate-800 border border-gray-300 dark:border-slate-700 rounded-xl px-3 py-2 text-xs"
-              />
-              <button
-                type="submit"
-                disabled={savingFaq || faqText.trim().length < 10}
-                className="px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-extrabold cursor-pointer disabled:opacity-50"
+            <div className="space-y-4">
+              <form
+                onSubmit={handleUploadPlatformFaq}
+                className="bg-white dark:bg-slate-900 rounded-2xl border border-gray-200 dark:border-slate-800 p-4 sm:p-5 space-y-3"
               >
-                {savingFaq ? "Indexing..." : "Index Platform FAQ"}
-              </button>
-            </form>
+                <h2 className="text-sm font-extrabold">Add Knowledge Text / FAQ ({platformBot.name})</h2>
+                <p className="text-xs text-gray-500 dark:text-slate-400">
+                  Add company leadership, owner bio, pricing plans, POS setup, or policies. Use different Source Names for separate topics.
+                </p>
+                <input
+                  value={faqFilename}
+                  onChange={(e) => setFaqFilename(e.target.value)}
+                  placeholder="Source Name (e.g. company_profile.txt, pricing.txt)"
+                  className="w-full bg-gray-50 dark:bg-slate-800 border border-gray-300 dark:border-slate-700 rounded-xl px-3 py-2 text-xs"
+                />
+                <textarea
+                  rows={6}
+                  value={faqText}
+                  onChange={(e) => setFaqText(e.target.value)}
+                  placeholder="Example: Founded by... Starter Plan is... Support hours..."
+                  className="w-full bg-gray-50 dark:bg-slate-800 border border-gray-300 dark:border-slate-700 rounded-xl px-3 py-2 text-xs"
+                />
+                <button
+                  type="submit"
+                  disabled={savingFaq || faqText.trim().length < 10}
+                  className="px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-extrabold cursor-pointer disabled:opacity-50"
+                >
+                  {savingFaq ? "Indexing..." : "Save & Index Knowledge"}
+                </button>
+              </form>
+
+              <form
+                onSubmit={handleImportPlatformUrl}
+                className="bg-white dark:bg-slate-900 rounded-2xl border border-gray-200 dark:border-slate-800 p-4 sm:p-5 space-y-2.5"
+              >
+                <h3 className="text-xs font-extrabold uppercase tracking-wide">Import from Website URL</h3>
+                <div className="flex gap-2">
+                  <input
+                    type="url"
+                    required
+                    value={botWebUrl}
+                    onChange={(e) => setBotWebUrl(e.target.value)}
+                    placeholder="https://yourplatform.com"
+                    className="flex-1 bg-gray-50 dark:bg-slate-800 border border-gray-300 dark:border-slate-700 rounded-xl px-3 py-2 text-xs"
+                  />
+                  <button
+                    type="submit"
+                    disabled={importingBotKnowledge || !botWebUrl.trim()}
+                    className="px-3.5 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-extrabold cursor-pointer disabled:opacity-50 shrink-0"
+                  >
+                    {importingBotKnowledge ? "Importing..." : "Import URL"}
+                  </button>
+                </div>
+                <label className="inline-flex items-center gap-2 text-[11px] text-gray-500 dark:text-slate-400 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={botWebFollow}
+                    onChange={(e) => setBotWebFollow(e.target.checked)}
+                    className="rounded text-indigo-600"
+                  />
+                  <span>Also scan Pricing / About / FAQ links on this domain</span>
+                </label>
+              </form>
+
+              <form
+                onSubmit={handleUploadPlatformPdf}
+                className="bg-white dark:bg-slate-900 rounded-2xl border border-gray-200 dark:border-slate-800 p-4 sm:p-5 space-y-2.5"
+              >
+                <h3 className="text-xs font-extrabold uppercase tracking-wide">Upload PDF Brochure / Guide</h3>
+                <div className="flex flex-wrap items-center gap-2">
+                  <input
+                    type="file"
+                    accept=".pdf"
+                    onChange={(e) => setBotPdfFile(e.target.files?.[0] || null)}
+                    className="flex-1 text-xs text-gray-600 dark:text-slate-300"
+                  />
+                  <button
+                    type="submit"
+                    disabled={importingBotKnowledge || !botPdfFile}
+                    className="px-3.5 py-2 rounded-xl bg-sky-600 hover:bg-sky-700 text-white text-xs font-extrabold cursor-pointer disabled:opacity-50 shrink-0"
+                  >
+                    Upload PDF
+                  </button>
+                </div>
+              </form>
+            </div>
+          </div>
+
+          <div className="bg-white dark:bg-slate-900 rounded-2xl border border-gray-200 dark:border-slate-800 p-4 space-y-2.5">
+            <h3 className="text-xs font-extrabold uppercase tracking-wide">
+              Indexed Knowledge Sources for {platformBot.name} ({botCatalogSources.length})
+            </h3>
+            {botCatalogSources.length === 0 ? (
+              <p className="text-xs text-gray-500 dark:text-slate-400">
+                No knowledge sources indexed yet for {platformBot.name}. Add text, upload a PDF, or import a website URL above.
+              </p>
+            ) : (
+              <div className="grid sm:grid-cols-2 gap-2.5">
+                {botCatalogSources.map((src) => (
+                  <div
+                    key={src.filename}
+                    className="rounded-xl border border-gray-200 dark:border-slate-700 bg-gray-50 dark:bg-slate-800/70 p-3 flex items-start justify-between gap-2"
+                  >
+                    <div className="min-w-0">
+                      <div className="text-xs font-bold truncate">{src.filename}</div>
+                      <div className="text-[11px] text-gray-500 dark:text-slate-400 line-clamp-2 mt-0.5">
+                        {src.preview}...
+                      </div>
+                      <div className="text-[10px] text-emerald-700 dark:text-emerald-300 font-semibold mt-1">
+                        {src.chunk_count} chunk(s)
+                      </div>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => void handleDeletePlatformSource(src.filename)}
+                      className="px-2 py-1 rounded-lg bg-rose-50 dark:bg-rose-950/40 text-rose-700 dark:text-rose-300 text-[11px] font-bold cursor-pointer shrink-0"
+                    >
+                      Remove
+                    </button>
+                  </div>
+                ))}
+              </div>
+            )}
           </div>
           </div>
         )}
@@ -1568,6 +2755,73 @@ export default function SuperAdminPage() {
                 className="px-4 py-1.5 rounded-xl bg-indigo-600 text-white text-xs font-extrabold cursor-pointer"
               >
                 Save Changes
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      <AccountSettingsModal
+        open={showAccountModal}
+        onClose={() => setShowAccountModal(false)}
+        onUpdated={loadAdminData}
+      />
+
+      {adminConfirm && (
+        <div
+          className="fixed inset-0 z-50 bg-slate-950/70 flex items-center justify-center p-4"
+          onClick={() => !adminConfirmBusy && setAdminConfirm(null)}
+        >
+          <div
+            className="w-full max-w-md bg-white dark:bg-slate-900 rounded-2xl border border-gray-200 dark:border-slate-800 p-5 space-y-3.5 shadow-2xl"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <h3 className="text-sm font-black text-gray-900 dark:text-white">{adminConfirm.title}</h3>
+            <p className="text-xs text-gray-600 dark:text-slate-300 leading-relaxed">{adminConfirm.message}</p>
+            {adminConfirm.requireNotes && (
+              <div>
+                <label className="block text-[11px] font-bold text-gray-700 dark:text-slate-200 mb-1">
+                  Admin Notes for Owner (Optional)
+                </label>
+                <textarea
+                  rows={3}
+                  value={adminConfirmNotes}
+                  onChange={(e) => setAdminConfirmNotes(e.target.value)}
+                  placeholder="Summary of configuration changes made..."
+                  className="w-full bg-gray-50 dark:bg-slate-800 border border-gray-300 dark:border-slate-700 rounded-xl px-3 py-2 text-xs"
+                />
+              </div>
+            )}
+            <div className="flex justify-end gap-2 pt-1">
+              <button
+                type="button"
+                disabled={adminConfirmBusy}
+                onClick={() => setAdminConfirm(null)}
+                className="px-3.5 py-2 rounded-xl bg-gray-100 dark:bg-slate-800 text-xs font-bold cursor-pointer"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                disabled={adminConfirmBusy}
+                onClick={async () => {
+                  setAdminConfirmBusy(true);
+                  try {
+                    await adminConfirm.onConfirm(adminConfirmNotes);
+                    setAdminConfirm(null);
+                  } finally {
+                    setAdminConfirmBusy(false);
+                  }
+                }}
+                className={`px-4 py-2 rounded-xl text-white text-xs font-extrabold cursor-pointer disabled:opacity-50 ${
+                  adminConfirm.tone === "amber"
+                    ? "bg-amber-600 hover:bg-amber-700"
+                    : adminConfirm.tone === "emerald"
+                    ? "bg-emerald-600 hover:bg-emerald-700"
+                    : "bg-indigo-600 hover:bg-indigo-700"
+                }`}
+              >
+                {adminConfirmBusy ? "Processing..." : adminConfirm.confirmLabel}
               </button>
             </div>
           </div>

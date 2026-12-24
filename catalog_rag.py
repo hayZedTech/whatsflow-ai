@@ -1,7 +1,12 @@
+from html.parser import HTMLParser
 import io
+import ipaddress
 import os
 import re
+import socket
 import time
+from urllib.parse import urljoin, urlparse
+import httpx
 from dotenv import load_dotenv
 from google import genai
 from google.genai import types
@@ -148,6 +153,156 @@ def search_business_catalog(business_id: int, query: str, top_k: int = 5) -> lis
         }
         for r in rows
     ]
+
+
+class _WebsiteTextParser(HTMLParser):
+    """Lightweight HTML-to-text extractor that skips scripts/styles and collects key internal links."""
+
+    _SKIP_TAGS = frozenset({"script", "style", "noscript", "svg", "template"})
+    _LINK_HINTS = ("about", "pricing", "plan", "faq", "help", "feature", "service", "contact", "product")
+
+    def __init__(self, base_url: str) -> None:
+        super().__init__()
+        self.base_url = base_url
+        self.base_host = (urlparse(base_url).hostname or "").lower()
+        self._skip_depth = 0
+        self._in_title = False
+        self.title = ""
+        self.meta_desc = ""
+        self.parts: list[str] = []
+        self.priority_links: list[str] = []
+        self._seen_links: set[str] = set()
+
+    def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+        t = tag.lower()
+        if t in self._SKIP_TAGS:
+            self._skip_depth += 1
+            return
+        if t == "title":
+            self._in_title = True
+        attr_map = {str(k).lower(): (v or "") for k, v in attrs}
+        if t == "meta" and attr_map.get("name", "").lower() == "description" and attr_map.get("content"):
+            self.meta_desc = attr_map["content"].strip()
+        if t == "a" and attr_map.get("href"):
+            href = attr_map["href"].strip()
+            if href.startswith(("#", "mailto:", "tel:", "javascript:")):
+                return
+            full = urljoin(self.base_url, href).split("#", 1)[0]
+            parsed = urlparse(full)
+            if (
+                parsed.scheme in ("http", "https")
+                and (parsed.hostname or "").lower() == self.base_host
+                and full.rstrip("/") != self.base_url.rstrip("/")
+                and full not in self._seen_links
+                and any(h in parsed.path.lower() for h in self._LINK_HINTS)
+            ):
+                self._seen_links.add(full)
+                self.priority_links.append(full)
+
+    def handle_endtag(self, tag: str) -> None:
+        t = tag.lower()
+        if t in self._SKIP_TAGS and self._skip_depth > 0:
+            self._skip_depth -= 1
+        elif t == "title":
+            self._in_title = False
+
+    def handle_data(self, data: str) -> None:
+        if self._skip_depth > 0:
+            return
+        clean = " ".join((data or "").split())
+        if not clean:
+            return
+        if self._in_title and not self.title:
+            self.title = clean
+        else:
+            self.parts.append(clean)
+
+
+def _validate_public_http_url(raw_url: str) -> str:
+    clean = (raw_url or "").strip()
+    if not clean.startswith(("http://", "https://")):
+        raise ValueError("URL must start with http:// or https://")
+    parsed = urlparse(clean)
+    host = (parsed.hostname or "").strip().lower()
+    if not host or host in ("localhost", "127.0.0.1", "0.0.0.0", "::1") or host.endswith((".local", ".internal")):
+        raise ValueError("Private or local URLs cannot be imported.")
+    try:
+        ip_obj = ipaddress.ip_address(host)
+        if ip_obj.is_private or ip_obj.is_loopback or ip_obj.is_link_local or ip_obj.is_reserved or ip_obj.is_multicast:
+            raise ValueError("Private IP URLs cannot be imported.")
+    except ValueError as ip_err:
+        if "Private" in str(ip_err):
+            raise
+        try:
+            infos = socket.getaddrinfo(host, None)
+            for info in infos:
+                resolved_ip = ipaddress.ip_address(info[4][0])
+                if resolved_ip.is_private or resolved_ip.is_loopback or resolved_ip.is_link_local or resolved_ip.is_reserved:
+                    raise ValueError("Target hostname resolves to a private network address.")
+        except socket.gaierror as dns_err:
+            raise ValueError(f"Could not resolve hostname '{host}'.") from dns_err
+    return clean
+
+
+def _fetch_clean_page_text(url: str) -> tuple[str, list[str]]:
+    res = httpx.get(
+        url,
+        headers={"User-Agent": "WhatsFlowKnowledgeBot/1.0 (+https://whatsflow.ai)", "Accept": "text/html,text/plain"},
+        follow_redirects=True,
+        timeout=12.0,
+    )
+    if res.status_code != 200:
+        raise ValueError(f"Website returned HTTP {res.status_code} for {url}")
+    ctype = (res.headers.get("content-type") or "").lower()
+    if "text/plain" in ctype or "markdown" in ctype:
+        return f"Source URL: {url}\n{res.text[:25000]}", []
+    parser = _WebsiteTextParser(str(res.url))
+    parser.feed(res.text[:350000])
+    sections = [f"Source URL: {url}"]
+    if parser.title:
+        sections.append(f"Title: {parser.title}")
+    if parser.meta_desc:
+        sections.append(f"Description: {parser.meta_desc}")
+    body = " ".join(parser.parts)
+    if body:
+        sections.append(body[:25000])
+    return "\n".join(sections), parser.priority_links
+
+
+def ingest_catalog_url(
+    business_id: int,
+    url: str,
+    follow_links: bool = True,
+    max_pages: int = 3,
+    filename: str | None = None,
+) -> dict:
+    clean_url = _validate_public_http_url(url)
+    primary_text, sub_links = _fetch_clean_page_text(clean_url)
+    all_sections = [primary_text]
+    pages_fetched = [clean_url]
+    if follow_links and max_pages > 1:
+        for link in sub_links[: max_pages - 1]:
+            try:
+                sub_url = _validate_public_http_url(link)
+                sub_text, _ = _fetch_clean_page_text(sub_url)
+                if len(sub_text) > 120:
+                    all_sections.append(sub_text)
+                    pages_fetched.append(sub_url)
+            except Exception:
+                continue
+
+    combined = "\n\n---\n\n".join(all_sections).strip()
+    if len(combined) < 80:
+        raise ValueError(
+            "This page returned too little readable text (it may require JavaScript login). Paste key details as text or upload a PDF instead."
+        )
+    parsed = urlparse(clean_url)
+    slug_path = re.sub(r"[^a-zA-Z0-9]+", "_", (parsed.path or "").strip("/")).strip("_")
+    default_name = f"web_{(parsed.hostname or 'site').replace('.', '_')}{f'_{slug_path[:24]}' if slug_path else ''}.txt"
+    clean_name = (filename or "").strip() or default_name
+    out = ingest_catalog_text(business_id, combined, filename=clean_name, source_url=clean_url)
+    out["pages_indexed"] = pages_fetched
+    return out
 
 
 if __name__ == "__main__":

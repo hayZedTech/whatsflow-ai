@@ -4,6 +4,7 @@ import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useSta
 import ResponsiveMobileCard, { MobileCardBadge } from "../components/ResponsiveMobileCard";
 import Pagination from "../components/Pagination";
 import LockScreen from "../components/LockScreen";
+import AccountSettingsModal from "../components/AccountSettingsModal";
 import VoiceCallsTab from "../components/VoiceCallsTab";
 import { API_BASE, AuthStatus, apiFetch, clearOwnerToken, setOwnerToken } from "../lib/auth";
 import {
@@ -65,6 +66,8 @@ interface Business {
   plan_tier?: string | null;
   ai_enabled?: boolean;
   is_platform_bot?: boolean;
+  status?: string;
+  approval_escalated?: boolean;
 }
 
 interface StaffMember {
@@ -662,6 +665,14 @@ export default function WhatsFlowDashboard() {
   const [authChecked, setAuthChecked] = useState(false);
   const [loadingBusinesses, setLoadingBusinesses] = useState(true);
   const [showUnlockModal, setShowUnlockModal] = useState(false);
+  const [showAccountModal, setShowAccountModal] = useState(false);
+  const [showPlatformHelpModal, setShowPlatformHelpModal] = useState(false);
+  const [escalatingApproval, setEscalatingApproval] = useState(false);
+  const [showHelpModal, setShowHelpModal] = useState(false);
+  const [helpTopic, setHelpTopic] = useState("general");
+  const [helpMessage, setHelpMessage] = useState("");
+  const [helpAllowAccess, setHelpAllowAccess] = useState(true);
+  const [sendingHelp, setSendingHelp] = useState(false);
   const [toasts, setToasts] = useState<ToastItem[]>([]);
   const [confirmDialog, setConfirmDialog] = useState<ConfirmDialogOptions | null>(null);
   const [confirmBusy, setConfirmBusy] = useState(false);
@@ -848,6 +859,8 @@ export default function WhatsFlowDashboard() {
   const [catalogFilename, setCatalogFilename] = useState("");
   const [catalogText, setCatalogText] = useState("");
   const [pdfFile, setPdfFile] = useState<File | null>(null);
+  const [catalogUrl, setCatalogUrl] = useState("");
+  const [catalogUrlFollow, setCatalogUrlFollow] = useState(true);
   const [savingCatalog, setSavingCatalog] = useState(false);
 
   const dismissToast = useCallback((id: string) => {
@@ -928,7 +941,16 @@ export default function WhatsFlowDashboard() {
         setAnalytics(null);
         return;
       }
-      const targetBizId = !data.some((b) => b.id === selectedBizId) ? data[0].id : selectedBizId;
+      const urlBizId =
+        typeof window !== "undefined"
+          ? Number(new URLSearchParams(window.location.search).get("biz") || 0)
+          : 0;
+      const targetBizId =
+        urlBizId && data.some((b) => b.id === urlBizId)
+          ? urlBizId
+          : !data.some((b) => b.id === selectedBizId)
+          ? data[0].id
+          : selectedBizId;
       if (targetBizId !== selectedBizId) {
         setLoadingAnalytics(true);
         setLoadingConversations(true);
@@ -2588,11 +2610,66 @@ export default function WhatsFlowDashboard() {
       setIndustryQuery("Retail & Supermarkets");
       setNewBizPhoneId("");
       setShowNewBiz(false);
-      notify(`Business "${created.name}" onboarded successfully.`);
+      if (created.status === "pending_approval") {
+        notify(
+          `Business "${created.name}" created and submitted for Super Admin approval. You can fast-track it from the banner below.`,
+          "Pending Approval"
+        );
+      } else {
+        notify(`Business "${created.name}" onboarded successfully.`);
+      }
     } catch (err) {
       notifyError(err instanceof Error ? err.message : "Error creating business");
     } finally {
       setCreatingBiz(false);
+    }
+  }
+
+  async function handleEscalateApproval() {
+    if (!selectedBizId || escalatingApproval) return;
+    setEscalatingApproval(true);
+    try {
+      const res = await apiFetch(`/api/v1/businesses/${selectedBizId}/escalate-approval`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ note: "Owner requested fast-track business approval." }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(data.detail || "Failed to escalate approval request");
+      setBusinesses((prev) =>
+        prev.map((b) => (b.id === selectedBizId ? { ...b, approval_escalated: true } : b))
+      );
+      notify(data.message || "Super Admin has been notified to review your business.", "Escalated to Admin");
+    } catch (err) {
+      notifyError(err instanceof Error ? err.message : "Escalation failed");
+    } finally {
+      setEscalatingApproval(false);
+    }
+  }
+
+  async function handleRequestHelp(e: React.FormEvent) {
+    e.preventDefault();
+    if (!selectedBizId || !helpMessage.trim() || sendingHelp) return;
+    setSendingHelp(true);
+    try {
+      const res = await apiFetch(`/api/v1/businesses/${selectedBizId}/request-help`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          topic: helpTopic.trim() || "general",
+          message: helpMessage.trim(),
+          allow_admin_access: helpAllowAccess,
+        }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(data.detail || "Failed to send setup help request");
+      setHelpMessage("");
+      setShowHelpModal(false);
+      notify(data.message || "Setup help request sent to Super Admin.", "Request Sent");
+    } catch (err) {
+      notifyError(err instanceof Error ? err.message : "Failed to submit help request");
+    } finally {
+      setSendingHelp(false);
     }
   }
 
@@ -3005,6 +3082,36 @@ export default function WhatsFlowDashboard() {
     }
   }
 
+  async function handleImportCatalogUrl(e: React.FormEvent) {
+    e.preventDefault();
+    if (!catalogUrl.trim()) return;
+    setSavingCatalog(true);
+    try {
+      const res = await apiFetch(`/api/v1/businesses/${selectedBizId}/catalog/url`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          url: catalogUrl.trim(),
+          filename: catalogFilename.trim() || undefined,
+          follow_links: catalogUrlFollow,
+        }),
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.detail || "Website import failed");
+      setCatalogUrl("");
+      await loadCatalogSources(selectedBizId);
+      await loadAnalytics(selectedBizId);
+      notify(
+        `Imported ${data.pages_indexed?.length || 1} page(s) (${data.chunks_stored} chunks) into ${data.filename}.`,
+        "Website Knowledge Indexed"
+      );
+    } catch (err) {
+      notifyError(err instanceof Error ? err.message : "Website import failed");
+    } finally {
+      setSavingCatalog(false);
+    }
+  }
+
   function handleDeleteCatalog(filename: string) {
     confirmAction({
       title: "Delete Catalog File?",
@@ -3140,8 +3247,8 @@ export default function WhatsFlowDashboard() {
     );
   }
 
-  if (authStatus && !authStatus.authenticated && authStatus.app_mode === "private") {
-    return <LockScreen onUnlocked={loadBusinesses} />;
+  if (authStatus && !authStatus.authenticated) {
+    return <LockScreen authStatus={authStatus} onUnlocked={loadBusinesses} />;
   }
 
   return (
@@ -3192,6 +3299,14 @@ export default function WhatsFlowDashboard() {
                 </button>
               ) : (
                 <>
+                  {authStatus?.is_super_admin && (
+                    <a
+                      href="/admin"
+                      className="inline-flex items-center gap-1 bg-indigo-50 dark:bg-indigo-950/60 hover:bg-indigo-100 text-indigo-700 dark:text-indigo-200 border border-indigo-200 dark:border-indigo-500/40 text-xs font-bold px-2.5 py-2 rounded-xl"
+                    >
+                      Admin
+                    </a>
+                  )}
                   {selectedBizId > 0 && (
                     <button
                       type="button"
@@ -3211,6 +3326,24 @@ export default function WhatsFlowDashboard() {
                   className="inline-flex items-center gap-1 bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-semibold px-2.5 py-2 rounded-xl shadow-xs cursor-pointer"
                 >
                   + Business
+                </button>
+                {authStatus?.user && (
+                  <button
+                    type="button"
+                    onClick={() => setShowAccountModal(true)}
+                    className="inline-flex items-center gap-1 bg-gray-100 dark:bg-slate-800 hover:bg-gray-200 dark:hover:bg-slate-700 text-gray-800 dark:text-white border border-gray-200 dark:border-slate-700 text-xs font-semibold px-2.5 py-2 rounded-xl cursor-pointer"
+                    title="My Account & Email Alerts"
+                  >
+                    Account
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={() => setShowPlatformHelpModal(true)}
+                  className="inline-flex items-center gap-1 bg-sky-50 dark:bg-sky-950/50 hover:bg-sky-100 text-sky-700 dark:text-sky-200 border border-sky-200 dark:border-sky-500/40 text-xs font-bold px-2.5 py-2 rounded-xl cursor-pointer"
+                  title="Help, Setup Guide & Developer Info"
+                >
+                  Help
                 </button>
                 {(authStatus?.auth_enabled || authStatus?.user) && (
                   <button
@@ -3301,13 +3434,24 @@ export default function WhatsFlowDashboard() {
                   </button>
                 )}
                 {authStatus?.user && (
-                  <span
-                    title={authStatus.user.email}
-                    className="hidden md:inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl bg-emerald-50 dark:bg-emerald-950/50 border border-emerald-200 dark:border-emerald-500/30 text-xs font-semibold text-emerald-800 dark:text-emerald-200 max-w-[180px] truncate"
+                  <button
+                    type="button"
+                    onClick={() => setShowAccountModal(true)}
+                    title={`Account & Email Alerts (${authStatus.user.email})`}
+                    className="hidden md:inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-emerald-50 dark:bg-emerald-950/50 hover:bg-emerald-100 dark:hover:bg-emerald-900/60 border border-emerald-200 dark:border-emerald-500/30 text-xs font-semibold text-emerald-800 dark:text-emerald-200 max-w-[200px] truncate cursor-pointer transition"
                   >
-                    {authStatus.user.full_name || authStatus.user.email}
-                  </span>
+                    <span>{authStatus.user.full_name || authStatus.user.email}</span>
+                    <span className="text-[10px] opacity-75">Settings</span>
+                  </button>
                 )}
+                <button
+                  type="button"
+                  onClick={() => setShowPlatformHelpModal(true)}
+                  title="Help Guide, Support & Developer Credits"
+                  className="hidden sm:inline-flex items-center gap-1 bg-sky-50 dark:bg-sky-950/50 hover:bg-sky-100 dark:hover:bg-sky-900/60 text-sky-700 dark:text-sky-200 border border-sky-200 dark:border-sky-500/40 text-xs font-bold px-3 py-2 rounded-xl transition cursor-pointer shrink-0"
+                >
+                  ? Help
+                </button>
                 {(authStatus?.auth_enabled || authStatus?.user) && (
                   <button
                     type="button"
@@ -3557,18 +3701,86 @@ export default function WhatsFlowDashboard() {
               Create Your First Business
             </h2>
             <p className="text-xs sm:text-sm text-gray-600 dark:text-slate-200 leading-relaxed">
-              Your real owner workspace is completely clean. Add your business name, industry, welcome greeting, and product catalog to go live on WhatsApp.
+              Your account is active and ready. Create your first business workspace to configure your AI assistant, WhatsApp Phone Number ID, live APIs, and product catalog. New owner-submitted businesses are reviewed quickly by a Super Admin.
             </p>
-            <button
-              type="button"
-              onClick={() => setShowNewBiz(true)}
-              className="inline-flex items-center justify-center bg-emerald-600 hover:bg-emerald-700 text-white text-sm font-bold px-5 py-2.5 rounded-xl shadow-xs cursor-pointer"
-            >
-              + Create First Business
-            </button>
+            <div className="flex flex-wrap items-center justify-center gap-2.5">
+              <button
+                type="button"
+                onClick={() => setShowNewBiz(true)}
+                className="inline-flex items-center justify-center bg-emerald-600 hover:bg-emerald-700 text-white text-sm font-bold px-5 py-2.5 rounded-xl shadow-xs cursor-pointer"
+              >
+                + Create First Business
+              </button>
+              {authStatus?.user && (
+                <button
+                  type="button"
+                  onClick={() => setShowAccountModal(true)}
+                  className="inline-flex items-center justify-center bg-gray-100 dark:bg-slate-800 hover:bg-gray-200 dark:hover:bg-slate-700 text-gray-800 dark:text-white text-sm font-bold px-4 py-2.5 rounded-xl border border-gray-200 dark:border-slate-700 cursor-pointer"
+                >
+                  Account &amp; Email Alerts
+                </button>
+              )}
+            </div>
           </section>
         ) : (
         <>
+        {activeBiz?.status === "pending_approval" && (
+          <div className="bg-amber-50 dark:bg-amber-950/40 border border-amber-300 dark:border-amber-500/40 rounded-2xl p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+            <div className="min-w-0 space-y-1">
+              <div className="flex flex-wrap items-center gap-2">
+                <span className="inline-flex items-center px-2.5 py-0.5 rounded-full text-[11px] font-extrabold bg-amber-200/80 dark:bg-amber-500/20 text-amber-900 dark:text-amber-200 border border-amber-300 dark:border-amber-500/40">
+                  Pending Admin Approval
+                </span>
+                <span className="text-xs font-mono text-amber-900/80 dark:text-amber-200/80">
+                  #{activeBiz.store_code}
+                </span>
+              </div>
+              <p className="text-xs text-amber-950 dark:text-amber-100 leading-relaxed">
+                <strong>{activeBiz.name}</strong> is saved and you can configure your AI, catalog, APIs, and staff now. Customer-facing AI replies will activate as soon as Super Admin approves it.
+              </p>
+            </div>
+            <div className="flex flex-wrap items-center gap-2 shrink-0">
+              <button
+                type="button"
+                disabled={escalatingApproval || Boolean(activeBiz.approval_escalated)}
+                onClick={() => void handleEscalateApproval()}
+                className="px-3.5 py-2 rounded-xl text-xs font-extrabold bg-amber-600 hover:bg-amber-700 text-white disabled:opacity-60 cursor-pointer shadow-xs"
+              >
+                {activeBiz.approval_escalated
+                  ? "Escalated to Admin"
+                  : escalatingApproval
+                  ? "Notifying..."
+                  : "Escalate to Admin (Fast Review)"}
+              </button>
+              {authStatus?.admin_whatsapp_number && (
+                <a
+                  href={`https://wa.me/${authStatus.admin_whatsapp_number.replace(/\D/g, "")}?text=${encodeURIComponent(
+                    `Hello Admin, please approve my business "${activeBiz.name}" (#${activeBiz.store_code}) on WhatsFlow AI.`
+                  )}`}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="px-3.5 py-2 rounded-xl text-xs font-extrabold bg-emerald-600 hover:bg-emerald-700 text-white shadow-xs"
+                >
+                  Message Admin on WhatsApp
+                </a>
+              )}
+            </div>
+          </div>
+        )}
+        {activeBiz?.status === "suspended" && (
+          <div className="bg-rose-50 dark:bg-rose-950/40 border border-rose-300 dark:border-rose-500/40 rounded-2xl p-3.5 flex flex-wrap items-center justify-between gap-2 text-xs text-rose-900 dark:text-rose-200">
+            <span>
+              <strong>Workspace Paused:</strong> This business is currently paused or suspended. Request assistance if you need Super Admin review.
+            </span>
+            <button
+              type="button"
+              onClick={() => setShowHelpModal(true)}
+              className="px-3 py-1.5 rounded-xl bg-rose-600 hover:bg-rose-700 text-white font-bold cursor-pointer"
+            >
+              Contact Admin
+            </button>
+          </div>
+        )}
         {/* TAB 1: WHATSAPP INBOX & SIMULATOR */}
         {activeTab === "chat" && (
           <section className="w-full min-w-0 bg-white dark:bg-slate-900 rounded-2xl border border-gray-200 dark:border-slate-700/80 shadow-xs overflow-hidden">
@@ -4866,6 +5078,46 @@ export default function WhatsFlowDashboard() {
                 </button>
               </form>
             </div>
+
+            <form
+              onSubmit={handleImportCatalogUrl}
+              className="bg-white dark:bg-slate-900 rounded-2xl border border-gray-200 dark:border-slate-700/80 p-4 sm:p-5 shadow-2xs space-y-3"
+            >
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div>
+                  <h2 className="font-bold text-base text-gray-900 dark:text-white">Import Knowledge from Website URL</h2>
+                  <p className="text-xs text-gray-600 dark:text-slate-300 mt-0.5">
+                    Fetch your business homepage, pricing, about, or FAQ pages directly so the AI answers website &amp; company questions accurately.
+                  </p>
+                </div>
+              </div>
+              <div className="flex flex-col sm:flex-row gap-2.5">
+                <input
+                  type="url"
+                  required
+                  value={catalogUrl}
+                  onChange={(e) => setCatalogUrl(e.target.value)}
+                  placeholder="https://yourbusiness.com/about"
+                  className="flex-1 bg-gray-50 dark:bg-slate-800 border border-gray-300 dark:border-slate-700 text-gray-900 dark:text-white rounded-xl px-3.5 py-2 text-sm"
+                />
+                <button
+                  type="submit"
+                  disabled={savingCatalog || !catalogUrl.trim()}
+                  className="px-5 py-2.5 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-sm font-bold disabled:opacity-50 cursor-pointer shrink-0"
+                >
+                  {savingCatalog ? "Importing..." : "Import Website"}
+                </button>
+              </div>
+              <label className="inline-flex items-center gap-2 text-xs text-gray-600 dark:text-slate-300 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={catalogUrlFollow}
+                  onChange={(e) => setCatalogUrlFollow(e.target.checked)}
+                  className="rounded text-indigo-600"
+                />
+                <span>Also scan up to 2 linked About / Pricing / FAQ pages on the same site</span>
+              </label>
+            </form>
 
             {/* Indexed Catalog Sources (Same ResponsiveMobileCard + Desktop Table System) */}
             <div className="space-y-3">
@@ -6880,6 +7132,34 @@ export default function WhatsFlowDashboard() {
                 </div>
               </details>
 
+              {/* Admin Setup Help */}
+              <div className="rounded-xl border border-indigo-200 dark:border-indigo-500/40 bg-indigo-50/50 dark:bg-indigo-950/30 p-3.5 flex flex-wrap items-center justify-between gap-3">
+                <div className="space-y-0.5 max-w-xl">
+                  <h4 className="text-xs font-extrabold text-indigo-950 dark:text-indigo-100">
+                    Need Setup Assistance?
+                  </h4>
+                  <p className="text-[11px] text-indigo-900/80 dark:text-indigo-200/80">
+                    Having trouble plugging in your Meta WhatsApp Phone Number ID, AI tone, or live database APIs? Ask a Super Admin or Developer to assist with configuring this business.
+                  </p>
+                </div>
+                <div className="flex flex-wrap items-center gap-2 shrink-0">
+                  <button
+                    type="button"
+                    onClick={() => setShowPlatformHelpModal(true)}
+                    className="px-3.5 py-2 rounded-xl text-xs font-bold bg-white dark:bg-slate-900 hover:bg-indigo-50 text-indigo-700 dark:text-indigo-200 border border-indigo-200 dark:border-indigo-500/40 cursor-pointer"
+                  >
+                    Help &amp; Developer Info
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setShowHelpModal(true)}
+                    className="px-3.5 py-2 rounded-xl text-xs font-extrabold bg-indigo-600 hover:bg-indigo-700 text-white cursor-pointer"
+                  >
+                    Request Admin Setup Help
+                  </button>
+                </div>
+              </div>
+
               <div className="pt-2 border-t border-gray-200 dark:border-slate-800 flex flex-wrap items-center justify-between gap-3">
                 <span className="text-xs text-gray-500 dark:text-slate-300">
                   Remove this business and all of its chats, orders, and catalog files permanently
@@ -7131,9 +7411,183 @@ export default function WhatsFlowDashboard() {
       {showUnlockModal && (
         <LockScreen
           isModal
+          authStatus={authStatus}
           onUnlocked={loadBusinesses}
           onCloseModal={() => setShowUnlockModal(false)}
         />
+      )}
+      <AccountSettingsModal
+        open={showAccountModal}
+        onClose={() => setShowAccountModal(false)}
+        onUpdated={loadBusinesses}
+      />
+      {showPlatformHelpModal && (
+        <div
+          className="fixed inset-0 z-[78] bg-slate-950/70 backdrop-blur-xs flex items-center justify-center p-4"
+          onClick={() => setShowPlatformHelpModal(false)}
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="bg-white dark:bg-slate-900 rounded-2xl border border-gray-200 dark:border-slate-700 shadow-2xl w-full max-w-lg max-h-[88vh] overflow-y-auto p-5 space-y-4"
+          >
+            <div className="flex items-start justify-between gap-2">
+              <div>
+                <span className="inline-block text-[10px] font-extrabold uppercase tracking-wider px-2 py-0.5 rounded-full bg-sky-100 dark:bg-sky-950/60 text-sky-700 dark:text-sky-200 mb-1">
+                  Help &amp; Platform Credits
+                </span>
+                <h3 className="text-base font-black text-gray-900 dark:text-white">
+                  WhatsFlow AI Setup &amp; Support Center
+                </h3>
+              </div>
+              <button
+                type="button"
+                onClick={() => setShowPlatformHelpModal(false)}
+                className="text-xs font-bold text-gray-500 hover:text-gray-900 dark:hover:text-white cursor-pointer"
+              >
+                Close
+              </button>
+            </div>
+
+            <div className="rounded-xl border border-gray-200 dark:border-slate-800 bg-gray-50 dark:bg-slate-800/50 p-3.5 space-y-2 text-xs text-gray-700 dark:text-slate-200">
+              <div className="font-extrabold text-gray-900 dark:text-white">Quick Onboarding Checklist</div>
+              <ol className="list-decimal pl-4 space-y-1.5 leading-relaxed">
+                <li><strong>Create Your Business:</strong> New owner-submitted businesses start as <em>Pending Approval</em>. Use <strong>Escalate to Admin</strong> or WhatsApp for fast approval.</li>
+                <li><strong>Connect WhatsApp:</strong> Paste your <strong>Meta WhatsApp Phone Number ID</strong> under Business Settings so customers reach your AI directly.</li>
+                <li><strong>Add Knowledge &amp; Prices:</strong> Upload PDFs, paste FAQs, or attach <strong>Live Database APIs</strong> under Knowledge Base / Settings.</li>
+                <li><strong>Add Staff &amp; Roles:</strong> Register branch managers, cashiers, or owners under Team &amp; Staff so WhatsApp recognizes them automatically.</li>
+              </ol>
+            </div>
+
+            <div className="rounded-xl border border-emerald-200 dark:border-emerald-500/40 bg-emerald-50/70 dark:bg-emerald-950/30 p-3.5 space-y-2">
+              <div className="text-xs font-extrabold text-emerald-950 dark:text-emerald-100">
+                Built &amp; Maintained By
+              </div>
+              <div className="text-sm font-black text-gray-900 dark:text-white">
+                {authStatus?.platform_info?.developer_name || "Platform Engineering Team"}
+              </div>
+              <p className="text-[11px] text-gray-600 dark:text-slate-300">
+                Platform Software Developer &amp; Systems Architect
+                {authStatus?.platform_info?.support_email ? ` · ${authStatus.platform_info.support_email}` : ""}
+              </p>
+              {!authStatus?.platform_info?.developer_name && authStatus?.is_super_admin && (
+                <a
+                  href="/admin"
+                  className="inline-block text-[11px] font-bold text-indigo-700 dark:text-indigo-300 underline"
+                >
+                  Set Developer Name in Super Admin -&gt; Platform General AI
+                </a>
+              )}
+            </div>
+
+            <div className="flex flex-wrap items-center justify-end gap-2 pt-1">
+              {(authStatus?.platform_info?.support_whatsapp || authStatus?.admin_whatsapp_number) && (
+                <a
+                  href={`https://wa.me/${(authStatus?.platform_info?.support_whatsapp || authStatus?.admin_whatsapp_number || "").replace(/\D/g, "")}?text=${encodeURIComponent(
+                    `Hello Support, I need assistance with ${activeBiz?.name || "my WhatsFlow workspace"}.`
+                  )}`}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="px-3.5 py-2 rounded-xl text-xs font-extrabold bg-emerald-600 hover:bg-emerald-700 text-white"
+                >
+                  Chat on WhatsApp
+                </a>
+              )}
+              {selectedBizId > 0 && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setShowPlatformHelpModal(false);
+                    setShowHelpModal(true);
+                  }}
+                  className="px-3.5 py-2 rounded-xl text-xs font-extrabold bg-indigo-600 hover:bg-indigo-700 text-white cursor-pointer"
+                >
+                  Request Admin Setup Help
+                </button>
+              )}
+            </div>
+          </div>
+        </div>
+      )}
+      {showHelpModal && selectedBizId > 0 && (
+        <div
+          className="fixed inset-0 z-[75] bg-slate-950/70 backdrop-blur-xs flex items-center justify-center p-4"
+          onClick={() => setShowHelpModal(false)}
+        >
+          <form
+            onSubmit={handleRequestHelp}
+            onClick={(e) => e.stopPropagation()}
+            className="bg-white dark:bg-slate-900 rounded-2xl border border-gray-200 dark:border-slate-700 shadow-2xl w-full max-w-md p-5 space-y-3.5"
+          >
+            <div className="flex items-center justify-between">
+              <div>
+                <h3 className="text-sm font-black text-gray-900 dark:text-white">Request Admin Setup Help</h3>
+                <p className="text-[11px] text-gray-500 dark:text-slate-300">
+                  For {activeBiz?.name || `Business #${selectedBizId}`}
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setShowHelpModal(false)}
+                className="text-xs font-bold text-gray-500 hover:text-gray-800 dark:hover:text-white cursor-pointer"
+              >
+                Close
+              </button>
+            </div>
+            <div>
+              <label className="block text-xs font-semibold text-gray-700 dark:text-slate-200 mb-1">Topic</label>
+              <select
+                value={helpTopic}
+                onChange={(e) => setHelpTopic(e.target.value)}
+                className="w-full bg-gray-50 dark:bg-slate-800 border border-gray-300 dark:border-slate-700 rounded-xl px-3 py-2 text-xs text-gray-900 dark:text-white"
+              >
+                <option value="general">General Workspace Setup</option>
+                <option value="whatsapp_setup">WhatsApp Phone Number ID Connection</option>
+                <option value="live_apis">Live Database API &amp; Endpoints</option>
+                <option value="knowledge_base">AI Knowledge, Catalog &amp; Tone</option>
+                <option value="account_help">Fast-Track Approval &amp; Account Help</option>
+              </select>
+            </div>
+            <div>
+              <label className="block text-xs font-semibold text-gray-700 dark:text-slate-200 mb-1">
+                What do you need help with? *
+              </label>
+              <textarea
+                rows={4}
+                required
+                minLength={5}
+                value={helpMessage}
+                onChange={(e) => setHelpMessage(e.target.value)}
+                placeholder="Describe where you got stuck or what you want Super Admin to help configure..."
+                className="w-full bg-gray-50 dark:bg-slate-800 border border-gray-300 dark:border-slate-700 rounded-xl px-3 py-2 text-xs text-gray-900 dark:text-white"
+              />
+            </div>
+            <label className="flex items-start gap-2 text-xs text-gray-700 dark:text-slate-300 cursor-pointer">
+              <input
+                type="checkbox"
+                checked={helpAllowAccess}
+                onChange={(e) => setHelpAllowAccess(e.target.checked)}
+                className="mt-0.5 rounded text-indigo-600"
+              />
+              <span>Allow Super Admin / Developer to inspect and help update my business settings for this request.</span>
+            </label>
+            <div className="flex justify-end gap-2 pt-1">
+              <button
+                type="button"
+                onClick={() => setShowHelpModal(false)}
+                className="px-3.5 py-2 rounded-xl text-xs font-bold bg-gray-100 dark:bg-slate-800 text-gray-700 dark:text-slate-200 cursor-pointer"
+              >
+                Cancel
+              </button>
+              <button
+                type="submit"
+                disabled={sendingHelp || helpMessage.trim().length < 5}
+                className="px-4 py-2 rounded-xl text-xs font-extrabold bg-indigo-600 hover:bg-indigo-700 text-white disabled:opacity-50 cursor-pointer"
+              >
+                {sendingHelp ? "Sending..." : "Submit Help Request"}
+              </button>
+            </div>
+          </form>
+        </div>
       )}
       <ConfirmAlertModal
         dialog={confirmDialog}

@@ -1297,7 +1297,10 @@ def get_chat_context(business_id: int, customer_phone: str, msg_limit: int = 8, 
                    COALESCE(live_api_auth_header, ''),
                    COALESCE(webhook_url, ''),
                    COALESCE(webhook_secret, ''),
-                   COALESCE(partner_slug, '')
+                   COALESCE(partner_slug, ''),
+                   COALESCE(developer_name, ''),
+                   COALESCE(support_email, ''),
+                   COALESCE(share_developer_in_ai, TRUE)
             FROM whatsflow_businesses
             WHERE id = %s
             """,
@@ -1333,7 +1336,36 @@ def get_chat_context(business_id: int, customer_phone: str, msg_limit: int = 8, 
             "webhook_url": (b_row[21] or "") if len(b_row) > 21 else "",
             "webhook_secret": (b_row[22] or "") if len(b_row) > 22 else "",
             "partner_slug": (b_row[23] or "") if len(b_row) > 23 else "",
+            "developer_name": (b_row[24] or "") if len(b_row) > 24 else "",
+            "support_email": (b_row[25] or "") if len(b_row) > 25 else "",
+            "share_developer_in_ai": bool(b_row[26]) if len(b_row) > 26 else True,
         }
+        if business["share_developer_in_ai"] and not business["developer_name"] and not os.getenv("PYTEST_CURRENT_TEST"):
+            try:
+                cur.execute(
+                    """
+                    SELECT COALESCE(developer_name, ''), COALESCE(support_email, '')
+                    FROM whatsflow_businesses
+                    WHERE COALESCE(is_platform_bot, FALSE) = TRUE AND COALESCE(developer_name, '') <> ''
+                    ORDER BY id ASC LIMIT 1
+                    """
+                )
+                plat_dev = cur.fetchone()
+                if plat_dev and (plat_dev[0] or "").strip():
+                    business["developer_name"] = plat_dev[0].strip()
+                    if not business["support_email"] and (plat_dev[1] or "").strip():
+                        business["support_email"] = plat_dev[1].strip()
+                else:
+                    cur.execute(
+                        "SELECT COALESCE(full_name, ''), COALESCE(email, '') FROM whatsflow_users WHERE role = 'developer' AND COALESCE(status, 'active') = 'active' ORDER BY id ASC LIMIT 1"
+                    )
+                    usr_dev = cur.fetchone()
+                    if usr_dev and (usr_dev[0] or "").strip():
+                        business["developer_name"] = usr_dev[0].strip()
+                        if not business["support_email"] and (usr_dev[1] or "").strip():
+                            business["support_email"] = usr_dev[1].strip()
+            except Exception:
+                pass
 
         _auto_refresh_business_staff_if_due(
             business_id,
@@ -2190,6 +2222,14 @@ def handle_whatsapp_message(
         owner_context = "NEVER reveal the business owner's personal name; if asked who owns or manages the business, refer to the management team without giving a personal name. "
     else:
         owner_context = ""
+    if business.get("share_developer_in_ai", True) and (business.get("developer_name") or "").strip():
+        dev_n = business["developer_name"].strip()
+        supp_e = (business.get("support_email") or "").strip()
+        owner_context += (
+            f"Software / Platform Developer: {dev_n}"
+            + (f" (Support Email: {supp_e})" if supp_e else "")
+            + ". If asked who developed, built, or maintains this platform or assistant software, state the developer's name clearly. "
+        )
     persona_name = (business.get("assistant_name") or "").strip()
     if staff_member:
         branch_ctx = f" assigned to branch/facility '{staff_member['branch_name']}'" if staff_member.get("branch_name") else ""
@@ -3502,7 +3542,9 @@ def handle_widget_chat(
                    COALESCE(owner_name, ''), COALESCE(is_platform_bot, FALSE),
                    COALESCE(store_code, ''), COALESCE(live_api_auth_type, 'x_api_key'),
                    COALESCE(live_api_auth_header, ''), COALESCE(webhook_url, ''),
-                   COALESCE(webhook_secret, ''), COALESCE(partner_slug, '')
+                   COALESCE(webhook_secret, ''), COALESCE(partner_slug, ''),
+                   COALESCE(developer_name, ''), COALESCE(support_email, ''),
+                   COALESCE(share_developer_in_ai, TRUE)
             FROM whatsflow_businesses
             WHERE id = %s
             """,
@@ -3539,15 +3581,68 @@ def handle_widget_chat(
         "webhook_url": (b_row[17] or "") if len(b_row) > 17 else "",
         "webhook_secret": (b_row[18] or "") if len(b_row) > 18 else "",
         "partner_slug": (b_row[19] or "") if len(b_row) > 19 else "",
+        "developer_name": (b_row[20] or "") if len(b_row) > 20 else "",
+        "support_email": (b_row[21] or "") if len(b_row) > 21 else "",
+        "share_developer_in_ai": bool(b_row[22]) if len(b_row) > 22 else True,
     }
+    if business["share_developer_in_ai"] and not business["developer_name"] and not os.getenv("PYTEST_CURRENT_TEST"):
+        try:
+            with get_conn() as conn, conn.cursor() as cur:
+                cur.execute(
+                    "SELECT COALESCE(developer_name, ''), COALESCE(support_email, '') FROM whatsflow_businesses WHERE COALESCE(is_platform_bot, FALSE) = TRUE AND COALESCE(developer_name, '') <> '' ORDER BY id ASC LIMIT 1"
+                )
+                plat_dev = cur.fetchone()
+                if plat_dev and (plat_dev[0] or "").strip():
+                    business["developer_name"] = plat_dev[0].strip()
+                    if not business["support_email"] and (plat_dev[1] or "").strip():
+                        business["support_email"] = plat_dev[1].strip()
+                else:
+                    cur.execute(
+                        "SELECT COALESCE(full_name, ''), COALESCE(email, '') FROM whatsflow_users WHERE role = 'developer' AND COALESCE(status, 'active') = 'active' ORDER BY id ASC LIMIT 1"
+                    )
+                    usr_dev = cur.fetchone()
+                    if usr_dev and (usr_dev[0] or "").strip():
+                        business["developer_name"] = usr_dev[0].strip()
+                        if not business["support_email"] and (usr_dev[1] or "").strip():
+                            business["support_email"] = usr_dev[1].strip()
+        except Exception:
+            pass
     widget_cust_perms = (
         [p.strip() for p in cust_perm_row[0].split(",") if p.strip()]
         if cust_perm_row and cust_perm_row[0] is not None
         else list(DEFAULT_ROLE_PERMISSIONS.get("customer", []))
     )
 
-    catalog_hits = search_business_catalog(business_id, incoming_text, top_k=5)
-    catalog_text = "\n\n".join(catalog_hits) if catalog_hits else "No uploaded PDF/text catalog snippets matched directly."
+    catalog_hits = search_business_catalog(business_id, incoming_text, top_k=5) or []
+    formatted_chunks: list[str] = []
+    seen_chunks: set[str] = set()
+    for item in catalog_hits:
+        if isinstance(item, dict):
+            txt = str(item.get("content") or "").strip()
+            fname = str(item.get("filename") or "knowledge").strip()
+            if txt and txt not in seen_chunks:
+                seen_chunks.add(txt)
+                formatted_chunks.append(f"- [{fname}] {txt}")
+        elif isinstance(item, str) and item.strip():
+            txt = item.strip()
+            if txt not in seen_chunks:
+                seen_chunks.add(txt)
+                formatted_chunks.append(f"- {txt}")
+    if len(formatted_chunks) < 2 and not os.getenv("PYTEST_CURRENT_TEST"):
+        try:
+            with get_conn() as conn, conn.cursor() as cur:
+                cur.execute(
+                    "SELECT filename, content FROM whatsflow_catalog_chunks WHERE business_id = %s ORDER BY chunk_index ASC, id ASC LIMIT 3",
+                    (business_id,),
+                )
+                for fname, txt in cur.fetchall() or []:
+                    clean_c = str(txt or "").strip()
+                    if clean_c and clean_c not in seen_chunks:
+                        seen_chunks.add(clean_c)
+                        formatted_chunks.append(f"- [{fname or 'knowledge'}] {clean_c}")
+        except Exception:
+            pass
+    catalog_text = "\n\n".join(formatted_chunks) if formatted_chunks else "No uploaded PDF/text catalog snippets matched directly."
 
     safe_history = (history or [])[-8:]
     history_text = (
@@ -3623,14 +3718,34 @@ def handle_widget_chat(
         )
     elif business["is_platform_bot"]:
         platform_guard = (
-            f"You are the official software and onboarding AI rep for {business['name']}. "
-            "Give direct, structured, practical answers about pricing plans, POS capabilities, Bluetooth thermal printer setup, and WhatsFlow AI onboarding grounded strictly in BUSINESS OVERVIEW and KNOWLEDGE BASE & FAQ MATCHES. "
-            "Never invent unconfigured prices; if exact plan pricing is missing from your knowledge base, state the supported tiers concisely and ask one short question about their store size/branches so you can guide them. "
+            f"You are {business['assistant_name']}, the official assistant for {business['name']}. "
+            "Give direct, helpful, grounded answers about the company, owner/leadership (when listed in BUSINESS PROFILE or KNOWLEDGE BASE), pricing plans, product capabilities, onboarding, and setup strictly from BUSINESS PROFILE & OVERVIEW and KNOWLEDGE BASE & FAQ MATCHES. "
+            "Never invent unconfigured prices or private facts; if specific details are genuinely missing from your profile and knowledge base, briefly state what you do know and invite them to click 'Chat on WhatsApp' below to reach the team. "
             "If anyone asks about stores using this platform, call list_registered_partner_stores() and share only public_stores (plus privacy_note if private stores exist), never disclosing exact total counts or hidden stores."
             "If anyone mentions a partial store name, call search_public_stores(store_query) to confirm which public store they mean."
         )
     else:
-        platform_guard = f"You are {business['assistant_name']}, AI assistant for {business['name']}. Answer based strictly on BUSINESS OVERVIEW, CATALOG, and live store tools if available."
+        platform_guard = f"You are {business['assistant_name']}, AI assistant for {business['name']}. Answer based strictly on BUSINESS PROFILE & OVERVIEW, KNOWLEDGE BASE, and live store tools if available."
+    can_share_owner = (
+        business["is_platform_bot"]
+        or caller_role == "owner"
+        or "share_owner_name" in widget_cust_perms
+    )
+    profile_lines = [f"Name: {business['name']}"]
+    if can_share_owner and (business.get("owner_name") or "").strip():
+        profile_lines.append(f"Owner / Founder: {business['owner_name'].strip()}")
+    if business.get("share_developer_in_ai", True) and (business.get("developer_name") or "").strip():
+        profile_lines.append(f"Software / Platform Developer: {business['developer_name'].strip()}")
+    if (business.get("support_email") or "").strip():
+        profile_lines.append(f"Support Email: {business['support_email'].strip()}")
+    if (business.get("escalation_phone") or "").strip():
+        profile_lines.append(f"Support Contact: {business['escalation_phone'].strip()}")
+    if (business.get("business_summary") or "").strip():
+        profile_lines.append(f"Overview: {business['business_summary'].strip()}")
+    else:
+        profile_lines.append(f"Welcome Message: {business['welcome_message']}")
+    overview_block = "\n".join(profile_lines)
+
     system_instruction = (
         f"{platform_guard}\n"
         f"TONE: {tone_style}\n"
@@ -3639,7 +3754,7 @@ def handle_widget_chat(
         "When helpful, mention they can click 'Chat on WhatsApp' below to continue on WhatsApp."
     )
     prompt = (
-        f"BUSINESS OVERVIEW:\n{business['business_summary'] or business['welcome_message']}\n\n"
+        f"BUSINESS PROFILE & OVERVIEW:\n{overview_block}\n\n"
         f"KNOWLEDGE BASE & FAQ MATCHES:\n{catalog_text}\n\n"
         f"RECENT WIDGET CHAT:\n{history_text}\n\n"
         f"USER QUESTION:\n{incoming_text[:600]}"

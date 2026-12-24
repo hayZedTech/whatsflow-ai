@@ -41,7 +41,9 @@ def test_simulate_chat_order_capture():
             "payment_url": None,
         },
     }
-    with patch("api.handle_whatsapp_message", return_value=mock_reply):
+    with patch("api.get_conn"), \
+         patch("api.is_chat_ai_paused", return_value=False), \
+         patch("api.handle_whatsapp_message", return_value=mock_reply):
         res = client.post(
             "/api/v1/chat/simulate",
             json={"business_id": 1, "customer_phone": "+2348011112222", "message": "I want AirPods Pro 2, my name is Ada Obi"},
@@ -112,7 +114,9 @@ def test_twilio_webhook_returns_twiml():
         "created_at": "2026-12-03T20:00:00+00:00",
         "order_created": None,
     }
-    with patch("api.handle_whatsapp_message", return_value=mock_reply):
+    with patch("api.get_conn"), \
+         patch("api.is_chat_ai_paused", return_value=False), \
+         patch("api.handle_whatsapp_message", return_value=mock_reply):
         res = client.post(
             "/webhook/twilio",
             data={"From": "whatsapp:+2348072178062", "To": "whatsapp:+14155238886", "Body": "How much is AirPods?"},
@@ -885,9 +889,11 @@ def test_user_register_login_and_team_member(monkeypatch):
         )
         assert reg_res.status_code == 200
         reg_body = reg_res.json()
-        assert reg_body["authenticated"] is True
+        assert reg_body["authenticated"] is False
+        assert reg_body["email_verification_required"] is True
+        assert reg_body["under_review"] is True
         assert reg_body["user"]["email"] == "owner@store.com"
-        assert auth.verify_owner_token(reg_body["token"]) is True
+        assert reg_body["user"]["status"] == "pending_review"
 
         mock_cur.fetchone.side_effect = [
             (11, "owner@store.com", "Ada Owner", pw_hash, "store_owner", "active", 1),
@@ -2292,9 +2298,9 @@ def test_multi_tenant_saas_isolation_plan_gating_and_shared_routing(monkeypatch)
     import auth
 
     monkeypatch.setenv("OWNER_PASSCODE", "9042")
-    monkeypatch.delenv("ALLOW_PUBLIC_REGISTER", raising=False)
+    monkeypatch.setenv("ALLOW_PUBLIC_REGISTER", "false")
 
-    # 1. Public registration is disabled by default
+    # 1. Public registration can be disabled explicitly via ALLOW_PUBLIC_REGISTER=false
     reg_closed = client.post(
         "/api/v1/auth/register",
         json={"email": "stranger@test.com", "password": "secret123", "full_name": "Stranger"},
@@ -3459,6 +3465,391 @@ def test_public_store_products_browse_sanitization_and_partner_sync_sources():
     assert "404" not in detail and "gemini-" not in detail and "secret stack" not in detail
     assert "Chat on WhatsApp" in detail
     assert "404 NOT_FOUND" in (body.get("debug_error") or "")
+
+
+def test_widget_rag_dict_formatting_owner_context_and_url_importer():
+    import catalog_rag
+    import sales_agent
+    import api
+
+    # 1. handle_widget_chat formats dict chunks cleanly (no TypeError) and includes Owner / Founder in prompt
+    plat_row = (
+        26, "Platform Rep AI", "software_saas", "Welcome!", "formal", "+2348099990000",
+        "Lina", "Cloud POS and inventory platform.", "", "", "", "[]",
+        "Quadri Olamilekan", True, "PLAT26", "x_api_key", "", "", "", "plat26",
+    )
+    captured_prompt = {}
+
+    def _fake_widget_gen(*, model, contents, config):
+        captured_prompt["contents"] = contents
+        captured_prompt["system"] = config.system_instruction
+        return type("Resp", (), {"text": "Platform Rep AI was founded by Quadri Olamilekan."})()
+
+    fake_client = type("FakeClient", (), {"models": type("FakeModels", (), {"generate_content": staticmethod(_fake_widget_gen)})()})()
+    with patch("sales_agent.get_conn") as mock_sa_conn, \
+         patch("sales_agent.search_business_catalog", return_value=[
+             {"filename": "company_faq.txt", "chunk_index": 0, "content": "Pricing starts at NGN 15,000/month.", "similarity": 0.91}
+         ]), \
+         patch("sales_agent.client", fake_client):
+        mock_cur = mock_sa_conn.return_value.__enter__.return_value.cursor.return_value.__enter__.return_value
+        mock_cur.fetchone.side_effect = [plat_row]
+        out = sales_agent.handle_widget_chat(26, "who is your owner?", [], "customer", explorer_mode=False)
+
+    assert "Quadri Olamilekan" in out["reply"]
+    assert "Owner / Founder: Quadri Olamilekan" in captured_prompt["contents"]
+    assert "[company_faq.txt] Pricing starts at NGN 15,000/month." in captured_prompt["contents"]
+
+    # 2. Website URL importer rejects localhost/private IPs and extracts clean text from public HTML
+    try:
+        catalog_rag._validate_public_http_url("http://127.0.0.1:8000/admin")
+        raise AssertionError("Should reject loopback IP")
+    except ValueError:
+        pass
+
+    sample_html = (
+        "<html><head><title>Acme Software</title>"
+        "<script>window.__SECRET='ignored';</script>"
+        "<style>.hidden{display:none}</style></head>"
+        "<body><h1>Welcome to Acme</h1><p>Founded by Ada Lovelace. Plans start at $29 per month for multi-branch stores.</p>"
+        "<a href='/about'>About</a></body></html>"
+    )
+    fake_resp = type("Resp", (), {
+        "status_code": 200,
+        "url": "https://acme.example.com/",
+        "headers": {"content-type": "text/html; charset=utf-8"},
+        "text": sample_html,
+    })()
+
+    with patch("catalog_rag.socket.getaddrinfo", return_value=[(2, 1, 6, "", ("93.184.216.34", 0))]), \
+         patch("catalog_rag.httpx.get", return_value=fake_resp), \
+         patch("catalog_rag.ingest_catalog_text", return_value={"business_id": 26, "filename": "web_acme_example_com.txt", "chunks_stored": 1}) as mock_ing:
+        res = catalog_rag.ingest_catalog_url(26, "https://acme.example.com/", follow_links=False)
+
+    assert res["chunks_stored"] == 1
+    ingested_text = mock_ing.call_args[0][1]
+    assert "Ada Lovelace" in ingested_text
+    assert "__SECRET" not in ingested_text
+    assert "display:none" not in ingested_text
+
+    # 3. API endpoint /catalog/url blocks local SSRF URL with HTTP 400
+    app_client = TestClient(api.app)
+    app_client.app.dependency_overrides[api.require_business_access] = lambda: 26
+    try:
+        ssrf_res = app_client.post("/api/v1/businesses/26/catalog/url", json={"url": "http://localhost/internal"})
+        assert ssrf_res.status_code == 400
+    finally:
+        app_client.app.dependency_overrides.clear()
+
+
+def test_signup_email_verification_review_and_super_admin_override(monkeypatch):
+    import auth
+
+    monkeypatch.setenv("ALLOW_PUBLIC_REGISTER", "true")
+    pw_hash = auth.hash_password("secret123")
+    sent_verify = []
+    sent_approved = []
+    sent_login_alerts = []
+
+    with patch("api.ensure_schema_updates"), \
+         patch("api.get_conn") as mock_conn, \
+         patch("api.email_service.send_verification_email", side_effect=lambda *a, **kw: sent_verify.append(a)), \
+         patch("api._notify_admins"), \
+         patch("api.email_service.send_account_approved_email", side_effect=lambda *a, **kw: sent_approved.append(a)), \
+         patch("api.email_service.send_login_alert_email", side_effect=lambda *a, **kw: sent_login_alerts.append(a)):
+        mock_cur = mock_conn.return_value.__enter__.return_value.cursor.return_value.__enter__.return_value
+
+        # 1. Self-signup registers user without creating a business and queues email verification
+        mock_cur.fetchone.side_effect = [
+            None,
+            (55, "newuser@example.com", "New Owner", "store_owner"),
+        ]
+        reg_res = client.post(
+            "/api/v1/auth/register",
+            json={
+                "email": "newuser@example.com",
+                "password": "secret123",
+                "full_name": "New Owner",
+                "phone": "+2348011112222",
+            },
+        )
+        assert reg_res.status_code == 200
+        reg_body = reg_res.json()
+        assert reg_body["authenticated"] is False
+        assert reg_body["email_verification_required"] is True
+        assert reg_body["under_review"] is True
+        assert len(sent_verify) == 1
+
+        # 2. Login before verification returns EMAIL_UNVERIFIED 403
+        mock_cur.fetchone.side_effect = [
+            (55, "newuser@example.com", "New Owner", pw_hash, "store_owner", "pending_review", 1, False, "+2348011112222", "{}", 1),
+        ]
+        unverified_login = client.post(
+            "/api/v1/auth/login-email",
+            json={"email": "newuser@example.com", "password": "secret123"},
+        )
+        assert unverified_login.status_code == 403
+        assert "confirm your email" in unverified_login.json()["detail"].lower()
+
+        # 3. Verify email keeps account in pending_review -> login shows Under Review
+        mock_cur.fetchone.side_effect = [
+            (55, "newuser@example.com", "New Owner", "pending_review"),
+        ]
+        verify_res = client.post("/api/v1/auth/verify-email", json={"token": "sample-raw-token"})
+        assert verify_res.status_code == 200
+        assert verify_res.json()["under_review"] is True
+
+        mock_cur.fetchone.side_effect = [
+            (55, "newuser@example.com", "New Owner", pw_hash, "store_owner", "pending_review", 1, True, "+2348011112222", "{}", 1),
+        ]
+        review_login = client.post(
+            "/api/v1/auth/login-email",
+            json={"email": "newuser@example.com", "password": "secret123"},
+        )
+        assert review_login.status_code == 403
+        assert "under review" in review_login.json()["detail"].lower()
+
+        # 4. Super Admin can approve even an UNCONFIRMED account (no backend safeguard blocking override)
+        admin_tok = auth.create_user_token(1, "admin@whatsflow.ai", "super_admin", "Super Admin")
+        mock_cur.fetchone.side_effect = [
+            (55, "newuser@example.com", "New Owner", "store_owner", "active", False),
+        ]
+        ovr_res = client.post(
+            "/api/v1/admin/users/55/approve",
+            headers={"Authorization": f"Bearer {admin_tok}"},
+        )
+        assert ovr_res.status_code == 200
+        assert ovr_res.json()["status"] == "active"
+        assert ovr_res.json()["email_verified"] is False
+        assert len(sent_approved) == 1
+
+        # 5. Approved 0-business owner can log in and receives Brevo login security alert
+        mock_cur.fetchone.side_effect = [
+            (55, "newuser@example.com", "New Owner", pw_hash, "store_owner", "active", 1, True, "+2348011112222", '{"notify_login": true}', 1),
+            (1, "active"),
+        ]
+        mock_cur.fetchall.return_value = []
+        active_login = client.post(
+            "/api/v1/auth/login-email",
+            json={"email": "newuser@example.com", "password": "secret123"},
+        )
+        assert active_login.status_code == 200
+        assert active_login.json()["authenticated"] is True
+        assert active_login.json()["user"]["owned_store_count"] == 0
+        assert len(sent_login_alerts) == 1
+
+        # 6. Login alert respects notify_login=false preference
+        mock_cur.fetchone.side_effect = [
+            (55, "newuser@example.com", "New Owner", pw_hash, "store_owner", "active", 1, True, "+2348011112222", '{"notify_login": false}', 1),
+            (1, "active"),
+        ]
+        mock_cur.fetchall.return_value = []
+        quiet_login = client.post(
+            "/api/v1/auth/login-email",
+            json={"email": "newuser@example.com", "password": "secret123"},
+        )
+        assert quiet_login.status_code == 200
+        assert len(sent_login_alerts) == 1  # Unchanged!
+
+
+def test_owner_pending_business_escalate_admin_approve_and_setup_help():
+    import auth
+
+    owner_tok = auth.create_user_token(55, "newuser@example.com", "store_owner", "New Owner")
+    admin_tok = auth.create_user_token(1, "admin@whatsflow.ai", "super_admin", "Super Admin")
+
+    with patch("api.ensure_schema_updates"), \
+         patch("api.get_conn") as mock_conn, \
+         patch("api._notify_admins") as mock_notify_admins, \
+         patch("api.email_service.send_business_approved_email") as mock_biz_approved_mail:
+        mock_cur = mock_conn.return_value.__enter__.return_value.cursor.return_value.__enter__.return_value
+
+        # 1. Owner creates a new business -> starts pending_approval with ai_enabled=False
+        mock_cur.fetchone.side_effect = [
+            (1, "active"),  # _load_accessible_stores_summary
+            (70, "Pending Store", "retail", None, "Hello!", "friendly_lagos", None, "bank_transfer", None, None, "Lina", "", "serious_buyer,urgent_or_complaint,human_requested", 0, "", "", None, "", None, None, "New Owner", "PENDING70", "growth", False, "pending_approval", False, "", 2000),
+        ]
+        mock_cur.fetchall.return_value = []
+        create_res = client.post(
+            "/api/v1/businesses",
+            headers={"Authorization": f"Bearer {owner_tok}"},
+            json={"name": "Pending Store", "owner_name": "New Owner"},
+        )
+        assert create_res.status_code == 200
+        assert create_res.json()["status"] == "pending_approval"
+        assert create_res.json()["ai_enabled"] is False
+
+        # 2. Owner escalates pending business to Admin
+        mock_cur.fetchone.side_effect = [
+            (55, False, "pending_approval", False, "growth", False),
+            (70, "Pending Store", "PENDING70", "New Owner", "pending_approval"),
+            ("+2348099990000", ""),
+        ]
+        esc_res = client.post(
+            "/api/v1/businesses/70/escalate-approval",
+            headers={"Authorization": f"Bearer {owner_tok}"},
+            json={"note": "Ready for launch"},
+        )
+        assert esc_res.status_code == 200
+        assert esc_res.json()["approval_escalated"] is True
+        assert mock_notify_admins.call_count >= 1
+
+        # 3. Super Admin approves business -> status=active, ai_enabled=True, emails owner
+        mock_cur.fetchone.side_effect = [
+            (70, "Pending Store", "PENDING70", 55, "growth", True, "active"),
+            ("newuser@example.com", "New Owner", "{}"),
+        ]
+        app_res = client.post(
+            "/api/v1/admin/tenants/70/approve",
+            headers={"Authorization": f"Bearer {admin_tok}"},
+        )
+        assert app_res.status_code == 200
+        assert app_res.json()["status"] == "active"
+        assert app_res.json()["ai_enabled"] is True
+        mock_biz_approved_mail.assert_called_once()
+
+        # 4. Owner requests Admin setup help
+        mock_cur.fetchone.side_effect = [
+            (55, False, "active", True, "growth", False),
+            ("Pending Store", "PENDING70", "New Owner"),
+            (91, "whatsapp_setup", "Help link my Phone ID", True, "open", None),
+        ]
+        help_res = client.post(
+            "/api/v1/businesses/70/request-help",
+            headers={"Authorization": f"Bearer {owner_tok}"},
+            json={"topic": "whatsapp_setup", "message": "Help link my Phone ID", "allow_admin_access": True},
+        )
+        assert help_res.status_code == 200
+        assert help_res.json()["id"] == 91
+        assert mock_notify_admins.call_count >= 2
+
+        # 5. Super Admin marks setup request resolved
+        mock_cur.fetchone.side_effect = [
+            (91, 70, 55, "WhatsApp Setup", "resolved", "Plugged Phone ID", None),
+        ]
+        res_patch = client.patch(
+            "/api/v1/admin/help-requests/91",
+            headers={"Authorization": f"Bearer {admin_tok}"},
+            json={"status": "resolved", "admin_notes": "Plugged Phone ID"},
+        )
+        assert res_patch.status_code == 200
+        assert res_patch.json()["status"] == "resolved"
+
+
+def test_account_notifications_profile_and_email_confirmed_reset():
+    import auth
+
+    user_tok = auth.create_user_token(55, "newuser@example.com", "store_owner", "New Owner")
+    admin_tok = auth.create_user_token(1, "admin@whatsflow.ai", "super_admin", "Super Admin")
+
+    with patch("api.ensure_schema_updates"), \
+         patch("api.get_conn") as mock_conn, \
+         patch("api.email_service.send_password_reset_email") as mock_reset_mail, \
+         patch("api.email_service.send_account_activity_email"):
+        mock_cur = mock_conn.return_value.__enter__.return_value.cursor.return_value.__enter__.return_value
+
+        # 1. Update email notification toggles
+        mock_cur.fetchone.side_effect = [
+            ('{"notify_login": true}',),
+        ]
+        notif_res = client.patch(
+            "/api/v1/account/notifications",
+            headers={"Authorization": f"Bearer {user_tok}"},
+            json={"notify_login": False},
+        )
+        assert notif_res.status_code == 200
+        assert notif_res.json()["notification_prefs"]["notify_login"] is False
+
+        # 2. Admin triggers password reset -> sends temp password + confirmation link to user's email
+        mock_cur.fetchone.side_effect = [
+            (55, "newuser@example.com", "New Owner"),
+        ]
+        adm_reset = client.post(
+            "/api/v1/admin/users/55/send-reset",
+            headers={"Authorization": f"Bearer {admin_tok}"},
+            json={},
+        )
+        assert adm_reset.status_code == 200
+        mock_reset_mail.assert_called_once()
+
+        # 3. Completing reset via token applies pending_password_hash and rotates token_version
+        pending_h = auth.hash_password("TempPass99!")
+        mock_cur.fetchone.side_effect = [
+            (55, "newuser@example.com", "New Owner", pending_h, "{}"),
+        ]
+        comp_res = client.post(
+            "/api/v1/auth/reset-password",
+            json={"token": "raw-reset-token-123"},
+        )
+        assert comp_res.status_code == 200
+        assert "updated" in comp_res.json()["message"].lower()
+
+
+def test_developer_info_in_auth_status_and_widget_ai(monkeypatch):
+    import sales_agent
+
+    monkeypatch.setenv("WHATSFLOW_DEVELOPER_NAME", "Azeez Ololade Musa")
+    monkeypatch.setenv("WHATSFLOW_SUPPORT_EMAIL", "dev@whatsflow.ai")
+    status_res = client.get("/api/v1/auth/status")
+    assert status_res.status_code == 200
+    plat_info = status_res.json()["platform_info"]
+    assert plat_info["developer_name"] == "Azeez Ololade Musa"
+    assert plat_info["support_email"] == "dev@whatsflow.ai"
+
+    captured_prompts = []
+
+    class _FakeResp:
+        text = "The platform was developed by Azeez Ololade Musa."
+        candidates = []
+
+    class _FakeClient:
+        class models:
+            @staticmethod
+            def generate_content(model=None, contents=None, config=None):
+                captured_prompts.append(str(contents or ""))
+                return _FakeResp()
+
+    b_row_on = (
+        3,
+        "Qidvent",
+        "software_saas",
+        "Hello!",
+        "formal",
+        "",
+        "Qidvent AI Rep",
+        "Multi-tenant POS platform.",
+        "",
+        "",
+        "",
+        "",
+        "Quadri Olamilekan",
+        True,
+        "QIDVENT3",
+        "x_api_key",
+        "",
+        "",
+        "",
+        "qidvent",
+        "Azeez Ololade Musa",
+        "dev@whatsflow.ai",
+        True,
+    )
+    b_row_off = (*b_row_on[:-1], False)
+
+    with patch("sales_agent.get_conn") as mock_sa_conn, \
+         patch("sales_agent.search_business_catalog", return_value=[]), \
+         patch("sales_agent.client", _FakeClient()):
+        mock_cur = mock_sa_conn.return_value.__enter__.return_value.cursor.return_value.__enter__.return_value
+        mock_cur.fetchone.side_effect = [b_row_on, b_row_off]
+
+        res_1 = sales_agent.handle_widget_chat(3, "Who is your developer?", [], "customer")
+        assert "Azeez Ololade Musa" in res_1["reply"]
+        assert "Azeez Ololade Musa" in captured_prompts[-1]
+
+        sales_agent.handle_widget_chat(3, "Who is your developer?", [], "customer")
+        assert "Azeez Ololade Musa" not in captured_prompts[-1]
+
+
+
 
 
 

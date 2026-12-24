@@ -1,57 +1,214 @@
 "use client";
 
-import React, { useState } from "react";
-import { apiFetch, setOwnerToken } from "../lib/auth";
+import React, { useEffect, useState } from "react";
+import { apiFetch, AuthStatus, setOwnerToken } from "../lib/auth";
 
 interface LockScreenProps {
   isModal?: boolean;
-  onUnlocked: () => Promise<void> | void;
+  onUnlocked: (opts?: { isSuperAdmin?: boolean }) => Promise<void> | void;
   onCloseModal?: () => void;
+  authStatus?: AuthStatus | null;
 }
 
-export default function LockScreen({ isModal = false, onUnlocked, onCloseModal }: LockScreenProps) {
-  const [authTab, setAuthTab] = useState<"signin" | "passcode">("signin");
-  const [passcode, setPasscode] = useState("");
+export default function LockScreen({ isModal = false, onUnlocked, onCloseModal, authStatus }: LockScreenProps) {
+  const [view, setView] = useState<"signin" | "signup" | "forgot" | "reset" | "bootstrap">("signin");
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
+  const [confirmPassword, setConfirmPassword] = useState("");
+  const [fullName, setFullName] = useState("");
+  const [phone, setPhone] = useState("");
+  const [passcode, setPasscode] = useState("");
+  const [resetToken, setResetToken] = useState("");
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState("");
-  const [upgradeRequired, setUpgradeRequired] = useState(false);
+  const [notice, setNotice] = useState("");
+  const [unverifiedEmail, setUnverifiedEmail] = useState<string | null>(null);
+  const [underReviewModal, setUnderReviewModal] = useState<{ open: boolean; email: string; verified: boolean }>({
+    open: false,
+    email: "",
+    verified: false,
+  });
+
+  useEffect(() => {
+    if (typeof window === "undefined") return;
+    const params = new URLSearchParams(window.location.search);
+    const vTok = params.get("verify_token");
+    const cTok = params.get("confirm_email_token");
+    const rTok = params.get("reset_token");
+
+    if (vTok) {
+      setLoading(true);
+      apiFetch("/api/v1/auth/verify-email", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ token: vTok }),
+      })
+        .then(async (res) => {
+          const data = await res.json();
+          if (!res.ok) throw new Error(data.detail || "Email verification failed.");
+          if (data.under_review) {
+            setUnderReviewModal({ open: true, email: data.email || "", verified: true });
+          } else {
+            setNotice(data.message || "Email confirmed! You can now sign in.");
+          }
+          window.history.replaceState({}, "", window.location.pathname);
+        })
+        .catch((err) => setError(err instanceof Error ? err.message : "Email verification failed."))
+        .finally(() => setLoading(false));
+    } else if (cTok) {
+      setLoading(true);
+      apiFetch("/api/v1/auth/confirm-email-change", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ token: cTok }),
+      })
+        .then(async (res) => {
+          const data = await res.json();
+          if (!res.ok) throw new Error(data.detail || "Could not confirm email change.");
+          setNotice(data.message || "Your login email was updated. Please sign in.");
+          window.history.replaceState({}, "", window.location.pathname);
+        })
+        .catch((err) => setError(err instanceof Error ? err.message : "Email confirmation failed."))
+        .finally(() => setLoading(false));
+    } else if (rTok) {
+      setResetToken(rTok);
+      setView("reset");
+    }
+  }, []);
+
+  async function handleResendVerification(targetEmail: string) {
+    if (!targetEmail || loading) return;
+    setLoading(true);
+    setError("");
+    try {
+      const res = await apiFetch("/api/v1/auth/resend-verification", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ email: targetEmail }),
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.detail || "Could not resend email.");
+      setNotice(data.message || "Confirmation email sent. Please check your inbox.");
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Failed sending email.");
+    } finally {
+      setLoading(false);
+    }
+  }
 
   async function handleSubmit(e: React.FormEvent) {
     e.preventDefault();
     if (loading) return;
     setLoading(true);
     setError("");
-    setUpgradeRequired(false);
+    setNotice("");
+    setUnverifiedEmail(null);
+
     try {
-      let res: Response;
-      if (authTab === "signin") {
-        res = await apiFetch("/api/v1/auth/login-email", {
+      if (view === "signin") {
+        const res = await apiFetch("/api/v1/auth/login-email", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({ email: email.trim(), password, portal: "owner" }),
         });
-      } else {
-        if (!passcode.trim()) return;
-        res = await apiFetch("/api/v1/auth/login", {
+        const data = await res.json();
+        if (!res.ok) {
+          if (data.code === "EMAIL_UNVERIFIED") {
+            setUnverifiedEmail(data.email || email.trim());
+          } else if (data.code === "UNDER_REVIEW") {
+            setUnderReviewModal({ open: true, email: data.email || email.trim(), verified: true });
+          }
+          throw new Error(data.detail || "Sign in failed.");
+        }
+        setOwnerToken(data.token);
+        setPassword("");
+        if (onCloseModal) onCloseModal();
+        if (data.is_super_admin && typeof window !== "undefined") {
+          const params = new URLSearchParams(window.location.search);
+          if (!params.get("biz")) {
+            window.location.href = "/admin";
+            return;
+          }
+        }
+        void onUnlocked({ isSuperAdmin: Boolean(data.is_super_admin) });
+      } else if (view === "signup") {
+        if (password !== confirmPassword) {
+          throw new Error("Password and Confirm Password do not match.");
+        }
+        const res = await apiFetch("/api/v1/auth/register", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ passcode: passcode.trim() }),
+          body: JSON.stringify({
+            full_name: fullName.trim(),
+            email: email.trim(),
+            phone: phone.trim(),
+            password,
+            confirm_password: confirmPassword,
+          }),
         });
+        const data = await res.json();
+        if (!res.ok) throw new Error(data.detail || "Sign up failed.");
+        setUnverifiedEmail(email.trim());
+        setPassword("");
+        setConfirmPassword("");
+        setView("signin");
+        setNotice(
+          data.message ||
+            "Account created! Check your inbox and confirm your email address before Administration reviews and approves your account."
+        );
+      } else if (view === "forgot") {
+        const res = await apiFetch("/api/v1/auth/forgot-password", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ email: email.trim() }),
+        });
+        const data = await res.json();
+        if (!res.ok) throw new Error(data.detail || "Failed sending reset email.");
+        setNotice(data.message || "Reset instructions sent to your email.");
+        setView("signin");
+      } else if (view === "reset") {
+        if (password && password !== confirmPassword) {
+          throw new Error("New Password and Confirm Password do not match.");
+        }
+        const res = await apiFetch("/api/v1/auth/reset-password", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            token: resetToken,
+            new_password: password || undefined,
+            confirm_password: confirmPassword || undefined,
+          }),
+        });
+        const data = await res.json();
+        if (!res.ok) throw new Error(data.detail || "Reset failed.");
+        setPassword("");
+        setConfirmPassword("");
+        if (typeof window !== "undefined") {
+          window.history.replaceState({}, "", window.location.pathname);
+        }
+        setNotice(data.message || "Password confirmed and updated. You can sign in now.");
+        setView("signin");
+      } else if (view === "bootstrap") {
+        const res = await apiFetch("/api/v1/admin/bootstrap", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            passcode: passcode.trim(),
+            email: email.trim(),
+            password,
+            full_name: fullName.trim() || "Super Admin",
+            role: "super_admin",
+          }),
+        });
+        const data = await res.json();
+        if (!res.ok) throw new Error(data.detail || "Bootstrap failed.");
+        setOwnerToken(data.token);
+        if (typeof window !== "undefined") {
+          window.location.href = "/admin";
+        }
       }
-      const data = await res.json();
-      if (!res.ok) {
-        if (res.status === 403) setUpgradeRequired(true);
-        throw new Error(data.detail || "Authentication failed");
-      }
-      setOwnerToken(data.token);
-      setPasscode("");
-      setPassword("");
-      if (onCloseModal) onCloseModal();
-      void onUnlocked();
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Authentication failed");
+      setError(err instanceof Error ? err.message : "Authentication failed.");
     } finally {
       setLoading(false);
     }
@@ -61,21 +218,21 @@ export default function LockScreen({ isModal = false, onUnlocked, onCloseModal }
     <div className="w-full max-w-md bg-white dark:bg-slate-900 rounded-3xl border border-gray-200 dark:border-slate-700/80 shadow-2xl p-6 sm:p-7 space-y-5">
       <div className="flex items-start justify-between gap-3">
         <div className="flex items-center gap-3">
-          <div className="w-11 h-11 rounded-2xl bg-emerald-600 flex items-center justify-center text-white font-black shadow-xs">
+          <div className="w-11 h-11 rounded-2xl bg-gradient-to-br from-emerald-600 to-teal-700 flex items-center justify-center text-white font-black shadow-md">
             <svg className="w-5 h-5" fill="none" stroke="currentColor" strokeWidth={2.2} viewBox="0 0 24 24">
               <path
                 strokeLinecap="round"
                 strokeLinejoin="round"
-                d="M16.5 10.5V6.75a4.5 4.5 0 10-9 0v3.75m-.75 11.25h10.5a2.25 2.25 0 002.25-2.25v-6.75a2.25 2.25 0 00-2.25-2.25H6.75a2.25 2.25 0 00-2.25 2.25v6.75a2.25 2.25 0 002.25 2.25z"
+                d="M8.625 9.75a.375.375 0 11-.75 0 .375.375 0 01.75 0zm0 0H8.25m4.125 0a.375.375 0 11-.75 0 .375.375 0 01.75 0zm0 0H12m4.125 0a.375.375 0 11-.75 0 .375.375 0 01.75 0zm0 0h-.375m-13.5 3.01c0 1.6 1.123 2.994 2.707 3.227 1.087.16 2.185.283 3.293.369V21l4.184-4.183a1.14 1.14 0 01.778-.332 48.294 48.294 0 005.83-.498c1.585-.233 2.708-1.626 2.708-3.228V6.741c0-1.602-1.123-2.995-2.707-3.228A48.394 48.394 0 0012 3c-2.392 0-4.744.175-7.043.513C3.373 3.746 2.25 5.14 2.25 6.741v6.018z"
               />
             </svg>
           </div>
           <div>
             <h2 className="text-lg font-extrabold text-gray-900 dark:text-white leading-tight">
-              {isModal ? "Business Owner Sign In" : "WhatsFlow AI Business Portal"}
+              WhatsFlow AI Portal
             </h2>
-            <p className="text-xs text-gray-500 dark:text-slate-200 mt-0.5">
-              Sign in to manage your WhatsFlow AI business assistant.
+            <p className="text-xs text-gray-500 dark:text-slate-300 mt-0.5">
+              Single sign-in for Super Admin, Developers &amp; Store Owners
             </p>
           </div>
         </div>
@@ -90,132 +247,269 @@ export default function LockScreen({ isModal = false, onUnlocked, onCloseModal }
         )}
       </div>
 
-      <div className="grid grid-cols-2 bg-gray-100 dark:bg-slate-800 rounded-xl p-1 text-[11px] font-bold">
-        {[
-          { id: "signin" as const, label: "Business Sign In" },
-          { id: "passcode" as const, label: "Workspace Passcode" },
-        ].map((t) => (
-          <button
-            key={t.id}
-            type="button"
-            onClick={() => {
-              setAuthTab(t.id);
-              setError("");
-              setUpgradeRequired(false);
-            }}
-            className={`py-1.5 px-2 rounded-lg cursor-pointer transition ${
-              authTab === t.id
-                ? "bg-white dark:bg-slate-900 text-emerald-700 dark:text-emerald-300 shadow-2xs"
-                : "text-gray-600 dark:text-slate-300"
-            }`}
-          >
-            {t.label}
-          </button>
-        ))}
-      </div>
+      {(view === "signin" || view === "signup") && (
+        <div className="grid grid-cols-2 bg-gray-100 dark:bg-slate-800 rounded-2xl p-1 text-xs font-extrabold">
+          {[
+            { id: "signin" as const, label: "Sign In" },
+            { id: "signup" as const, label: "Create Account" },
+          ].map((t) => (
+            <button
+              key={t.id}
+              type="button"
+              onClick={() => {
+                setView(t.id);
+                setError("");
+                setNotice("");
+              }}
+              className={`py-2 px-3 rounded-xl cursor-pointer transition-all active:scale-95 ${
+                view === t.id
+                  ? "bg-white dark:bg-slate-900 text-emerald-700 dark:text-emerald-300 shadow-xs"
+                  : "text-gray-600 dark:text-slate-300"
+              }`}
+            >
+              {t.label}
+            </button>
+          ))}
+        </div>
+      )}
 
-      <form onSubmit={handleSubmit} className="space-y-3.5">
-        {authTab === "passcode" ? (
-          <div>
-            <label className="block text-xs font-bold text-gray-700 dark:text-slate-100 mb-1.5">
-              Master Workspace Passcode
-            </label>
-            <input
-              type="password"
-              autoFocus
-              value={passcode}
-              onChange={(e) => setPasscode(e.target.value)}
-              placeholder="Enter passcode..."
-              className="w-full bg-gray-50 dark:bg-slate-800 border border-gray-300 dark:border-slate-700 text-gray-900 dark:text-white rounded-xl px-4 py-3 text-sm focus:outline-none focus:ring-2 focus:ring-emerald-500"
-            />
-          </div>
-        ) : (
+      {notice && (
+        <div className="rounded-2xl bg-emerald-50 dark:bg-emerald-950/60 border border-emerald-200 dark:border-emerald-500/40 px-4 py-3 text-xs font-semibold text-emerald-800 dark:text-emerald-200 space-y-2">
+          <p>{notice}</p>
+          {unverifiedEmail && (
+            <button
+              type="button"
+              onClick={() => void handleResendVerification(unverifiedEmail)}
+              className="underline font-extrabold text-emerald-900 dark:text-emerald-100 cursor-pointer"
+            >
+              Resend Confirmation Email
+            </button>
+          )}
+        </div>
+      )}
+
+      {error && (
+        <div className="rounded-2xl bg-rose-50 dark:bg-rose-950/60 border border-rose-200 dark:border-rose-500/40 px-4 py-3 text-xs font-semibold text-rose-800 dark:text-rose-200 space-y-2">
+          <p>{error}</p>
+          {unverifiedEmail && (
+            <button
+              type="button"
+              onClick={() => void handleResendVerification(unverifiedEmail)}
+              className="inline-block px-3 py-1 rounded-lg bg-rose-600 hover:bg-rose-700 text-white text-[11px] font-bold cursor-pointer"
+            >
+              Resend Confirmation Email
+            </button>
+          )}
+        </div>
+      )}
+
+      <form onSubmit={handleSubmit} className="space-y-3">
+        {view === "signup" && (
           <>
-            <div>
-              <label className="block text-xs font-bold text-gray-700 dark:text-slate-100 mb-1">
-                Email Address
-              </label>
-              <input
-                type="email"
-                required
-                autoFocus
-                value={email}
-                onChange={(e) => setEmail(e.target.value)}
-                placeholder="owner@yourbusiness.com"
-                className="w-full bg-gray-50 dark:bg-slate-800 border border-gray-300 dark:border-slate-700 text-gray-900 dark:text-white rounded-xl px-3.5 py-2.5 text-sm focus:outline-none focus:ring-2 focus:ring-emerald-500"
-              />
+            <div className="rounded-xl bg-sky-50 dark:bg-sky-950/40 border border-sky-200 dark:border-sky-500/30 px-3 py-2 text-[11px] font-semibold text-sky-900 dark:text-sky-200">
+              After sign up, confirm your email address first so Admin can review and approve your account. You will create your businesses right after approval.
             </div>
             <div>
-              <label className="block text-xs font-bold text-gray-700 dark:text-slate-100 mb-1">
-                Password
-              </label>
+              <label className="block text-xs font-bold text-gray-700 dark:text-slate-100 mb-1">Full Name *</label>
               <input
-                type="password"
+                type="text"
                 required
-                minLength={1}
-                value={password}
-                onChange={(e) => setPassword(e.target.value)}
-                placeholder="Enter password..."
+                minLength={2}
+                value={fullName}
+                onChange={(e) => setFullName(e.target.value)}
+                placeholder="e.g. Adaeze Okafor"
                 className="w-full bg-gray-50 dark:bg-slate-800 border border-gray-300 dark:border-slate-700 text-gray-900 dark:text-white rounded-xl px-3.5 py-2.5 text-sm focus:outline-none focus:ring-2 focus:ring-emerald-500"
               />
             </div>
           </>
         )}
 
-        {error && (
-          <div
-            className={`rounded-xl border px-3.5 py-2.5 text-xs font-semibold ${
-              upgradeRequired
-                ? "bg-amber-50 dark:bg-amber-950/60 border-amber-300 dark:border-amber-500/40 text-amber-800 dark:text-amber-200"
-                : "bg-rose-50 dark:bg-rose-950/60 border-rose-200 dark:border-rose-500/40 text-rose-700 dark:text-rose-200"
-            }`}
-          >
-            {upgradeRequired && <div className="font-extrabold uppercase text-[10px] mb-1">Plan Upgrade Required</div>}
-            {error}
+        {view === "bootstrap" && (
+          <>
+            <div>
+              <label className="block text-xs font-bold text-gray-700 dark:text-slate-100 mb-1">Server Bootstrap Passcode *</label>
+              <input
+                type="password"
+                required
+                value={passcode}
+                onChange={(e) => setPasscode(e.target.value)}
+                placeholder="OWNER_PASSCODE"
+                className="w-full bg-gray-50 dark:bg-slate-800 border border-gray-300 dark:border-slate-700 text-gray-900 dark:text-white rounded-xl px-3.5 py-2.5 text-sm"
+              />
+            </div>
+            <div>
+              <label className="block text-xs font-bold text-gray-700 dark:text-slate-100 mb-1">Super Admin Name *</label>
+              <input
+                type="text"
+                required
+                value={fullName}
+                onChange={(e) => setFullName(e.target.value)}
+                placeholder="Super Admin"
+                className="w-full bg-gray-50 dark:bg-slate-800 border border-gray-300 dark:border-slate-700 text-gray-900 dark:text-white rounded-xl px-3.5 py-2.5 text-sm"
+              />
+            </div>
+          </>
+        )}
+
+        {view !== "reset" && (
+          <div>
+            <label className="block text-xs font-bold text-gray-700 dark:text-slate-100 mb-1">Email Address *</label>
+            <input
+              type="email"
+              required
+              autoFocus={view === "signin"}
+              value={email}
+              onChange={(e) => setEmail(e.target.value)}
+              placeholder="name@company.com"
+              className="w-full bg-gray-50 dark:bg-slate-800 border border-gray-300 dark:border-slate-700 text-gray-900 dark:text-white rounded-xl px-3.5 py-2.5 text-sm focus:outline-none focus:ring-2 focus:ring-emerald-500"
+            />
+          </div>
+        )}
+
+        {view === "signup" && (
+          <div>
+            <label className="block text-xs font-bold text-gray-700 dark:text-slate-100 mb-1">Phone Number</label>
+            <input
+              type="tel"
+              value={phone}
+              onChange={(e) => setPhone(e.target.value)}
+              placeholder="+23480..."
+              className="w-full bg-gray-50 dark:bg-slate-800 border border-gray-300 dark:border-slate-700 text-gray-900 dark:text-white rounded-xl px-3.5 py-2.5 text-sm focus:outline-none focus:ring-2 focus:ring-emerald-500"
+            />
+          </div>
+        )}
+
+        {(view === "signin" || view === "signup" || view === "reset" || view === "bootstrap") && (
+          <div>
+            <div className="flex items-center justify-between mb-1">
+              <label className="block text-xs font-bold text-gray-700 dark:text-slate-100">
+                {view === "reset" ? "New Password (optional if confirming emailed temp password)" : "Password *"}
+              </label>
+              {view === "signin" && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setView("forgot");
+                    setError("");
+                    setNotice("");
+                  }}
+                  className="text-[11px] font-bold text-emerald-700 dark:text-emerald-300 hover:underline cursor-pointer"
+                >
+                  Forgot Password?
+                </button>
+              )}
+            </div>
+            <input
+              type="password"
+              required={view !== "reset"}
+              minLength={view === "signin" ? 1 : 6}
+              value={password}
+              onChange={(e) => setPassword(e.target.value)}
+              placeholder={view === "reset" ? "Enter new password (min 6 chars)..." : "Enter password..."}
+              className="w-full bg-gray-50 dark:bg-slate-800 border border-gray-300 dark:border-slate-700 text-gray-900 dark:text-white rounded-xl px-3.5 py-2.5 text-sm focus:outline-none focus:ring-2 focus:ring-emerald-500"
+            />
+          </div>
+        )}
+
+        {(view === "signup" || view === "reset") && (
+          <div>
+            <label className="block text-xs font-bold text-gray-700 dark:text-slate-100 mb-1">
+              Confirm Password {view === "signup" ? "*" : ""}
+            </label>
+            <input
+              type="password"
+              required={view === "signup"}
+              minLength={view === "signup" ? 6 : undefined}
+              value={confirmPassword}
+              onChange={(e) => setConfirmPassword(e.target.value)}
+              placeholder="Re-enter password..."
+              className="w-full bg-gray-50 dark:bg-slate-800 border border-gray-300 dark:border-slate-700 text-gray-900 dark:text-white rounded-xl px-3.5 py-2.5 text-sm focus:outline-none focus:ring-2 focus:ring-emerald-500"
+            />
           </div>
         )}
 
         <button
           type="submit"
-          disabled={
-            loading ||
-            (authTab === "passcode" ? !passcode.trim() : !email.trim() || !password)
-          }
-          className="w-full bg-emerald-600 hover:bg-emerald-700 text-white font-extrabold text-sm py-3 rounded-xl shadow-xs transition disabled:opacity-50 cursor-pointer"
+          disabled={loading}
+          className="w-full bg-emerald-600 hover:bg-emerald-700 text-white py-3 rounded-xl text-sm font-extrabold transition-all active:scale-95 shadow-sm disabled:opacity-50 cursor-pointer"
         >
           {loading
             ? "Please wait..."
-            : authTab === "signin"
-            ? "Sign In to Workspace"
-            : "Unlock Workspace"}
+            : view === "signin"
+            ? "Sign In"
+            : view === "signup"
+            ? "Create Account"
+            : view === "forgot"
+            ? "Send Reset Email"
+            : view === "reset"
+            ? "Confirm Password Reset"
+            : "Create Super Admin"}
         </button>
 
-        <div className="pt-1 text-center text-[11px] text-gray-500 dark:text-slate-400">
-          Business accounts are provisioned by Super Admin or synced automatically.{" "}
-          <a href="/admin" className="font-bold text-indigo-600 dark:text-indigo-300 hover:underline">
-            Super Admin / Developer Console &rarr;
-          </a>
-        </div>
+        {(view === "forgot" || view === "reset" || view === "bootstrap") && (
+          <button
+            type="button"
+            onClick={() => {
+              setView("signin");
+              setError("");
+            }}
+            className="w-full text-center text-xs font-bold text-gray-500 hover:text-gray-900 dark:text-slate-300 cursor-pointer"
+          >
+            Back to Sign In
+          </button>
+        )}
       </form>
+
+      {authStatus?.has_super_admin === false && view !== "bootstrap" && (
+        <div className="pt-2 border-t border-gray-100 dark:border-slate-800 text-center">
+          <button
+            type="button"
+            onClick={() => setView("bootstrap")}
+            className="text-[11px] font-bold text-indigo-600 dark:text-indigo-300 hover:underline cursor-pointer"
+          >
+            First-Time Setup: Create Super Admin Account
+          </button>
+        </div>
+      )}
     </div>
   );
 
+  const reviewModal = underReviewModal.open ? (
+    <div className="fixed inset-0 z-50 bg-slate-950/75 backdrop-blur-xs flex items-center justify-center p-4">
+      <div className="w-full max-w-md bg-white dark:bg-slate-900 rounded-3xl border border-amber-200 dark:border-amber-500/40 shadow-2xl p-6 space-y-4 text-center">
+        <div className="w-12 h-12 rounded-2xl bg-amber-100 dark:bg-amber-500/20 text-amber-600 dark:text-amber-300 flex items-center justify-center mx-auto font-black text-xl">
+          &#9203;
+        </div>
+        <h3 className="text-lg font-extrabold text-gray-900 dark:text-white">Account Under Review</h3>
+        <p className="text-xs text-gray-600 dark:text-slate-300 leading-relaxed">
+          Your email (<span className="font-bold text-gray-900 dark:text-white">{underReviewModal.email}</span>) is confirmed, and your account is currently awaiting Super Admin approval. You will receive an email as soon as your account is approved.
+        </p>
+        <button
+          type="button"
+          onClick={() => setUnderReviewModal({ open: false, email: "", verified: true })}
+          className="w-full bg-slate-900 hover:bg-slate-800 dark:bg-emerald-600 dark:hover:bg-emerald-700 text-white py-2.5 rounded-xl text-xs font-extrabold cursor-pointer"
+        >
+          Got It
+        </button>
+      </div>
+    </div>
+  ) : null;
+
   if (isModal) {
     return (
-      <div
-        className="fixed inset-0 z-50 bg-slate-950/70 backdrop-blur-xs flex items-center justify-center p-4"
-        onClick={onCloseModal}
-      >
-        <div className="w-full max-w-md" onClick={(e) => e.stopPropagation()}>
+      <>
+        <div className="fixed inset-0 z-40 bg-slate-950/65 backdrop-blur-xs flex items-center justify-center p-4">
           {card}
         </div>
-      </div>
+        {reviewModal}
+      </>
     );
   }
 
   return (
-    <div className="min-h-screen bg-gray-100 dark:bg-slate-950 flex flex-col items-center justify-center p-4">
+    <div className="min-h-screen bg-gradient-to-br from-slate-50 via-emerald-50/30 to-slate-100 dark:from-slate-950 dark:via-slate-900 dark:to-slate-950 flex flex-col items-center justify-center p-4">
       {card}
+      {reviewModal}
     </div>
   );
 }

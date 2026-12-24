@@ -358,9 +358,43 @@ def _run_schema_ddl(conn) -> None:
         cur.execute("ALTER TABLE whatsflow_users ADD COLUMN IF NOT EXISTS status TEXT NOT NULL DEFAULT 'active'")
         cur.execute("ALTER TABLE whatsflow_users ADD COLUMN IF NOT EXISTS created_by_user_id INTEGER DEFAULT NULL")
         cur.execute("ALTER TABLE whatsflow_users ADD COLUMN IF NOT EXISTS allowed_store_limit INTEGER NOT NULL DEFAULT 1")
+        cur.execute("ALTER TABLE whatsflow_users ADD COLUMN IF NOT EXISTS phone TEXT DEFAULT ''")
+        cur.execute("ALTER TABLE whatsflow_users ADD COLUMN IF NOT EXISTS email_verified BOOLEAN NOT NULL DEFAULT TRUE")
+        cur.execute("ALTER TABLE whatsflow_users ADD COLUMN IF NOT EXISTS email_verify_token_hash TEXT DEFAULT NULL")
+        cur.execute("ALTER TABLE whatsflow_users ADD COLUMN IF NOT EXISTS email_verify_expires_at TIMESTAMPTZ DEFAULT NULL")
+        cur.execute("ALTER TABLE whatsflow_users ADD COLUMN IF NOT EXISTS pending_email TEXT DEFAULT NULL")
+        cur.execute("ALTER TABLE whatsflow_users ADD COLUMN IF NOT EXISTS email_change_token_hash TEXT DEFAULT NULL")
+        cur.execute("ALTER TABLE whatsflow_users ADD COLUMN IF NOT EXISTS email_change_expires_at TIMESTAMPTZ DEFAULT NULL")
+        cur.execute("ALTER TABLE whatsflow_users ADD COLUMN IF NOT EXISTS reset_token_hash TEXT DEFAULT NULL")
+        cur.execute("ALTER TABLE whatsflow_users ADD COLUMN IF NOT EXISTS reset_expires_at TIMESTAMPTZ DEFAULT NULL")
+        cur.execute("ALTER TABLE whatsflow_users ADD COLUMN IF NOT EXISTS pending_password_hash TEXT DEFAULT NULL")
+        cur.execute("ALTER TABLE whatsflow_users ADD COLUMN IF NOT EXISTS notification_prefs TEXT DEFAULT '{}'")
+        cur.execute("ALTER TABLE whatsflow_users ADD COLUMN IF NOT EXISTS token_version INTEGER NOT NULL DEFAULT 1")
+        cur.execute("ALTER TABLE whatsflow_businesses ADD COLUMN IF NOT EXISTS approval_escalated BOOLEAN NOT NULL DEFAULT FALSE")
+        cur.execute("ALTER TABLE whatsflow_businesses ADD COLUMN IF NOT EXISTS approval_escalated_at TIMESTAMPTZ DEFAULT NULL")
+        cur.execute(
+            """
+            CREATE TABLE IF NOT EXISTS whatsflow_setup_requests (
+                id SERIAL PRIMARY KEY,
+                business_id INTEGER NOT NULL,
+                requester_user_id INTEGER NOT NULL,
+                topic TEXT NOT NULL DEFAULT 'general',
+                message TEXT NOT NULL DEFAULT '',
+                allow_admin_access BOOLEAN NOT NULL DEFAULT TRUE,
+                status TEXT NOT NULL DEFAULT 'open',
+                admin_notes TEXT DEFAULT '',
+                resolved_by_user_id INTEGER DEFAULT NULL,
+                created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+                updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+            )
+            """
+        )
         cur.execute("ALTER TABLE whatsflow_businesses ADD COLUMN IF NOT EXISTS is_platform_bot BOOLEAN NOT NULL DEFAULT FALSE")
         cur.execute("ALTER TABLE whatsflow_businesses ADD COLUMN IF NOT EXISTS external_store_id TEXT DEFAULT NULL")
         cur.execute("ALTER TABLE whatsflow_businesses ADD COLUMN IF NOT EXISTS partner_slug TEXT DEFAULT ''")
+        cur.execute("ALTER TABLE whatsflow_businesses ADD COLUMN IF NOT EXISTS developer_name TEXT DEFAULT ''")
+        cur.execute("ALTER TABLE whatsflow_businesses ADD COLUMN IF NOT EXISTS support_email TEXT DEFAULT ''")
+        cur.execute("ALTER TABLE whatsflow_businesses ADD COLUMN IF NOT EXISTS share_developer_in_ai BOOLEAN NOT NULL DEFAULT TRUE")
         cur.execute(
             """
             CREATE TABLE IF NOT EXISTS whatsflow_partner_platforms (

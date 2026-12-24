@@ -3,6 +3,7 @@ import hashlib
 import hmac
 import json
 import os
+import secrets
 import time
 from collections import defaultdict
 from fastapi import Header, HTTPException
@@ -67,6 +68,44 @@ VALID_TOKEN_ROLES = {"super_admin", "developer", "owner", "store_owner", "store_
 SUPER_ADMIN_ROLES = {"super_admin", "developer"}
 
 
+DEFAULT_NOTIFICATION_PREFS: dict[str, bool] = {
+    "notify_login": True,
+    "notify_new_business": True,
+    "notify_business_approved": True,
+    "notify_api_changes": True,
+    "notify_phone_changes": True,
+    "notify_account_security": True,
+    "notify_setup_help": True,
+}
+
+
+def parse_notification_prefs(raw: object) -> dict[str, bool]:
+    prefs = dict(DEFAULT_NOTIFICATION_PREFS)
+    parsed = None
+    if isinstance(raw, dict):
+        parsed = raw
+    elif isinstance(raw, str) and raw.strip():
+        try:
+            loaded = json.loads(raw)
+            if isinstance(loaded, dict):
+                parsed = loaded
+        except Exception:
+            parsed = None
+    if parsed:
+        for key in DEFAULT_NOTIFICATION_PREFS:
+            if key in parsed:
+                prefs[key] = bool(parsed[key])
+    return prefs
+
+
+def generate_url_token() -> str:
+    return secrets.token_urlsafe(32)
+
+
+def hash_url_token(raw_token: str) -> str:
+    return hashlib.sha256((raw_token or "").strip().encode("utf-8")).hexdigest()
+
+
 def create_owner_token() -> str:
     return _sign_payload(
         {
@@ -77,13 +116,20 @@ def create_owner_token() -> str:
     )
 
 
-def create_user_token(user_id: int, email: str, role: str = "store_owner", full_name: str = "") -> str:
+def create_user_token(
+    user_id: int,
+    email: str,
+    role: str = "store_owner",
+    full_name: str = "",
+    token_version: int = 1,
+) -> str:
     return _sign_payload(
         {
             "role": role,
             "user_id": int(user_id),
             "email": email,
             "full_name": full_name,
+            "tv": int(token_version or 1),
             "iat": int(time.time()),
             "exp": int(time.time()) + TOKEN_TTL_SECONDS,
         }
@@ -125,6 +171,7 @@ def get_auth_actor(authorization: str | None = Header(default=None)) -> dict:
             "email": payload.get("email"),
             "full_name": payload.get("full_name") or "",
             "role": payload.get("role") or "store_owner",
+            "token_version": int(payload.get("tv", 1) or 1),
         }
     return {
         "is_master": True,

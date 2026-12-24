@@ -3849,6 +3849,36 @@ def test_developer_info_in_auth_status_and_widget_ai(monkeypatch):
         assert "Azeez Ololade Musa" not in captured_prompts[-1]
 
 
+def test_bootstrap_promotes_existing_store_owner_when_no_super_admin_exists(monkeypatch):
+    monkeypatch.setenv("OWNER_PASSCODE", "9042")
+    with patch("api.ensure_schema_updates"), \
+         patch("api.get_conn") as mock_conn, \
+         patch("api.email_service.send_account_activity_email") as mock_mail:
+        mock_cur = mock_conn.return_value.__enter__.return_value.cursor.return_value.__enter__.return_value
+        mock_cur.fetchone.side_effect = [
+            (0,),     # 0 existing super_admin/developer rows
+            (51,),    # existing synced store_owner account with same email
+            (51, "ololadeazeez.m@gmail.com", "Azeez Ololade Musa", "super_admin"),
+        ]
+        res = client.post(
+            "/api/v1/admin/bootstrap",
+            json={
+                "passcode": "9042",
+                "email": "ololadeazeez.m@gmail.com",
+                "password": "MyStrongPass123",
+                "full_name": "Azeez Ololade Musa",
+                "role": "super_admin",
+            },
+        )
+        assert res.status_code == 200
+        body = res.json()
+        assert body["authenticated"] is True
+        assert body["is_super_admin"] is True
+        assert body["user"]["id"] == 51
+        assert body["user"]["role"] == "super_admin"
+        mock_mail.assert_called_once()
+
+
 
 
 

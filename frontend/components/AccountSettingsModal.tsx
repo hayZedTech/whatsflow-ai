@@ -2,6 +2,7 @@
 
 import React, { useEffect, useState } from "react";
 import { apiFetch, NotificationPrefs, setOwnerToken } from "../lib/auth";
+import PasswordInput from "./PasswordInput";
 
 interface AccountSettingsModalProps {
   open: boolean;
@@ -312,8 +313,7 @@ export default function AccountSettingsModal({ open, onClose, onUpdated }: Accou
                 placeholder="New email address"
                 className="w-full bg-gray-50 dark:bg-slate-800 border border-gray-300 dark:border-slate-700 rounded-xl px-3 py-2 text-xs text-gray-900 dark:text-white"
               />
-              <input
-                type="password"
+              <PasswordInput
                 required
                 value={emailCurrentPassword}
                 onChange={(e) => setEmailCurrentPassword(e.target.value)}
@@ -331,16 +331,14 @@ export default function AccountSettingsModal({ open, onClose, onUpdated }: Accou
 
             <form onSubmit={savePassword} className="space-y-2.5 rounded-2xl border border-gray-200 dark:border-slate-800 p-3.5">
               <div className="text-xs font-extrabold text-gray-900 dark:text-white">Change Password</div>
-              <input
-                type="password"
+              <PasswordInput
                 required
                 value={currentPassword}
                 onChange={(e) => setCurrentPassword(e.target.value)}
                 placeholder="Current password"
                 className="w-full bg-gray-50 dark:bg-slate-800 border border-gray-300 dark:border-slate-700 rounded-xl px-3 py-2 text-xs text-gray-900 dark:text-white"
               />
-              <input
-                type="password"
+              <PasswordInput
                 required
                 minLength={6}
                 value={newPassword}
@@ -348,8 +346,7 @@ export default function AccountSettingsModal({ open, onClose, onUpdated }: Accou
                 placeholder="New password (min 6 chars)"
                 className="w-full bg-gray-50 dark:bg-slate-800 border border-gray-300 dark:border-slate-700 rounded-xl px-3 py-2 text-xs text-gray-900 dark:text-white"
               />
-              <input
-                type="password"
+              <PasswordInput
                 required
                 minLength={6}
                 value={confirmPassword}

@@ -5,6 +5,7 @@ import ResponsiveMobileCard, { MobileCardBadge } from "../../components/Responsi
 import Pagination from "../../components/Pagination";
 import AccountSettingsModal from "../../components/AccountSettingsModal";
 import LockScreen from "../../components/LockScreen";
+import PasswordInput from "../../components/PasswordInput";
 import { AuthStatus, apiFetch, clearOwnerToken, setOwnerToken } from "../../lib/auth";
 
 interface AdminUser {
@@ -1001,8 +1002,7 @@ export default function SuperAdminPage() {
             {authMode === "passcode" ? (
               <div>
                 <label className="block text-xs font-bold text-slate-200 mb-1">Owner / Admin Passcode</label>
-                <input
-                  type="password"
+                <PasswordInput
                   required
                   value={passcodeInput}
                   onChange={(e) => setPasscodeInput(e.target.value)}
@@ -1016,8 +1016,7 @@ export default function SuperAdminPage() {
                   <>
                     <div>
                       <label className="block text-xs font-bold text-slate-200 mb-1">Server Bootstrap Passcode</label>
-                      <input
-                        type="password"
+                      <PasswordInput
                         required
                         value={bootstrapPasscode}
                         onChange={(e) => setBootstrapPasscode(e.target.value)}
@@ -1064,8 +1063,7 @@ export default function SuperAdminPage() {
                 </div>
                 <div>
                   <label className="block text-xs font-bold text-slate-200 mb-1">Password</label>
-                  <input
-                    type="password"
+                  <PasswordInput
                     required
                     value={loginPassword}
                     onChange={(e) => setLoginPassword(e.target.value)}
@@ -1652,14 +1650,13 @@ export default function SuperAdminPage() {
                   placeholder="Phone (Optional)"
                   className="bg-gray-50 dark:bg-slate-800 border border-gray-300 dark:border-slate-700 rounded-xl px-3 py-2 text-xs"
                 />
-                <input
-                  type="password"
+                <PasswordInput
                   required
                   minLength={6}
                   value={newOwnerPassword}
                   onChange={(e) => setNewOwnerPassword(e.target.value)}
                   placeholder="Password (min 6) *"
-                  className="bg-gray-50 dark:bg-slate-800 border border-gray-300 dark:border-slate-700 rounded-xl px-3 py-2 text-xs"
+                  className="w-full bg-gray-50 dark:bg-slate-800 border border-gray-300 dark:border-slate-700 rounded-xl px-3 py-2 text-xs"
                 />
                 <select
                   value={newOwnerRole}

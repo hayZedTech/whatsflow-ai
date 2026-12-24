@@ -2609,17 +2609,40 @@ def bootstrap_super_admin(payload: AdminBootstrapRequest) -> dict:
                 detail="A Super Admin already exists. Sign in with your email and password or have an existing Super Admin create new admin users.",
             )
         cur.execute("SELECT id FROM whatsflow_users WHERE email = %s", (clean_email,))
-        if cur.fetchone():
-            raise HTTPException(status_code=409, detail="Email is already registered.")
-        cur.execute(
-            """
-            INSERT INTO whatsflow_users (email, full_name, password_hash, role, status, email_verified, allowed_store_limit)
-            VALUES (%s, %s, %s, %s, 'active', TRUE, 50)
-            RETURNING id, email, full_name, role
-            """,
-            (clean_email, payload.full_name.strip(), pw_hash, payload.role),
-        )
-        row = cur.fetchone()
+        existing_row = cur.fetchone()
+        if existing_row:
+            cur.execute(
+                """
+                UPDATE whatsflow_users
+                SET full_name = COALESCE(NULLIF(%s, ''), full_name),
+                    password_hash = %s,
+                    role = %s,
+                    status = 'active',
+                    email_verified = TRUE,
+                    allowed_store_limit = GREATEST(COALESCE(allowed_store_limit, 1), 50)
+                WHERE id = %s
+                RETURNING id, email, full_name, role
+                """,
+                (payload.full_name.strip(), pw_hash, payload.role, existing_row[0]),
+            )
+            row = cur.fetchone()
+        else:
+            cur.execute(
+                """
+                INSERT INTO whatsflow_users (email, full_name, password_hash, role, status, email_verified, allowed_store_limit)
+                VALUES (%s, %s, %s, %s, 'active', TRUE, 50)
+                RETURNING id, email, full_name, role
+                """,
+                (clean_email, payload.full_name.strip(), pw_hash, payload.role),
+            )
+            row = cur.fetchone()
+    email_service.send_account_activity_email(
+        row[1],
+        row[2] or "",
+        "WhatsFlow AI Super Admin access enabled",
+        "Super Admin Access Activated",
+        f"Your account ({row[1]}) now has {row[3]} privileges on WhatsFlow AI, keeping any linked stores intact.",
+    )
     token = auth.create_user_token(row[0], row[1], row[3], row[2] or "")
     return {
         "token": token,

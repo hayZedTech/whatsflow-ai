@@ -2,6 +2,7 @@
 
 import React, { useEffect, useState } from "react";
 import { apiFetch, AuthStatus, setOwnerToken } from "../lib/auth";
+import PasswordInput from "./PasswordInput";
 
 interface LockScreenProps {
   isModal?: boolean;
@@ -328,8 +329,7 @@ export default function LockScreen({ isModal = false, onUnlocked, onCloseModal, 
           <>
             <div>
               <label className="block text-xs font-bold text-gray-700 dark:text-slate-100 mb-1">Server Bootstrap Passcode *</label>
-              <input
-                type="password"
+              <PasswordInput
                 required
                 value={passcode}
                 onChange={(e) => setPasscode(e.target.value)}
@@ -399,8 +399,7 @@ export default function LockScreen({ isModal = false, onUnlocked, onCloseModal, 
                 </button>
               )}
             </div>
-            <input
-              type="password"
+            <PasswordInput
               required={view !== "reset"}
               minLength={view === "signin" ? 1 : 6}
               value={password}
@@ -416,8 +415,7 @@ export default function LockScreen({ isModal = false, onUnlocked, onCloseModal, 
             <label className="block text-xs font-bold text-gray-700 dark:text-slate-100 mb-1">
               Confirm Password {view === "signup" ? "*" : ""}
             </label>
-            <input
-              type="password"
+            <PasswordInput
               required={view === "signup"}
               minLength={view === "signup" ? 6 : undefined}
               value={confirmPassword}

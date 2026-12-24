@@ -4,6 +4,7 @@ import React, { useEffect, useState } from "react";
 import { apiFetch, NotificationPrefs, setOwnerToken } from "../lib/auth";
 import PasswordInput from "./PasswordInput";
 import PhoneInput from "./PhoneInput";
+import { ButtonLoader, FormSkeleton, Spinner } from "./Loaders";
 
 interface AccountSettingsModalProps {
   open: boolean;
@@ -34,7 +35,8 @@ const PREF_ITEMS: { key: keyof NotificationPrefs; label: string; desc: string }[
 export default function AccountSettingsModal({ open, onClose, onUpdated }: AccountSettingsModalProps) {
   const [tab, setTab] = useState<"profile" | "security" | "notifications">("profile");
   const [loading, setLoading] = useState(false);
-  const [saving, setSaving] = useState(false);
+  const [savingSection, setSavingSection] = useState<"profile" | "email" | "password" | null>(null);
+  const [savingPrefKey, setSavingPrefKey] = useState<string | null>(null);
   const [notice, setNotice] = useState("");
   const [error, setError] = useState("");
 
@@ -45,6 +47,7 @@ export default function AccountSettingsModal({ open, onClose, onUpdated }: Accou
   const [role, setRole] = useState("");
   const [avatarUrl, setAvatarUrl] = useState<string | null>(null);
   const [uploadingAvatar, setUploadingAvatar] = useState(false);
+  const [confirmRemoveAvatar, setConfirmRemoveAvatar] = useState(false);
   const [emailVerified, setEmailVerified] = useState(true);
   const [isMaster, setIsMaster] = useState(false);
 
@@ -136,7 +139,7 @@ export default function AccountSettingsModal({ open, onClose, onUpdated }: Accou
 
   async function saveProfile(e: React.FormEvent) {
     e.preventDefault();
-    setSaving(true);
+    setSavingSection("profile");
     setNotice("");
     setError("");
     try {
@@ -152,13 +155,13 @@ export default function AccountSettingsModal({ open, onClose, onUpdated }: Accou
     } catch (err) {
       setError(err instanceof Error ? err.message : "Save failed");
     } finally {
-      setSaving(false);
+      setSavingSection(null);
     }
   }
 
   async function requestEmailChange(e: React.FormEvent) {
     e.preventDefault();
-    setSaving(true);
+    setSavingSection("email");
     setNotice("");
     setError("");
     try {
@@ -176,7 +179,7 @@ export default function AccountSettingsModal({ open, onClose, onUpdated }: Accou
     } catch (err) {
       setError(err instanceof Error ? err.message : "Failed requesting email change.");
     } finally {
-      setSaving(false);
+      setSavingSection(null);
     }
   }
 
@@ -186,7 +189,7 @@ export default function AccountSettingsModal({ open, onClose, onUpdated }: Accou
       setError("New Password and Confirm Password do not match.");
       return;
     }
-    setSaving(true);
+    setSavingSection("password");
     setNotice("");
     setError("");
     try {
@@ -209,7 +212,7 @@ export default function AccountSettingsModal({ open, onClose, onUpdated }: Accou
     } catch (err) {
       setError(err instanceof Error ? err.message : "Password change failed.");
     } finally {
-      setSaving(false);
+      setSavingSection(null);
     }
   }
 
@@ -217,6 +220,7 @@ export default function AccountSettingsModal({ open, onClose, onUpdated }: Accou
     const nextVal = !prefs[key];
     const nextPrefs = { ...prefs, [key]: nextVal };
     setPrefs(nextPrefs);
+    setSavingPrefKey(key);
     setNotice("");
     setError("");
     try {
@@ -233,6 +237,8 @@ export default function AccountSettingsModal({ open, onClose, onUpdated }: Accou
     } catch (err) {
       setPrefs(prefs);
       setError(err instanceof Error ? err.message : "Update failed");
+    } finally {
+      setSavingPrefKey(null);
     }
   }
 
@@ -307,7 +313,7 @@ export default function AccountSettingsModal({ open, onClose, onUpdated }: Accou
         )}
 
         {loading ? (
-          <div className="py-8 text-center text-xs text-gray-500">Loading account details...</div>
+          <FormSkeleton lines={4} label="Loading your account details..." />
         ) : isMaster ? (
           <div className="rounded-2xl bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-500/40 p-4 text-xs text-amber-900 dark:text-amber-200">
             You are signed in via Master Passcode. Create or sign in with your personal Super Admin email account in Admin Console to manage email alerts, password, and profile settings.
@@ -315,21 +321,42 @@ export default function AccountSettingsModal({ open, onClose, onUpdated }: Accou
         ) : tab === "profile" ? (
           <form onSubmit={saveProfile} className="space-y-3.5">
             <div className="flex items-center gap-3.5 p-3 rounded-2xl border border-gray-200 dark:border-slate-800 bg-gray-50/70 dark:bg-slate-800/40">
-              {avatarUrl ? (
-                <img
-                  src={avatarUrl}
-                  alt={fullName || email}
-                  className="w-14 h-14 rounded-full object-cover border-2 border-emerald-500/40 shrink-0"
-                />
-              ) : (
-                <div className="w-14 h-14 rounded-full bg-gradient-to-br from-emerald-600 to-teal-700 text-white font-black text-lg flex items-center justify-center shrink-0">
-                  {(fullName || email || "WF").trim().slice(0, 2).toUpperCase()}
-                </div>
-              )}
+              <div className="relative w-14 h-14 shrink-0">
+                {avatarUrl ? (
+                  <img
+                    src={avatarUrl}
+                    alt={fullName || email}
+                    className="w-14 h-14 rounded-full object-cover border-2 border-emerald-500/40"
+                  />
+                ) : (
+                  <div className="w-14 h-14 rounded-full bg-gradient-to-br from-emerald-600 to-teal-700 text-white font-black text-lg flex items-center justify-center">
+                    {(fullName || email || "WF").trim().slice(0, 2).toUpperCase()}
+                  </div>
+                )}
+                {uploadingAvatar && (
+                  <div className="absolute inset-0 rounded-full bg-slate-950/55 backdrop-blur-[1px] flex items-center justify-center">
+                    <span className="w-5 h-5 rounded-full border-2 border-white border-t-transparent animate-spin" />
+                  </div>
+                )}
+              </div>
               <div className="min-w-0 flex-1 space-y-1.5">
-                <div className="text-xs font-extrabold text-gray-900 dark:text-white">Profile Picture</div>
+                <div className="flex items-center gap-2">
+                  <span className="text-xs font-extrabold text-gray-900 dark:text-white">Profile Picture</span>
+                  {uploadingAvatar && (
+                    <span className="text-[11px] font-bold text-emerald-700 dark:text-emerald-300 animate-pulse">
+                      Uploading...
+                    </span>
+                  )}
+                </div>
                 <div className="flex flex-wrap items-center gap-2">
-                  <label className="inline-flex items-center px-3 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-[11px] font-bold cursor-pointer">
+                  <label
+                    className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-[11px] font-bold cursor-pointer ${
+                      uploadingAvatar ? "opacity-75 pointer-events-none" : ""
+                    }`}
+                  >
+                    {uploadingAvatar && (
+                      <span className="w-3 h-3 rounded-full border-2 border-white border-t-transparent animate-spin" />
+                    )}
                     <span>{uploadingAvatar ? "Uploading..." : avatarUrl ? "Change Photo" : "Upload Photo"}</span>
                     <input
                       type="file"
@@ -343,13 +370,38 @@ export default function AccountSettingsModal({ open, onClose, onUpdated }: Accou
                     <button
                       type="button"
                       disabled={uploadingAvatar}
-                      onClick={() => void handleRemoveAvatar()}
+                      onClick={() => setConfirmRemoveAvatar(true)}
                       className="px-2.5 py-1.5 rounded-xl bg-rose-50 dark:bg-rose-950/40 text-rose-700 dark:text-rose-200 text-[11px] font-bold cursor-pointer"
                     >
                       Remove
                     </button>
                   )}
                 </div>
+                {confirmRemoveAvatar && (
+                  <div className="mt-2 p-2.5 rounded-xl bg-rose-50 dark:bg-rose-950/40 border border-rose-200 dark:border-rose-500/40 flex flex-wrap items-center justify-between gap-2 text-[11px]">
+                    <span className="font-bold text-rose-900 dark:text-rose-200">Remove your profile picture?</span>
+                    <div className="flex items-center gap-1.5">
+                      <button
+                        type="button"
+                        onClick={() => setConfirmRemoveAvatar(false)}
+                        className="px-2 py-1 rounded-lg bg-white dark:bg-slate-800 text-gray-700 dark:text-slate-200 font-bold cursor-pointer"
+                      >
+                        Cancel
+                      </button>
+                      <button
+                        type="button"
+                        disabled={uploadingAvatar}
+                        onClick={async () => {
+                          setConfirmRemoveAvatar(false);
+                          await handleRemoveAvatar();
+                        }}
+                        className="px-2.5 py-1 rounded-lg bg-rose-600 text-white font-bold cursor-pointer"
+                      >
+                        Yes, Remove
+                      </button>
+                    </div>
+                  </div>
+                )}
               </div>
             </div>
             <div>
@@ -374,10 +426,14 @@ export default function AccountSettingsModal({ open, onClose, onUpdated }: Accou
             </div>
             <button
               type="submit"
-              disabled={saving}
-              className="w-full bg-emerald-600 hover:bg-emerald-700 text-white py-2.5 rounded-xl text-xs font-extrabold transition-all active:scale-95 disabled:opacity-50 cursor-pointer"
+              disabled={savingSection === "profile" || uploadingAvatar}
+              className="w-full bg-emerald-600 hover:bg-emerald-700 text-white py-2.5 rounded-xl text-xs font-extrabold transition-all active:scale-95 disabled:opacity-60 cursor-pointer flex items-center justify-center"
             >
-              {saving ? "Saving..." : "Save Profile Details"}
+              <ButtonLoader
+                busy={savingSection === "profile"}
+                busyText="Saving Profile..."
+                idleText="Save Profile Details"
+              />
             </button>
           </form>
         ) : tab === "security" ? (
@@ -406,10 +462,14 @@ export default function AccountSettingsModal({ open, onClose, onUpdated }: Accou
               />
               <button
                 type="submit"
-                disabled={saving}
-                className="px-4 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-extrabold transition-all active:scale-95 cursor-pointer disabled:opacity-50"
+                disabled={savingSection === "email"}
+                className="px-4 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-extrabold transition-all active:scale-95 cursor-pointer disabled:opacity-60"
               >
-                Send Confirmation to New Email
+                <ButtonLoader
+                  busy={savingSection === "email"}
+                  busyText="Sending Confirmation..."
+                  idleText="Send Confirmation to New Email"
+                />
               </button>
             </form>
 
@@ -440,10 +500,14 @@ export default function AccountSettingsModal({ open, onClose, onUpdated }: Accou
               />
               <button
                 type="submit"
-                disabled={saving}
-                className="px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-extrabold transition-all active:scale-95 cursor-pointer disabled:opacity-50"
+                disabled={savingSection === "password"}
+                className="px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-extrabold transition-all active:scale-95 cursor-pointer disabled:opacity-60"
               >
-                Update Password
+                <ButtonLoader
+                  busy={savingSection === "password"}
+                  busyText="Updating Password..."
+                  idleText="Update Password"
+                />
               </button>
             </form>
           </div>
@@ -463,20 +527,26 @@ export default function AccountSettingsModal({ open, onClose, onUpdated }: Accou
                     <div className="text-xs font-bold text-gray-900 dark:text-white">{item.label}</div>
                     <div className="text-[11px] text-gray-500 dark:text-slate-400">{item.desc}</div>
                   </div>
-                  <button
-                    type="button"
-                    onClick={() => void togglePref(item.key)}
-                    aria-pressed={on}
-                    className={`relative inline-flex h-6 w-11 shrink-0 items-center rounded-full transition-colors duration-200 cursor-pointer ${
-                      on ? "bg-emerald-600" : "bg-gray-300 dark:bg-slate-700"
-                    }`}
-                  >
-                    <span
-                      className={`inline-block h-4 w-4 transform rounded-full bg-white shadow transition-transform duration-200 ${
-                        on ? "translate-x-6" : "translate-x-1"
+                  <div className="flex items-center gap-2 shrink-0">
+                    {savingPrefKey === item.key && (
+                      <Spinner size="xs" className="text-emerald-600 dark:text-emerald-400" />
+                    )}
+                    <button
+                      type="button"
+                      disabled={savingPrefKey === item.key}
+                      onClick={() => void togglePref(item.key)}
+                      aria-pressed={on}
+                      className={`relative inline-flex h-6 w-11 shrink-0 items-center rounded-full transition-colors duration-200 cursor-pointer disabled:opacity-60 ${
+                        on ? "bg-emerald-600" : "bg-gray-300 dark:bg-slate-700"
                       }`}
-                    />
-                  </button>
+                    >
+                      <span
+                        className={`inline-block h-4 w-4 transform rounded-full bg-white shadow transition-transform duration-200 ${
+                          on ? "translate-x-6" : "translate-x-1"
+                        }`}
+                      />
+                    </button>
+                  </div>
                 </div>
               );
             })}

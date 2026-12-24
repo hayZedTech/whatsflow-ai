@@ -8,6 +8,13 @@ import AccountSettingsModal from "../components/AccountSettingsModal";
 import PasswordInput from "../components/PasswordInput";
 import UserProfileMenu from "../components/UserProfileMenu";
 import VoiceCallsTab from "../components/VoiceCallsTab";
+import {
+  ButtonLoader,
+  CardGridSkeleton,
+  SectionSyncBadge,
+  Spinner,
+  TableSectionSkeleton,
+} from "../components/Loaders";
 import { API_BASE, AuthStatus, apiFetch, clearOwnerToken, setOwnerToken } from "../lib/auth";
 import {
   AlertVariant,
@@ -433,7 +440,7 @@ function VoiceNotePlayer({
       disabled={loading}
       className="mt-1.5 inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-emerald-600/15 hover:bg-emerald-600/25 text-emerald-800 dark:text-emerald-200 text-[11px] font-semibold cursor-pointer disabled:opacity-50"
     >
-      <span>{loading ? "Loading audio..." : "▶ Listen to Voice Note"}</span>
+      <ButtonLoader busy={loading} busyText="Loading audio..." idleText="▶ Listen to Voice Note" />
     </button>
   );
 }
@@ -1537,9 +1544,13 @@ export default function WhatsFlowDashboard() {
           <button
             type="submit"
             disabled={savingStaff}
-            className="px-4 py-2 rounded-xl text-xs font-extrabold bg-emerald-600 hover:bg-emerald-700 text-white disabled:opacity-50 cursor-pointer"
+            className="px-4 py-2 rounded-xl text-xs font-extrabold bg-emerald-600 hover:bg-emerald-700 text-white disabled:opacity-60 cursor-pointer"
           >
-            {savingStaff ? "Saving..." : editingStaffId !== null ? "Update Staff" : "Save Staff Member"}
+            <ButtonLoader
+              busy={savingStaff}
+              busyText={editingStaffId !== null ? "Updating Staff..." : "Saving Staff..."}
+              idleText={editingStaffId !== null ? "Update Staff" : "Save Staff Member"}
+            />
           </button>
           <button
             type="button"
@@ -1666,28 +1677,36 @@ export default function WhatsFlowDashboard() {
     }
   }
 
-  async function handleDeleteCustomRole(roleKey: string) {
+  function handleDeleteCustomRole(roleKey: string) {
     if (!selectedBizId) return;
-    try {
-      const res = await apiFetch(
-        `/api/v1/businesses/${selectedBizId}/staff/roles/${encodeURIComponent(roleKey)}`,
-        { method: "DELETE" }
-      );
-      if (!res.ok) {
-        const d = await res.json().catch(() => ({}));
-        throw new Error(d.detail || `HTTP ${res.status}`);
-      }
-      setRolePermissions((prev) => {
-        const next = { ...prev };
-        delete next[roleKey];
-        return next;
-      });
-      setRoleOrder((prev) => prev.filter((k) => k !== roleKey));
-      if (selectedRoleKey === roleKey) setSelectedRoleKey("owner");
-      notify(`Deleted custom role "${roleKey.replace(/_/g, " ")}".`, "Role Removed");
-    } catch (err) {
-      notifyError(err instanceof Error ? err.message : "Failed to delete custom role");
-    }
+    confirmAction({
+      title: `Delete Role "${roleKey.replace(/_/g, " ")}"?`,
+      message: "Remove this custom staff role permanently? Existing staff assigned to it will fall back to default permissions.",
+      confirmLabel: "Yes, Delete Role",
+      variant: "danger",
+      onConfirm: async () => {
+        try {
+          const res = await apiFetch(
+            `/api/v1/businesses/${selectedBizId}/staff/roles/${encodeURIComponent(roleKey)}`,
+            { method: "DELETE" }
+          );
+          if (!res.ok) {
+            const d = await res.json().catch(() => ({}));
+            throw new Error(d.detail || `HTTP ${res.status}`);
+          }
+          setRolePermissions((prev) => {
+            const next = { ...prev };
+            delete next[roleKey];
+            return next;
+          });
+          setRoleOrder((prev) => prev.filter((k) => k !== roleKey));
+          if (selectedRoleKey === roleKey) setSelectedRoleKey("owner");
+          notify(`Deleted custom role "${roleKey.replace(/_/g, " ")}".`, "Role Removed");
+        } catch (err) {
+          notifyError(err instanceof Error ? err.message : "Failed to delete custom role");
+        }
+      },
+    });
   }
 
   async function handleCreateCustomPermission(e: React.FormEvent) {
@@ -1719,29 +1738,37 @@ export default function WhatsFlowDashboard() {
     }
   }
 
-  async function handleDeleteCustomPermission(permKey: string, label: string) {
+  function handleDeleteCustomPermission(permKey: string, label: string) {
     if (!selectedBizId) return;
-    try {
-      const res = await apiFetch(
-        `/api/v1/businesses/${selectedBizId}/staff/permissions/${encodeURIComponent(permKey)}`,
-        { method: "DELETE" }
-      );
-      if (!res.ok) {
-        const d = await res.json().catch(() => ({}));
-        throw new Error(d.detail || `HTTP ${res.status}`);
-      }
-      setCustomPermissions((prev) => prev.filter((p) => p.perm_key !== permKey));
-      setRolePermissions((prev) => {
-        const next: Record<string, string[]> = {};
-        for (const [role, list] of Object.entries(prev)) {
-          next[role] = list.filter((k) => k !== permKey);
+    confirmAction({
+      title: `Remove Permission "${label}"?`,
+      message: "Remove this custom permission toggle from all roles in this workspace?",
+      confirmLabel: "Yes, Remove Permission",
+      variant: "danger",
+      onConfirm: async () => {
+        try {
+          const res = await apiFetch(
+            `/api/v1/businesses/${selectedBizId}/staff/permissions/${encodeURIComponent(permKey)}`,
+            { method: "DELETE" }
+          );
+          if (!res.ok) {
+            const d = await res.json().catch(() => ({}));
+            throw new Error(d.detail || `HTTP ${res.status}`);
+          }
+          setCustomPermissions((prev) => prev.filter((p) => p.perm_key !== permKey));
+          setRolePermissions((prev) => {
+            const next: Record<string, string[]> = {};
+            for (const [role, list] of Object.entries(prev)) {
+              next[role] = list.filter((k) => k !== permKey);
+            }
+            return next;
+          });
+          notify(`Removed custom permission "${label}".`, "Permission Removed");
+        } catch (err) {
+          notifyError(err instanceof Error ? err.message : "Failed to delete custom permission");
         }
-        return next;
-      });
-      notify(`Removed custom permission "${label}".`, "Permission Removed");
-    } catch (err) {
-      notifyError(err instanceof Error ? err.message : "Failed to delete custom permission");
-    }
+      },
+    });
   }
 
   async function handleUpdateSecurityPin(e: React.FormEvent) {
@@ -1906,17 +1933,25 @@ export default function WhatsFlowDashboard() {
     }
   }
 
-  async function handleRemoveTeamMember(userId: number) {
-    try {
-      const res = await apiFetch(`/api/v1/businesses/${selectedBizId}/members/${userId}`, {
-        method: "DELETE",
-      });
-      if (!res.ok) throw new Error(`HTTP ${res.status}`);
-      setTeamMembers((prev) => prev.filter((m) => m.user_id !== userId));
-      notify("Team member removed.", "Team Updated");
-    } catch {
-      notifyError("Failed to remove team member.");
-    }
+  function handleRemoveTeamMember(userId: number) {
+    confirmAction({
+      title: "Remove Team Member?",
+      message: "Revoke this team member's dashboard access to this business workspace?",
+      confirmLabel: "Yes, Remove",
+      variant: "danger",
+      onConfirm: async () => {
+        try {
+          const res = await apiFetch(`/api/v1/businesses/${selectedBizId}/members/${userId}`, {
+            method: "DELETE",
+          });
+          if (!res.ok) throw new Error(`HTTP ${res.status}`);
+          setTeamMembers((prev) => prev.filter((m) => m.user_id !== userId));
+          notify("Team member removed.", "Team Updated");
+        } catch {
+          notifyError("Failed to remove team member.");
+        }
+      },
+    });
   }
 
   async function refreshBusinessData(bizId: number) {
@@ -2241,11 +2276,10 @@ export default function WhatsFlowDashboard() {
     }
   }
 
-  async function handleTogglePublicWidget() {
+  async function executeTogglePublicWidget(enable: boolean) {
     if (!activeBiz || togglingWidget) return;
     setTogglingWidget(true);
     try {
-      const enable = !activeBiz.widget_key;
       const res = await apiFetch(`/api/v1/businesses/${activeBiz.id}/settings`, {
         method: "PATCH",
         headers: { "Content-Type": "application/json" },
@@ -2266,6 +2300,22 @@ export default function WhatsFlowDashboard() {
     } finally {
       setTogglingWidget(false);
     }
+  }
+
+  function handleTogglePublicWidget() {
+    if (!activeBiz || togglingWidget) return;
+    const enable = !activeBiz.widget_key;
+    if (!enable) {
+      confirmAction({
+        title: "Disable Website Chat Widget?",
+        message: `Deactivate the embedded website chat widget for "${activeBiz.name}"? Visitors on your site will no longer see it.`,
+        confirmLabel: "Yes, Disable Widget",
+        variant: "warning",
+        onConfirm: () => executeTogglePublicWidget(false),
+      });
+      return;
+    }
+    void executeTogglePublicWidget(true);
   }
 
   async function handleSaveBusinessSettings(e: React.FormEvent, developerPin?: string) {
@@ -3237,14 +3287,53 @@ export default function WhatsFlowDashboard() {
 
   if (!authChecked) {
     return (
-      <div className="min-h-screen bg-gray-50 dark:bg-slate-950 flex flex-col items-center justify-center p-6 text-center">
-        <div className="w-12 h-12 rounded-2xl bg-emerald-600 text-white flex items-center justify-center font-black text-xl shadow-md animate-pulse">
-          W
+      <div className="relative min-h-screen bg-gray-50 dark:bg-slate-950 overflow-hidden">
+        {/* Blurred workspace preview during initial boot */}
+        <div
+          aria-hidden="true"
+          className="filter blur-[4px] opacity-60 pointer-events-none select-none min-h-screen"
+        >
+          <div className="bg-white dark:bg-slate-900 border-b border-gray-200 dark:border-slate-800 px-6 py-4 flex items-center justify-between">
+            <div className="flex items-center gap-3">
+              <div className="w-9 h-9 rounded-xl bg-emerald-600/80" />
+              <div className="space-y-1.5">
+                <div className="h-4 w-32 rounded bg-slate-200 dark:bg-slate-800" />
+                <div className="h-2.5 w-40 rounded bg-slate-100 dark:bg-slate-800/70" />
+              </div>
+            </div>
+            <div className="flex items-center gap-2">
+              <div className="h-8 w-44 rounded-xl bg-slate-200 dark:bg-slate-800" />
+              <div className="h-8 w-28 rounded-xl bg-emerald-200 dark:bg-emerald-900" />
+              <div className="h-9 w-9 rounded-full bg-slate-200 dark:bg-slate-800" />
+            </div>
+          </div>
+          <div className="max-w-6xl mx-auto p-6 space-y-5">
+            <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
+              {[1, 2, 3, 4].map((n) => (
+                <div key={n} className="bg-white dark:bg-slate-900 rounded-2xl border border-gray-200 dark:border-slate-800 p-4 space-y-2">
+                  <div className="h-3 w-20 rounded bg-slate-200 dark:bg-slate-800" />
+                  <div className="h-6 w-24 rounded bg-slate-300 dark:bg-slate-700" />
+                </div>
+              ))}
+            </div>
+            <div className="bg-white dark:bg-slate-900 rounded-2xl border border-gray-200 dark:border-slate-800 p-6 space-y-3 h-72">
+              <div className="h-4 w-48 rounded bg-slate-200 dark:bg-slate-800" />
+              <div className="h-12 w-full rounded-xl bg-slate-100 dark:bg-slate-800/70" />
+              <div className="h-12 w-3/4 rounded-xl bg-slate-100 dark:bg-slate-800/70" />
+            </div>
+          </div>
         </div>
-        <p className="text-sm font-bold text-gray-800 dark:text-white mt-4">Loading WhatsFlow AI...</p>
-        <p className="text-xs text-gray-500 dark:text-slate-300 mt-1 max-w-sm">
-          Preparing your workspace and syncing store data.
-        </p>
+
+        {/* Frosted glass centered status card */}
+        <div className="fixed inset-0 flex items-center justify-center p-4 bg-white/40 dark:bg-slate-900/45 backdrop-blur-md">
+          <div className="bg-white/95 dark:bg-slate-900/95 backdrop-blur-md border border-gray-200/80 dark:border-slate-700/80 rounded-3xl shadow-2xl px-7 py-6 flex flex-col items-center text-center max-w-xs w-full">
+            <Spinner size="lg" className="text-emerald-600 dark:text-emerald-400" />
+            <p className="text-sm font-extrabold text-gray-900 dark:text-white mt-3.5">Loading WhatsFlow AI...</p>
+            <p className="text-xs text-gray-500 dark:text-slate-300 mt-1">
+              Preparing your workspace and syncing store data.
+            </p>
+          </div>
+        </div>
       </div>
     );
   }
@@ -3346,9 +3435,17 @@ export default function WhatsFlowDashboard() {
                           : undefined
                       }
                       onSignOut={() => {
-                        clearOwnerToken();
-                        loadBusinesses();
-                        notify("Signed out.", "Signed Out");
+                        confirmAction({
+                          title: "Sign Out of WhatsFlow AI?",
+                          message: "Are you sure you want to sign out of your account?",
+                          confirmLabel: "Yes, Sign Out",
+                          variant: "warning",
+                          onConfirm: () => {
+                            clearOwnerToken();
+                            loadBusinesses();
+                            notify("Signed out.", "Signed Out");
+                          },
+                        });
                       }}
                     />
                   ) : (
@@ -3364,9 +3461,17 @@ export default function WhatsFlowDashboard() {
                         <button
                           type="button"
                           onClick={() => {
-                            clearOwnerToken();
-                            loadBusinesses();
-                            notify("Workspace locked.", "Signed Out");
+                            confirmAction({
+                              title: "Lock Workspace?",
+                              message: "Lock the dashboard and require authentication to unlock again?",
+                              confirmLabel: "Yes, Lock",
+                              variant: "warning",
+                              onConfirm: () => {
+                                clearOwnerToken();
+                                loadBusinesses();
+                                notify("Workspace locked.", "Signed Out");
+                              },
+                            });
                           }}
                           className="inline-flex items-center gap-1 bg-gray-100 dark:bg-slate-800 text-gray-800 dark:text-white border border-gray-200 dark:border-slate-700 text-xs font-semibold px-2.5 py-2 rounded-xl cursor-pointer"
                         >
@@ -3509,9 +3614,17 @@ export default function WhatsFlowDashboard() {
                           : undefined
                       }
                       onSignOut={() => {
-                        clearOwnerToken();
-                        loadBusinesses();
-                        notify("Signed out.", "Signed Out");
+                        confirmAction({
+                          title: "Sign Out of WhatsFlow AI?",
+                          message: "Are you sure you want to sign out of your account?",
+                          confirmLabel: "Yes, Sign Out",
+                          variant: "warning",
+                          onConfirm: () => {
+                            clearOwnerToken();
+                            loadBusinesses();
+                            notify("Signed out.", "Signed Out");
+                          },
+                        });
                       }}
                     />
                   </div>
@@ -3520,9 +3633,17 @@ export default function WhatsFlowDashboard() {
                     <button
                       type="button"
                       onClick={() => {
-                        clearOwnerToken();
-                        loadBusinesses();
-                        notify("Workspace locked.", "Signed Out");
+                        confirmAction({
+                          title: "Lock Workspace?",
+                          message: "Lock the dashboard and require authentication to unlock again?",
+                          confirmLabel: "Yes, Lock",
+                          variant: "warning",
+                          onConfirm: () => {
+                            clearOwnerToken();
+                            loadBusinesses();
+                            notify("Workspace locked.", "Signed Out");
+                          },
+                        });
                       }}
                       className="hidden sm:inline-flex items-center gap-1 bg-gray-100 dark:bg-slate-800 hover:bg-gray-200 dark:hover:bg-slate-700 text-gray-800 dark:text-white border border-gray-200 dark:border-slate-700 text-xs font-semibold px-3 py-2 rounded-xl transition cursor-pointer shrink-0"
                     >
@@ -3650,9 +3771,9 @@ export default function WhatsFlowDashboard() {
                 <div className="bg-white dark:bg-slate-900 rounded-2xl border border-gray-200 dark:border-slate-700/80 p-3.5 sm:p-4 shadow-2xs">
                   <p className="text-[11px] font-semibold uppercase tracking-wide text-gray-500 dark:text-slate-200">Paid Revenue</p>
                   {kpiLoading ? (
-                    <div className="mt-2 space-y-1.5">
-                      <div className="h-6 w-24 rounded-lg bg-gray-200 dark:bg-slate-700 animate-pulse" />
-                      <div className="h-3 w-20 rounded bg-gray-100 dark:bg-slate-800 animate-pulse" />
+                    <div className="mt-2 space-y-2">
+                      <div className="h-6 w-24 rounded-lg wf-shimmer" />
+                      <div className="h-3 w-20 rounded wf-shimmer" />
                     </div>
                   ) : (
                     <>
@@ -3667,9 +3788,9 @@ export default function WhatsFlowDashboard() {
                 <div className="bg-white dark:bg-slate-900 rounded-2xl border border-gray-200 dark:border-slate-700/80 p-3.5 sm:p-4 shadow-2xs">
                   <p className="text-[11px] font-semibold uppercase tracking-wide text-gray-500 dark:text-slate-200">Pending Pipeline</p>
                   {kpiLoading ? (
-                    <div className="mt-2 space-y-1.5">
-                      <div className="h-6 w-24 rounded-lg bg-gray-200 dark:bg-slate-700 animate-pulse" />
-                      <div className="h-3 w-20 rounded bg-gray-100 dark:bg-slate-800 animate-pulse" />
+                    <div className="mt-2 space-y-2">
+                      <div className="h-6 w-24 rounded-lg wf-shimmer" />
+                      <div className="h-3 w-20 rounded wf-shimmer" />
                     </div>
                   ) : (
                     <>
@@ -3684,9 +3805,9 @@ export default function WhatsFlowDashboard() {
                 <div className="bg-white dark:bg-slate-900 rounded-2xl border border-gray-200 dark:border-slate-700/80 p-3.5 sm:p-4 shadow-2xs">
                   <p className="text-[11px] font-semibold uppercase tracking-wide text-gray-500 dark:text-slate-200">Chat Conversion</p>
                   {kpiLoading ? (
-                    <div className="mt-2 space-y-1.5">
-                      <div className="h-6 w-16 rounded-lg bg-gray-200 dark:bg-slate-700 animate-pulse" />
-                      <div className="h-3 w-24 rounded bg-gray-100 dark:bg-slate-800 animate-pulse" />
+                    <div className="mt-2 space-y-2">
+                      <div className="h-6 w-16 rounded-lg wf-shimmer" />
+                      <div className="h-3 w-24 rounded wf-shimmer" />
                     </div>
                   ) : (
                     <>
@@ -3701,9 +3822,9 @@ export default function WhatsFlowDashboard() {
                 <div className="bg-white dark:bg-slate-900 rounded-2xl border border-gray-200 dark:border-slate-700/80 p-3.5 sm:p-4 shadow-2xs">
                   <p className="text-[11px] font-semibold uppercase tracking-wide text-gray-500 dark:text-slate-200">AI Messages &amp; Docs</p>
                   {kpiLoading ? (
-                    <div className="mt-2 space-y-1.5">
-                      <div className="h-6 w-16 rounded-lg bg-gray-200 dark:bg-slate-700 animate-pulse" />
-                      <div className="h-3 w-28 rounded bg-gray-100 dark:bg-slate-800 animate-pulse" />
+                    <div className="mt-2 space-y-2">
+                      <div className="h-6 w-16 rounded-lg wf-shimmer" />
+                      <div className="h-3 w-28 rounded wf-shimmer" />
                     </div>
                   ) : (
                     <>
@@ -4028,10 +4149,18 @@ export default function WhatsFlowDashboard() {
                             c.last_message.toLowerCase().includes(q)
                         )
                       : conversations;
-                    if (loadingConversations) {
+                    if (loadingConversations && conversations.length === 0) {
                       return (
-                        <div className="p-6 text-center text-xs text-emerald-700 dark:text-emerald-300 font-medium animate-pulse">
-                          Loading customer threads...
+                        <div className="p-3.5 space-y-3">
+                          {[1, 2, 3, 4].map((row) => (
+                            <div key={row} className="flex items-center gap-3">
+                              <div className="w-9 h-9 rounded-full wf-shimmer shrink-0" />
+                              <div className="flex-1 space-y-1.5">
+                                <div className="h-3 w-28 rounded wf-shimmer" />
+                                <div className="h-2.5 w-40 rounded wf-shimmer" />
+                              </div>
+                            </div>
+                          ))}
                         </div>
                       );
                     }
@@ -4757,12 +4886,9 @@ export default function WhatsFlowDashboard() {
                     type="button"
                     disabled={loadingOrders}
                     onClick={() => loadOrders(selectedBizId)}
-                    className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-semibold bg-gray-100 dark:bg-slate-800 hover:bg-gray-200 dark:hover:bg-slate-700 text-gray-700 dark:text-white rounded-xl cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
+                    className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-semibold bg-gray-100 dark:bg-slate-800 hover:bg-gray-200 dark:hover:bg-slate-700 text-gray-700 dark:text-white rounded-xl cursor-pointer disabled:opacity-60 disabled:cursor-not-allowed"
                   >
-                    {loadingOrders && (
-                      <span className="w-3 h-3 rounded-full border-2 border-emerald-600 border-t-transparent animate-spin" />
-                    )}
-                    {loadingOrders ? "Refreshing..." : "Refresh"}
+                    <ButtonLoader busy={loadingOrders} busyText="Refreshing..." idleText="Refresh" />
                   </button>
                   <button
                     type="button"
@@ -4796,12 +4922,13 @@ export default function WhatsFlowDashboard() {
               </div>
             </div>
 
-            {loadingBusinesses || loadingOrders ? (
-              <div className="bg-white dark:bg-slate-900 rounded-2xl border border-gray-200 dark:border-slate-700/80 p-10 flex flex-col items-center justify-center gap-2.5 text-center">
-                <span className="w-6 h-6 rounded-full border-2 border-emerald-600 border-t-transparent animate-spin" />
-                <span className="text-sm font-semibold text-gray-700 dark:text-slate-200">
-                  Fetching orders for {activeBiz?.name || "your store"}...
-                </span>
+            {(loadingBusinesses || loadingOrders) && orders.length === 0 ? (
+              <div className="bg-white dark:bg-slate-900 rounded-2xl border border-gray-200 dark:border-slate-700/80 overflow-hidden">
+                <TableSectionSkeleton
+                  rows={5}
+                  cols={6}
+                  label={`Fetching orders for ${activeBiz?.name || "your store"}...`}
+                />
               </div>
             ) : (
               <>
@@ -5107,9 +5234,9 @@ export default function WhatsFlowDashboard() {
                 <button
                   type="submit"
                   disabled={savingCatalog}
-                  className="w-full bg-emerald-600 hover:bg-emerald-700 text-white py-2.5 rounded-xl text-sm font-bold disabled:opacity-50 cursor-pointer"
+                  className="w-full bg-emerald-600 hover:bg-emerald-700 text-white py-2.5 rounded-xl text-sm font-bold disabled:opacity-60 cursor-pointer flex items-center justify-center"
                 >
-                  {savingCatalog ? "Indexing..." : "Save & Index Text Catalog"}
+                  <ButtonLoader busy={savingCatalog} busyText="Indexing Catalog..." idleText="Save & Index Text Catalog" />
                 </button>
               </form>
 
@@ -5137,9 +5264,9 @@ export default function WhatsFlowDashboard() {
                 <button
                   type="submit"
                   disabled={savingCatalog || !pdfFile}
-                  className="w-full bg-sky-600 hover:bg-sky-700 text-white py-2.5 rounded-xl text-sm font-bold disabled:opacity-50 cursor-pointer"
+                  className="w-full bg-sky-600 hover:bg-sky-700 text-white py-2.5 rounded-xl text-sm font-bold disabled:opacity-60 cursor-pointer flex items-center justify-center"
                 >
-                  {savingCatalog ? "Uploading..." : "Upload & Index PDF"}
+                  <ButtonLoader busy={savingCatalog} busyText="Uploading & Indexing..." idleText="Upload & Index PDF" />
                 </button>
               </form>
             </div>
@@ -5168,9 +5295,9 @@ export default function WhatsFlowDashboard() {
                 <button
                   type="submit"
                   disabled={savingCatalog || !catalogUrl.trim()}
-                  className="px-5 py-2.5 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-sm font-bold disabled:opacity-50 cursor-pointer shrink-0"
+                  className="px-5 py-2.5 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-sm font-bold disabled:opacity-60 cursor-pointer shrink-0"
                 >
-                  {savingCatalog ? "Importing..." : "Import Website"}
+                  <ButtonLoader busy={savingCatalog} busyText="Importing..." idleText="Import Website" />
                 </button>
               </div>
               <label className="inline-flex items-center gap-2 text-xs text-gray-600 dark:text-slate-300 cursor-pointer">
@@ -5186,15 +5313,17 @@ export default function WhatsFlowDashboard() {
 
             {/* Indexed Catalog Sources (Same ResponsiveMobileCard + Desktop Table System) */}
             <div className="space-y-3">
-              <h3 className="text-sm font-bold text-gray-900">Indexed Knowledge Sources ({catalogSources.length})</h3>
+              <div className="flex items-center justify-between gap-2">
+                <h3 className="text-sm font-bold text-gray-900 dark:text-white">
+                  Indexed Knowledge Sources ({catalogSources.length})
+                </h3>
+                <SectionSyncBadge busy={(loadingBusinesses || loadingCatalog) && catalogSources.length > 0} label="Syncing sources..." />
+              </div>
 
               {/* Mobile Cards */}
               <div className="block md:hidden space-y-3">
-                {loadingBusinesses || loadingCatalog ? (
-                  <div className="bg-white dark:bg-slate-900 rounded-2xl border border-gray-200 dark:border-slate-700/80 py-8 flex items-center justify-center gap-2 text-xs text-emerald-700 dark:text-emerald-300 font-semibold">
-                    <span className="w-4 h-4 rounded-full border-2 border-emerald-600 border-t-transparent animate-spin" />
-                    <span>Fetching catalog &amp; knowledge sources...</span>
-                  </div>
+                {(loadingBusinesses || loadingCatalog) && catalogSources.length === 0 ? (
+                  <CardGridSkeleton count={2} label="Fetching catalog & knowledge sources..." />
                 ) : catalogSources.length === 0 ? (
                   <div className="bg-white dark:bg-slate-900 rounded-2xl border border-gray-200 dark:border-slate-700/80 py-8 text-center text-xs text-gray-400">
                     No catalog files indexed yet for this business.
@@ -5247,13 +5376,10 @@ export default function WhatsFlowDashboard() {
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-gray-200 dark:divide-slate-800">
-                    {loadingBusinesses || loadingCatalog ? (
+                    {(loadingBusinesses || loadingCatalog) && catalogSources.length === 0 ? (
                       <tr>
-                        <td colSpan={5} className="py-10 text-center text-emerald-700 dark:text-emerald-300 font-semibold">
-                          <span className="inline-flex items-center gap-2">
-                            <span className="w-4 h-4 rounded-full border-2 border-emerald-600 border-t-transparent animate-spin" />
-                            <span>Fetching catalog &amp; knowledge sources...</span>
-                          </span>
+                        <td colSpan={5} className="p-0">
+                          <TableSectionSkeleton rows={3} cols={5} label="Fetching catalog & knowledge sources..." />
                         </td>
                       </tr>
                     ) : catalogSources.length === 0 ? (
@@ -5338,9 +5464,9 @@ export default function WhatsFlowDashboard() {
                       }
                       void handleSyncLiveFacilitiesAndStaff(false);
                     }}
-                    className="px-3.5 py-2 rounded-xl text-xs font-bold cursor-pointer bg-indigo-600 hover:bg-indigo-700 text-white disabled:opacity-50 transition"
+                    className="px-3.5 py-2 rounded-xl text-xs font-bold cursor-pointer bg-indigo-600 hover:bg-indigo-700 text-white disabled:opacity-60 transition"
                   >
-                    {syncingLiveStaff ? "Syncing..." : "Sync Facilities & Staff"}
+                    <ButtonLoader busy={syncingLiveStaff} busyText="Syncing..." idleText="Sync Facilities & Staff" />
                   </button>
                   <button
                     type="button"
@@ -5457,9 +5583,9 @@ export default function WhatsFlowDashboard() {
                       type="button"
                       disabled={syncingLiveStaff || (!staffBranchesUrlInput.trim() && !staffApiUrlInput.trim())}
                       onClick={() => void handleSyncLiveFacilitiesAndStaff(true)}
-                      className="px-4 py-2 rounded-xl text-xs font-extrabold bg-indigo-600 hover:bg-indigo-700 text-white disabled:opacity-50 cursor-pointer"
+                      className="px-4 py-2 rounded-xl text-xs font-extrabold bg-indigo-600 hover:bg-indigo-700 text-white disabled:opacity-60 cursor-pointer"
                     >
-                      {syncingLiveStaff ? "Syncing..." : "Save URLs & Sync Now"}
+                      <ButtonLoader busy={syncingLiveStaff} busyText="Syncing Staff..." idleText="Save URLs & Sync Now" />
                     </button>
                     <button
                       type="button"
@@ -5802,9 +5928,13 @@ export default function WhatsFlowDashboard() {
                           type="button"
                           disabled={savingRolePerm === activeRoleKey}
                           onClick={() => void handleSaveRolePermissions(activeRoleKey, activePerms)}
-                          className="px-3.5 py-1 rounded-lg text-[11px] font-extrabold bg-emerald-600 hover:bg-emerald-700 text-white disabled:opacity-50 cursor-pointer"
+                          className="px-3.5 py-1 rounded-lg text-[11px] font-extrabold bg-emerald-600 hover:bg-emerald-700 text-white disabled:opacity-60 cursor-pointer"
                         >
-                          {savingRolePerm === activeRoleKey ? "Saving..." : "Save Role Toggles"}
+                          <ButtonLoader
+                            busy={savingRolePerm === activeRoleKey}
+                            busyText="Saving Toggles..."
+                            idleText="Save Role Toggles"
+                          />
                         </button>
                       </div>
                     </div>
@@ -5831,9 +5961,9 @@ export default function WhatsFlowDashboard() {
                       <button
                         type="submit"
                         disabled={creatingCustomPerm || newCustomPermLabel.trim().length < 2}
-                        className="px-3 py-1.5 rounded-lg text-xs font-bold bg-indigo-600 hover:bg-indigo-700 text-white disabled:opacity-50 cursor-pointer shrink-0"
+                        className="px-3 py-1.5 rounded-lg text-xs font-bold bg-indigo-600 hover:bg-indigo-700 text-white disabled:opacity-60 cursor-pointer shrink-0"
                       >
-                        {creatingCustomPerm ? "Adding..." : "+ Custom Permission"}
+                        <ButtonLoader busy={creatingCustomPerm} busyText="Adding..." idleText="+ Custom Permission" />
                       </button>
                     </form>
 
@@ -5850,7 +5980,7 @@ export default function WhatsFlowDashboard() {
                         disabled={loadingLiveSchemas}
                         className="text-[11px] font-bold text-emerald-700 dark:text-emerald-300 hover:underline cursor-pointer shrink-0"
                       >
-                        {loadingLiveSchemas ? "Scanning fields..." : "Refresh Table Fields"}
+                        <ButtonLoader busy={loadingLiveSchemas} busyText="Scanning fields..." idleText="Refresh Table Fields" />
                       </button>
                     </div>
                     <div className="space-y-2">
@@ -6185,9 +6315,9 @@ export default function WhatsFlowDashboard() {
                   <button
                     type="submit"
                     disabled={savingPin}
-                    className="px-4 py-2 rounded-xl text-xs font-extrabold bg-amber-500 hover:bg-amber-600 text-slate-950 disabled:opacity-50 cursor-pointer"
+                    className="px-4 py-2 rounded-xl text-xs font-extrabold bg-amber-500 hover:bg-amber-600 text-slate-950 disabled:opacity-60 cursor-pointer"
                   >
-                    {savingPin ? "Updating..." : "Save PIN"}
+                    <ButtonLoader busy={savingPin} busyText="Updating PIN..." idleText="Save PIN" />
                   </button>
                 </form>
               )}
@@ -6291,11 +6421,14 @@ export default function WhatsFlowDashboard() {
               })()}
 
               <div className="space-y-2">
-                <h3 className="text-xs font-bold uppercase tracking-wide text-gray-500 dark:text-slate-300">
-                  Registered Staff ({staffList.length})
-                </h3>
-                {(loadingBusinesses || loadingStaff) ? (
-                  <p className="text-xs text-gray-500 dark:text-slate-300 py-4">Loading staff...</p>
+                <div className="flex items-center justify-between gap-2">
+                  <h3 className="text-xs font-bold uppercase tracking-wide text-gray-500 dark:text-slate-300">
+                    Registered Staff ({staffList.length})
+                  </h3>
+                  <SectionSyncBadge busy={(loadingBusinesses || loadingStaff) && staffList.length > 0} label="Syncing staff..." />
+                </div>
+                {(loadingBusinesses || loadingStaff) && staffList.length === 0 ? (
+                  <CardGridSkeleton count={2} label="Loading team members..." />
                 ) : staffList.length === 0 ? (
                   <div className="rounded-xl border border-dashed border-gray-300 dark:border-slate-700 p-6 text-center text-xs text-gray-500 dark:text-slate-300">
                     No staff added yet. Click <strong>+ Add New Staff</strong> above so the AI recognizes your team on WhatsApp.
@@ -6405,9 +6538,9 @@ export default function WhatsFlowDashboard() {
                 <button
                   type="submit"
                   disabled={savingSettings}
-                  className="bg-emerald-600 hover:bg-emerald-700 text-white text-xs sm:text-sm font-bold px-4 py-2 rounded-xl disabled:opacity-50 cursor-pointer"
+                  className="bg-emerald-600 hover:bg-emerald-700 text-white text-xs sm:text-sm font-bold px-4 py-2 rounded-xl disabled:opacity-60 cursor-pointer"
                 >
-                  {savingSettings ? "Saving..." : "Save Settings"}
+                  <ButtonLoader busy={savingSettings} busyText="Saving Settings..." idleText="Save Settings" />
                 </button>
               </div>
 
@@ -6833,9 +6966,9 @@ export default function WhatsFlowDashboard() {
                       type="button"
                       disabled={savingLiveApi}
                       onClick={() => void saveLiveApiConfig(false)}
-                      className="px-3 py-1.5 rounded-xl text-xs font-bold bg-emerald-700 hover:bg-emerald-800 text-white disabled:opacity-50 cursor-pointer"
+                      className="px-3 py-1.5 rounded-xl text-xs font-bold bg-emerald-700 hover:bg-emerald-800 text-white disabled:opacity-60 cursor-pointer"
                     >
-                      {savingLiveApi ? "Saving..." : "Save Live Tables"}
+                      <ButtonLoader busy={savingLiveApi} busyText="Saving..." idleText="Save Live Tables" />
                     </button>
                     {settingsLiveSources.length > 0 && (
                       <>
@@ -6843,17 +6976,17 @@ export default function WhatsFlowDashboard() {
                           type="button"
                           disabled={testingLiveApi || savingLiveApi}
                           onClick={() => void runLiveApiTestOnly()}
-                          className="px-3 py-1.5 rounded-xl text-xs font-bold bg-indigo-600 hover:bg-indigo-700 text-white disabled:opacity-50 cursor-pointer"
+                          className="px-3 py-1.5 rounded-xl text-xs font-bold bg-indigo-600 hover:bg-indigo-700 text-white disabled:opacity-60 cursor-pointer"
                         >
-                          {testingLiveApi ? "Testing..." : "Test Endpoints"}
+                          <ButtonLoader busy={testingLiveApi} busyText="Testing..." idleText="Test Endpoints" />
                         </button>
                         <button
                           type="button"
                           disabled={testingLiveApi || savingLiveApi}
                           onClick={() => void handleTestLiveApi()}
-                          className="px-3 py-1.5 rounded-xl text-xs font-bold bg-sky-600 hover:bg-sky-700 text-white disabled:opacity-50 cursor-pointer"
+                          className="px-3 py-1.5 rounded-xl text-xs font-bold bg-sky-600 hover:bg-sky-700 text-white disabled:opacity-60 cursor-pointer"
                         >
-                          {testingLiveApi ? "Testing..." : "Save & Test Endpoints"}
+                          <ButtonLoader busy={testingLiveApi} busyText="Testing..." idleText="Save & Test Endpoints" />
                         </button>
                       </>
                     )}
@@ -6998,9 +7131,9 @@ export default function WhatsFlowDashboard() {
                       type="button"
                       disabled={testingWebhook || !activeBiz?.webhook_url}
                       onClick={() => void handleTestWebhook()}
-                      className="px-3 py-1.5 rounded-xl text-xs font-bold bg-indigo-600 hover:bg-indigo-700 text-white disabled:opacity-50 cursor-pointer"
+                      className="px-3 py-1.5 rounded-xl text-xs font-bold bg-indigo-600 hover:bg-indigo-700 text-white disabled:opacity-60 cursor-pointer"
                     >
-                      {testingWebhook ? "Sending..." : "Test Webhook"}
+                      <ButtonLoader busy={testingWebhook} busyText="Sending..." idleText="Test Webhook" />
                     </button>
                   </div>
                 </div>
@@ -7027,17 +7160,17 @@ export default function WhatsFlowDashboard() {
                       type="button"
                       disabled={togglingWidget}
                       onClick={() => void handleTogglePublicWidget()}
-                      className={`px-3.5 py-1.5 rounded-xl text-xs font-bold border transition cursor-pointer ${
+                      className={`px-3.5 py-1.5 rounded-xl text-xs font-bold border transition cursor-pointer disabled:opacity-60 ${
                         activeBiz?.widget_key
                           ? "bg-rose-50 dark:bg-rose-950/50 text-rose-700 dark:text-rose-200 border-rose-200 dark:border-rose-500/40"
                           : "bg-sky-600 text-white border-sky-600 hover:bg-sky-700"
                       }`}
                     >
-                      {togglingWidget
-                        ? "Updating..."
-                        : activeBiz?.widget_key
-                        ? "Disable Website Widget"
-                        : "Enable Website Widget"}
+                      <ButtonLoader
+                        busy={togglingWidget}
+                        busyText="Updating..."
+                        idleText={activeBiz?.widget_key ? "Disable Website Widget" : "Enable Website Widget"}
+                      />
                     </button>
                   </div>
                   {activeBiz?.widget_key && (
@@ -7642,9 +7775,9 @@ export default function WhatsFlowDashboard() {
               <button
                 type="submit"
                 disabled={sendingHelp || helpMessage.trim().length < 5}
-                className="px-4 py-2 rounded-xl text-xs font-extrabold bg-indigo-600 hover:bg-indigo-700 text-white disabled:opacity-50 cursor-pointer"
+                className="px-4 py-2 rounded-xl text-xs font-extrabold bg-indigo-600 hover:bg-indigo-700 text-white disabled:opacity-60 cursor-pointer"
               >
-                {sendingHelp ? "Sending..." : "Submit Help Request"}
+                <ButtonLoader busy={sendingHelp} busyText="Sending Request..." idleText="Submit Help Request" />
               </button>
             </div>
           </form>
@@ -7709,10 +7842,7 @@ export default function WhatsFlowDashboard() {
             </div>
             <div className="p-4 overflow-y-auto space-y-2.5 flex-1">
               {loadingTrash ? (
-                <div className="py-10 flex items-center justify-center gap-2 text-xs font-semibold text-gray-500 dark:text-slate-300">
-                  <span className="w-4 h-4 rounded-full border-2 border-emerald-600 border-t-transparent animate-spin" />
-                  <span>Loading deleted items...</span>
-                </div>
+                <CardGridSkeleton count={2} label="Loading deleted items..." />
               ) : trashTab === "messages" ? (
                 trashData.messages.length === 0 ? (
                   <p className="text-xs text-gray-500 dark:text-slate-300 text-center py-8">
@@ -7737,9 +7867,13 @@ export default function WhatsFlowDashboard() {
                         type="button"
                         disabled={restoringTrashKey === `msg-${m.id}`}
                         onClick={() => void handleRestoreMessage(m.id)}
-                        className="shrink-0 px-3 py-1.5 rounded-xl text-xs font-bold bg-emerald-600 hover:bg-emerald-700 text-white disabled:opacity-50 cursor-pointer"
+                        className="shrink-0 px-3 py-1.5 rounded-xl text-xs font-bold bg-emerald-600 hover:bg-emerald-700 text-white disabled:opacity-60 cursor-pointer"
                       >
-                        {restoringTrashKey === `msg-${m.id}` ? "Restoring..." : "Restore"}
+                        <ButtonLoader
+                          busy={restoringTrashKey === `msg-${m.id}`}
+                          busyText="Restoring..."
+                          idleText="Restore"
+                        />
                       </button>
                     </div>
                   ))
@@ -7769,9 +7903,13 @@ export default function WhatsFlowDashboard() {
                       type="button"
                       disabled={restoringTrashKey === `ord-${o.id}`}
                       onClick={() => void handleRestoreOrder(o.id)}
-                      className="shrink-0 px-3 py-1.5 rounded-xl text-xs font-bold bg-emerald-600 hover:bg-emerald-700 text-white disabled:opacity-50 cursor-pointer"
+                      className="shrink-0 px-3 py-1.5 rounded-xl text-xs font-bold bg-emerald-600 hover:bg-emerald-700 text-white disabled:opacity-60 cursor-pointer"
                     >
-                      {restoringTrashKey === `ord-${o.id}` ? "Restoring..." : "Restore"}
+                      <ButtonLoader
+                        busy={restoringTrashKey === `ord-${o.id}`}
+                        busyText="Restoring..."
+                        idleText="Restore"
+                      />
                     </button>
                   </div>
                 ))
@@ -7836,9 +7974,9 @@ export default function WhatsFlowDashboard() {
               <button
                 type="submit"
                 disabled={savingLearn || !learnModal.answer.trim()}
-                className="flex-1 py-2.5 px-4 rounded-xl text-xs font-extrabold bg-sky-600 hover:bg-sky-700 text-white cursor-pointer disabled:opacity-50"
+                className="flex-1 py-2.5 px-4 rounded-xl text-xs font-extrabold bg-sky-600 hover:bg-sky-700 text-white cursor-pointer disabled:opacity-60 flex items-center justify-center"
               >
-                {savingLearn ? "Indexing..." : "Save to AI Catalog"}
+                <ButtonLoader busy={savingLearn} busyText="Indexing..." idleText="Save to AI Catalog" />
               </button>
             </div>
           </form>
@@ -7915,9 +8053,9 @@ export default function WhatsFlowDashboard() {
               <button
                 type="submit"
                 disabled={pinPromptBusy || !pinPromptValue.trim()}
-                className="flex-1 py-2.5 px-4 rounded-xl text-xs font-extrabold bg-amber-500 hover:bg-amber-600 text-slate-950 cursor-pointer disabled:opacity-50"
+                className="flex-1 py-2.5 px-4 rounded-xl text-xs font-extrabold bg-amber-500 hover:bg-amber-600 text-slate-950 cursor-pointer disabled:opacity-60 flex items-center justify-center"
               >
-                {pinPromptBusy ? "Verifying..." : "Verify PIN"}
+                <ButtonLoader busy={pinPromptBusy} busyText="Verifying..." idleText="Verify PIN" />
               </button>
             </div>
           </form>
@@ -7959,9 +8097,9 @@ export default function WhatsFlowDashboard() {
               <button
                 type="submit"
                 disabled={savingRename}
-                className="flex-1 py-2.5 px-4 rounded-xl text-xs font-extrabold bg-emerald-600 hover:bg-emerald-700 text-white cursor-pointer disabled:opacity-50"
+                className="flex-1 py-2.5 px-4 rounded-xl text-xs font-extrabold bg-emerald-600 hover:bg-emerald-700 text-white cursor-pointer disabled:opacity-60 flex items-center justify-center"
               >
-                {savingRename ? "Saving..." : "Save Name"}
+                <ButtonLoader busy={savingRename} busyText="Saving..." idleText="Save Name" />
               </button>
             </div>
           </form>

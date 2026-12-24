@@ -3,6 +3,7 @@
 import React, { useCallback, useEffect, useRef, useState } from "react";
 import { API_BASE, apiFetch } from "../lib/auth";
 import type { AlertVariant } from "./AlertSystem";
+import { ButtonLoader } from "./Loaders";
 
 interface VoiceCapabilities {
   livekit_configured: boolean;
@@ -388,6 +389,8 @@ export default function VoiceCallsTab({
       onToast("error", "Error", "Could not run outbound call.");
     }
   };
+
+  const [confirmOutboundDeleteId, setConfirmOutboundDeleteId] = useState<number | null>(null);
 
   const handleDeleteOutbound = async (outboundId: number) => {
     try {
@@ -1365,9 +1368,9 @@ export default function VoiceCallsTab({
             <button
               type="submit"
               disabled={savingSettings}
-              className="px-4 py-2 rounded-xl text-xs font-extrabold bg-indigo-600 hover:bg-indigo-700 text-white disabled:opacity-50 cursor-pointer"
+              className="px-4 py-2 rounded-xl text-xs font-extrabold bg-indigo-600 hover:bg-indigo-700 text-white disabled:opacity-60 cursor-pointer"
             >
-              {savingSettings ? "Saving..." : "Save Voice Settings"}
+              <ButtonLoader busy={savingSettings} busyText="Saving Settings..." idleText="Save Voice Settings" />
             </button>
           </div>
         </form>
@@ -1427,9 +1430,9 @@ export default function VoiceCallsTab({
               type="button"
               onClick={loadVoiceData}
               disabled={loadingCalls}
-              className="px-3 py-1.5 rounded-xl text-xs font-semibold bg-gray-100 dark:bg-slate-800 text-gray-800 dark:text-white cursor-pointer"
+              className="px-3 py-1.5 rounded-xl text-xs font-semibold bg-gray-100 dark:bg-slate-800 text-gray-800 dark:text-white cursor-pointer disabled:opacity-60"
             >
-              {loadingCalls ? "Refreshing..." : "Refresh"}
+              <ButtonLoader busy={loadingCalls} busyText="Refreshing..." idleText="Refresh" />
             </button>
           </div>
         </div>
@@ -1624,7 +1627,7 @@ export default function VoiceCallsTab({
                     </button>
                     <button
                       type="button"
-                      onClick={() => handleDeleteOutbound(ob.id)}
+                      onClick={() => setConfirmOutboundDeleteId(ob.id)}
                       className="px-2.5 py-1 rounded-lg text-[11px] font-bold bg-rose-50 text-rose-700 dark:bg-rose-950/60 dark:text-rose-300 cursor-pointer"
                     >
                       Remove
@@ -1848,6 +1851,42 @@ export default function VoiceCallsTab({
                 Open WhatsApp Thread ({selectedCallDetail.caller_phone})
               </button>
             )}
+          </div>
+        </div>
+      )}
+      {confirmOutboundDeleteId !== null && (
+        <div
+          className="fixed inset-0 z-50 bg-slate-950/70 flex items-center justify-center p-4"
+          onClick={() => setConfirmOutboundDeleteId(null)}
+        >
+          <div
+            className="w-full max-w-sm bg-white dark:bg-slate-900 rounded-2xl border border-gray-200 dark:border-slate-800 p-5 space-y-3 shadow-2xl"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <h4 className="text-sm font-black text-gray-900 dark:text-white">Remove Scheduled Call?</h4>
+            <p className="text-xs text-gray-600 dark:text-slate-300">
+              Are you sure you want to remove outbound queue item #{confirmOutboundDeleteId}?
+            </p>
+            <div className="flex justify-end gap-2 pt-1">
+              <button
+                type="button"
+                onClick={() => setConfirmOutboundDeleteId(null)}
+                className="px-3 py-1.5 rounded-xl bg-gray-100 dark:bg-slate-800 text-xs font-bold cursor-pointer"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                onClick={async () => {
+                  const id = confirmOutboundDeleteId;
+                  setConfirmOutboundDeleteId(null);
+                  await handleDeleteOutbound(id);
+                }}
+                className="px-3.5 py-1.5 rounded-xl bg-rose-600 hover:bg-rose-700 text-white text-xs font-extrabold cursor-pointer"
+              >
+                Yes, Remove
+              </button>
+            </div>
           </div>
         </div>
       )}

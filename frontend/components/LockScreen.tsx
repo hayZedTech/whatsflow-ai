@@ -4,6 +4,7 @@ import React, { useEffect, useState } from "react";
 import { apiFetch, AuthStatus, setOwnerToken } from "../lib/auth";
 import PasswordInput from "./PasswordInput";
 import PhoneInput from "./PhoneInput";
+import { ButtonLoader } from "./Loaders";
 
 interface LockScreenProps {
   isModal?: boolean;
@@ -432,17 +433,31 @@ export default function LockScreen({ isModal = false, onUnlocked, onCloseModal, 
           disabled={loading}
           className="w-full bg-emerald-600 hover:bg-emerald-700 text-white py-3 rounded-xl text-sm font-extrabold transition-all active:scale-95 shadow-sm disabled:opacity-50 cursor-pointer"
         >
-          {loading
-            ? "Please wait..."
-            : view === "signin"
-            ? "Sign In"
-            : view === "signup"
-            ? "Create Account"
-            : view === "forgot"
-            ? "Send Reset Email"
-            : view === "reset"
-            ? "Confirm Password Reset"
-            : "Create Super Admin"}
+          <ButtonLoader
+            busy={loading}
+            busyText={
+              view === "signin"
+                ? "Signing In..."
+                : view === "signup"
+                ? "Creating Account..."
+                : view === "forgot"
+                ? "Sending Email..."
+                : view === "reset"
+                ? "Updating Password..."
+                : "Setting Up..."
+            }
+            idleText={
+              view === "signin"
+                ? "Sign In"
+                : view === "signup"
+                ? "Create Account"
+                : view === "forgot"
+                ? "Send Reset Email"
+                : view === "reset"
+                ? "Confirm Password Reset"
+                : "Create Super Admin"
+            }
+          />
         </button>
 
         {(view === "forgot" || view === "reset" || view === "bootstrap") && (

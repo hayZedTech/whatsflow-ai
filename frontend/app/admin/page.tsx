@@ -8,6 +8,13 @@ import LockScreen from "../../components/LockScreen";
 import PasswordInput from "../../components/PasswordInput";
 import PhoneInput from "../../components/PhoneInput";
 import UserProfileMenu from "../../components/UserProfileMenu";
+import {
+  ButtonLoader,
+  CardGridSkeleton,
+  SectionSyncBadge,
+  Spinner,
+  TableSectionSkeleton,
+} from "../../components/Loaders";
 import { AuthStatus, apiFetch, clearOwnerToken, setOwnerToken } from "../../lib/auth";
 
 interface AdminUser {
@@ -127,6 +134,7 @@ export default function SuperAdminPage() {
   const [authMode, setAuthMode] = useState<"signin" | "bootstrap" | "passcode">("signin");
   const [authenticated, setAuthenticated] = useState(false);
   const [checkingAuth, setCheckingAuth] = useState(true);
+  const [refreshingData, setRefreshingData] = useState(false);
   const [authError, setAuthError] = useState("");
   const [authBusy, setAuthBusy] = useState(false);
 
@@ -176,7 +184,7 @@ export default function SuperAdminPage() {
     title: string;
     message: string;
     confirmLabel: string;
-    tone: "amber" | "indigo" | "emerald";
+    tone: "amber" | "indigo" | "emerald" | "rose";
     requireNotes?: boolean;
     onConfirm: (notes: string) => Promise<void>;
   } | null>(null);
@@ -198,6 +206,14 @@ export default function SuperAdminPage() {
   } | null>(null);
   const [syncingPartnerSlug, setSyncingPartnerSlug] = useState<string | null>(null);
   const [togglingTenantId, setTogglingTenantId] = useState<number | null>(null);
+  const [actionUserId, setActionUserId] = useState<number | null>(null);
+  const [updatingHelpId, setUpdatingHelpId] = useState<number | null>(null);
+  const [deletingSourceName, setDeletingSourceName] = useState<string | null>(null);
+  const [loadingTenants, setLoadingTenants] = useState(false);
+  const [loadingUsers, setLoadingUsers] = useState(false);
+  const [loadingPartners, setLoadingPartners] = useState(false);
+  const [loadingHelp, setLoadingHelp] = useState(false);
+  const [loadingBotCatalog, setLoadingBotCatalog] = useState(false);
 
   // Platform bot form
   const [botName, setBotName] = useState("Platform General AI");
@@ -240,6 +256,7 @@ export default function SuperAdminPage() {
   const [creatingDirectBiz, setCreatingDirectBiz] = useState(false);
 
   const loadBotCatalog = useCallback(async (botId: number) => {
+    setLoadingBotCatalog(true);
     try {
       const res = await apiFetch(`/api/v1/businesses/${botId}/catalog`);
       if (res.ok) {
@@ -248,6 +265,8 @@ export default function SuperAdminPage() {
       }
     } catch {
       // non-fatal
+    } finally {
+      setLoadingBotCatalog(false);
     }
   }, []);
 
@@ -275,8 +294,67 @@ export default function SuperAdminPage() {
     void loadBotCatalog(bot.id);
   }, [loadBotCatalog]);
 
-  const loadAdminData = useCallback(async () => {
-    setCheckingAuth(true);
+  const refreshSection = useCallback(
+    async (sections: ("overview" | "users" | "tenants" | "partners" | "help")[]) => {
+      const tasks: Promise<void>[] = [];
+      if (sections.includes("overview")) {
+        tasks.push(
+          apiFetch("/api/v1/admin/overview").then(async (r) => {
+            if (!r.ok) return;
+            const ovData = await r.json();
+            setStats(ovData.stats || null);
+            setMyStores(Array.isArray(ovData.my_stores) ? ovData.my_stores : []);
+          })
+        );
+      }
+      if (sections.includes("users")) {
+        setLoadingUsers(true);
+        tasks.push(
+          apiFetch("/api/v1/admin/users")
+            .then(async (r) => {
+              if (r.ok) setUsers(await r.json());
+            })
+            .finally(() => setLoadingUsers(false))
+        );
+      }
+      if (sections.includes("tenants")) {
+        setLoadingTenants(true);
+        tasks.push(
+          apiFetch("/api/v1/admin/tenants")
+            .then(async (r) => {
+              if (r.ok) setTenants(await r.json());
+            })
+            .finally(() => setLoadingTenants(false))
+        );
+      }
+      if (sections.includes("partners")) {
+        setLoadingPartners(true);
+        tasks.push(
+          apiFetch("/api/v1/admin/partners")
+            .then(async (r) => {
+              if (r.ok) setPartners(await r.json());
+            })
+            .finally(() => setLoadingPartners(false))
+        );
+      }
+      if (sections.includes("help")) {
+        setLoadingHelp(true);
+        tasks.push(
+          apiFetch("/api/v1/admin/help-requests")
+            .then(async (r) => {
+              if (r.ok) setHelpRequests(await r.json());
+            })
+            .finally(() => setLoadingHelp(false))
+        );
+      }
+      await Promise.allSettled(tasks);
+    },
+    []
+  );
+
+  const loadAdminData = useCallback(async (opts?: { showFullLoader?: boolean }) => {
+    if (opts?.showFullLoader) setCheckingAuth(true);
+    else setRefreshingData(true);
     setErrorMsg("");
     try {
       const [statusRes, ovRes] = await Promise.all([
@@ -288,7 +366,6 @@ export default function SuperAdminPage() {
       }
       if (ovRes.status === 401 || ovRes.status === 403) {
         setAuthenticated(false);
-        setCheckingAuth(false);
         return;
       }
       if (!ovRes.ok) throw new Error(`Failed loading admin overview (HTTP ${ovRes.status})`);
@@ -305,22 +382,16 @@ export default function SuperAdminPage() {
       setPlatformBots(allBots);
       const bot: PlatformBot | null = allBots[0] || ovData.platform_bot || null;
       populateBotForm(bot);
-      const [uRes, tRes, pRes, hRes] = await Promise.all([
-        apiFetch("/api/v1/admin/users"),
-        apiFetch("/api/v1/admin/tenants"),
-        apiFetch("/api/v1/admin/partners"),
-        apiFetch("/api/v1/admin/help-requests"),
-      ]);
-      if (uRes.ok) setUsers(await uRes.json());
-      if (tRes.ok) setTenants(await tRes.json());
-      if (pRes.ok) setPartners(await pRes.json());
-      if (hRes.ok) setHelpRequests(await hRes.json());
+      setCheckingAuth(false);
+      // Fire each admin table fetch independently so completed sections unlock immediately
+      void refreshSection(["users", "tenants", "partners", "help"]);
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : "Failed to load admin console");
     } finally {
       setCheckingAuth(false);
+      setRefreshingData(false);
     }
-  }, [populateBotForm]);
+  }, [populateBotForm, refreshSection]);
 
   const userCounts = useMemo(() => {
     const counts = {
@@ -594,6 +665,7 @@ export default function SuperAdminPage() {
 
   async function handleDeletePlatformSource(filename: string) {
     if (!platformBot) return;
+    setDeletingSourceName(filename);
     setNotice("");
     setErrorMsg("");
     try {
@@ -605,6 +677,8 @@ export default function SuperAdminPage() {
       setNotice(`Removed "${filename}" from ${platformBot.name}.`);
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : "Delete failed");
+    } finally {
+      setDeletingSourceName(null);
     }
   }
 
@@ -632,7 +706,7 @@ export default function SuperAdminPage() {
       setNewOwnerPhone("");
       setNewOwnerPassword("");
       setNotice(`Added ${data.user.email} (${data.user.role}) - active immediately.`);
-      await loadAdminData();
+      await refreshSection(["users", "overview"]);
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : "Create failed");
     } finally {
@@ -643,6 +717,7 @@ export default function SuperAdminPage() {
   async function handleApproveUser(user: AdminUser) {
     setErrorMsg("");
     setNotice("");
+    setActionUserId(user.id);
     try {
       const res = await apiFetch(`/api/v1/admin/users/${user.id}/approve`, { method: "POST" });
       const data = await res.json().catch(() => ({}));
@@ -652,29 +727,35 @@ export default function SuperAdminPage() {
           ? `Approved ${user.email} via Super Admin override (email still marked Unconfirmed).`
           : `Approved ${user.email} and emailed activation notice.`
       );
-      await loadAdminData();
+      await refreshSection(["users", "overview"]);
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : "Approval failed");
+    } finally {
+      setActionUserId(null);
     }
   }
 
   async function handleMarkUserVerified(user: AdminUser) {
     setErrorMsg("");
     setNotice("");
+    setActionUserId(user.id);
     try {
       const res = await apiFetch(`/api/v1/admin/users/${user.id}/mark-verified`, { method: "POST" });
       const data = await res.json().catch(() => ({}));
       if (!res.ok) throw new Error(data.detail || "Failed marking email verified");
       setNotice(`Marked ${user.email} as Email Confirmed.`);
-      await loadAdminData();
+      await refreshSection(["users"]);
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : "Update failed");
+    } finally {
+      setActionUserId(null);
     }
   }
 
   async function handleSendUserReset(user: AdminUser) {
     setErrorMsg("");
     setNotice("");
+    setActionUserId(user.id);
     try {
       const res = await apiFetch(`/api/v1/admin/users/${user.id}/send-reset`, {
         method: "POST",
@@ -686,6 +767,8 @@ export default function SuperAdminPage() {
       setNotice(data.message || `Password reset confirmation sent to ${user.email}.`);
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : "Reset failed");
+    } finally {
+      setActionUserId(null);
     }
   }
 
@@ -698,7 +781,7 @@ export default function SuperAdminPage() {
       const data = await res.json().catch(() => ({}));
       if (!res.ok) throw new Error(data.detail || "Failed approving business");
       setNotice(`Approved "${t.name}" (#${t.store_code}) and activated AI.`);
-      await loadAdminData();
+      await refreshSection(["tenants", "overview"]);
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : "Approval failed");
     } finally {
@@ -709,6 +792,7 @@ export default function SuperAdminPage() {
   async function handleUpdateHelpRequest(reqId: number, status: "open" | "in_progress" | "resolved", adminNotes?: string) {
     setErrorMsg("");
     setNotice("");
+    setUpdatingHelpId(reqId);
     try {
       const res = await apiFetch(`/api/v1/admin/help-requests/${reqId}`, {
         method: "PATCH",
@@ -718,9 +802,11 @@ export default function SuperAdminPage() {
       const data = await res.json().catch(() => ({}));
       if (!res.ok) throw new Error(data.detail || "Failed updating help request");
       setNotice(`Help request #${reqId} marked ${status.replace("_", " ")}.`);
-      await loadAdminData();
+      await refreshSection(["help"]);
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : "Failed updating request");
+    } finally {
+      setUpdatingHelpId(null);
     }
   }
 
@@ -749,7 +835,7 @@ export default function SuperAdminPage() {
       setDirectBizCode("");
       setDirectBizOwnerId("");
       setNotice(`Registered direct business "${data.name}" (#${data.store_code}).`);
-      await loadAdminData();
+      await refreshSection(["tenants", "overview"]);
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : "Failed registering business");
     } finally {
@@ -789,7 +875,7 @@ export default function SuperAdminPage() {
         endpoints: data.endpoints,
       });
       setNotice(`Registered Partner Connector "${data.name}" (${data.slug}) without any server .env edits.`);
-      await loadAdminData();
+      await refreshSection(["partners"]);
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : "Failed creating Partner Connector");
     } finally {
@@ -804,13 +890,14 @@ export default function SuperAdminPage() {
   ) {
     setErrorMsg("");
     setNotice("");
+    setSyncingPartnerSlug(slug);
     try {
       if (action === "sync") {
-        setSyncingPartnerSlug(slug);
         const res = await apiFetch(`/api/v1/admin/partners/${encodeURIComponent(slug)}/sync`, { method: "POST" });
         const data = await res.json();
         if (!res.ok) throw new Error(data.detail || "Sync failed");
         setNotice(data.skipped ? data.reason : `Synced ${data.synced ?? 0} workspace(s) from ${slug}.`);
+        await refreshSection(["tenants", "partners", "overview"]);
       } else if (action === "rotate") {
         const res = await apiFetch(`/api/v1/admin/partners/${encodeURIComponent(slug)}`, {
           method: "PATCH",
@@ -821,6 +908,7 @@ export default function SuperAdminPage() {
         if (!res.ok) throw new Error(data.detail || "Rotate failed");
         setRevealedPartnerCreds({ slug: data.slug, name: data.name, sync_secret: data.sync_secret });
         setNotice(`Rotated secret for ${data.name}. Copy the new secret shown above.`);
+        await refreshSection(["partners"]);
       } else if (action === "toggle") {
         const nextStatus = currentStatus === "active" ? "paused" : "active";
         const res = await apiFetch(`/api/v1/admin/partners/${encodeURIComponent(slug)}`, {
@@ -830,12 +918,13 @@ export default function SuperAdminPage() {
         });
         if (!res.ok) throw new Error("Failed updating partner status");
         setNotice(`Partner "${slug}" is now ${nextStatus}.`);
+        await refreshSection(["partners"]);
       } else if (action === "delete") {
         const res = await apiFetch(`/api/v1/admin/partners/${encodeURIComponent(slug)}`, { method: "DELETE" });
         if (!res.ok) throw new Error("Failed removing partner");
         setNotice(`Removed Partner Connector "${slug}".`);
+        await refreshSection(["partners"]);
       }
-      await loadAdminData();
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : "Partner action failed");
     } finally {
@@ -903,7 +992,7 @@ export default function SuperAdminPage() {
       );
       setNotice(`Updated store "${data.name}" (${data.status}).`);
       setEditingTenant(null);
-      await loadAdminData();
+      await refreshSection(["tenants", "overview"]);
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : "Update failed");
     } finally {
@@ -917,6 +1006,7 @@ export default function SuperAdminPage() {
   ) {
     setErrorMsg("");
     setNotice("");
+    setActionUserId(userId);
     try {
       const res = await apiFetch(`/api/v1/admin/users/${userId}`, {
         method: "PATCH",
@@ -926,16 +1016,62 @@ export default function SuperAdminPage() {
       const data = await res.json();
       if (!res.ok) throw new Error(data.detail || "Failed updating user");
       setNotice(`Updated ${data.email}.`);
-      await loadAdminData();
+      await refreshSection(["users", "overview"]);
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : "Update failed");
+    } finally {
+      setActionUserId(null);
     }
   }
 
   if (checkingAuth) {
     return (
-      <div className="min-h-screen bg-slate-950 text-white flex items-center justify-center text-sm font-semibold">
-        Loading WhatsFlow AI Admin Console...
+      <div className="relative min-h-screen bg-gray-50 dark:bg-slate-950 overflow-hidden">
+        {/* Blurred admin app backdrop preview during initial full page load */}
+        <div
+          aria-hidden="true"
+          className="filter blur-[4px] opacity-60 pointer-events-none select-none min-h-screen"
+        >
+          <div className="bg-white dark:bg-slate-900 border-b border-gray-200 dark:border-slate-800 px-6 py-4 flex items-center justify-between">
+            <div className="space-y-1.5">
+              <div className="h-2.5 w-28 rounded bg-indigo-200 dark:bg-indigo-900" />
+              <div className="h-5 w-64 rounded-lg bg-slate-200 dark:bg-slate-800" />
+            </div>
+            <div className="flex items-center gap-2.5">
+              <div className="h-8 w-36 rounded-xl bg-emerald-200 dark:bg-emerald-900" />
+              <div className="h-9 w-9 rounded-full bg-slate-200 dark:bg-slate-800" />
+            </div>
+          </div>
+          <div className="max-w-6xl mx-auto p-6 space-y-5">
+            <div className="grid grid-cols-2 sm:grid-cols-5 gap-3">
+              {[1, 2, 3, 4, 5].map((n) => (
+                <div key={n} className="bg-white dark:bg-slate-900 rounded-2xl border border-gray-200 dark:border-slate-800 p-4 space-y-2">
+                  <div className="h-3 w-20 rounded bg-slate-200 dark:bg-slate-800" />
+                  <div className="h-6 w-12 rounded bg-slate-300 dark:bg-slate-700" />
+                </div>
+              ))}
+            </div>
+            <div className="bg-white dark:bg-slate-900 rounded-2xl border border-gray-200 dark:border-slate-800 p-5 space-y-3">
+              <div className="h-4 w-48 rounded bg-slate-200 dark:bg-slate-800" />
+              <div className="h-10 w-full rounded-xl bg-slate-100 dark:bg-slate-800/70" />
+              <div className="h-10 w-full rounded-xl bg-slate-100 dark:bg-slate-800/70" />
+              <div className="h-10 w-full rounded-xl bg-slate-100 dark:bg-slate-800/70" />
+            </div>
+          </div>
+        </div>
+
+        {/* Frosted glass centered status card */}
+        <div className="fixed inset-0 flex items-center justify-center p-4 bg-white/40 dark:bg-slate-900/45 backdrop-blur-md">
+          <div className="bg-white/95 dark:bg-slate-900/95 backdrop-blur-md border border-gray-200/80 dark:border-slate-700/80 rounded-3xl shadow-2xl px-7 py-6 flex flex-col items-center text-center max-w-xs w-full">
+            <Spinner size="lg" className="text-indigo-600 dark:text-indigo-400" />
+            <p className="text-sm font-extrabold text-gray-900 dark:text-white mt-3.5">
+              Loading WhatsFlow AI Admin Console...
+            </p>
+            <p className="text-xs text-gray-500 dark:text-slate-300 mt-1">
+              Preparing platform controls and workspace directory.
+            </p>
+          </div>
+        </div>
       </div>
     );
   }
@@ -966,19 +1102,19 @@ export default function SuperAdminPage() {
       );
     }
     return (
-      <div className="min-h-screen bg-slate-950 text-white flex items-center justify-center p-4">
-        <div className="w-full max-w-md bg-slate-900 border border-slate-800 rounded-3xl p-6 sm:p-7 space-y-5 shadow-2xl">
+      <div className="min-h-screen bg-gradient-to-br from-slate-50 via-indigo-50/40 to-emerald-50/30 dark:from-slate-950 dark:via-slate-900 dark:to-slate-950 text-gray-900 dark:text-white flex items-center justify-center p-4">
+        <div className="w-full max-w-md bg-white dark:bg-slate-900 border border-gray-200 dark:border-slate-800 rounded-3xl p-6 sm:p-7 space-y-5 shadow-2xl">
           <div>
-            <span className="inline-block text-[10px] font-extrabold uppercase tracking-wider px-2.5 py-0.5 rounded-full bg-indigo-500/20 text-indigo-300 border border-indigo-500/40 mb-2">
+            <span className="inline-block text-[10px] font-extrabold uppercase tracking-wider px-2.5 py-0.5 rounded-full bg-indigo-50 dark:bg-indigo-500/20 text-indigo-700 dark:text-indigo-300 border border-indigo-200 dark:border-indigo-500/40 mb-2">
               WhatsFlow Platform Control
             </span>
-            <h1 className="text-xl font-black text-white">Super Admin &amp; Developer Console</h1>
-            <p className="text-xs text-slate-400 mt-1">
+            <h1 className="text-xl font-black text-gray-900 dark:text-white">Super Admin &amp; Developer Console</h1>
+            <p className="text-xs text-gray-500 dark:text-slate-400 mt-1">
               Manage WhatsFlow AI workspaces, onboard businesses across any industry, and oversee connectors.
             </p>
           </div>
 
-          <div className="grid grid-cols-3 bg-slate-800 rounded-xl p-1 text-[11px] font-bold">
+          <div className="grid grid-cols-3 bg-gray-100 dark:bg-slate-800 rounded-xl p-1 text-[11px] font-bold">
             {[
               { id: "signin" as const, label: "Admin Sign In" },
               { id: "bootstrap" as const, label: "First-Time Setup" },
@@ -992,7 +1128,7 @@ export default function SuperAdminPage() {
                   setAuthError("");
                 }}
                 className={`py-1.5 px-2 rounded-lg cursor-pointer transition ${
-                  authMode === t.id ? "bg-slate-950 text-indigo-300" : "text-slate-300"
+                  authMode === t.id ? "bg-white dark:bg-slate-950 text-indigo-700 dark:text-indigo-300 shadow-xs" : "text-gray-600 dark:text-slate-300"
                 }`}
               >
                 {t.label}
@@ -1003,12 +1139,12 @@ export default function SuperAdminPage() {
           <form onSubmit={handleAdminAuth} className="space-y-3">
             {authMode === "passcode" ? (
               <div>
-                <label className="block text-xs font-bold text-slate-200 mb-1">Owner / Admin Passcode</label>
+                <label className="block text-xs font-bold text-gray-700 dark:text-slate-200 mb-1">Owner / Admin Passcode</label>
                 <PasswordInput
                   required
                   value={passcodeInput}
                   onChange={(e) => setPasscodeInput(e.target.value)}
-                  className="w-full bg-slate-800 border border-slate-700 rounded-xl px-3.5 py-2.5 text-sm text-white"
+                  className="w-full bg-gray-50 dark:bg-slate-800 border border-gray-300 dark:border-slate-700 rounded-xl px-3.5 py-2.5 text-sm text-gray-900 dark:text-white"
                   placeholder="Enter server passcode..."
                 />
               </div>
@@ -1017,33 +1153,33 @@ export default function SuperAdminPage() {
                 {authMode === "bootstrap" && (
                   <>
                     <div>
-                      <label className="block text-xs font-bold text-slate-200 mb-1">Server Bootstrap Passcode</label>
+                      <label className="block text-xs font-bold text-gray-700 dark:text-slate-200 mb-1">Server Bootstrap Passcode</label>
                       <PasswordInput
                         required
                         value={bootstrapPasscode}
                         onChange={(e) => setBootstrapPasscode(e.target.value)}
-                        className="w-full bg-slate-800 border border-slate-700 rounded-xl px-3.5 py-2.5 text-sm text-white"
+                        className="w-full bg-gray-50 dark:bg-slate-800 border border-gray-300 dark:border-slate-700 rounded-xl px-3.5 py-2.5 text-sm text-gray-900 dark:text-white"
                         placeholder="Server OWNER_PASSCODE"
                       />
                     </div>
                     <div className="grid grid-cols-2 gap-2">
                       <div>
-                        <label className="block text-xs font-bold text-slate-200 mb-1">Full Name</label>
+                        <label className="block text-xs font-bold text-gray-700 dark:text-slate-200 mb-1">Full Name</label>
                         <input
                           type="text"
                           required
                           value={bootstrapName}
                           onChange={(e) => setBootstrapName(e.target.value)}
-                          className="w-full bg-slate-800 border border-slate-700 rounded-xl px-3 py-2 text-sm text-white"
+                          className="w-full bg-gray-50 dark:bg-slate-800 border border-gray-300 dark:border-slate-700 rounded-xl px-3 py-2 text-sm text-gray-900 dark:text-white"
                           placeholder="Platform Owner"
                         />
                       </div>
                       <div>
-                        <label className="block text-xs font-bold text-slate-200 mb-1">Role</label>
+                        <label className="block text-xs font-bold text-gray-700 dark:text-slate-200 mb-1">Role</label>
                         <select
                           value={bootstrapRole}
                           onChange={(e) => setBootstrapRole(e.target.value as "super_admin" | "developer")}
-                          className="w-full bg-slate-800 border border-slate-700 rounded-xl px-3 py-2 text-sm text-white"
+                          className="w-full bg-gray-50 dark:bg-slate-800 border border-gray-300 dark:border-slate-700 rounded-xl px-3 py-2 text-sm text-gray-900 dark:text-white"
                         >
                           <option value="super_admin">Super Admin</option>
                           <option value="developer">Developer</option>
@@ -1053,30 +1189,30 @@ export default function SuperAdminPage() {
                   </>
                 )}
                 <div>
-                  <label className="block text-xs font-bold text-slate-200 mb-1">Admin / Developer Email</label>
+                  <label className="block text-xs font-bold text-gray-700 dark:text-slate-200 mb-1">Admin / Developer Email</label>
                   <input
                     type="email"
                     required
                     value={loginEmail}
                     onChange={(e) => setLoginEmail(e.target.value)}
-                    className="w-full bg-slate-800 border border-slate-700 rounded-xl px-3.5 py-2.5 text-sm text-white"
+                    className="w-full bg-gray-50 dark:bg-slate-800 border border-gray-300 dark:border-slate-700 rounded-xl px-3.5 py-2.5 text-sm text-gray-900 dark:text-white"
                     placeholder="admin@whatsflow.ai"
                   />
                 </div>
                 <div>
-                  <label className="block text-xs font-bold text-slate-200 mb-1">Password</label>
+                  <label className="block text-xs font-bold text-gray-700 dark:text-slate-200 mb-1">Password</label>
                   <PasswordInput
                     required
                     value={loginPassword}
                     onChange={(e) => setLoginPassword(e.target.value)}
-                    className="w-full bg-slate-800 border border-slate-700 rounded-xl px-3.5 py-2.5 text-sm text-white"
+                    className="w-full bg-gray-50 dark:bg-slate-800 border border-gray-300 dark:border-slate-700 rounded-xl px-3.5 py-2.5 text-sm text-gray-900 dark:text-white"
                   />
                 </div>
               </>
             )}
 
             {authError && (
-              <div className="rounded-xl bg-rose-950/60 border border-rose-500/40 px-3 py-2 text-xs text-rose-200 font-semibold">
+              <div className="rounded-xl bg-rose-50 dark:bg-rose-950/60 border border-rose-200 dark:border-rose-500/40 px-3 py-2 text-xs text-rose-700 dark:text-rose-200 font-semibold">
                 {authError}
               </div>
             )}
@@ -1084,19 +1220,23 @@ export default function SuperAdminPage() {
             <button
               type="submit"
               disabled={authBusy}
-              className="w-full py-2.5 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white font-extrabold text-sm cursor-pointer disabled:opacity-50"
+              className="w-full py-2.5 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white font-extrabold text-sm cursor-pointer disabled:opacity-60"
             >
-              {authBusy ? "Authenticating..." : authMode === "bootstrap" ? "Create Super Admin" : "Enter Admin Console"}
+              <ButtonLoader
+                busy={authBusy}
+                busyText="Authenticating..."
+                idleText={authMode === "bootstrap" ? "Create Super Admin" : "Enter Admin Console"}
+              />
             </button>
             <button
               type="button"
               onClick={() => setShowPasscodeFallback(false)}
-              className="w-full py-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-200 font-bold text-xs cursor-pointer"
+              className="w-full py-2 rounded-xl bg-gray-100 dark:bg-slate-800 hover:bg-gray-200 text-gray-700 dark:text-slate-200 font-bold text-xs cursor-pointer"
             >
               Use Standard Email Login &amp; Password Reset
             </button>
             <div className="text-center pt-1">
-              <a href="/" className="text-xs text-slate-400 hover:text-white">
+              <a href="/" className="text-xs text-gray-500 dark:text-slate-400 hover:text-gray-900 dark:hover:text-white">
                 &larr; Back to Store Owner Portal
               </a>
             </div>
@@ -1114,7 +1254,15 @@ export default function SuperAdminPage() {
             <span className="text-[10px] font-extrabold uppercase tracking-wider text-indigo-600 dark:text-indigo-300">
               WhatsFlow Multi-Tenant SaaS
             </span>
-            <h1 className="text-lg font-black">WhatsFlow AI Super Admin &amp; Developer Console</h1>
+            <div className="flex items-center gap-2">
+              <h1 className="text-lg font-black">WhatsFlow AI Super Admin &amp; Developer Console</h1>
+              {refreshingData && (
+                <span className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-full text-[10px] font-bold bg-indigo-50 dark:bg-indigo-950/60 text-indigo-700 dark:text-indigo-200 border border-indigo-200 dark:border-indigo-500/40">
+                  <span className="w-2.5 h-2.5 rounded-full border-2 border-indigo-600 border-t-transparent animate-spin" />
+                  Syncing...
+                </span>
+              )}
+            </div>
           </div>
           <div className="flex flex-wrap items-center gap-2.5">
             <button
@@ -1160,8 +1308,17 @@ export default function SuperAdminPage() {
               }}
               switchToOwnerLabel={myStores.length > 0 ? `Switch to ${myStores[0].name}` : "Switch to Store Portal"}
               onSignOut={() => {
-                clearOwnerToken();
-                setAuthenticated(false);
+                setAdminConfirmNotes("");
+                setAdminConfirm({
+                  title: "Sign Out of Super Admin Console?",
+                  message: "Are you sure you want to sign out of your Super Admin session?",
+                  confirmLabel: "Yes, Sign Out",
+                  tone: "rose",
+                  onConfirm: async () => {
+                    clearOwnerToken();
+                    setAuthenticated(false);
+                  },
+                });
               }}
             />
           </div>
@@ -1242,9 +1399,13 @@ export default function SuperAdminPage() {
                         type="button"
                         disabled={syncingPartnerSlug === p.slug}
                         onClick={() => void handlePartnerAction(p.slug, "sync")}
-                        className="px-3.5 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-extrabold cursor-pointer disabled:opacity-50"
+                        className="px-3.5 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-extrabold cursor-pointer disabled:opacity-60"
                       >
-                        {syncingPartnerSlug === p.slug ? `Syncing ${p.name}...` : `Sync Stores (${p.name})`}
+                        <ButtonLoader
+                          busy={syncingPartnerSlug === p.slug}
+                          busyText={`Syncing ${p.name}...`}
+                          idleText={`Sync Stores (${p.name})`}
+                        />
                       </button>
                     ))}
                 </div>
@@ -1307,9 +1468,9 @@ export default function SuperAdminPage() {
                 <button
                   type="submit"
                   disabled={creatingDirectBiz}
-                  className="bg-emerald-600 hover:bg-emerald-700 text-white rounded-xl px-4 py-2 text-xs font-extrabold cursor-pointer disabled:opacity-50"
+                  className="bg-emerald-600 hover:bg-emerald-700 text-white rounded-xl px-4 py-2 text-xs font-extrabold cursor-pointer disabled:opacity-60"
                 >
-                  {creatingDirectBiz ? "Adding..." : "+ Register Business"}
+                  <ButtonLoader busy={creatingDirectBiz} busyText="Registering..." idleText="+ Register Business" />
                 </button>
               </div>
             </form>
@@ -1326,6 +1487,7 @@ export default function SuperAdminPage() {
                   placeholder="Search businesses by name, #code, owner email, or industry..."
                   className="flex-1 bg-gray-50 dark:bg-slate-800 border border-gray-300 dark:border-slate-700 rounded-xl px-3.5 py-2 text-xs text-gray-900 dark:text-white"
                 />
+                <SectionSyncBadge busy={loadingTenants && tenants.length > 0} label="Updating businesses..." />
               </div>
               <div className="flex flex-wrap gap-2">
                 {[
@@ -1360,7 +1522,9 @@ export default function SuperAdminPage() {
 
             {/* Mobile (< 768px): 3-Tier Cards */}
             <div className="block md:hidden space-y-3">
-              {paginatedTenants.length === 0 ? (
+              {loadingTenants && tenants.length === 0 ? (
+                <CardGridSkeleton count={3} label="Loading registered businesses..." />
+              ) : paginatedTenants.length === 0 ? (
                 <div className="bg-white dark:bg-slate-900 rounded-2xl border border-dashed border-gray-300 dark:border-slate-700 p-6 text-center text-xs text-gray-500">
                   No businesses match this filter.
                 </div>
@@ -1393,7 +1557,16 @@ export default function SuperAdminPage() {
                               {
                                 label: "Approve Now",
                                 variant: "primary" as const,
-                                onClick: () => void handleApproveTenant(t),
+                                onClick: () => {
+                                  setAdminConfirmNotes("");
+                                  setAdminConfirm({
+                                    title: `Approve "${t.name}"?`,
+                                    message: `Activate "${t.name}" (#${t.store_code}), enable AI, and notify the owner by email?`,
+                                    confirmLabel: "Approve Business",
+                                    tone: "emerald",
+                                    onConfirm: async () => handleApproveTenant(t),
+                                  });
+                                },
                               },
                             ]
                           : []),
@@ -1421,10 +1594,22 @@ export default function SuperAdminPage() {
                         {
                           label: t.status === "active" ? "Pause" : "Resume",
                           variant: "warning" as const,
-                          onClick: () =>
-                            void handleQuickTenantPatch(t.id, {
-                              status: t.status === "active" ? "suspended" : "active",
-                            }),
+                          onClick: () => {
+                            const pausing = t.status === "active";
+                            setAdminConfirmNotes("");
+                            setAdminConfirm({
+                              title: pausing ? `Pause / Suspend "${t.name}"?` : `Resume "${t.name}"?`,
+                              message: pausing
+                                ? `Suspending "${t.name}" will pause AI customer replies and lock owner workspace access until resumed.`
+                                : `Restore active status for "${t.name}" (#${t.store_code})?`,
+                              confirmLabel: pausing ? "Yes, Pause" : "Yes, Resume",
+                              tone: pausing ? "rose" : "emerald",
+                              onConfirm: async () =>
+                                handleQuickTenantPatch(t.id, {
+                                  status: pausing ? "suspended" : "active",
+                                }),
+                            });
+                          },
                         },
                       ]}
                     />
@@ -1448,6 +1633,10 @@ export default function SuperAdminPage() {
 
             {/* Desktop (>= 768px): Standard Table + Pagination */}
             <div className="hidden md:block bg-white dark:bg-slate-900 rounded-2xl border border-gray-200 dark:border-slate-800 overflow-hidden">
+              {loadingTenants && tenants.length === 0 ? (
+                <TableSectionSkeleton rows={5} cols={7} label="Loading registered businesses..." />
+              ) : (
+              <>
               <div className="overflow-x-auto">
               <table className="w-full text-left text-xs">
                 <thead className="bg-gray-50 dark:bg-slate-800/70 text-[11px] uppercase text-gray-500 dark:text-slate-300">
@@ -1555,7 +1744,16 @@ export default function SuperAdminPage() {
                             <button
                               type="button"
                               disabled={togglingTenantId === t.id}
-                              onClick={() => void handleApproveTenant(t)}
+                              onClick={() => {
+                                setAdminConfirmNotes("");
+                                setAdminConfirm({
+                                  title: `Approve "${t.name}"?`,
+                                  message: `Activate "${t.name}" (#${t.store_code}), enable AI, and notify the owner by email?`,
+                                  confirmLabel: "Approve Business",
+                                  tone: "emerald",
+                                  onConfirm: async () => handleApproveTenant(t),
+                                });
+                              }}
                               className="px-2.5 py-1 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white font-extrabold cursor-pointer disabled:opacity-50"
                             >
                               Approve Now
@@ -1589,11 +1787,22 @@ export default function SuperAdminPage() {
                           {!isSyncedPartner && t.status === "active" && (
                             <button
                               type="button"
-                              onClick={() =>
-                                void handleQuickTenantPatch(t.id, {
-                                  ai_enabled: !t.ai_enabled,
-                                })
-                              }
+                              onClick={() => {
+                                const disabling = t.ai_enabled;
+                                setAdminConfirmNotes("");
+                                setAdminConfirm({
+                                  title: disabling ? `Disable AI for "${t.name}"?` : `Enable AI for "${t.name}"?`,
+                                  message: disabling
+                                    ? `Turn off WhatsFlow AI responses for "${t.name}"?`
+                                    : `Turn on WhatsFlow AI responses for "${t.name}"?`,
+                                  confirmLabel: disabling ? "Yes, Disable AI" : "Yes, Enable AI",
+                                  tone: disabling ? "amber" : "emerald",
+                                  onConfirm: async () =>
+                                    handleQuickTenantPatch(t.id, {
+                                      ai_enabled: !t.ai_enabled,
+                                    }),
+                                });
+                              }}
                               className="px-2.5 py-1 rounded-lg bg-emerald-50 dark:bg-emerald-950/50 text-emerald-700 dark:text-emerald-200 font-bold cursor-pointer"
                             >
                               {t.ai_enabled ? "Disable AI" : "Enable AI"}
@@ -1602,20 +1811,29 @@ export default function SuperAdminPage() {
                           <button
                             type="button"
                             disabled={togglingTenantId === t.id}
-                            onClick={() =>
-                              void handleQuickTenantPatch(t.id, {
-                                status: t.status === "active" ? "suspended" : "active",
-                              })
-                            }
-                            className="px-2.5 py-1 rounded-lg bg-gray-100 dark:bg-slate-800 font-bold cursor-pointer disabled:opacity-50"
+                            onClick={() => {
+                              const pausing = t.status === "active";
+                              setAdminConfirmNotes("");
+                              setAdminConfirm({
+                                title: pausing ? `Pause / Suspend "${t.name}"?` : `Resume "${t.name}"?`,
+                                message: pausing
+                                  ? `Suspending "${t.name}" will pause AI replies and workspace access until resumed.`
+                                  : `Restore active status for "${t.name}"?`,
+                                confirmLabel: pausing ? "Yes, Pause" : "Yes, Resume",
+                                tone: pausing ? "rose" : "emerald",
+                                onConfirm: async () =>
+                                  handleQuickTenantPatch(t.id, {
+                                    status: pausing ? "suspended" : "active",
+                                  }),
+                              });
+                            }}
+                            className="px-2.5 py-1 rounded-lg bg-gray-100 dark:bg-slate-800 font-bold cursor-pointer disabled:opacity-60"
                           >
-                            {togglingTenantId === t.id
-                              ? t.status === "active"
-                                ? "Pausing..."
-                                : "Resuming..."
-                              : t.status === "active"
-                              ? "Pause"
-                              : "Resume"}
+                            <ButtonLoader
+                              busy={togglingTenantId === t.id}
+                              busyText={t.status === "active" ? "Pausing..." : "Resuming..."}
+                              idleText={t.status === "active" ? "Pause" : "Resume"}
+                            />
                           </button>
                         </div>
                       </td>
@@ -1636,6 +1854,8 @@ export default function SuperAdminPage() {
                 }}
                 itemName="businesses"
               />
+              </>
+              )}
             </div>
 
             <div className="bg-slate-100/80 dark:bg-slate-900/60 rounded-2xl border border-gray-200 dark:border-slate-800 p-3.5 text-xs text-gray-700 dark:text-slate-300 flex flex-wrap items-center justify-between gap-3">
@@ -1709,24 +1929,27 @@ export default function SuperAdminPage() {
                 <button
                   type="submit"
                   disabled={creatingUser}
-                  className="bg-indigo-600 hover:bg-indigo-700 text-white rounded-xl px-4 py-2 text-xs font-extrabold cursor-pointer disabled:opacity-50"
+                  className="bg-indigo-600 hover:bg-indigo-700 text-white rounded-xl px-4 py-2 text-xs font-extrabold cursor-pointer disabled:opacity-60"
                 >
-                  {creatingUser ? "Saving..." : "+ Add User"}
+                  <ButtonLoader busy={creatingUser} busyText="Adding..." idleText="+ Add User" />
                 </button>
               </div>
             </form>
 
             {/* Users Search & Interactive Status Chips */}
             <div className="bg-white dark:bg-slate-900 rounded-2xl border border-gray-200 dark:border-slate-800 p-3.5 space-y-3">
-              <input
-                value={userSearch}
-                onChange={(e) => {
-                  setUserSearch(e.target.value);
-                  setUserPage(1);
-                }}
-                placeholder="Search users by name, email, phone, or role..."
-                className="w-full bg-gray-50 dark:bg-slate-800 border border-gray-300 dark:border-slate-700 rounded-xl px-3.5 py-2 text-xs text-gray-900 dark:text-white"
-              />
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                <input
+                  value={userSearch}
+                  onChange={(e) => {
+                    setUserSearch(e.target.value);
+                    setUserPage(1);
+                  }}
+                  placeholder="Search users by name, email, phone, or role..."
+                  className="flex-1 bg-gray-50 dark:bg-slate-800 border border-gray-300 dark:border-slate-700 rounded-xl px-3.5 py-2 text-xs text-gray-900 dark:text-white"
+                />
+                <SectionSyncBadge busy={loadingUsers && users.length > 0} label="Updating users..." />
+              </div>
               <div className="flex flex-wrap gap-2">
                 {[
                   { id: "all" as const, label: "All Users", count: userCounts.all, activeCls: "bg-slate-900 text-white ring-2 ring-slate-400", idleCls: "bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-200 border-slate-200 dark:border-slate-700" },
@@ -1762,7 +1985,9 @@ export default function SuperAdminPage() {
 
             {/* Mobile (< 768px): 3-Tier Cards */}
             <div className="block md:hidden space-y-3">
-              {paginatedUsers.length === 0 ? (
+              {loadingUsers && users.length === 0 ? (
+                <CardGridSkeleton count={3} label="Loading user accounts..." />
+              ) : paginatedUsers.length === 0 ? (
                 <div className="bg-white dark:bg-slate-900 rounded-2xl border border-dashed border-gray-300 dark:border-slate-700 p-6 text-center text-xs text-gray-500">
                   No users match this filter.
                 </div>
@@ -1794,18 +2019,16 @@ export default function SuperAdminPage() {
                                 label: verified ? "Approve" : "Approve Anyway",
                                 variant: (verified ? "primary" : "warning") as "primary" | "warning",
                                 onClick: () => {
-                                  if (verified) {
-                                    void handleApproveUser(u);
-                                  } else {
-                                    setAdminConfirmNotes("");
-                                    setAdminConfirm({
-                                      title: "Approve Account Without Confirmed Email?",
-                                      message: `${u.email} has NOT confirmed their email yet. As Super Admin you can override and activate their account now; their Email Unconfirmed badge stays visible until verified.`,
-                                      confirmLabel: "Approve Anyway",
-                                      tone: "amber",
-                                      onConfirm: async () => handleApproveUser(u),
-                                    });
-                                  }
+                                  setAdminConfirmNotes("");
+                                  setAdminConfirm({
+                                    title: verified ? `Approve ${u.email}?` : "Approve Account Without Confirmed Email?",
+                                    message: verified
+                                      ? `Approve ${u.email} so they can sign in and create businesses?`
+                                      : `${u.email} has NOT confirmed their email yet. As Super Admin you can override and activate their account now; their Email Unconfirmed badge stays visible until verified.`,
+                                    confirmLabel: verified ? "Approve Account" : "Approve Anyway",
+                                    tone: verified ? "emerald" : "amber",
+                                    onConfirm: async () => handleApproveUser(u),
+                                  });
                                 },
                               },
                             ]
@@ -1815,7 +2038,16 @@ export default function SuperAdminPage() {
                               {
                                 label: "Mark Verified",
                                 variant: "secondary" as const,
-                                onClick: () => void handleMarkUserVerified(u),
+                                onClick: () => {
+                                  setAdminConfirmNotes("");
+                                  setAdminConfirm({
+                                    title: `Mark ${u.email} Verified?`,
+                                    message: `Manually mark ${u.email} as Email Confirmed?`,
+                                    confirmLabel: "Mark Verified",
+                                    tone: "indigo",
+                                    onConfirm: async () => handleMarkUserVerified(u),
+                                  });
+                                },
                               },
                             ]
                           : []),
@@ -1836,10 +2068,22 @@ export default function SuperAdminPage() {
                         {
                           label: u.status === "active" ? "Suspend" : "Activate",
                           variant: "danger" as const,
-                          onClick: () =>
-                            void handleUpdateUserPatch(u.id, {
-                              status: u.status === "active" ? "suspended" : "active",
-                            }),
+                          onClick: () => {
+                            const suspending = u.status === "active";
+                            setAdminConfirmNotes("");
+                            setAdminConfirm({
+                              title: suspending ? `Suspend ${u.email}?` : `Activate ${u.email}?`,
+                              message: suspending
+                                ? `Suspending ${u.email} immediately blocks their sign-in access across WhatsFlow AI.`
+                                : `Restore active login access for ${u.email}?`,
+                              confirmLabel: suspending ? "Yes, Suspend User" : "Yes, Activate User",
+                              tone: suspending ? "rose" : "emerald",
+                              onConfirm: async () =>
+                                handleUpdateUserPatch(u.id, {
+                                  status: suspending ? "suspended" : "active",
+                                }),
+                            });
+                          },
                         },
                       ]}
                     />
@@ -1863,6 +2107,10 @@ export default function SuperAdminPage() {
 
             {/* Desktop (>= 768px): Table + Pagination */}
             <div className="hidden md:block bg-white dark:bg-slate-900 rounded-2xl border border-gray-200 dark:border-slate-800 overflow-hidden">
+              {loadingUsers && users.length === 0 ? (
+                <TableSectionSkeleton rows={4} cols={5} label="Loading user accounts..." />
+              ) : (
+              <>
               <div className="overflow-x-auto">
               <table className="w-full text-left text-xs">
                 <thead className="bg-gray-50 dark:bg-slate-800/70 text-[11px] uppercase text-gray-500 dark:text-slate-300">
@@ -1928,18 +2176,16 @@ export default function SuperAdminPage() {
                             <button
                               type="button"
                               onClick={() => {
-                                if (verified) {
-                                  void handleApproveUser(u);
-                                } else {
-                                  setAdminConfirmNotes("");
-                                  setAdminConfirm({
-                                    title: "Approve Account Without Confirmed Email?",
-                                    message: `${u.email} has NOT confirmed their email yet. As Super Admin you can override and approve their account immediately; Email Unconfirmed remains visible until verified.`,
-                                    confirmLabel: "Approve Anyway",
-                                    tone: "amber",
-                                    onConfirm: async () => handleApproveUser(u),
-                                  });
-                                }
+                                setAdminConfirmNotes("");
+                                setAdminConfirm({
+                                  title: verified ? `Approve ${u.email}?` : "Approve Account Without Confirmed Email?",
+                                  message: verified
+                                    ? `Approve ${u.email} so they can sign in and notify them via email?`
+                                    : `${u.email} has NOT confirmed their email yet. As Super Admin you can override and approve their account immediately; Email Unconfirmed remains visible until verified.`,
+                                  confirmLabel: verified ? "Approve Account" : "Approve Anyway",
+                                  tone: verified ? "emerald" : "amber",
+                                  onConfirm: async () => handleApproveUser(u),
+                                });
                               }}
                               className={`px-2.5 py-1 rounded-lg font-extrabold cursor-pointer ${
                                 verified
@@ -1953,7 +2199,16 @@ export default function SuperAdminPage() {
                           {!verified && (
                             <button
                               type="button"
-                              onClick={() => void handleMarkUserVerified(u)}
+                              onClick={() => {
+                                setAdminConfirmNotes("");
+                                setAdminConfirm({
+                                  title: `Mark ${u.email} Verified?`,
+                                  message: `Manually mark ${u.email} as Email Confirmed?`,
+                                  confirmLabel: "Mark Verified",
+                                  tone: "indigo",
+                                  onConfirm: async () => handleMarkUserVerified(u),
+                                });
+                              }}
                               className="px-2.5 py-1 rounded-lg bg-sky-50 dark:bg-sky-950/50 text-sky-700 dark:text-sky-200 border border-sky-200 dark:border-sky-500/40 font-bold cursor-pointer"
                             >
                               Mark Verified
@@ -1977,14 +2232,30 @@ export default function SuperAdminPage() {
                           </button>
                           <button
                             type="button"
-                            onClick={() =>
-                              void handleUpdateUserPatch(u.id, {
-                                status: u.status === "active" ? "suspended" : "active",
-                              })
-                            }
-                            className="px-2.5 py-1 rounded-lg bg-gray-100 dark:bg-slate-800 font-bold cursor-pointer"
+                            disabled={actionUserId === u.id}
+                            onClick={() => {
+                              const suspending = u.status === "active";
+                              setAdminConfirmNotes("");
+                              setAdminConfirm({
+                                title: suspending ? `Suspend ${u.email}?` : `Activate ${u.email}?`,
+                                message: suspending
+                                  ? `Suspending ${u.email} immediately blocks their sign-in access across WhatsFlow AI.`
+                                  : `Restore active login access for ${u.email}?`,
+                                confirmLabel: suspending ? "Yes, Suspend User" : "Yes, Activate User",
+                                tone: suspending ? "rose" : "emerald",
+                                onConfirm: async () =>
+                                  handleUpdateUserPatch(u.id, {
+                                    status: suspending ? "suspended" : "active",
+                                  }),
+                              });
+                            }}
+                            className="px-2.5 py-1 rounded-lg bg-gray-100 dark:bg-slate-800 font-bold cursor-pointer disabled:opacity-60"
                           >
-                            {u.status === "active" ? "Suspend" : "Activate"}
+                            <ButtonLoader
+                              busy={actionUserId === u.id}
+                              busyText="Updating..."
+                              idleText={u.status === "active" ? "Suspend" : "Activate"}
+                            />
                           </button>
                         </div>
                       </td>
@@ -2005,6 +2276,8 @@ export default function SuperAdminPage() {
                 }}
                 itemName="users"
               />
+              </>
+              )}
             </div>
           </div>
         )}
@@ -2013,15 +2286,18 @@ export default function SuperAdminPage() {
         {activeTab === "help" && (
           <div className="space-y-4">
             <div className="bg-white dark:bg-slate-900 rounded-2xl border border-gray-200 dark:border-slate-800 p-3.5 space-y-3">
-              <input
-                value={helpSearch}
-                onChange={(e) => {
-                  setHelpSearch(e.target.value);
-                  setHelpPage(1);
-                }}
-                placeholder="Search help requests by store, requester email, topic, or message..."
-                className="w-full bg-gray-50 dark:bg-slate-800 border border-gray-300 dark:border-slate-700 rounded-xl px-3.5 py-2 text-xs text-gray-900 dark:text-white"
-              />
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                <input
+                  value={helpSearch}
+                  onChange={(e) => {
+                    setHelpSearch(e.target.value);
+                    setHelpPage(1);
+                  }}
+                  placeholder="Search help requests by store, requester email, topic, or message..."
+                  className="flex-1 bg-gray-50 dark:bg-slate-800 border border-gray-300 dark:border-slate-700 rounded-xl px-3.5 py-2 text-xs text-gray-900 dark:text-white"
+                />
+                <SectionSyncBadge busy={loadingHelp && helpRequests.length > 0} label="Updating requests..." />
+              </div>
               <div className="flex flex-wrap gap-2">
                 {[
                   { id: "all" as const, label: "All Requests", count: helpCounts.all, activeCls: "bg-slate-900 text-white ring-2 ring-slate-400", idleCls: "bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-200 border-slate-200 dark:border-slate-700" },
@@ -2054,7 +2330,9 @@ export default function SuperAdminPage() {
 
             {/* Mobile (< 768px): 3-Tier Cards */}
             <div className="block md:hidden space-y-3">
-              {paginatedHelp.length === 0 ? (
+              {loadingHelp && helpRequests.length === 0 ? (
+                <CardGridSkeleton count={3} label="Loading setup help requests..." />
+              ) : paginatedHelp.length === 0 ? (
                 <div className="bg-white dark:bg-slate-900 rounded-2xl border border-dashed border-gray-300 dark:border-slate-700 p-6 text-center text-xs text-gray-500">
                   No setup help requests found.
                 </div>
@@ -2131,6 +2409,10 @@ export default function SuperAdminPage() {
 
             {/* Desktop (>= 768px): Table + Pagination */}
             <div className="hidden md:block bg-white dark:bg-slate-900 rounded-2xl border border-gray-200 dark:border-slate-800 overflow-hidden">
+              {loadingHelp && helpRequests.length === 0 ? (
+                <TableSectionSkeleton rows={4} cols={5} label="Loading setup help requests..." />
+              ) : (
+              <>
               <div className="overflow-x-auto">
                 <table className="w-full text-left text-xs">
                   <thead className="bg-gray-50 dark:bg-slate-800/70 text-[11px] uppercase text-gray-500 dark:text-slate-300">
@@ -2197,15 +2479,21 @@ export default function SuperAdminPage() {
                             {req.status !== "in_progress" && req.status !== "resolved" && (
                               <button
                                 type="button"
+                                disabled={updatingHelpId === req.id}
                                 onClick={() => void handleUpdateHelpRequest(req.id, "in_progress")}
-                                className="px-2.5 py-1 rounded-lg bg-gray-100 dark:bg-slate-800 font-bold cursor-pointer"
+                                className="px-2.5 py-1 rounded-lg bg-gray-100 dark:bg-slate-800 font-bold cursor-pointer disabled:opacity-60"
                               >
-                                In Progress
+                                <ButtonLoader
+                                  busy={updatingHelpId === req.id}
+                                  busyText="Updating..."
+                                  idleText="In Progress"
+                                />
                               </button>
                             )}
                             {req.status !== "resolved" && (
                               <button
                                 type="button"
+                                disabled={updatingHelpId === req.id}
                                 onClick={() => {
                                   setAdminConfirmNotes(req.admin_notes || "");
                                   setAdminConfirm({
@@ -2217,9 +2505,13 @@ export default function SuperAdminPage() {
                                     onConfirm: async (notes) => handleUpdateHelpRequest(req.id, "resolved", notes),
                                   });
                                 }}
-                                className="px-2.5 py-1 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white font-bold cursor-pointer"
+                                className="px-2.5 py-1 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white font-bold cursor-pointer disabled:opacity-60"
                               >
-                                Resolve
+                                <ButtonLoader
+                                  busy={updatingHelpId === req.id}
+                                  busyText="Resolving..."
+                                  idleText="Resolve"
+                                />
                               </button>
                             )}
                           </div>
@@ -2240,6 +2532,8 @@ export default function SuperAdminPage() {
                 }}
                 itemName="requests"
               />
+              </>
+              )}
             </div>
           </div>
         )}
@@ -2330,14 +2624,22 @@ export default function SuperAdminPage() {
               <button
                 type="submit"
                 disabled={creatingPartner}
-                className="bg-indigo-600 hover:bg-indigo-700 text-white rounded-xl px-4 py-2 text-xs font-extrabold cursor-pointer disabled:opacity-50"
+                className="bg-indigo-600 hover:bg-indigo-700 text-white rounded-xl px-4 py-2 text-xs font-extrabold cursor-pointer disabled:opacity-60"
               >
-                {creatingPartner ? "Creating..." : "+ Create Partner Connector & Generate Secret"}
+                <ButtonLoader
+                  busy={creatingPartner}
+                  busyText="Creating Partner..."
+                  idleText="+ Create Partner Connector & Generate Secret"
+                />
               </button>
             </form>
 
             <div className="grid sm:grid-cols-2 gap-3">
-              {partners.length === 0 ? (
+              {loadingPartners && partners.length === 0 ? (
+                <div className="sm:col-span-2">
+                  <CardGridSkeleton count={2} label="Loading partner connectors..." />
+                </div>
+              ) : partners.length === 0 ? (
                 <div className="sm:col-span-2 bg-white dark:bg-slate-900 rounded-2xl border border-dashed border-gray-300 dark:border-slate-700 p-6 text-center text-xs text-gray-500">
                   No DB Partner Connectors registered yet. Register any SaaS partner above (including Qidvent if you want to manage its key in DB instead of env).
                 </div>
@@ -2380,28 +2682,58 @@ export default function SuperAdminPage() {
                           type="button"
                           disabled={syncingPartnerSlug === p.slug}
                           onClick={() => void handlePartnerAction(p.slug, "sync")}
-                          className="px-2.5 py-1 rounded-lg bg-indigo-600 text-white text-[11px] font-bold cursor-pointer disabled:opacity-50"
+                          className="px-2.5 py-1 rounded-lg bg-indigo-600 text-white text-[11px] font-bold cursor-pointer disabled:opacity-60"
                         >
-                          {syncingPartnerSlug === p.slug ? "Syncing..." : "Sync Stores"}
+                          <ButtonLoader busy={syncingPartnerSlug === p.slug} busyText="Syncing..." idleText="Sync Stores" />
                         </button>
                       )}
                       <button
                         type="button"
-                        onClick={() => void handlePartnerAction(p.slug, "rotate")}
+                        onClick={() => {
+                          setAdminConfirmNotes("");
+                          setAdminConfirm({
+                            title: `Rotate Secret for ${p.name}?`,
+                            message: `Generating a new secret will immediately invalidate the previous Partner Secret for "${p.slug}". Update the partner app right after.`,
+                            confirmLabel: "Rotate Secret",
+                            tone: "amber",
+                            onConfirm: async () => handlePartnerAction(p.slug, "rotate"),
+                          });
+                        }}
                         className="px-2.5 py-1 rounded-lg bg-gray-100 dark:bg-slate-800 text-[11px] font-bold cursor-pointer"
                       >
                         Rotate Secret
                       </button>
                       <button
                         type="button"
-                        onClick={() => void handlePartnerAction(p.slug, "toggle", p.status)}
+                        onClick={() => {
+                          const pausing = p.status === "active";
+                          setAdminConfirmNotes("");
+                          setAdminConfirm({
+                            title: pausing ? `Pause Partner "${p.name}"?` : `Activate Partner "${p.name}"?`,
+                            message: pausing
+                              ? `Pausing "${p.slug}" stops external sync/SSO requests from this connector.`
+                              : `Re-activate Partner Connector "${p.slug}"?`,
+                            confirmLabel: pausing ? "Yes, Pause" : "Yes, Activate",
+                            tone: pausing ? "amber" : "emerald",
+                            onConfirm: async () => handlePartnerAction(p.slug, "toggle", p.status),
+                          });
+                        }}
                         className="px-2.5 py-1 rounded-lg bg-gray-100 dark:bg-slate-800 text-[11px] font-bold cursor-pointer"
                       >
                         {p.status === "active" ? "Pause" : "Activate"}
                       </button>
                       <button
                         type="button"
-                        onClick={() => void handlePartnerAction(p.slug, "delete")}
+                        onClick={() => {
+                          setAdminConfirmNotes("");
+                          setAdminConfirm({
+                            title: `Delete Partner "${p.name}"?`,
+                            message: `Permanently delete Partner Connector "${p.slug}"? Sync/SSO integrations using this slug will stop working.`,
+                            confirmLabel: "Yes, Delete Partner",
+                            tone: "rose",
+                            onConfirm: async () => handlePartnerAction(p.slug, "delete"),
+                          });
+                        }}
                         className="px-2.5 py-1 rounded-lg bg-rose-50 dark:bg-rose-950/40 text-rose-700 dark:text-rose-300 text-[11px] font-bold cursor-pointer"
                       >
                         Delete
@@ -2600,9 +2932,9 @@ export default function SuperAdminPage() {
                 <button
                   type="submit"
                   disabled={savingBot}
-                  className="px-4 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-extrabold cursor-pointer disabled:opacity-50"
+                  className="px-4 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-extrabold cursor-pointer disabled:opacity-60"
                 >
-                  {savingBot ? "Saving..." : "Save Platform AI"}
+                  <ButtonLoader busy={savingBot} busyText="Saving..." idleText="Save Platform AI" />
                 </button>
               </div>
             </form>
@@ -2632,9 +2964,9 @@ export default function SuperAdminPage() {
                 <button
                   type="submit"
                   disabled={savingFaq || faqText.trim().length < 10}
-                  className="px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-extrabold cursor-pointer disabled:opacity-50"
+                  className="px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-extrabold cursor-pointer disabled:opacity-60"
                 >
-                  {savingFaq ? "Indexing..." : "Save & Index Knowledge"}
+                  <ButtonLoader busy={savingFaq} busyText="Indexing..." idleText="Save & Index Knowledge" />
                 </button>
               </form>
 
@@ -2655,9 +2987,9 @@ export default function SuperAdminPage() {
                   <button
                     type="submit"
                     disabled={importingBotKnowledge || !botWebUrl.trim()}
-                    className="px-3.5 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-extrabold cursor-pointer disabled:opacity-50 shrink-0"
+                    className="px-3.5 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-extrabold cursor-pointer disabled:opacity-60 shrink-0"
                   >
-                    {importingBotKnowledge ? "Importing..." : "Import URL"}
+                    <ButtonLoader busy={importingBotKnowledge} busyText="Importing..." idleText="Import URL" />
                   </button>
                 </div>
                 <label className="inline-flex items-center gap-2 text-[11px] text-gray-500 dark:text-slate-400 cursor-pointer">
@@ -2686,9 +3018,9 @@ export default function SuperAdminPage() {
                   <button
                     type="submit"
                     disabled={importingBotKnowledge || !botPdfFile}
-                    className="px-3.5 py-2 rounded-xl bg-sky-600 hover:bg-sky-700 text-white text-xs font-extrabold cursor-pointer disabled:opacity-50 shrink-0"
+                    className="px-3.5 py-2 rounded-xl bg-sky-600 hover:bg-sky-700 text-white text-xs font-extrabold cursor-pointer disabled:opacity-60 shrink-0"
                   >
-                    Upload PDF
+                    <ButtonLoader busy={importingBotKnowledge} busyText="Uploading..." idleText="Upload PDF" />
                   </button>
                 </div>
               </form>
@@ -2696,10 +3028,15 @@ export default function SuperAdminPage() {
           </div>
 
           <div className="bg-white dark:bg-slate-900 rounded-2xl border border-gray-200 dark:border-slate-800 p-4 space-y-2.5">
-            <h3 className="text-xs font-extrabold uppercase tracking-wide">
-              Indexed Knowledge Sources for {platformBot.name} ({botCatalogSources.length})
-            </h3>
-            {botCatalogSources.length === 0 ? (
+            <div className="flex items-center justify-between gap-2">
+              <h3 className="text-xs font-extrabold uppercase tracking-wide">
+                Indexed Knowledge Sources for {platformBot.name} ({botCatalogSources.length})
+              </h3>
+              <SectionSyncBadge busy={loadingBotCatalog} label="Loading sources..." />
+            </div>
+            {loadingBotCatalog && botCatalogSources.length === 0 ? (
+              <CardGridSkeleton count={2} label="Loading knowledge sources..." />
+            ) : botCatalogSources.length === 0 ? (
               <p className="text-xs text-gray-500 dark:text-slate-400">
                 No knowledge sources indexed yet for {platformBot.name}. Add text, upload a PDF, or import a website URL above.
               </p>
@@ -2721,10 +3058,24 @@ export default function SuperAdminPage() {
                     </div>
                     <button
                       type="button"
-                      onClick={() => void handleDeletePlatformSource(src.filename)}
-                      className="px-2 py-1 rounded-lg bg-rose-50 dark:bg-rose-950/40 text-rose-700 dark:text-rose-300 text-[11px] font-bold cursor-pointer shrink-0"
+                      disabled={deletingSourceName === src.filename}
+                      onClick={() => {
+                        setAdminConfirmNotes("");
+                        setAdminConfirm({
+                          title: `Remove "${src.filename}"?`,
+                          message: `Delete indexed knowledge source "${src.filename}" from ${platformBot.name}?`,
+                          confirmLabel: "Yes, Remove",
+                          tone: "rose",
+                          onConfirm: async () => handleDeletePlatformSource(src.filename),
+                        });
+                      }}
+                      className="px-2 py-1 rounded-lg bg-rose-50 dark:bg-rose-950/40 text-rose-700 dark:text-rose-300 text-[11px] font-bold cursor-pointer shrink-0 disabled:opacity-60"
                     >
-                      Remove
+                      <ButtonLoader
+                        busy={deletingSourceName === src.filename}
+                        busyText="Removing..."
+                        idleText="Remove"
+                      />
                     </button>
                   </div>
                 ))}
@@ -2796,6 +3147,7 @@ export default function SuperAdminPage() {
               </button>
               <button
                 type="button"
+                disabled={togglingTenantId === editingTenant.id}
                 onClick={() =>
                   void handleQuickTenantPatch(editingTenant.id, {
                     name: editingTenant.name,
@@ -2803,9 +3155,13 @@ export default function SuperAdminPage() {
                     store_code: editingTenant.store_code,
                   })
                 }
-                className="px-4 py-1.5 rounded-xl bg-indigo-600 text-white text-xs font-extrabold cursor-pointer"
+                className="px-4 py-1.5 rounded-xl bg-indigo-600 text-white text-xs font-extrabold cursor-pointer disabled:opacity-60"
               >
-                Save Changes
+                <ButtonLoader
+                  busy={togglingTenantId === editingTenant.id}
+                  busyText="Saving..."
+                  idleText="Save Changes"
+                />
               </button>
             </div>
           </div>
@@ -2869,6 +3225,8 @@ export default function SuperAdminPage() {
                     ? "bg-amber-600 hover:bg-amber-700"
                     : adminConfirm.tone === "emerald"
                     ? "bg-emerald-600 hover:bg-emerald-700"
+                    : adminConfirm.tone === "rose"
+                    ? "bg-rose-600 hover:bg-rose-700"
                     : "bg-indigo-600 hover:bg-indigo-700"
                 }`}
               >

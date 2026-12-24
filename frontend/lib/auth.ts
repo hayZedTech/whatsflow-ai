@@ -23,6 +23,7 @@ export interface AuthUser {
   status?: string;
   email_verified?: boolean;
   is_super_admin?: boolean;
+  avatar_url?: string | null;
   allowed_store_limit?: number;
   owned_store_count?: number;
   can_create_store?: boolean;

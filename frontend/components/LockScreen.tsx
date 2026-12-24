@@ -3,6 +3,7 @@
 import React, { useEffect, useState } from "react";
 import { apiFetch, AuthStatus, setOwnerToken } from "../lib/auth";
 import PasswordInput from "./PasswordInput";
+import PhoneInput from "./PhoneInput";
 
 interface LockScreenProps {
   isModal?: boolean;
@@ -369,12 +370,12 @@ export default function LockScreen({ isModal = false, onUnlocked, onCloseModal, 
         {view === "signup" && (
           <div>
             <label className="block text-xs font-bold text-gray-700 dark:text-slate-100 mb-1">Phone Number</label>
-            <input
-              type="tel"
+            <PhoneInput
               value={phone}
-              onChange={(e) => setPhone(e.target.value)}
-              placeholder="+23480..."
-              className="w-full bg-gray-50 dark:bg-slate-800 border border-gray-300 dark:border-slate-700 text-gray-900 dark:text-white rounded-xl px-3.5 py-2.5 text-sm focus:outline-none focus:ring-2 focus:ring-emerald-500"
+              onChange={(val) => setPhone(val)}
+              placeholder="8012345678"
+              inputClassName="bg-gray-50 dark:bg-slate-800 border border-gray-300 dark:border-slate-700 text-gray-900 dark:text-white rounded-xl px-3.5 py-2.5 text-sm"
+              selectClassName="bg-gray-50 dark:bg-slate-800 border border-gray-300 dark:border-slate-700 text-gray-900 dark:text-white rounded-xl px-2.5 py-2.5 text-xs font-semibold shrink-0"
             />
           </div>
         )}

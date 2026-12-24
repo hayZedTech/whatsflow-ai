@@ -6,6 +6,7 @@ import Pagination from "../components/Pagination";
 import LockScreen from "../components/LockScreen";
 import AccountSettingsModal from "../components/AccountSettingsModal";
 import PasswordInput from "../components/PasswordInput";
+import UserProfileMenu from "../components/UserProfileMenu";
 import VoiceCallsTab from "../components/VoiceCallsTab";
 import { API_BASE, AuthStatus, apiFetch, clearOwnerToken, setOwnerToken } from "../lib/auth";
 import {
@@ -3264,8 +3265,8 @@ export default function WhatsFlowDashboard() {
               </div>
               <div className="min-w-0 flex-1">
                 <div className="flex items-center gap-2">
-                  <h1 className="text-base sm:text-lg font-extrabold text-gray-900 dark:text-white truncate">WhatsFlow AI</h1>
-                  <span className="hidden sm:inline-flex text-[10px] font-bold uppercase tracking-wide bg-emerald-50 dark:bg-emerald-500/20 text-emerald-700 dark:text-emerald-200 border border-emerald-200 dark:border-emerald-500/40 px-2 py-0.5 rounded-full">
+                  <h1 className="text-base sm:text-lg font-extrabold text-gray-900 dark:text-white whitespace-nowrap">WhatsFlow AI</h1>
+                  <span className="hidden lg:inline-flex text-[10px] font-bold uppercase tracking-wide bg-emerald-50 dark:bg-emerald-500/20 text-emerald-700 dark:text-emerald-200 border border-emerald-200 dark:border-emerald-500/40 px-2 py-0.5 rounded-full whitespace-nowrap">
                     Multi-Tenant
                   </span>
                 </div>
@@ -3300,14 +3301,6 @@ export default function WhatsFlowDashboard() {
                 </button>
               ) : (
                 <>
-                  {authStatus?.is_super_admin && (
-                    <a
-                      href="/admin"
-                      className="inline-flex items-center gap-1 bg-indigo-50 dark:bg-indigo-950/60 hover:bg-indigo-100 text-indigo-700 dark:text-indigo-200 border border-indigo-200 dark:border-indigo-500/40 text-xs font-bold px-2.5 py-2 rounded-xl"
-                    >
-                      Admin
-                    </a>
-                  )}
                   {selectedBizId > 0 && (
                     <button
                       type="button"
@@ -3322,46 +3315,68 @@ export default function WhatsFlowDashboard() {
                     </button>
                   )}
                   <button
-                  type="button"
-                  onClick={() => setShowNewBiz(true)}
-                  className="inline-flex items-center gap-1 bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-semibold px-2.5 py-2 rounded-xl shadow-xs cursor-pointer"
-                >
-                  + Business
-                </button>
-                {authStatus?.user && (
-                  <button
                     type="button"
-                    onClick={() => setShowAccountModal(true)}
-                    className="inline-flex items-center gap-1 bg-gray-100 dark:bg-slate-800 hover:bg-gray-200 dark:hover:bg-slate-700 text-gray-800 dark:text-white border border-gray-200 dark:border-slate-700 text-xs font-semibold px-2.5 py-2 rounded-xl cursor-pointer"
-                    title="My Account & Email Alerts"
+                    onClick={() => setShowNewBiz(true)}
+                    className="inline-flex items-center gap-1 bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-semibold px-2.5 py-2 rounded-xl shadow-xs cursor-pointer"
                   >
-                    Account
+                    + Business
                   </button>
-                )}
-                <button
-                  type="button"
-                  onClick={() => setShowPlatformHelpModal(true)}
-                  className="inline-flex items-center gap-1 bg-sky-50 dark:bg-sky-950/50 hover:bg-sky-100 text-sky-700 dark:text-sky-200 border border-sky-200 dark:border-sky-500/40 text-xs font-bold px-2.5 py-2 rounded-xl cursor-pointer"
-                  title="Help, Setup Guide & Developer Info"
-                >
-                  Help
-                </button>
-                {(authStatus?.auth_enabled || authStatus?.user) && (
-                  <button
-                    type="button"
-                    onClick={() => {
-                      clearOwnerToken();
-                      loadBusinesses();
-                      notify(authStatus?.user ? "Signed out." : "Workspace locked.", "Signed Out");
-                    }}
-                    className="inline-flex items-center gap-1 bg-gray-100 dark:bg-slate-800 hover:bg-gray-200 dark:hover:bg-slate-700 text-gray-800 dark:text-white border border-gray-200 dark:border-slate-700 text-xs font-semibold px-2.5 py-2 rounded-xl cursor-pointer"
-                    title={authStatus?.user ? `Signed in as ${authStatus.user.email}` : "Lock Workspace"}
-                  >
-                    {authStatus?.user ? "Sign Out" : "Lock"}
-                  </button>
-                )}
-              </>
-            )}
+                  {authStatus?.user ? (
+                    <UserProfileMenu
+                      fullName={authStatus.user.full_name}
+                      email={authStatus.user.email}
+                      role={authStatus.user.role}
+                      avatarUrl={authStatus.user.avatar_url}
+                      isSuperAdmin={Boolean(authStatus?.is_super_admin)}
+                      onOpenAccount={() => setShowAccountModal(true)}
+                      onOpenHelp={() => setShowPlatformHelpModal(true)}
+                      onSwitchToAdmin={
+                        authStatus?.is_super_admin
+                          ? () => {
+                              confirmAction({
+                                title: "Open Super Admin Console?",
+                                message: "Switch from the store workspace to the Super Admin & Developer Console?",
+                                confirmLabel: "Open Admin Console",
+                                variant: "emerald",
+                                onConfirm: () => {
+                                  window.location.href = "/admin";
+                                },
+                              });
+                            }
+                          : undefined
+                      }
+                      onSignOut={() => {
+                        clearOwnerToken();
+                        loadBusinesses();
+                        notify("Signed out.", "Signed Out");
+                      }}
+                    />
+                  ) : (
+                    <>
+                      <button
+                        type="button"
+                        onClick={() => setShowPlatformHelpModal(true)}
+                        className="inline-flex items-center gap-1 bg-sky-50 dark:bg-sky-950/50 text-sky-700 dark:text-sky-200 border border-sky-200 dark:border-sky-500/40 text-xs font-bold px-2.5 py-2 rounded-xl cursor-pointer"
+                      >
+                        Help
+                      </button>
+                      {authStatus?.auth_enabled && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            clearOwnerToken();
+                            loadBusinesses();
+                            notify("Workspace locked.", "Signed Out");
+                          }}
+                          className="inline-flex items-center gap-1 bg-gray-100 dark:bg-slate-800 text-gray-800 dark:text-white border border-gray-200 dark:border-slate-700 text-xs font-semibold px-2.5 py-2 rounded-xl cursor-pointer"
+                        >
+                          Lock
+                        </button>
+                      )}
+                    </>
+                  )}
+                </>
+              )}
             </div>
           </div>
 
@@ -3373,7 +3388,22 @@ export default function WhatsFlowDashboard() {
             ) : (
               <select
                 value={selectedBizId}
-                onChange={(e) => setSelectedBizId(Number(e.target.value))}
+                onChange={(e) => {
+                  const nextId = Number(e.target.value);
+                  if (!nextId || nextId === selectedBizId) return;
+                  const targetBiz = businesses.find((b) => b.id === nextId);
+                  const currentName = activeBiz?.name || "current business";
+                  const targetName = targetBiz?.name || `Business #${nextId}`;
+                  confirmAction({
+                    title: "Switch Business Workspace?",
+                    message: `Switch active workspace from "${currentName}" to "${targetName}"?`,
+                    confirmLabel: "Switch Business",
+                    variant: "emerald",
+                    onConfirm: () => {
+                      setSelectedBizId(nextId);
+                    },
+                  });
+                }}
                 disabled={loadingBusinesses || businesses.length === 0}
                 className="w-full min-w-0 sm:w-auto flex-1 sm:flex-none bg-gray-50 dark:bg-slate-800 border border-gray-300 dark:border-slate-700 rounded-xl px-3 py-2 text-xs sm:text-sm font-semibold text-gray-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-emerald-500 disabled:opacity-60"
               >
@@ -3418,53 +3448,87 @@ export default function WhatsFlowDashboard() {
             ) : (
               <>
                 {authStatus?.is_super_admin && (
-                  <a
-                    href="/admin"
-                    className="hidden sm:inline-flex items-center gap-1 bg-indigo-50 dark:bg-indigo-950/60 hover:bg-indigo-100 dark:hover:bg-indigo-900/70 text-indigo-700 dark:text-indigo-200 border border-indigo-200 dark:border-indigo-500/40 text-xs font-bold px-3 py-2 rounded-xl transition shrink-0"
+                  <button
+                    type="button"
+                    onClick={() => {
+                      confirmAction({
+                        title: "Open Super Admin Console?",
+                        message: "Switch from your store workspace to the Platform Super Admin & Developer Console?",
+                        confirmLabel: "Open Admin Console",
+                        variant: "emerald",
+                        onConfirm: () => {
+                          window.location.href = "/admin";
+                        },
+                      });
+                    }}
+                    className="hidden sm:inline-flex items-center gap-1 bg-indigo-50 dark:bg-indigo-950/60 hover:bg-indigo-100 dark:hover:bg-indigo-900/70 text-indigo-700 dark:text-indigo-200 border border-indigo-200 dark:border-indigo-500/40 text-xs font-bold px-3 py-2 rounded-xl transition cursor-pointer shrink-0 whitespace-nowrap"
                   >
                     Admin Console
-                  </a>
+                  </button>
                 )}
                 {(authStatus?.is_super_admin || authStatus?.user?.can_create_store) && (
                   <button
                     type="button"
                     onClick={() => setShowNewBiz(true)}
-                    className="hidden sm:inline-flex items-center gap-1 bg-emerald-600 hover:bg-emerald-700 text-white text-xs sm:text-sm font-semibold px-3.5 py-2 rounded-xl shadow-xs transition cursor-pointer shrink-0"
+                    className="hidden sm:inline-flex items-center gap-1 bg-emerald-600 hover:bg-emerald-700 text-white text-xs sm:text-sm font-semibold px-3.5 py-2 rounded-xl shadow-xs transition cursor-pointer shrink-0 whitespace-nowrap"
                   >
                     + New Business
-                  </button>
-                )}
-                {authStatus?.user && (
-                  <button
-                    type="button"
-                    onClick={() => setShowAccountModal(true)}
-                    title={`Account & Email Alerts (${authStatus.user.email})`}
-                    className="hidden md:inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-emerald-50 dark:bg-emerald-950/50 hover:bg-emerald-100 dark:hover:bg-emerald-900/60 border border-emerald-200 dark:border-emerald-500/30 text-xs font-semibold text-emerald-800 dark:text-emerald-200 max-w-[200px] truncate cursor-pointer transition"
-                  >
-                    <span>{authStatus.user.full_name || authStatus.user.email}</span>
-                    <span className="text-[10px] opacity-75">Settings</span>
                   </button>
                 )}
                 <button
                   type="button"
                   onClick={() => setShowPlatformHelpModal(true)}
                   title="Help Guide, Support & Developer Credits"
-                  className="hidden sm:inline-flex items-center gap-1 bg-sky-50 dark:bg-sky-950/50 hover:bg-sky-100 dark:hover:bg-sky-900/60 text-sky-700 dark:text-sky-200 border border-sky-200 dark:border-sky-500/40 text-xs font-bold px-3 py-2 rounded-xl transition cursor-pointer shrink-0"
+                  className="hidden sm:inline-flex items-center gap-1 bg-sky-50 dark:bg-sky-950/50 hover:bg-sky-100 dark:hover:bg-sky-900/60 text-sky-700 dark:text-sky-200 border border-sky-200 dark:border-sky-500/40 text-xs font-bold px-3 py-2 rounded-xl transition cursor-pointer shrink-0 whitespace-nowrap"
                 >
                   ? Help
                 </button>
-                {(authStatus?.auth_enabled || authStatus?.user) && (
-                  <button
-                    type="button"
-                    onClick={() => {
-                      clearOwnerToken();
-                      loadBusinesses();
-                      notify(authStatus?.user ? "Signed out." : "Workspace locked.", "Signed Out");
-                    }}
-                    className="hidden sm:inline-flex items-center gap-1 bg-gray-100 dark:bg-slate-800 hover:bg-gray-200 dark:hover:bg-slate-700 text-gray-800 dark:text-white border border-gray-200 dark:border-slate-700 text-xs font-semibold px-3 py-2 rounded-xl transition cursor-pointer shrink-0"
-                  >
-                    {authStatus?.user ? "Sign Out" : "Lock"}
-                  </button>
+                {authStatus?.user ? (
+                  <div className="hidden sm:flex items-center shrink-0">
+                    <UserProfileMenu
+                      fullName={authStatus.user.full_name}
+                      email={authStatus.user.email}
+                      role={authStatus.user.role}
+                      avatarUrl={authStatus.user.avatar_url}
+                      isSuperAdmin={Boolean(authStatus?.is_super_admin)}
+                      onOpenAccount={() => setShowAccountModal(true)}
+                      onOpenHelp={() => setShowPlatformHelpModal(true)}
+                      onSwitchToAdmin={
+                        authStatus?.is_super_admin
+                          ? () => {
+                              confirmAction({
+                                title: "Open Super Admin Console?",
+                                message: "Switch from your store workspace to the Platform Super Admin & Developer Console?",
+                                confirmLabel: "Open Admin Console",
+                                variant: "emerald",
+                                onConfirm: () => {
+                                  window.location.href = "/admin";
+                                },
+                              });
+                            }
+                          : undefined
+                      }
+                      onSignOut={() => {
+                        clearOwnerToken();
+                        loadBusinesses();
+                        notify("Signed out.", "Signed Out");
+                      }}
+                    />
+                  </div>
+                ) : (
+                  authStatus?.auth_enabled && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        clearOwnerToken();
+                        loadBusinesses();
+                        notify("Workspace locked.", "Signed Out");
+                      }}
+                      className="hidden sm:inline-flex items-center gap-1 bg-gray-100 dark:bg-slate-800 hover:bg-gray-200 dark:hover:bg-slate-700 text-gray-800 dark:text-white border border-gray-200 dark:border-slate-700 text-xs font-semibold px-3 py-2 rounded-xl transition cursor-pointer shrink-0"
+                    >
+                      Lock
+                    </button>
+                  )
                 )}
               </>
             )}

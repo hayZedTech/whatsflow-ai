@@ -3,6 +3,7 @@
 import React, { useEffect, useState } from "react";
 import { apiFetch, NotificationPrefs, setOwnerToken } from "../lib/auth";
 import PasswordInput from "./PasswordInput";
+import PhoneInput from "./PhoneInput";
 
 interface AccountSettingsModalProps {
   open: boolean;
@@ -42,6 +43,8 @@ export default function AccountSettingsModal({ open, onClose, onUpdated }: Accou
   const [fullName, setFullName] = useState("");
   const [phone, setPhone] = useState("");
   const [role, setRole] = useState("");
+  const [avatarUrl, setAvatarUrl] = useState<string | null>(null);
+  const [uploadingAvatar, setUploadingAvatar] = useState(false);
   const [emailVerified, setEmailVerified] = useState(true);
   const [isMaster, setIsMaster] = useState(false);
 
@@ -72,6 +75,7 @@ export default function AccountSettingsModal({ open, onClose, onUpdated }: Accou
         setFullName(d.full_name || "");
         setPhone(d.phone || "");
         setRole(d.role || "");
+        setAvatarUrl(d.avatar_url || null);
         setEmailVerified(Boolean(d.email_verified));
         setIsMaster(Boolean(d.is_master));
         if (d.notification_prefs) setPrefs({ ...DEFAULT_PREFS, ...d.notification_prefs });
@@ -88,6 +92,47 @@ export default function AccountSettingsModal({ open, onClose, onUpdated }: Accou
   }, [open]);
 
   if (!open) return null;
+
+  async function handleAvatarUpload(e: React.ChangeEvent<HTMLInputElement>) {
+    const file = e.target.files?.[0];
+    e.target.value = "";
+    if (!file) return;
+    setUploadingAvatar(true);
+    setNotice("");
+    setError("");
+    try {
+      const fd = new FormData();
+      fd.append("file", file);
+      const res = await apiFetch("/api/v1/account/avatar", { method: "POST", body: fd });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(data.detail || "Failed uploading profile picture.");
+      setAvatarUrl(data.avatar_url || null);
+      setNotice("Profile picture updated cleanly.");
+      if (onUpdated) await onUpdated();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Upload failed");
+    } finally {
+      setUploadingAvatar(false);
+    }
+  }
+
+  async function handleRemoveAvatar() {
+    setUploadingAvatar(true);
+    setNotice("");
+    setError("");
+    try {
+      const res = await apiFetch("/api/v1/account/avatar", { method: "DELETE" });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(data.detail || "Failed removing profile picture.");
+      setAvatarUrl(null);
+      setNotice("Profile picture removed.");
+      if (onUpdated) await onUpdated();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Remove failed");
+    } finally {
+      setUploadingAvatar(false);
+    }
+  }
 
   async function saveProfile(e: React.FormEvent) {
     e.preventDefault();
@@ -268,7 +313,45 @@ export default function AccountSettingsModal({ open, onClose, onUpdated }: Accou
             You are signed in via Master Passcode. Create or sign in with your personal Super Admin email account in Admin Console to manage email alerts, password, and profile settings.
           </div>
         ) : tab === "profile" ? (
-          <form onSubmit={saveProfile} className="space-y-3">
+          <form onSubmit={saveProfile} className="space-y-3.5">
+            <div className="flex items-center gap-3.5 p-3 rounded-2xl border border-gray-200 dark:border-slate-800 bg-gray-50/70 dark:bg-slate-800/40">
+              {avatarUrl ? (
+                <img
+                  src={avatarUrl}
+                  alt={fullName || email}
+                  className="w-14 h-14 rounded-full object-cover border-2 border-emerald-500/40 shrink-0"
+                />
+              ) : (
+                <div className="w-14 h-14 rounded-full bg-gradient-to-br from-emerald-600 to-teal-700 text-white font-black text-lg flex items-center justify-center shrink-0">
+                  {(fullName || email || "WF").trim().slice(0, 2).toUpperCase()}
+                </div>
+              )}
+              <div className="min-w-0 flex-1 space-y-1.5">
+                <div className="text-xs font-extrabold text-gray-900 dark:text-white">Profile Picture</div>
+                <div className="flex flex-wrap items-center gap-2">
+                  <label className="inline-flex items-center px-3 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-[11px] font-bold cursor-pointer">
+                    <span>{uploadingAvatar ? "Uploading..." : avatarUrl ? "Change Photo" : "Upload Photo"}</span>
+                    <input
+                      type="file"
+                      accept="image/png,image/jpeg,image/webp,image/gif"
+                      disabled={uploadingAvatar}
+                      onChange={handleAvatarUpload}
+                      className="hidden"
+                    />
+                  </label>
+                  {avatarUrl && (
+                    <button
+                      type="button"
+                      disabled={uploadingAvatar}
+                      onClick={() => void handleRemoveAvatar()}
+                      className="px-2.5 py-1.5 rounded-xl bg-rose-50 dark:bg-rose-950/40 text-rose-700 dark:text-rose-200 text-[11px] font-bold cursor-pointer"
+                    >
+                      Remove
+                    </button>
+                  )}
+                </div>
+              </div>
+            </div>
             <div>
               <label className="block text-xs font-bold text-gray-700 dark:text-slate-200 mb-1">Full Name</label>
               <input
@@ -281,11 +364,12 @@ export default function AccountSettingsModal({ open, onClose, onUpdated }: Accou
             </div>
             <div>
               <label className="block text-xs font-bold text-gray-700 dark:text-slate-200 mb-1">Phone Number</label>
-              <input
+              <PhoneInput
                 value={phone}
-                onChange={(e) => setPhone(e.target.value)}
-                placeholder="+23480..."
-                className="w-full bg-gray-50 dark:bg-slate-800 border border-gray-300 dark:border-slate-700 rounded-xl px-3.5 py-2 text-sm text-gray-900 dark:text-white"
+                onChange={(val) => setPhone(val)}
+                placeholder="8012345678"
+                inputClassName="bg-gray-50 dark:bg-slate-800 border border-gray-300 dark:border-slate-700 rounded-xl px-3.5 py-2 text-sm text-gray-900 dark:text-white"
+                selectClassName="bg-gray-50 dark:bg-slate-800 border border-gray-300 dark:border-slate-700 rounded-xl px-2 py-2 text-xs font-semibold text-gray-900 dark:text-white shrink-0"
               />
             </div>
             <button

@@ -6,6 +6,8 @@ import Pagination from "../../components/Pagination";
 import AccountSettingsModal from "../../components/AccountSettingsModal";
 import LockScreen from "../../components/LockScreen";
 import PasswordInput from "../../components/PasswordInput";
+import PhoneInput from "../../components/PhoneInput";
+import UserProfileMenu from "../../components/UserProfileMenu";
 import { AuthStatus, apiFetch, clearOwnerToken, setOwnerToken } from "../../lib/auth";
 
 interface AdminUser {
@@ -1114,39 +1116,54 @@ export default function SuperAdminPage() {
             </span>
             <h1 className="text-lg font-black">WhatsFlow AI Super Admin &amp; Developer Console</h1>
           </div>
-          <div className="flex flex-wrap items-center gap-2">
-            {myStores.length > 0 ? (
-              <a
-                href={`/?biz=${myStores[0].id}`}
-                className="px-3 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold"
-              >
-                Switch to My Store ({myStores[0].name})
-              </a>
-            ) : (
-              <a
-                href="/"
-                className="px-3 py-1.5 rounded-xl bg-gray-100 dark:bg-slate-800 text-xs font-bold border border-gray-200 dark:border-slate-700"
-              >
-                Owner Dashboard
-              </a>
-            )}
-            <button
-              type="button"
-              onClick={() => setShowAccountModal(true)}
-              className="px-3 py-1.5 rounded-xl bg-indigo-50 dark:bg-indigo-950/60 text-indigo-700 dark:text-indigo-200 border border-indigo-200 dark:border-indigo-500/40 text-xs font-bold cursor-pointer"
-            >
-              My Account &amp; Alerts
-            </button>
+          <div className="flex flex-wrap items-center gap-2.5">
             <button
               type="button"
               onClick={() => {
+                const targetUrl = myStores.length > 0 ? `/?biz=${myStores[0].id}` : "/";
+                const targetName = myStores.length > 0 ? myStores[0].name : "Store Owner Dashboard";
+                setAdminConfirmNotes("");
+                setAdminConfirm({
+                  title: "Switch to Store Dashboard?",
+                  message: `Leave Super Admin Console and open ${targetName}?`,
+                  confirmLabel: "Switch to Store",
+                  tone: "emerald",
+                  onConfirm: async () => {
+                    window.location.href = targetUrl;
+                  },
+                });
+              }}
+              className="px-3 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold cursor-pointer"
+            >
+              {myStores.length > 0 ? `Switch to My Store (${myStores[0].name})` : "Owner Dashboard"}
+            </button>
+            <UserProfileMenu
+              fullName={authStatus?.user?.full_name}
+              email={authStatus?.user?.email}
+              role={authStatus?.user?.role || "super_admin"}
+              avatarUrl={authStatus?.user?.avatar_url}
+              isSuperAdmin={true}
+              onOpenAccount={() => setShowAccountModal(true)}
+              onSwitchToOwner={() => {
+                const targetUrl = myStores.length > 0 ? `/?biz=${myStores[0].id}` : "/";
+                const targetName = myStores.length > 0 ? myStores[0].name : "Store Owner Dashboard";
+                setAdminConfirmNotes("");
+                setAdminConfirm({
+                  title: "Switch to Store Dashboard?",
+                  message: `Leave Super Admin Console and open ${targetName}?`,
+                  confirmLabel: "Switch to Store",
+                  tone: "emerald",
+                  onConfirm: async () => {
+                    window.location.href = targetUrl;
+                  },
+                });
+              }}
+              switchToOwnerLabel={myStores.length > 0 ? `Switch to ${myStores[0].name}` : "Switch to Store Portal"}
+              onSignOut={() => {
                 clearOwnerToken();
                 setAuthenticated(false);
               }}
-              className="px-3 py-1.5 rounded-xl bg-rose-50 dark:bg-rose-950/40 text-rose-700 dark:text-rose-200 border border-rose-200 dark:border-rose-500/30 text-xs font-bold cursor-pointer"
-            >
-              Sign Out
-            </button>
+            />
           </div>
         </div>
       </header>
@@ -1384,7 +1401,16 @@ export default function SuperAdminPage() {
                           label: "Open Store",
                           variant: "secondary" as const,
                           onClick: () => {
-                            window.location.href = `/?biz=${t.id}`;
+                            setAdminConfirmNotes("");
+                            setAdminConfirm({
+                              title: `Open "${t.name}"?`,
+                              message: `Leave Super Admin Console and open ${t.name} (#${t.store_code}) dashboard?`,
+                              confirmLabel: "Open Store",
+                              tone: "indigo",
+                              onConfirm: async () => {
+                                window.location.href = `/?biz=${t.id}`;
+                              },
+                            });
                           },
                         },
                         {
@@ -1535,12 +1561,24 @@ export default function SuperAdminPage() {
                               Approve Now
                             </button>
                           )}
-                          <a
-                            href={`/?biz=${t.id}`}
-                            className="px-2.5 py-1 rounded-lg bg-sky-50 dark:bg-sky-950/50 text-sky-700 dark:text-sky-200 border border-sky-200 dark:border-sky-500/40 font-bold"
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setAdminConfirmNotes("");
+                              setAdminConfirm({
+                                title: `Open "${t.name}"?`,
+                                message: `Leave Super Admin Console and open ${t.name} (#${t.store_code}) dashboard?`,
+                                confirmLabel: "Open Store",
+                                tone: "indigo",
+                                onConfirm: async () => {
+                                  window.location.href = `/?biz=${t.id}`;
+                                },
+                              });
+                            }}
+                            className="px-2.5 py-1 rounded-lg bg-sky-50 dark:bg-sky-950/50 text-sky-700 dark:text-sky-200 border border-sky-200 dark:border-sky-500/40 font-bold cursor-pointer"
                           >
                             Open Store
-                          </a>
+                          </button>
                           <button
                             type="button"
                             onClick={() => setEditingTenant(t)}
@@ -1644,11 +1682,12 @@ export default function SuperAdminPage() {
                   placeholder="Full Name *"
                   className="bg-gray-50 dark:bg-slate-800 border border-gray-300 dark:border-slate-700 rounded-xl px-3 py-2 text-xs"
                 />
-                <input
+                <PhoneInput
                   value={newOwnerPhone}
-                  onChange={(e) => setNewOwnerPhone(e.target.value)}
+                  onChange={(val) => setNewOwnerPhone(val)}
                   placeholder="Phone (Optional)"
-                  className="bg-gray-50 dark:bg-slate-800 border border-gray-300 dark:border-slate-700 rounded-xl px-3 py-2 text-xs"
+                  inputClassName="bg-gray-50 dark:bg-slate-800 border border-gray-300 dark:border-slate-700 rounded-xl px-2.5 py-2 text-xs"
+                  selectClassName="bg-gray-50 dark:bg-slate-800 border border-gray-300 dark:border-slate-700 rounded-xl px-1.5 py-2 text-[11px] font-semibold shrink-0"
                 />
                 <PasswordInput
                   required
@@ -2137,12 +2176,24 @@ export default function SuperAdminPage() {
                         </td>
                         <td className="p-3">
                           <div className="flex flex-wrap gap-1.5">
-                            <a
-                              href={`/?biz=${req.business_id}`}
-                              className="px-2.5 py-1 rounded-lg bg-sky-50 dark:bg-sky-950/50 text-sky-700 dark:text-sky-200 border border-sky-200 font-bold"
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setAdminConfirmNotes("");
+                                setAdminConfirm({
+                                  title: `Assist "${req.business_name}"?`,
+                                  message: `Leave Super Admin Console and open ${req.business_name} workspace to assist with "${req.topic}"?`,
+                                  confirmLabel: "Open Store",
+                                  tone: "indigo",
+                                  onConfirm: async () => {
+                                    window.location.href = `/?biz=${req.business_id}`;
+                                  },
+                                });
+                              }}
+                              className="px-2.5 py-1 rounded-lg bg-sky-50 dark:bg-sky-950/50 text-sky-700 dark:text-sky-200 border border-sky-200 font-bold cursor-pointer"
                             >
                               Open Store to Assist
-                            </a>
+                            </button>
                             {req.status !== "in_progress" && req.status !== "resolved" && (
                               <button
                                 type="button"
@@ -2267,12 +2318,13 @@ export default function SuperAdminPage() {
                   placeholder="Tenants Pull URL (Optional)"
                   className="bg-gray-50 dark:bg-slate-800 border border-gray-300 dark:border-slate-700 rounded-xl px-3 py-2 text-xs font-mono"
                 />
-                <input
+                <PhoneInput
                   value={partnerWaNumber}
-                  onChange={(e) => setPartnerWaNumber(e.target.value)}
+                  onChange={(val) => setPartnerWaNumber(val)}
                   placeholder="AI Bot WhatsApp No. (Optional)"
                   title="Registered Meta WhatsApp AI number for Continue on WhatsApp (not personal escalation number)"
-                  className="bg-gray-50 dark:bg-slate-800 border border-gray-300 dark:border-slate-700 rounded-xl px-3 py-2 text-xs font-mono"
+                  inputClassName="bg-gray-50 dark:bg-slate-800 border border-gray-300 dark:border-slate-700 rounded-xl px-2.5 py-2 text-xs font-mono"
+                  selectClassName="bg-gray-50 dark:bg-slate-800 border border-gray-300 dark:border-slate-700 rounded-xl px-1.5 py-2 text-[11px] font-semibold shrink-0"
                 />
               </div>
               <button
@@ -2442,14 +2494,15 @@ export default function SuperAdminPage() {
                   <div className="space-y-1.5">
                     {botEscalations.map((num, idx) => (
                       <div key={idx} className="flex items-center gap-1.5">
-                        <input
+                        <PhoneInput
+                          wrapperClassName="flex-1"
                           value={num}
-                          onChange={(e) => {
-                            const val = e.target.value;
+                          onChange={(val) => {
                             setBotEscalations((prev) => prev.map((v, i) => (i === idx ? val : v)));
                           }}
-                          placeholder="+1415..., +447..., +23480..."
-                          className="flex-1 bg-gray-50 dark:bg-slate-800 border border-gray-300 dark:border-slate-700 rounded-xl px-3 py-1.5 text-xs"
+                          placeholder="8012345678"
+                          inputClassName="bg-gray-50 dark:bg-slate-800 border border-gray-300 dark:border-slate-700 rounded-xl px-3 py-1.5 text-xs"
+                          selectClassName="bg-gray-50 dark:bg-slate-800 border border-gray-300 dark:border-slate-700 rounded-xl px-2 py-1.5 text-xs font-semibold shrink-0"
                         />
                         {botEscalations.length > 1 && (
                           <button
@@ -2500,11 +2553,12 @@ export default function SuperAdminPage() {
                   <label className="block text-[11px] font-semibold mb-1">
                     Shared AI Display Number (For &quot;Continue on WhatsApp&quot;)
                   </label>
-                  <input
+                  <PhoneInput
                     value={botDisplayNumber}
-                    onChange={(e) => setBotDisplayNumber(e.target.value)}
-                    placeholder="e.g. +1415..., +447..., +23480..."
-                    className="w-full bg-gray-50 dark:bg-slate-800 border border-gray-300 dark:border-slate-700 rounded-xl px-3 py-2 text-xs"
+                    onChange={(val) => setBotDisplayNumber(val)}
+                    placeholder="8012345678"
+                    inputClassName="bg-gray-50 dark:bg-slate-800 border border-gray-300 dark:border-slate-700 rounded-xl px-3 py-2 text-xs"
+                    selectClassName="bg-gray-50 dark:bg-slate-800 border border-gray-300 dark:border-slate-700 rounded-xl px-2 py-2 text-xs font-semibold shrink-0"
                   />
                 </div>
               </div>

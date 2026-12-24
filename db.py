@@ -370,6 +370,7 @@ def _run_schema_ddl(conn) -> None:
         cur.execute("ALTER TABLE whatsflow_users ADD COLUMN IF NOT EXISTS pending_password_hash TEXT DEFAULT NULL")
         cur.execute("ALTER TABLE whatsflow_users ADD COLUMN IF NOT EXISTS notification_prefs TEXT DEFAULT '{}'")
         cur.execute("ALTER TABLE whatsflow_users ADD COLUMN IF NOT EXISTS token_version INTEGER NOT NULL DEFAULT 1")
+        cur.execute("ALTER TABLE whatsflow_users ADD COLUMN IF NOT EXISTS avatar_url TEXT DEFAULT ''")
         cur.execute("ALTER TABLE whatsflow_businesses ADD COLUMN IF NOT EXISTS approval_escalated BOOLEAN NOT NULL DEFAULT FALSE")
         cur.execute("ALTER TABLE whatsflow_businesses ADD COLUMN IF NOT EXISTS approval_escalated_at TIMESTAMPTZ DEFAULT NULL")
         cur.execute(

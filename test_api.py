@@ -3879,6 +3879,32 @@ def test_bootstrap_promotes_existing_store_owner_when_no_super_admin_exists(monk
         mock_mail.assert_called_once()
 
 
+def test_account_avatar_cloudinary_upload_and_delete():
+    import auth
+
+    user_tok = auth.create_user_token(55, "owner@store.com", "store_owner", "Ada Owner")
+    with patch("api.ensure_schema_updates"), \
+         patch("api.get_conn") as mock_conn, \
+         patch("api.upload_to_cloudinary", return_value="https://res.cloudinary.com/demo/image/upload/v1/whatsflow-ai/avatars/ada.jpg") as mock_up:
+        res = client.post(
+            "/api/v1/account/avatar",
+            headers={"Authorization": f"Bearer {user_tok}"},
+            files={"file": ("ada.png", b"\x89PNG\r\n\x1a\nfake-png-bytes", "image/png")},
+        )
+        assert res.status_code == 200
+        assert res.json()["avatar_url"].endswith("ada.jpg")
+        mock_up.assert_called_once()
+
+        del_res = client.delete(
+            "/api/v1/account/avatar",
+            headers={"Authorization": f"Bearer {user_tok}"},
+        )
+        assert del_res.status_code == 200
+        assert del_res.json()["avatar_url"] is None
+        assert mock_conn.called
+
+
+
 
 
 

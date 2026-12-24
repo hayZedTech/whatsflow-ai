@@ -1010,7 +1010,8 @@ def get_auth_status(authorization: Optional[str] = Header(default=None)) -> dict
                 cur.execute(
                     """
                     SELECT COALESCE(email_verified, TRUE), COALESCE(phone, ''),
-                           COALESCE(notification_prefs, '{}'), COALESCE(status, 'active')
+                           COALESCE(notification_prefs, '{}'), COALESCE(status, 'active'),
+                           COALESCE(avatar_url, '')
                     FROM whatsflow_users WHERE id = %s
                     """,
                     (uid,),
@@ -1024,6 +1025,7 @@ def get_auth_status(authorization: Optional[str] = Header(default=None)) -> dict
                 "phone": (u_extra[1] or "") if u_extra else "",
                 "notification_prefs": auth.parse_notification_prefs(u_extra[2] if u_extra else "{}"),
                 "status": (u_extra[3] or "active") if u_extra else "active",
+                "avatar_url": (u_extra[4] or None) if (u_extra and len(u_extra) > 4) else None,
             }
         except Exception:
             store_meta = None
@@ -1307,7 +1309,8 @@ def login_with_email(payload: UserLoginEmailRequest, request: Request) -> dict:
             SELECT id, email, full_name, password_hash, role,
                    COALESCE(status, 'active'), COALESCE(allowed_store_limit, 1),
                    COALESCE(email_verified, TRUE), COALESCE(phone, ''),
-                   COALESCE(notification_prefs, '{}'), COALESCE(token_version, 1)
+                   COALESCE(notification_prefs, '{}'), COALESCE(token_version, 1),
+                   COALESCE(avatar_url, '')
             FROM whatsflow_users
             WHERE email = %s
             """,
@@ -1323,6 +1326,7 @@ def login_with_email(payload: UserLoginEmailRequest, request: Request) -> dict:
     user_phone = (row[8] or "") if len(row) > 8 else ""
     notif_prefs = auth.parse_notification_prefs(row[9] if len(row) > 9 else "{}")
     token_ver = int(row[10] or 1) if len(row) > 10 else 1
+    avatar_url = (row[11] or None) if len(row) > 11 else None
 
     if user_status == "suspended":
         raise HTTPException(status_code=403, detail="This account has been suspended by administration.")
@@ -1402,6 +1406,7 @@ def login_with_email(payload: UserLoginEmailRequest, request: Request) -> dict:
             "owned_store_count": summary["owned_store_count"],
             "can_create_store": True if is_admin else summary["can_create_store"],
             "notification_prefs": notif_prefs,
+            "avatar_url": avatar_url,
         },
     }
 
@@ -1418,6 +1423,7 @@ def get_my_account(actor: dict = Depends(auth.get_auth_actor)) -> dict:
             "role": "super_admin",
             "email_verified": True,
             "status": "active",
+            "avatar_url": None,
             "notification_prefs": dict(auth.DEFAULT_NOTIFICATION_PREFS),
         }
     ensure_schema_updates()
@@ -1426,7 +1432,8 @@ def get_my_account(actor: dict = Depends(auth.get_auth_actor)) -> dict:
             """
             SELECT id, email, COALESCE(full_name, ''), COALESCE(phone, ''), role,
                    COALESCE(email_verified, TRUE), COALESCE(status, 'active'),
-                   COALESCE(pending_email, ''), COALESCE(notification_prefs, '{}')
+                   COALESCE(pending_email, ''), COALESCE(notification_prefs, '{}'),
+                   COALESCE(avatar_url, '')
             FROM whatsflow_users WHERE id = %s
             """,
             (uid,),
@@ -1445,6 +1452,7 @@ def get_my_account(actor: dict = Depends(auth.get_auth_actor)) -> dict:
         "pending_email": row[7] or None,
         "is_super_admin": str(row[4] or "").lower() in auth.SUPER_ADMIN_ROLES,
         "notification_prefs": auth.parse_notification_prefs(row[8]),
+        "avatar_url": (row[9] or None) if len(row) > 9 else None,
     }
 
 
@@ -1615,6 +1623,43 @@ def update_my_notification_prefs(payload: NotificationPrefsUpdateRequest, actor:
                 current[k] = bool(val)
         cur.execute("UPDATE whatsflow_users SET notification_prefs = %s WHERE id = %s", (json.dumps(current), uid))
     return {"ok": True, "notification_prefs": current}
+
+
+@app.post("/api/v1/account/avatar", tags=["Account"], dependencies=[Depends(auth.require_owner)])
+async def upload_my_avatar(
+    file: UploadFile = File(...),
+    actor: dict = Depends(auth.get_auth_actor),
+) -> dict:
+    """Upload user profile picture to Cloudinary and store avatar_url on the account."""
+    uid = actor.get("user_id")
+    if uid is None:
+        raise HTTPException(status_code=400, detail="Sign in with your email account to upload a profile picture.")
+    ensure_schema_updates()
+    fname = (file.filename or "avatar.jpg").strip()
+    ctype = (file.content_type or "").lower()
+    allowed_ext = (".jpg", ".jpeg", ".png", ".webp", ".gif")
+    if not (ctype.startswith("image/") or fname.lower().endswith(allowed_ext)):
+        raise HTTPException(status_code=400, detail="Please upload a valid image file (JPG, PNG, WEBP, or GIF).")
+    content = await file.read()
+    if not content or len(content) > 5 * 1024 * 1024:
+        raise HTTPException(status_code=400, detail="Profile image must be between 1 byte and 5 MB.")
+    url = await asyncio.to_thread(upload_to_cloudinary, content, filename=fname, folder="avatars", resource_type="image")
+    if not url:
+        raise HTTPException(status_code=503, detail="Cloudinary media storage is not configured or upload failed.")
+    with get_conn() as conn, conn.cursor() as cur:
+        cur.execute("UPDATE whatsflow_users SET avatar_url = %s WHERE id = %s", (url, uid))
+    return {"ok": True, "avatar_url": url}
+
+
+@app.delete("/api/v1/account/avatar", tags=["Account"], dependencies=[Depends(auth.require_owner)])
+def delete_my_avatar(actor: dict = Depends(auth.get_auth_actor)) -> dict:
+    uid = actor.get("user_id")
+    if uid is None:
+        raise HTTPException(status_code=400, detail="Sign in with your email account first.")
+    ensure_schema_updates()
+    with get_conn() as conn, conn.cursor() as cur:
+        cur.execute("UPDATE whatsflow_users SET avatar_url = '' WHERE id = %s", (uid,))
+    return {"ok": True, "avatar_url": None}
 
 
 def _verify_partner_sso_and_login(

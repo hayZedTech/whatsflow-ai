@@ -4046,6 +4046,7 @@ def test_business_name_always_used_in_welcome_and_ai_identity():
         sales_agent._clean_platform_brand_name("Qidvent Platform AI", True)
         == "Qidvent"
     )
+    assert api.BusinessCreate(name="Demo Biz", owner_name="Owner Name").assistant_name == "Lina"
 
 
 

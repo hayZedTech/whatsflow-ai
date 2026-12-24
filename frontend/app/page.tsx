@@ -689,6 +689,7 @@ export default function WhatsFlowDashboard() {
   // New Business Modal
   const [showNewBiz, setShowNewBiz] = useState(false);
   const [newBizName, setNewBizName] = useState("");
+  const [newBizAssistantName, setNewBizAssistantName] = useState("Lina");
   const [newBizOwnerName, setNewBizOwnerName] = useState("");
   const [newBizOwnerCountryCode, setNewBizOwnerCountryCode] = useState("+234");
   const [newBizOwnerPhone, setNewBizOwnerPhone] = useState("");
@@ -2213,6 +2214,7 @@ export default function WhatsFlowDashboard() {
     setSettingsAssistantName(biz.assistant_name || "");
     setSettingsOwnerName(biz.owner_name || "");
     setSettingsBusinessSummary(biz.business_summary || "");
+    setSettingsAssistantName(biz.assistant_name || "Lina");
     setSettingsBizName(biz.name || "");
     setSettingsStoreCode(biz.store_code || "");
     const rawInd = (biz.industry || "retail").trim();
@@ -2369,7 +2371,7 @@ export default function WhatsFlowDashboard() {
           whatsapp_display_number: settingsWhatsappDisplayNumber.trim(),
           payment_mode: settingsPaymentMode,
           bank_details: settingsBankDetails.trim() || null,
-          assistant_name: settingsAssistantName.trim() || null,
+          assistant_name: settingsAssistantName.trim() || "Lina",
           owner_name: settingsOwnerName.trim(),
           business_summary: settingsBusinessSummary.trim() || null,
           escalation_stages: settingsEscalationStages.join(","),
@@ -2644,6 +2646,7 @@ export default function WhatsFlowDashboard() {
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           name: newBizName.trim(),
+          assistant_name: newBizAssistantName.trim() || "Lina",
           owner_name: newBizOwnerName.trim(),
           owner_phone: formatPhoneWithDialCode(newBizOwnerPhone, newBizOwnerCountryCode) || null,
           industry: resolvedIndustry,
@@ -2664,6 +2667,7 @@ export default function WhatsFlowDashboard() {
       setBusinesses((prev) => [...prev, created]);
       setSelectedBizId(created.id);
       setNewBizName("");
+      setNewBizAssistantName("Lina");
       setNewBizOwnerName("");
       setNewBizOwnerCountryCode("+234");
       setNewBizOwnerPhone("");
@@ -6612,12 +6616,12 @@ export default function WhatsFlowDashboard() {
 
                 <div>
                   <label className="block text-xs font-semibold text-gray-700 dark:text-slate-100 mb-1">
-                    Sales Rep Persona Name (Optional)
+                    AI Assistant Name (Editable)
                   </label>
                   <input
                     value={settingsAssistantName}
                     onChange={(e) => setSettingsAssistantName(e.target.value)}
-                    placeholder="e.g. Alex, Maya, Sam"
+                    placeholder="Lina"
                     className="w-full bg-gray-50 dark:bg-slate-800 border border-gray-300 dark:border-slate-700 text-gray-900 dark:text-white placeholder-gray-400 dark:placeholder-slate-300 rounded-xl px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-emerald-500"
                   />
                 </div>
@@ -7450,6 +7454,20 @@ export default function WhatsFlowDashboard() {
                   className="w-full bg-gray-50 dark:bg-slate-800 border border-gray-300 dark:border-slate-700 text-gray-900 dark:text-white placeholder-gray-400 dark:placeholder-slate-300 rounded-xl px-3 py-2 text-sm"
                   required
                 />
+              </div>
+              <div>
+                <label className="block text-xs font-semibold text-gray-700 dark:text-slate-100 mb-1">
+                  AI Assistant Name
+                </label>
+                <input
+                  value={newBizAssistantName}
+                  onChange={(e) => setNewBizAssistantName(e.target.value)}
+                  placeholder="Lina"
+                  className="w-full bg-gray-50 dark:bg-slate-800 border border-gray-300 dark:border-slate-700 text-gray-900 dark:text-white placeholder-gray-400 dark:placeholder-slate-300 rounded-xl px-3 py-2 text-sm"
+                />
+                <p className="text-[11px] text-gray-500 dark:text-slate-300 mt-1">
+                  Defaults to <strong>Lina</strong> — you can change this name now or anytime later in Settings.
+                </p>
               </div>
               <div>
                 <label className="block text-xs font-semibold text-gray-700 dark:text-slate-100 mb-1">

@@ -173,7 +173,7 @@ class BusinessCreate(BaseModel):
     escalation_phone: Optional[str] = None
     payment_mode: PaymentMode = "bank_transfer"
     bank_details: Optional[str] = None
-    assistant_name: Optional[str] = None
+    assistant_name: Optional[str] = "Lina"
     business_summary: Optional[str] = None
     escalation_stages: str = "serious_buyer,urgent_or_complaint,human_requested"
     live_products_url: Optional[str] = None
@@ -208,7 +208,7 @@ class BusinessSettingsUpdate(BaseModel):
     whatsapp_phone_id: Optional[str] = None
     payment_mode: PaymentMode = "bank_transfer"
     bank_details: Optional[str] = None
-    assistant_name: Optional[str] = None
+    assistant_name: Optional[str] = "Lina"
     business_summary: Optional[str] = None
     escalation_stages: Optional[str] = None
     auto_remind_hours: Optional[int] = Field(default=None, ge=0, le=23)
@@ -450,7 +450,7 @@ class PartnerConnectorCreateRequest(BaseModel):
     tenants_sync_url: Optional[str] = None
     public_directory_url: Optional[str] = None
     whatsapp_number: Optional[str] = None
-    assistant_name: Optional[str] = None
+    assistant_name: Optional[str] = "Lina"
     sync_secret: Optional[str] = None
 
 
@@ -2413,7 +2413,7 @@ def create_business(payload: BusinessCreate, actor: dict = Depends(auth.get_auth
                     format_escalation_phones(payload.escalation_phone),
                     payload.payment_mode,
                     payload.bank_details,
-                    payload.assistant_name or None,
+                    (payload.assistant_name or "").strip() or "Lina",
                     payload.business_summary or None,
                     payload.escalation_stages or "serious_buyer,urgent_or_complaint,human_requested",
                     uid,
@@ -4209,7 +4209,7 @@ def update_business_settings(business_id: int, payload: BusinessSettingsUpdate) 
                     (payload.whatsapp_phone_id or "").strip(),
                     payload.payment_mode,
                     payload.bank_details or None,
-                    payload.assistant_name or None,
+                    (payload.assistant_name or "").strip() or "Lina",
                     payload.business_summary or None,
                     payload.escalation_stages,
                     payload.auto_remind_hours,

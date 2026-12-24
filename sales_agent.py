@@ -1347,7 +1347,7 @@ def get_chat_context(business_id: int, customer_phone: str, msg_limit: int = 8, 
             "escalation_phone": b_row[5],
             "payment_mode": b_row[6],
             "bank_details": b_row[7],
-            "assistant_name": b_row[8],
+            "assistant_name": (b_row[8] or "").strip() or "Lina",
             "business_summary": b_row[9],
             "whatsapp_phone_id": b_row[10],
             "escalation_stages": b_row[11],
@@ -3764,14 +3764,16 @@ def handle_widget_chat(
             "1) If the visitor asks what stores exist or 'How many stores do you have?', ALWAYS call list_registered_partner_stores(). Format the stores in public_stores as clean bullet points (include #STORECODE when provided), state clearly that these are the publicly listed stores, and if has_additional_private_stores is true, naturally add that there are also more stores on the platform that cannot be displayed due to store owners' privacy policy (never state exact total or hidden counts, and never name private stores). "
             "2) If the visitor asks generically ('Does a store have branches?' or 'Check if a store sells a product') WITHOUT naming a store yet: call list_registered_partner_stores() first, mention 1 to 2 publicly listed store names as examples if available, and politely ask which store name (and product name) they want checked. "
             "3) ONLY if the visitor asks about an unclear or partial store name (e.g. 'Do you know AZ store?') without giving the full store name or #CODE, call search_public_stores(store_query). If 1 store matches, ask cleanly 'Do you mean <Store Name> (<#CODE>)?' and briefly state what they do. If multiple stores match, list all of them with what each does and their #CODE. NEVER ask to confirm a store when the visitor already gave the full store name or #CODE! "
-            "4) Whenever a clear store name or #CODE is given (in this message OR in RECENT WIDGET CHAT) and the visitor asks for branches or products (or clarifies/follows up on their earlier store question), IMMEDIATELY call check_public_store_branches(store_name_or_code) or search_public_store_products(store_name_or_code, query) in this SAME turn and return the actual result right away. When they just ask to list or sample products without naming a specific item, pass query=\"\". CRITICAL: NEVER say 'Let me check...', 'One moment...', or 'Checking now...' without calling the tool and giving the final answer in this exact message. NEVER mention technical words like 'API', 'endpoint', 'database', or 'sync' to customers. If a store has not published its products or locations yet (e.g. live_api_configured is false or products is empty), say warmly that they have not listed them online yet and suggest clicking 'Chat on WhatsApp' with their #STORECODE."
+            "4) Whenever a clear store name or #CODE is given (in this message OR in RECENT WIDGET CHAT) and the visitor asks for branches or products (or clarifies/follows up on their earlier store question), IMMEDIATELY call check_public_store_branches(store_name_or_code) or search_public_store_products(store_name_or_code, query) in this SAME turn and return the actual result right away. When they just ask to list or sample products without naming a specific item, pass query=\"\". CRITICAL: NEVER say 'Let me check...', 'One moment...', or 'Checking now...' without calling the tool and giving the final answer in this exact message. NEVER mention technical words like 'API', 'endpoint', 'database', 'store details', or 'sync' to customers. If a store has not published its products or locations yet (e.g. live_api_configured is false or products is empty), say warmly that they have not listed them online yet and suggest clicking 'Chat on WhatsApp' with their #STORECODE."
+            "5) MISSING INFORMATION RULE: Only when a specific detail is NOT available (such as a store's founding year, private history, or unlisted facts), NEVER say awkward phrases like 'in my store details', 'in my database', or 'in my profile'. Say naturally: 'I don't have that information at the moment, so you can click \\'Chat on WhatsApp\\' below to ask them directly.' "
             "STRICT PRIVACY: NEVER reveal hidden store names, private sales, revenue, customers, or staff records."
         )
     elif business["is_platform_bot"]:
         platform_guard = (
             f"You are {business['assistant_name']}, the official assistant for {brand_name}. "
             f"Give direct, helpful, grounded answers about {brand_name}, its owner/founder (only the company {brand_name}, never calling it '{brand_name} Platform AI'), pricing plans, product capabilities, onboarding, and setup strictly from BUSINESS PROFILE & OVERVIEW and KNOWLEDGE BASE & FAQ MATCHES. "
-            "Never invent unconfigured prices or private facts; if specific details are genuinely missing from your profile and knowledge base, briefly state what you do know and invite them to click 'Chat on WhatsApp' below to reach the team. "
+            "Never invent unconfigured prices or private facts; only when specific details are genuinely missing from your profile and knowledge base, say naturally that you don't have that information at the moment and invite them to click 'Chat on WhatsApp' below to reach the team. "
+            "Never use awkward internal phrases like 'in my store details', 'in my profile', or 'in my database'. "
             "If anyone asks about stores using this platform, call list_registered_partner_stores() and share only public_stores (plus privacy_note if private stores exist), never disclosing exact total counts or hidden stores."
             "If anyone mentions a partial store name, call search_public_stores(store_query) to confirm which public store they mean."
         )
@@ -3820,7 +3822,7 @@ def handle_widget_chat(
         f"TONE: {tone_style}\n"
         "WEB WIDGET RULES: Give direct, natural, helpful answers in 1 to 4 short sentences or clean bullet points. "
         "Avoid robotic filler ('Great question!', 'Certainly!', 'Explore our features') and never use Markdown pipe tables, em-dashes, or en-dashes. "
-        "When helpful, mention they can click 'Chat on WhatsApp' below to continue on WhatsApp."
+        "WHATSAPP CTA RULE: Do NOT append 'click Chat on WhatsApp' on normal replies where you already answered the user's question (such as describing a store, listing branches or products, or giving your name). ONLY mention clicking 'Chat on WhatsApp' below when you do not have the requested information, when a store has no products or branches published yet, or when the visitor asks to speak directly with a representative."
     )
     prompt = (
         f"BUSINESS PROFILE & OVERVIEW:\n{overview_block}\n\n"

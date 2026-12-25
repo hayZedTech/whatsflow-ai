@@ -4170,7 +4170,7 @@ def handle_widget_chat(
         business.get("chatbox_display_name") or "",
         bool(business["is_platform_bot"]),
     )
-    brand_initials = build_brand_initials(brand_name, bool(business["is_platform_bot"]))
+    brand_initials = build_brand_initials(chatbox_display or brand_name, bool(business["is_platform_bot"]))
 
     return {
         "reply": final_reply,

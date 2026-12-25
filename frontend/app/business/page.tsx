@@ -1646,13 +1646,13 @@ export default function BusinessOwnerPortalPage() {
                   {/* Business Chatbox Logo & Brand Monogram */}
                   <div className="rounded-xl border border-gray-200 dark:border-slate-700 bg-slate-50/70 dark:bg-slate-800/40 p-3.5 flex flex-wrap items-center justify-between gap-3">
                     <div className="flex items-center gap-3 min-w-0">
-                      <div className="w-12 h-12 rounded-full bg-slate-900 text-white font-extrabold text-sm flex items-center justify-center overflow-hidden border border-slate-300 dark:border-slate-600 shrink-0">
+                      <div className="w-12 h-12 rounded-xl bg-slate-900 text-white font-extrabold text-sm flex items-center justify-center overflow-hidden border border-slate-300 dark:border-slate-600 p-0.5 shrink-0">
                         {activeBiz.logo_url && !logoPreviewFailed ? (
                           <img
                             src={activeBiz.logo_url}
                             alt={activeBiz.name}
                             onError={() => setLogoPreviewFailed(true)}
-                            className="w-full h-full object-cover"
+                            className="w-full h-full object-contain rounded-lg"
                           />
                         ) : (
                           <span>{activeBiz.brand_initials || activeBiz.name.slice(0, 2).toUpperCase()}</span>

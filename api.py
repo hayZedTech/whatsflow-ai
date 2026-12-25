@@ -2166,10 +2166,11 @@ def _load_widget_branding(cur, bot_id: int | None, fallback_name: str) -> dict:
         except Exception:
             pass
     clean_brand = _clean_brand_display_name(raw_name, True)
+    chatbox_display = build_chatbox_display_name(clean_brand, custom_chatbox_name, True)
     return {
         "logo_url": logo_url or None,
-        "brand_initials": build_brand_initials(clean_brand, True),
-        "chatbox_display_name": build_chatbox_display_name(clean_brand, custom_chatbox_name, True),
+        "brand_initials": build_brand_initials(chatbox_display or clean_brand, True),
+        "chatbox_display_name": chatbox_display,
     }
 
 
@@ -2350,7 +2351,7 @@ def get_public_widget_config(
             "bot_name": b_row[1],
             "chatbox_display_name": resolved_chatbox,
             "logo_url": resolved_logo,
-            "brand_initials": build_brand_initials(b_row[1], False),
+            "brand_initials": build_brand_initials(resolved_chatbox or b_row[1], bool(p_brand)),
             "store_code": b_row[3] or f"BIZ{b_row[0]}",
             "welcome_message": b_row[4] or f"Hi! Welcome to {b_row[1]}. How can I help you today?",
             "whatsapp_number": biz_wa or None,
@@ -2520,8 +2521,8 @@ def serve_universal_widget_script(request: Request) -> Response:
   wrap.style.cssText = 'position:fixed;bottom:20px;right:20px;z-index:2147483000;font-family:system-ui,-apple-system,sans-serif;';
   var box = document.createElement('div');
   box.style.cssText = 'display:none;flex-direction:column;width:350px;max-width:calc(100vw - 32px);height:480px;max-height:calc(100vh - 100px);background:#fff;border:1px solid #cbd5e1;border-radius:18px;box-shadow:0 28px 70px -10px rgba(15,23,42,.52),0 12px 30px -8px rgba(15,23,42,.34),0 0 0 1px rgba(15,23,42,.12);overflow:hidden;margin-bottom:10px;';
-  box.innerHTML = '<div style="background:#0f172a;color:#fff;padding:12px 14px;display:flex;justify-content:space-between;align-items:center;"><div style="display:flex;align-items:center;gap:8px;min-width:0;"><div id="wf-hdr-avatar" style="width:30px;height:30px;border-radius:999px;background:#0284c7;color:#fff;font-size:11px;font-weight:800;display:flex;align-items:center;justify-content:center;overflow:hidden;flex-shrink:0;">WF</div><div style="min-width:0;"><div id="wf-title" style="font-weight:700;font-size:13px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">Support Desk</div><div style="font-size:11px;color:#34d399;">Online</div></div></div><button id="wf-close" style="background:none;border:none;color:#fff;font-size:18px;cursor:pointer;">&times;</button></div>'
-    + '<div id="wf-msgs" style="flex:1;overflow-y:auto;padding:12px;background:#f8fafc;display:flex;flex-direction:column;gap:8px;font-size:13px;"></div>'
+  box.innerHTML = '<div style="background:#0f172a;color:#fff;padding:12px 14px;display:flex;justify-content:space-between;align-items:center;"><div style="display:flex;align-items:center;gap:8px;min-width:0;"><div id="wf-hdr-avatar" style="width:32px;height:32px;border-radius:9px;background:#1e293b;color:#fff;font-size:12px;line-height:1;font-weight:800;display:flex;align-items:center;justify-content:center;padding:2px;box-sizing:border-box;overflow:hidden;flex-shrink:0;border:1px solid rgba(255,255,255,.18);">WF</div><div style="min-width:0;"><div id="wf-title" style="font-weight:700;font-size:13px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">Support Desk</div><div style="font-size:11px;color:#34d399;">Online</div></div></div><button id="wf-close" style="background:none;border:none;color:#fff;font-size:18px;cursor:pointer;">&times;</button></div>'
+    + '<div id="wf-msgs" style="position:relative;flex:1;overflow-y:auto;padding:12px;background:#f8fafc;display:flex;flex-direction:column;gap:8px;font-size:13px;"></div>'
     + '<div style="padding:12px 10px;border-top:1px solid #e2e8f0;background:#fff;display:flex;flex-direction:column;gap:10px;">'
     + '<form id="wf-form" style="display:flex;gap:6px;margin:0;"><input id="wf-in" placeholder="Enter message here..." style="flex:1;padding:8px 10px;border:1px solid #cbd5e1;border-radius:10px;font-size:13px;outline:none;"/><button type="submit" style="background:#0f172a;color:#fff;border:none;border-radius:10px;padding:8px 12px;font-weight:700;font-size:12px;cursor:pointer;">Send</button></form>'
     + '<a id="wf-wa" target="_blank" rel="noopener noreferrer" style="display:none;margin-top:2px;text-align:center;background:#25D366;color:#fff;text-decoration:none;font-weight:700;font-size:12px;padding:9px;border-radius:10px;">Chat on WhatsApp</a></div>';
@@ -2535,14 +2536,18 @@ def serve_universal_widget_script(request: Request) -> Response:
   function fmtTime() {{
     try {{ return new Date().toLocaleTimeString([], {{ hour: 'numeric', minute: '2-digit' }}); }} catch (e) {{ return ''; }}
   }}
-  function makeBrandAvatar(sizePx) {{
+  function makeBrandAvatar(sizePx, isHeader) {{
     var av = document.createElement('div');
-    av.style.cssText = 'width:' + sizePx + 'px;height:' + sizePx + 'px;border-radius:999px;background:#0284c7;color:#fff;font-size:' + Math.max(9, Math.floor(sizePx * 0.4)) + 'px;font-weight:800;display:inline-flex;align-items:center;justify-content:center;overflow:hidden;flex-shrink:0;';
+    var rad = Math.max(7, Math.round(sizePx * 0.3));
+    var fsz = Math.max(10, Math.round(sizePx * 0.42));
+    var bg = isHeader ? '#1e293b' : '#0f172a';
+    var brd = isHeader ? '1px solid rgba(255,255,255,.2)' : '1px solid rgba(15,23,42,.15)';
+    av.style.cssText = 'width:' + sizePx + 'px;height:' + sizePx + 'px;border-radius:' + rad + 'px;background:' + bg + ';border:' + brd + ';color:#fff;font-size:' + fsz + 'px;line-height:1;letter-spacing:0.02em;font-weight:800;display:inline-flex;align-items:center;justify-content:center;padding:2px;box-sizing:border-box;overflow:hidden;flex-shrink:0;';
     if (cfg.logo_url) {{
       var im = document.createElement('img');
       im.src = cfg.logo_url;
       im.alt = cfg.chatbox_display_name || cfg.business_name || 'Logo';
-      im.style.cssText = 'width:100%;height:100%;object-fit:cover;';
+      im.style.cssText = 'width:100%;height:100%;object-fit:contain;border-radius:' + Math.max(4, rad - 2) + 'px;display:block;';
       im.onerror = function() {{ im.remove(); av.textContent = cfg.brand_initials || 'WF'; }};
       av.appendChild(im);
     }} else {{
@@ -2600,7 +2605,6 @@ def serve_universal_widget_script(request: Request) -> Response:
     }});
     suggEl = row;
     msgsEl.appendChild(row);
-    msgsEl.scrollTop = msgsEl.scrollHeight;
   }}
   function addMsg(role, text, suggestions) {{
     if (suggEl && suggEl.parentNode) {{ suggEl.parentNode.removeChild(suggEl); suggEl = null; }}
@@ -2610,7 +2614,7 @@ def serve_universal_widget_script(request: Request) -> Response:
     if (!isUser) {{
       var senderRow = document.createElement('div');
       senderRow.style.cssText = 'display:flex;align-items:center;gap:6px;margin-bottom:4px;';
-      senderRow.appendChild(makeBrandAvatar(22));
+      senderRow.appendChild(makeBrandAvatar(26, false));
       var nameSpan = document.createElement('span');
       nameSpan.textContent = cfg.chatbox_display_name || ((cfg.business_name || 'Support').split(/\\s+/)[0] + ' Desk');
       nameSpan.style.cssText = 'font-size:11px;font-weight:800;color:#0f172a;';
@@ -2674,7 +2678,18 @@ def serve_universal_widget_script(request: Request) -> Response:
     if (!isUser && Array.isArray(suggestions) && suggestions.length) {{
       renderSuggestions(suggestions);
     }}
-    msgsEl.scrollTop = msgsEl.scrollHeight;
+    if (isUser) {{
+      msgsEl.scrollTop = msgsEl.scrollHeight;
+    }} else {{
+      requestAnimationFrame(function() {{
+        var targetTop = Math.max(0, itemWrap.offsetTop - 8);
+        if (typeof msgsEl.scrollTo === 'function') {{
+          msgsEl.scrollTo({{ top: targetTop, behavior: 'smooth' }});
+        }} else {{
+          msgsEl.scrollTop = targetTop;
+        }}
+      }});
+    }}
   }}
   function refreshWa(lastText) {{
     var d = (cfg.whatsapp_number || '').replace(/\\D/g, '');
@@ -2704,7 +2719,7 @@ def serve_universal_widget_script(request: Request) -> Response:
     cfg = data;
     wrap.style.display = 'block';
     titleEl.textContent = cfg.chatbox_display_name || ((cfg.business_name || 'Support').split(/\\s+/)[0] + ' Desk');
-    if (hdrAvEl) {{ hdrAvEl.innerHTML = ''; hdrAvEl.appendChild(makeBrandAvatar(30)); }}
+    if (hdrAvEl) {{ hdrAvEl.innerHTML = ''; hdrAvEl.appendChild(makeBrandAvatar(32, true)); }}
     btn.textContent = cfg.chatbox_display_name || ('Chat with ' + (cfg.business_name || 'Us'));
     addMsg('assistant', cfg.welcome_message || 'Hello! How can I help you today?');
     refreshWa('');
@@ -4953,7 +4968,10 @@ def list_my_business_portal_platforms(actor: dict = Depends(auth.get_auth_actor)
                 (r[31] or "") if len(r) > 31 else "",
                 True,
             ),
-            "brand_initials": build_brand_initials(r[2], True),
+            "brand_initials": build_brand_initials(
+                build_chatbox_display_name(r[2], (r[31] or "") if len(r) > 31 else "", True),
+                True,
+            ),
         }
         for r in rows
     ]

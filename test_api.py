@@ -4456,7 +4456,7 @@ def test_vault_locked_public_knowledge_and_live_hook_in_ai_chat(monkeypatch):
 
     assert "https://qidvent.com/register" in out["reply"]
     assert out["chatbox_display_name"] == "Qidvent Desk"
-    assert out["brand_initials"] == "QI"
+    assert out["brand_initials"] == "QD"
     assert isinstance(out["suggestions"], list) and 2 <= len(out["suggestions"]) <= 3
     assert len(captured_calls) == 1
     prompt_sent = captured_calls[0]["contents"]

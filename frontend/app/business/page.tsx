@@ -47,6 +47,10 @@ interface BusinessPortalPlatform {
   primary_owner_email?: string | null;
   primary_owner_name?: string | null;
   has_public_knowledge_hook?: boolean;
+  logo_url?: string | null;
+  chatbox_display_name?: string;
+  effective_chatbox_display_name?: string;
+  brand_initials?: string;
 }
 
 interface VaultKnowledgeSource {
@@ -155,6 +159,9 @@ export default function BusinessOwnerPortalPage() {
   // Business config form
   const [cfgName, setCfgName] = useState("");
   const [cfgAssistantName, setCfgAssistantName] = useState("Lina");
+  const [cfgChatboxName, setCfgChatboxName] = useState("");
+  const [uploadingLogo, setUploadingLogo] = useState(false);
+  const [logoPreviewFailed, setLogoPreviewFailed] = useState(false);
   const [cfgTone, setCfgTone] = useState("formal");
   const [cfgWelcome, setCfgWelcome] = useState("");
   const [cfgSummary, setCfgSummary] = useState("");
@@ -262,6 +269,8 @@ export default function BusinessOwnerPortalPage() {
     if (!biz) return;
     setCfgName(biz.name || "");
     setCfgAssistantName(biz.assistant_name || "Lina");
+    setCfgChatboxName(biz.chatbox_display_name || "");
+    setLogoPreviewFailed(false);
     setCfgTone(biz.ai_tone || "formal");
     setCfgWelcome(biz.welcome_message || "");
     setCfgSummary(biz.business_summary || "");
@@ -458,6 +467,7 @@ export default function BusinessOwnerPortalPage() {
           body: JSON.stringify({
             name: cfgName.trim() || activeBiz.name,
             assistant_name: cfgAssistantName.trim() || "Lina",
+            chatbox_display_name: cfgChatboxName.trim(),
             ai_tone: cfgTone,
             welcome_message: cfgWelcome.trim(),
             business_summary: cfgSummary.trim(),
@@ -468,13 +478,56 @@ export default function BusinessOwnerPortalPage() {
       const data = await res.json();
       if (!res.ok) throw new Error(data.detail || "Failed saving Business profile.");
       setNotice(
-        `Saved ${data.name}. Unified AI Name "${cfgAssistantName.trim() || "Lina"}" & brand tone now apply across all stores.`
+        `Saved ${data.name}. Unified AI Name "${cfgAssistantName.trim() || "Lina"}" & Chatbox Branding updated cleanly.`
       );
       await loadPortalData(activeBiz.slug);
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : "Save failed.");
     } finally {
       setSavingConfig(false);
+    }
+  }
+
+  async function handleUploadBusinessLogo(file: File | null) {
+    if (!activeBiz || !file || uploadingLogo) return;
+    setUploadingLogo(true);
+    setErrorMsg("");
+    setNotice("");
+    try {
+      const fd = new FormData();
+      fd.append("file", file);
+      const res = await apiFetch(
+        `/api/v1/business-portal/businesses/${encodeURIComponent(activeBiz.slug)}/logo`,
+        { method: "POST", body: fd }
+      );
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.detail || "Could not upload business logo.");
+      setLogoPreviewFailed(false);
+      setNotice(`Uploaded ${activeBiz.name} Chatbox Logo cleanly.`);
+      await loadPortalData(activeBiz.slug);
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : "Logo upload failed.");
+    } finally {
+      setUploadingLogo(false);
+    }
+  }
+
+  async function handleRemoveBusinessLogo() {
+    if (!activeBiz || uploadingLogo) return;
+    setUploadingLogo(true);
+    setErrorMsg("");
+    try {
+      const res = await apiFetch(
+        `/api/v1/business-portal/businesses/${encodeURIComponent(activeBiz.slug)}/logo`,
+        { method: "DELETE" }
+      );
+      if (!res.ok) throw new Error("Could not remove logo.");
+      setNotice(`Removed custom logo for ${activeBiz.name}. Chatbox now displays initials.`);
+      await loadPortalData(activeBiz.slug);
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : "Remove failed.");
+    } finally {
+      setUploadingLogo(false);
     }
   }
 
@@ -1554,7 +1607,68 @@ export default function BusinessOwnerPortalPage() {
                     </p>
                   </div>
 
-                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                  {/* Business Chatbox Logo & Brand Monogram */}
+                  <div className="rounded-xl border border-gray-200 dark:border-slate-700 bg-slate-50/70 dark:bg-slate-800/40 p-3.5 flex flex-wrap items-center justify-between gap-3">
+                    <div className="flex items-center gap-3 min-w-0">
+                      <div className="w-12 h-12 rounded-full bg-slate-900 text-white font-extrabold text-sm flex items-center justify-center overflow-hidden border border-slate-300 dark:border-slate-600 shrink-0">
+                        {activeBiz.logo_url && !logoPreviewFailed ? (
+                          <img
+                            src={activeBiz.logo_url}
+                            alt={activeBiz.name}
+                            onError={() => setLogoPreviewFailed(true)}
+                            className="w-full h-full object-cover"
+                          />
+                        ) : (
+                          <span>{activeBiz.brand_initials || activeBiz.name.slice(0, 2).toUpperCase()}</span>
+                        )}
+                      </div>
+                      <div className="min-w-0">
+                        <div className="text-xs font-extrabold">
+                          Chatbox Brand Logo ({activeBiz.logo_url ? "Custom Logo Active" : "Using Initials Fallback"})
+                        </div>
+                        <div className="text-[11px] text-gray-500 dark:text-slate-400">
+                          Shown beside every AI reply in your chat widget (and across {activeBiz.name} stores). If empty, shows <span className="font-bold">{activeBiz.brand_initials || activeBiz.name.slice(0, 2).toUpperCase()}</span>.
+                        </div>
+                      </div>
+                    </div>
+                    <div className="flex items-center gap-2 shrink-0">
+                      <label className="px-3 py-1.5 rounded-xl bg-slate-900 hover:bg-slate-800 text-white text-xs font-bold cursor-pointer">
+                        <input
+                          type="file"
+                          accept="image/*"
+                          className="hidden"
+                          disabled={uploadingLogo}
+                          onChange={(e) => {
+                            const f = e.target.files?.[0] || null;
+                            e.target.value = "";
+                            if (f) void handleUploadBusinessLogo(f);
+                          }}
+                        />
+                        <ButtonLoader busy={uploadingLogo} busyText="Uploading..." idleText={activeBiz.logo_url ? "Change Logo" : "Upload Logo"} />
+                      </label>
+                      {activeBiz.logo_url && (
+                        <button
+                          type="button"
+                          disabled={uploadingLogo}
+                          onClick={() => {
+                            setConfirmNotes("");
+                            setConfirmState({
+                              title: `Remove ${activeBiz.name} Chatbox Logo?`,
+                              message: "Your chatbox will fall back to clean brand initials until you upload a new logo.",
+                              confirmLabel: "Yes, Remove Logo",
+                              tone: "rose",
+                              onConfirm: async () => handleRemoveBusinessLogo(),
+                            });
+                          }}
+                          className="px-3 py-1.5 rounded-xl bg-rose-50 dark:bg-rose-950/40 text-rose-700 dark:text-rose-300 border border-rose-200 dark:border-rose-500/30 text-xs font-bold cursor-pointer disabled:opacity-50"
+                        >
+                          Remove
+                        </button>
+                      )}
+                    </div>
+                  </div>
+
+                  <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
                     <div>
                       <label className="block text-[11px] font-bold mb-1">Business Name</label>
                       <input
@@ -1566,7 +1680,18 @@ export default function BusinessOwnerPortalPage() {
                     </div>
                     <div>
                       <label className="block text-[11px] font-bold mb-1">
-                        Unified AI Assistant Name (All {activeBiz.name} Stores)
+                        Chatbox Display Name
+                      </label>
+                      <input
+                        value={cfgChatboxName}
+                        onChange={(e) => setCfgChatboxName(e.target.value)}
+                        placeholder={activeBiz.effective_chatbox_display_name || `${activeBiz.name.split(/\s+/)[0]} Desk`}
+                        className="w-full bg-sky-50/70 dark:bg-sky-950/30 border border-sky-300 dark:border-sky-500/40 rounded-xl px-3 py-2 text-xs font-bold"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-[11px] font-bold mb-1">
+                        Unified AI Name (All Stores)
                       </label>
                       <input
                         value={cfgAssistantName}

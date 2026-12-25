@@ -469,6 +469,8 @@ def _run_schema_ddl(conn) -> None:
         cur.execute("ALTER TABLE whatsflow_businesses ADD COLUMN IF NOT EXISTS webhook_secret TEXT DEFAULT ''")
         cur.execute("ALTER TABLE whatsflow_businesses ADD COLUMN IF NOT EXISTS widget_key TEXT DEFAULT ''")
         cur.execute("ALTER TABLE whatsflow_businesses ADD COLUMN IF NOT EXISTS plan_expires_at TIMESTAMPTZ DEFAULT NULL")
+        cur.execute("ALTER TABLE whatsflow_businesses ADD COLUMN IF NOT EXISTS logo_url TEXT DEFAULT ''")
+        cur.execute("ALTER TABLE whatsflow_businesses ADD COLUMN IF NOT EXISTS chatbox_display_name TEXT DEFAULT ''")
         cur.execute(
             """
             CREATE UNIQUE INDEX IF NOT EXISTS idx_whatsflow_biz_widget_key

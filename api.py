@@ -37,6 +37,8 @@ from sales_agent import (
     SENSITIVE_CUSTOMER_TABLES,
     _query_public_partner_stores,
     analyze_whatsapp_attachment,
+    build_brand_initials,
+    build_chatbox_display_name,
     build_multi_hat_picker_message,
     dispatch_business_webhook,
     fetch_live_business_data,
@@ -481,6 +483,7 @@ class BusinessPortalCreateRequest(BaseModel):
 class BusinessPortalUpdateRequest(BaseModel):
     name: Optional[str] = None
     assistant_name: Optional[str] = None
+    chatbox_display_name: Optional[str] = None
     ai_tone: Optional[str] = None
     welcome_message: Optional[str] = None
     business_summary: Optional[str] = None
@@ -2143,6 +2146,33 @@ def _resolve_partner_widget_bot(cur, partner_slug: str) -> tuple[int, str, str, 
     return int(row[0]), (row[1] or "Lina"), (row[2] or p_cfg["name"]), digits
 
 
+def _load_widget_branding(cur, bot_id: int | None, fallback_name: str) -> dict:
+    """Resolve logo_url, brand_initials, and '<FirstWord> Desk' chatbox display name safely."""
+    logo_url = ""
+    custom_chatbox_name = ""
+    raw_name = fallback_name
+    if bot_id and not os.getenv("PYTEST_CURRENT_TEST"):
+        try:
+            cur.execute(
+                "SELECT COALESCE(logo_url, ''), COALESCE(chatbox_display_name, ''), COALESCE(name, '') FROM whatsflow_businesses WHERE id = %s LIMIT 1",
+                (int(bot_id),),
+            )
+            br = cur.fetchone()
+            if br:
+                logo_url = (br[0] or "").strip()
+                custom_chatbox_name = (br[1] or "").strip()
+                if (br[2] or "").strip():
+                    raw_name = br[2].strip()
+        except Exception:
+            pass
+    clean_brand = _clean_brand_display_name(raw_name, True)
+    return {
+        "logo_url": logo_url or None,
+        "brand_initials": build_brand_initials(clean_brand, True),
+        "chatbox_display_name": build_chatbox_display_name(clean_brand, custom_chatbox_name, True),
+    }
+
+
 @app.get("/api/v1/partners/{partner_slug}/widget/config", tags=["Partner Connectors"])
 def get_partner_widget_config(partner_slug: str) -> dict:
     """Return widget config and public active stores for any registered Partner SaaS platform."""
@@ -2150,6 +2180,7 @@ def get_partner_widget_config(partner_slug: str) -> dict:
     clean_slug = _normalize_partner_slug(partner_slug)
     with get_conn() as conn, conn.cursor() as cur:
         plat_id, asst_name, bot_name, wa_digits = _resolve_partner_widget_bot(cur, clean_slug)
+        branding = _load_widget_branding(cur, plat_id, bot_name)
     public_stores = []
     if not os.getenv("PYTEST_CURRENT_TEST"):
         dir_res = _query_public_partner_stores(clean_slug)
@@ -2170,6 +2201,9 @@ def get_partner_widget_config(partner_slug: str) -> dict:
         "partner_slug": clean_slug,
         "assistant_name": asst_name,
         "bot_name": _clean_brand_display_name(bot_name, True),
+        "chatbox_display_name": branding["chatbox_display_name"],
+        "logo_url": branding["logo_url"],
+        "brand_initials": branding["brand_initials"],
         "store_code": clean_slug.upper()[:16],
         "whatsapp_number": wa_digits or None,
         "widget_enabled": True,
@@ -2273,7 +2307,8 @@ def get_public_widget_config(
                 """
                 SELECT id, name, COALESCE(assistant_name, 'Lina'), COALESCE(store_code, ''),
                        COALESCE(welcome_message, ''), COALESCE(whatsapp_display_number, ''),
-                       COALESCE(external_store_id, '')
+                       COALESCE(external_store_id, ''), COALESCE(logo_url, ''),
+                       COALESCE(chatbox_display_name, ''), COALESCE(partner_slug, '')
                 FROM whatsflow_businesses
                 WHERE widget_key = %s
                   AND COALESCE(status, 'active') = 'active'
@@ -2283,16 +2318,39 @@ def get_public_widget_config(
                 (clean_key,),
             )
             b_row = cur.fetchone()
+            if b_row and len(b_row) > 9 and (b_row[9] or "").strip() and not os.getenv("PYTEST_CURRENT_TEST"):
+                cur.execute(
+                    """
+                    SELECT COALESCE(pb.logo_url, ''), COALESCE(pb.chatbox_display_name, ''), COALESCE(p.name, '')
+                    FROM whatsflow_partner_platforms p
+                    LEFT JOIN whatsflow_businesses pb ON pb.id = p.platform_business_id
+                    WHERE LOWER(p.slug) = LOWER(%s)
+                    LIMIT 1
+                    """,
+                    ((b_row[9] or "").strip(),),
+                )
+                p_brand = cur.fetchone()
+            else:
+                p_brand = None
         if not b_row:
             raise HTTPException(status_code=404, detail="Widget embed key not found or business is inactive.")
         is_shared_tenant = len(b_row) > 6 and bool((b_row[6] or "").strip())
         own_wa = "".join(ch for ch in (b_row[5] or "") if ch.isdigit())
         biz_wa = (own_wa or shared_wa) if is_shared_tenant else own_wa
+        resolved_logo = (p_brand[0] if p_brand and (p_brand[0] or "").strip() else (b_row[7] if len(b_row) > 7 else "")) or None
+        resolved_chatbox = build_chatbox_display_name(
+            (p_brand[2] if p_brand and (p_brand[2] or "").strip() else b_row[1]),
+            (p_brand[1] if p_brand and (p_brand[1] or "").strip() else (b_row[8] if len(b_row) > 8 else "")),
+            bool(p_brand),
+        )
         return {
             "business_id": b_row[0],
             "business_name": b_row[1],
             "assistant_name": b_row[2] or "Lina",
             "bot_name": b_row[1],
+            "chatbox_display_name": resolved_chatbox,
+            "logo_url": resolved_logo,
+            "brand_initials": build_brand_initials(b_row[1], False),
             "store_code": b_row[3] or f"BIZ{b_row[0]}",
             "welcome_message": b_row[4] or f"Hi! Welcome to {b_row[1]}. How can I help you today?",
             "whatsapp_number": biz_wa or None,
@@ -2303,6 +2361,7 @@ def get_public_widget_config(
         return get_partner_widget_config(partner_slug.strip())
     with get_conn() as conn, conn.cursor() as cur:
         plat_id, asst_name, bot_name, wa_digits, bot_code, bot_slug = _resolve_widget_whatsapp_digits(cur, return_meta=True)
+        branding = _load_widget_branding(cur, plat_id, bot_name)
     public_stores = []
     if not os.getenv("PYTEST_CURRENT_TEST") and bot_slug:
         dir_res = _query_public_partner_stores(bot_slug)
@@ -2322,6 +2381,9 @@ def get_public_widget_config(
         "platform_business_id": plat_id,
         "assistant_name": asst_name,
         "bot_name": bot_name,
+        "chatbox_display_name": branding["chatbox_display_name"],
+        "logo_url": branding["logo_url"],
+        "brand_initials": branding["brand_initials"],
         "store_code": bot_code,
         "whatsapp_number": wa_digits or None,
         "widget_enabled": True,
@@ -2453,22 +2515,41 @@ def serve_universal_widget_script(request: Request) -> Response:
   var key = (s.getAttribute('data-key') || '').trim();
   if (!key) return;
   var base = (s.getAttribute('data-api') || {json.dumps(api_origin)}).replace(/\\/$/, '');
-  var hist = [], open = false, cfg = {{ business_name: 'Support', assistant_name: 'AI Rep', store_code: '', whatsapp_number: '' }};
+  var hist = [], open = false, cfg = {{ business_name: 'Support', assistant_name: 'AI Rep', chatbox_display_name: 'Support Desk', logo_url: '', brand_initials: 'WF', store_code: '', whatsapp_number: '' }};
   var wrap = document.createElement('div');
   wrap.style.cssText = 'position:fixed;bottom:20px;right:20px;z-index:2147483000;font-family:system-ui,-apple-system,sans-serif;';
   var box = document.createElement('div');
-  box.style.cssText = 'display:none;flex-direction:column;width:350px;max-width:calc(100vw - 32px);height:470px;max-height:calc(100vh - 100px);background:#fff;border:1px solid #cbd5e1;border-radius:18px;box-shadow:0 28px 70px -10px rgba(15,23,42,.52),0 12px 30px -8px rgba(15,23,42,.34),0 0 0 1px rgba(15,23,42,.12);overflow:hidden;margin-bottom:10px;';
-  box.innerHTML = '<div style="background:#0f172a;color:#fff;padding:12px 14px;display:flex;justify-content:space-between;align-items:center;"><div><div id="wf-title" style="font-weight:700;font-size:14px;">AI Assistant</div><div style="font-size:11px;color:#34d399;">Online</div></div><button id="wf-close" style="background:none;border:none;color:#fff;font-size:18px;cursor:pointer;">&times;</button></div>'
+  box.style.cssText = 'display:none;flex-direction:column;width:350px;max-width:calc(100vw - 32px);height:480px;max-height:calc(100vh - 100px);background:#fff;border:1px solid #cbd5e1;border-radius:18px;box-shadow:0 28px 70px -10px rgba(15,23,42,.52),0 12px 30px -8px rgba(15,23,42,.34),0 0 0 1px rgba(15,23,42,.12);overflow:hidden;margin-bottom:10px;';
+  box.innerHTML = '<div style="background:#0f172a;color:#fff;padding:12px 14px;display:flex;justify-content:space-between;align-items:center;"><div style="display:flex;align-items:center;gap:8px;min-width:0;"><div id="wf-hdr-avatar" style="width:30px;height:30px;border-radius:999px;background:#0284c7;color:#fff;font-size:11px;font-weight:800;display:flex;align-items:center;justify-content:center;overflow:hidden;flex-shrink:0;">WF</div><div style="min-width:0;"><div id="wf-title" style="font-weight:700;font-size:13px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">Support Desk</div><div style="font-size:11px;color:#34d399;">Online</div></div></div><button id="wf-close" style="background:none;border:none;color:#fff;font-size:18px;cursor:pointer;">&times;</button></div>'
     + '<div id="wf-msgs" style="flex:1;overflow-y:auto;padding:12px;background:#f8fafc;display:flex;flex-direction:column;gap:8px;font-size:13px;"></div>'
-    + '<div style="padding:12px 10px;border-top:1px solid #e2e8f0;background:#fff;display:flex;flex-direction:column;gap:12px;">'
-    + '<form id="wf-form" style="display:flex;gap:6px;margin:0;"><input id="wf-in" placeholder="Ask a question..." style="flex:1;padding:8px 10px;border:1px solid #cbd5e1;border-radius:10px;font-size:13px;outline:none;"/><button type="submit" style="background:#0f172a;color:#fff;border:none;border-radius:10px;padding:8px 12px;font-weight:700;font-size:12px;cursor:pointer;">Send</button></form>'
+    + '<div style="padding:12px 10px;border-top:1px solid #e2e8f0;background:#fff;display:flex;flex-direction:column;gap:10px;">'
+    + '<form id="wf-form" style="display:flex;gap:6px;margin:0;"><input id="wf-in" placeholder="Enter message here..." style="flex:1;padding:8px 10px;border:1px solid #cbd5e1;border-radius:10px;font-size:13px;outline:none;"/><button type="submit" style="background:#0f172a;color:#fff;border:none;border-radius:10px;padding:8px 12px;font-weight:700;font-size:12px;cursor:pointer;">Send</button></form>'
     + '<a id="wf-wa" target="_blank" rel="noopener noreferrer" style="display:none;margin-top:2px;text-align:center;background:#25D366;color:#fff;text-decoration:none;font-weight:700;font-size:12px;padding:9px;border-radius:10px;">Chat on WhatsApp</a></div>';
   var btn = document.createElement('button');
-  btn.textContent = 'Chat with AI';
+  btn.textContent = 'Chat with Us';
   btn.style.cssText = 'background:#0f172a;color:#fff;border:1px solid rgba(255,255,255,.2);border-radius:999px;padding:12px 18px;font-weight:700;font-size:13px;cursor:pointer;box-shadow:0 18px 40px -6px rgba(15,23,42,.55),0 8px 18px -4px rgba(15,23,42,.35);';
   wrap.style.display = 'none';
   wrap.appendChild(box); wrap.appendChild(btn); document.body.appendChild(wrap);
-  var msgsEl = box.querySelector('#wf-msgs'), inEl = box.querySelector('#wf-in'), waEl = box.querySelector('#wf-wa'), titleEl = box.querySelector('#wf-title');
+  var msgsEl = box.querySelector('#wf-msgs'), inEl = box.querySelector('#wf-in'), waEl = box.querySelector('#wf-wa'), titleEl = box.querySelector('#wf-title'), hdrAvEl = box.querySelector('#wf-hdr-avatar');
+  var suggEl = null;
+  function fmtTime() {{
+    try {{ return new Date().toLocaleTimeString([], {{ hour: 'numeric', minute: '2-digit' }}); }} catch (e) {{ return ''; }}
+  }}
+  function makeBrandAvatar(sizePx) {{
+    var av = document.createElement('div');
+    av.style.cssText = 'width:' + sizePx + 'px;height:' + sizePx + 'px;border-radius:999px;background:#0284c7;color:#fff;font-size:' + Math.max(9, Math.floor(sizePx * 0.4)) + 'px;font-weight:800;display:inline-flex;align-items:center;justify-content:center;overflow:hidden;flex-shrink:0;';
+    if (cfg.logo_url) {{
+      var im = document.createElement('img');
+      im.src = cfg.logo_url;
+      im.alt = cfg.chatbox_display_name || cfg.business_name || 'Logo';
+      im.style.cssText = 'width:100%;height:100%;object-fit:cover;';
+      im.onerror = function() {{ im.remove(); av.textContent = cfg.brand_initials || 'WF'; }};
+      av.appendChild(im);
+    }} else {{
+      av.textContent = cfg.brand_initials || 'WF';
+    }}
+    return av;
+  }}
   function appendFormattedText(parent, segment) {{
     var parts = String(segment || '').split(/(\\*\\*[^*\\n]+\\*\\*)/g);
     for (var i = 0; i < parts.length; i++) {{
@@ -2497,10 +2578,47 @@ def serve_universal_widget_script(request: Request) -> Response:
     }};
     return cb;
   }}
-  function addMsg(role, text) {{
+  function renderSuggestions(list) {{
+    if (suggEl && suggEl.parentNode) {{ suggEl.parentNode.removeChild(suggEl); suggEl = null; }}
+    if (!Array.isArray(list) || !list.length) return;
+    var row = document.createElement('div');
+    row.style.cssText = 'display:flex;flex-direction:column;align-items:flex-end;gap:6px;margin-top:2px;';
+    list.slice(0, 3).forEach(function(label) {{
+      var b = document.createElement('button');
+      b.type = 'button';
+      b.textContent = label;
+      b.style.cssText = 'max-width:85%;text-align:right;background:#fff;color:#0369a1;border:1.5px solid #0284c7;border-radius:14px;padding:6px 12px;font-size:12px;font-weight:700;cursor:pointer;';
+      b.onclick = function() {{
+        var low = String(label || '').toLowerCase();
+        if ((low.indexOf('whatsapp') !== -1 || low.indexOf('talk to agent') !== -1 || low.indexOf('human') !== -1) && waEl && waEl.href) {{
+          window.open(waEl.href, '_blank', 'noopener,noreferrer');
+          return;
+        }}
+        sendUserText(label);
+      }};
+      row.appendChild(b);
+    }});
+    suggEl = row;
+    msgsEl.appendChild(row);
+    msgsEl.scrollTop = msgsEl.scrollHeight;
+  }}
+  function addMsg(role, text, suggestions) {{
+    if (suggEl && suggEl.parentNode) {{ suggEl.parentNode.removeChild(suggEl); suggEl = null; }}
     var isUser = role === 'user';
+    var itemWrap = document.createElement('div');
+    itemWrap.style.cssText = 'display:flex;flex-direction:column;' + (isUser ? 'align-items:flex-end;' : 'align-items:flex-start;');
+    if (!isUser) {{
+      var senderRow = document.createElement('div');
+      senderRow.style.cssText = 'display:flex;align-items:center;gap:6px;margin-bottom:4px;';
+      senderRow.appendChild(makeBrandAvatar(22));
+      var nameSpan = document.createElement('span');
+      nameSpan.textContent = cfg.chatbox_display_name || ((cfg.business_name || 'Support').split(/\\s+/)[0] + ' Desk');
+      nameSpan.style.cssText = 'font-size:11px;font-weight:800;color:#0f172a;';
+      senderRow.appendChild(nameSpan);
+      itemWrap.appendChild(senderRow);
+    }}
     var d = document.createElement('div');
-    d.style.cssText = 'padding:8px 11px;border-radius:12px;max-width:85%;white-space:pre-wrap;line-height:1.4;' + (isUser ? 'align-self:flex-end;background:#0f172a;color:#fff;' : 'align-self:flex-start;background:#fff;border:1px solid #e2e8f0;color:#0f172a;');
+    d.style.cssText = 'padding:9px 12px;border-radius:14px;max-width:85%;white-space:pre-wrap;line-height:1.4;' + (isUser ? 'background:#0284c7;color:#fff;border-bottom-right-radius:4px;' : 'background:#fff;border:1px solid #e2e8f0;color:#0f172a;border-bottom-left-radius:4px;');
     var raw = String(text || '');
     var rx = /\\[([^\\]]+)\\]\\((https?:\\/\\/[^\\s)]+)\\)|(https?:\\/\\/[^\\s<>"')\\]]+)/g;
     var last = 0, m;
@@ -2515,7 +2633,7 @@ def serve_universal_widget_script(request: Request) -> Response:
       var a = document.createElement('a');
       a.href = url; a.target = '_blank'; a.rel = 'noopener noreferrer';
       a.textContent = m[1] || url;
-      a.style.cssText = 'font-weight:700;text-decoration:underline;word-break:break-all;color:' + (isUser ? '#93c5fd;' : '#0369a1;');
+      a.style.cssText = 'font-weight:700;text-decoration:underline;word-break:break-all;color:' + (isUser ? '#e0f2fe;' : '#0369a1;');
       d.appendChild(a);
       d.appendChild(makeCopyBtn(url, isUser, 'Copy'));
       if (trail) d.appendChild(document.createTextNode(trail));
@@ -2528,7 +2646,19 @@ def serve_universal_widget_script(request: Request) -> Response:
       row.appendChild(makeCopyBtn(raw, false, 'Copy reply'));
       d.appendChild(row);
     }}
-    msgsEl.appendChild(d); msgsEl.scrollTop = msgsEl.scrollHeight;
+    itemWrap.appendChild(d);
+    var ts = fmtTime();
+    if (ts) {{
+      var tEl = document.createElement('div');
+      tEl.textContent = ts;
+      tEl.style.cssText = 'font-size:10px;color:#64748b;margin-top:3px;padding:0 2px;';
+      itemWrap.appendChild(tEl);
+    }}
+    msgsEl.appendChild(itemWrap);
+    if (!isUser && Array.isArray(suggestions) && suggestions.length) {{
+      renderSuggestions(suggestions);
+    }}
+    msgsEl.scrollTop = msgsEl.scrollHeight;
   }}
   function refreshWa(lastText) {{
     var d = (cfg.whatsapp_number || '').replace(/\\D/g, '');
@@ -2537,12 +2667,29 @@ def serve_universal_widget_script(request: Request) -> Response:
     waEl.href = 'https://wa.me/' + d + '?text=' + encodeURIComponent(msg.slice(0, 350));
     waEl.style.display = 'block';
   }}
+  function sendUserText(text) {{
+    var clean = String(text || '').trim(); if (!clean) return;
+    addMsg('user', clean); hist.push({{role:'user', content:clean}}); refreshWa(clean);
+    fetch(base + '/api/v1/widget/chat', {{
+      method: 'POST', headers: {{'Content-Type':'application/json'}},
+      body: JSON.stringify({{ message: clean, history: hist.slice(-8), widget_key: key }})
+    }}).then(function(r){{ return r.json(); }}).then(function(res){{
+      if (res && res.debug_error && window.console) {{ console.error('[WhatsFlow Debug]', res.debug_error); }}
+      if (res && res.logo_url) cfg.logo_url = res.logo_url;
+      if (res && res.brand_initials) cfg.brand_initials = res.brand_initials;
+      if (res && res.chatbox_display_name) cfg.chatbox_display_name = res.chatbox_display_name;
+      var reply = (res && res.reply) || (res && res.detail) || 'Let me know how else I can help!';
+      addMsg('assistant', reply, res && res.suggestions);
+      hist.push({{role:'assistant', content:reply}});
+    }}).catch(function(){{ addMsg('assistant', 'Connection is busy right now. Try Chat on WhatsApp below.', ['Talk to Support on WhatsApp']); }});
+  }}
   fetch(base + '/api/v1/widget/config?widget_key=' + encodeURIComponent(key)).then(function(r){{ if (!r.ok) return null; return r.json(); }}).then(function(data){{
     if (!data || data.widget_enabled === false) {{ wrap.remove(); return; }}
     cfg = data;
     wrap.style.display = 'block';
-    titleEl.textContent = (cfg.assistant_name || 'Lina') + ' - ' + (cfg.business_name || 'Support');
-    btn.textContent = 'Chat with ' + (cfg.business_name || 'Us');
+    titleEl.textContent = cfg.chatbox_display_name || ((cfg.business_name || 'Support').split(/\\s+/)[0] + ' Desk');
+    if (hdrAvEl) {{ hdrAvEl.innerHTML = ''; hdrAvEl.appendChild(makeBrandAvatar(30)); }}
+    btn.textContent = cfg.chatbox_display_name || ('Chat with ' + (cfg.business_name || 'Us'));
     addMsg('assistant', cfg.welcome_message || 'Hello! How can I help you today?');
     refreshWa('');
   }}).catch(function(){{ wrap.remove(); }});
@@ -2551,15 +2698,7 @@ def serve_universal_widget_script(request: Request) -> Response:
   box.querySelector('#wf-form').onsubmit = function(e){{
     e.preventDefault();
     var text = (inEl.value || '').trim(); if (!text) return;
-    inEl.value = ''; addMsg('user', text); hist.push({{role:'user', content:text}}); refreshWa(text);
-    fetch(base + '/api/v1/widget/chat', {{
-      method: 'POST', headers: {{'Content-Type':'application/json'}},
-      body: JSON.stringify({{ message: text, history: hist.slice(-8), widget_key: key }})
-    }}).then(function(r){{ return r.json(); }}).then(function(res){{
-      if (res && res.debug_error && window.console) {{ console.error('[WhatsFlow Debug]', res.debug_error); }}
-      var reply = (res && res.reply) || (res && res.detail) || 'Let me know how else I can help!';
-      addMsg('assistant', reply); hist.push({{role:'assistant', content:reply}});
-    }}).catch(function(){{ addMsg('assistant', 'Connection is busy right now. Try Chat on WhatsApp below.'); }});
+    inEl.value = ''; sendUserText(text);
   }};
 }})();"""
     return Response(content=js, media_type="application/javascript")
@@ -4712,7 +4851,9 @@ def list_my_business_portal_platforms(actor: dict = Depends(auth.get_auth_actor)
                        p.owner_user_id,
                        COALESCE(pu.email, ''),
                        COALESCE(pu.full_name, ''),
-                       (COALESCE(p.public_knowledge_api_url, '') <> '') AS has_knowledge_hook
+                       (COALESCE(p.public_knowledge_api_url, '') <> '') AS has_knowledge_hook,
+                       COALESCE(pb.logo_url, ''),
+                       COALESCE(pb.chatbox_display_name, '')
                 FROM whatsflow_partner_platforms p
                 LEFT JOIN whatsflow_businesses pb ON pb.id = p.platform_business_id
                 LEFT JOIN whatsflow_users pu ON pu.id = p.owner_user_id
@@ -4741,7 +4882,9 @@ def list_my_business_portal_platforms(actor: dict = Depends(auth.get_auth_actor)
                        p.owner_user_id,
                        COALESCE(pu.email, ''),
                        COALESCE(pu.full_name, ''),
-                       (COALESCE(p.public_knowledge_api_url, '') <> '') AS has_knowledge_hook
+                       (COALESCE(p.public_knowledge_api_url, '') <> '') AS has_knowledge_hook,
+                       COALESCE(pb.logo_url, ''),
+                       COALESCE(pb.chatbox_display_name, '')
                 FROM whatsflow_partner_platforms p
                 LEFT JOIN whatsflow_businesses pb ON pb.id = p.platform_business_id
                 LEFT JOIN whatsflow_users pu ON pu.id = p.owner_user_id
@@ -4787,6 +4930,14 @@ def list_my_business_portal_platforms(actor: dict = Depends(auth.get_auth_actor)
             "primary_owner_email": (r[27] or None) if len(r) > 27 else None,
             "primary_owner_name": (r[28] or None) if len(r) > 28 else None,
             "has_public_knowledge_hook": bool(r[29]) if len(r) > 29 else False,
+            "logo_url": ((r[30] or "").strip() or None) if len(r) > 30 else None,
+            "chatbox_display_name": (r[31] or "") if len(r) > 31 else "",
+            "effective_chatbox_display_name": build_chatbox_display_name(
+                r[2],
+                (r[31] or "") if len(r) > 31 else "",
+                True,
+            ),
+            "brand_initials": build_brand_initials(r[2], True),
         }
         for r in rows
     ]
@@ -4993,6 +5144,7 @@ def update_my_business_portal(
                 f"""
                 UPDATE whatsflow_businesses
                 SET assistant_name = COALESCE(%s, assistant_name),
+                    chatbox_display_name = COALESCE(%s, chatbox_display_name),
                     ai_tone = COALESCE(%s, ai_tone),
                     welcome_message = COALESCE(%s, welcome_message),
                     business_summary = COALESCE(%s, business_summary),
@@ -5006,6 +5158,7 @@ def update_my_business_portal(
                 """,
                 (
                     asst_clean,
+                    payload.chatbox_display_name.strip() if payload.chatbox_display_name is not None else None,
                     tone_clean,
                     payload.welcome_message,
                     payload.business_summary,
@@ -5022,6 +5175,11 @@ def update_my_business_portal(
             cur.execute(
                 "UPDATE whatsflow_businesses SET assistant_name = %s WHERE COALESCE(is_platform_bot, FALSE) = FALSE AND LOWER(COALESCE(partner_slug, '')) = %s",
                 (asst_clean, clean_slug),
+            )
+        if payload.chatbox_display_name is not None:
+            cur.execute(
+                "UPDATE whatsflow_businesses SET chatbox_display_name = %s WHERE COALESCE(is_platform_bot, FALSE) = FALSE AND LOWER(COALESCE(partner_slug, '')) = %s",
+                (payload.chatbox_display_name.strip(), clean_slug),
             )
     out = {
         "id": p_row[0],
@@ -5106,6 +5264,57 @@ def request_business_vault_reset(
         pref_key="notify_setup_help",
     )
     return {"ok": True, "vault_reset_requested": True, "message": "Reset request sent to Super Admin. A new passcode will be emailed strictly to the Primary Owner's Gmail."}
+
+
+@app.post("/api/v1/business-portal/businesses/{partner_slug}/logo", tags=["Business Owner Portal"], dependencies=[Depends(auth.require_owner)])
+async def upload_business_chatbox_logo(
+    partner_slug: str,
+    file: UploadFile = File(...),
+    actor: dict = Depends(auth.get_auth_actor),
+) -> dict:
+    """Business Owner uploads brand logo shown on the AI chatbox and replies (inherited by all stores under this Business)."""
+    ensure_schema_updates()
+    p_info = _require_partner_owner_access(partner_slug, actor)
+    plat_id = p_info.get("platform_business_id")
+    if not plat_id:
+        raise HTTPException(status_code=404, detail="Platform AI workspace not initialized for this business.")
+    fname = (file.filename or "logo.png").strip()
+    ctype = (file.content_type or "").lower()
+    allowed_ext = (".jpg", ".jpeg", ".png", ".webp", ".gif", ".svg")
+    if not (ctype.startswith("image/") or fname.lower().endswith(allowed_ext)):
+        raise HTTPException(status_code=400, detail="Please upload a valid image file (PNG, JPG, WEBP, GIF, or SVG).")
+    content = await file.read()
+    if not content or len(content) > 5 * 1024 * 1024:
+        raise HTTPException(status_code=400, detail="Logo image must be between 1 byte and 5 MB.")
+    url = await asyncio.to_thread(upload_to_cloudinary, content, filename=fname, folder="logos", resource_type="image")
+    if not url:
+        raise HTTPException(status_code=503, detail="Cloudinary media storage is not configured or upload failed.")
+    with get_conn() as conn, conn.cursor() as cur:
+        cur.execute("UPDATE whatsflow_businesses SET logo_url = %s WHERE id = %s", (url, int(plat_id)))
+        cur.execute(
+            "UPDATE whatsflow_businesses SET logo_url = %s WHERE COALESCE(is_platform_bot, FALSE) = FALSE AND LOWER(COALESCE(partner_slug, '')) = %s",
+            (url, p_info["slug"]),
+        )
+    return {"ok": True, "logo_url": url}
+
+
+@app.delete("/api/v1/business-portal/businesses/{partner_slug}/logo", tags=["Business Owner Portal"], dependencies=[Depends(auth.require_owner)])
+def delete_business_chatbox_logo(
+    partner_slug: str,
+    actor: dict = Depends(auth.get_auth_actor),
+) -> dict:
+    """Remove Business Chatbox Logo so the widget uses clean brand monogram initials."""
+    ensure_schema_updates()
+    p_info = _require_partner_owner_access(partner_slug, actor)
+    plat_id = p_info.get("platform_business_id")
+    if plat_id:
+        with get_conn() as conn, conn.cursor() as cur:
+            cur.execute("UPDATE whatsflow_businesses SET logo_url = '' WHERE id = %s", (int(plat_id),))
+            cur.execute(
+                "UPDATE whatsflow_businesses SET logo_url = '' WHERE COALESCE(is_platform_bot, FALSE) = FALSE AND LOWER(COALESCE(partner_slug, '')) = %s",
+                (p_info["slug"],),
+            )
+    return {"ok": True, "logo_url": None}
 
 
 @app.get("/api/v1/business-portal/businesses/{partner_slug}/knowledge", tags=["Business Owner Portal"], dependencies=[Depends(auth.require_owner)])

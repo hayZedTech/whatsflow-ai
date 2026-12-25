@@ -4455,12 +4455,59 @@ def test_vault_locked_public_knowledge_and_live_hook_in_ai_chat(monkeypatch):
         out = sa.handle_widget_chat(26, "what are plan?", history=[{"role": "user", "content": "any link to Qidvent pricing?"}])
 
     assert "https://qidvent.com/register" in out["reply"]
+    assert out["chatbox_display_name"] == "Qidvent Desk"
+    assert out["brand_initials"] == "QI"
+    assert isinstance(out["suggestions"], list) and 2 <= len(out["suggestions"]) <= 3
     assert len(captured_calls) == 1
     prompt_sent = captured_calls[0]["contents"]
     assert "Official Website / Portal URL: https://qidvent.com" in prompt_sent
     assert "LIVE PUBLIC KNOWLEDGE HOOK:" in prompt_sent
     tool_names = [fn.__name__ for fn in (captured_calls[0]["config"].tools or [])]
     assert "fetch_platform_public_knowledge" in tool_names
+
+
+def test_business_chatbox_branding_desk_fallback_logo_and_suggestions():
+    """Verify '<FirstWord> Desk' fallback, initials, Logo upload, and escalation suggestion pills."""
+    from unittest.mock import MagicMock
+    import auth as auth_mod
+    import sales_agent as sa
+
+    assert sa.build_chatbox_display_name("Jim Marof Automobile Hub", "", False) == "Jim Desk"
+    assert sa.build_chatbox_display_name("Qidvent Platform AI", "", True) == "Qidvent Desk"
+    assert sa.build_chatbox_display_name("Qidvent Platform AI", "Qidvent Concierge", True) == "Qidvent Concierge"
+    assert sa.build_brand_initials("Qidvent Platform AI", True) == "QI"
+    assert sa.build_brand_initials("Jim Marof Automobile Hub", False) == "JM"
+
+    _rep, esc_pills = sa._extract_and_build_widget_suggestions(
+        "you're not helping at all",
+        "Sorry about that!",
+        False,
+        True,
+    )
+    assert len(esc_pills) <= 3
+    assert "Talk to Support on WhatsApp" in esc_pills
+
+    owner_tok = auth_mod.create_user_token(33, "jimohabdulquadri1960@gmail.com", "store_owner", "Jimoh")
+    mock_cur = MagicMock()
+    mock_conn = MagicMock()
+    mock_conn.__enter__ = MagicMock(return_value=mock_conn)
+    mock_conn.__exit__ = MagicMock(return_value=False)
+    mock_conn.cursor.return_value.__enter__ = MagicMock(return_value=mock_cur)
+    mock_conn.cursor.return_value.__exit__ = MagicMock(return_value=False)
+    mock_cur.fetchone.side_effect = [
+        (1, "qidvent", "Qidvent", "https://qidvent.com", "", "", "sec", 26, "", "active", 33, True, True, "", False, ""),
+    ]
+    with patch("api.get_conn", return_value=mock_conn), \
+         patch("api.ensure_schema_updates"), \
+         patch("api.upload_to_cloudinary", return_value="https://res.cloudinary.com/demo/image/upload/qidvent-logo.png"):
+        res = client.post(
+            "/api/v1/business-portal/businesses/qidvent/logo",
+            headers={"Authorization": f"Bearer {owner_tok}"},
+            files={"file": ("logo.png", b"fake-png-bytes", "image/png")},
+        )
+    assert res.status_code == 200
+    assert res.json()["logo_url"] == "https://res.cloudinary.com/demo/image/upload/qidvent-logo.png"
+
 
 
 

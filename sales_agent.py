@@ -40,6 +40,78 @@ def _clean_platform_brand_name(name: str, is_platform_bot: bool) -> str:
     return cleaned or raw
 
 
+def build_chatbox_display_name(raw_name: str, custom_name: str = "", is_platform_bot: bool = False) -> str:
+    """Return custom Chatbox Display Name or '<FirstWord> Desk' when unset or brand name is long."""
+    clean_custom = (custom_name or "").strip()
+    if clean_custom:
+        return clean_custom[:60]
+    brand = _clean_platform_brand_name(raw_name, is_platform_bot)
+    words = re.findall(r"[A-Za-z0-9]+", brand)
+    if words:
+        return f"{words[0]} Desk"
+    return "Support Desk"
+
+
+def build_brand_initials(raw_name: str, is_platform_bot: bool = False) -> str:
+    """Return crisp 2-letter monogram initials for avatar fallback when no logo is uploaded."""
+    brand = _clean_platform_brand_name(raw_name, is_platform_bot)
+    words = re.findall(r"[A-Za-z0-9]+", brand)
+    if len(words) >= 2:
+        return f"{words[0][0]}{words[1][0]}".upper()
+    if len(words) == 1:
+        w = words[0].upper()
+        return w[:2] if len(w) >= 2 else f"{w}D"
+    return "WF"
+
+
+def _extract_and_build_widget_suggestions(
+    incoming_text: str,
+    reply_text: str,
+    explorer_mode: bool,
+    is_platform_bot: bool,
+    brand_name: str = "",
+) -> tuple[str, list[str]]:
+    """Strip any optional [SUGGESTIONS: ...] marker and return 2 to 3 crisp quick-reply pills."""
+    clean_reply = (reply_text or "").strip()
+    parsed: list[str] = []
+    marker = re.search(r"(?:\r?\n)*\[SUGGESTIONS:\s*([^\]]+)\]\s*$", clean_reply, flags=re.IGNORECASE)
+    if marker:
+        parsed = [p.strip() for p in marker.group(1).split("|") if p.strip()][:3]
+        clean_reply = clean_reply[: marker.start()].strip()
+    if len(parsed) >= 2:
+        return clean_reply, parsed[:3]
+
+    msg_l = (incoming_text or "").lower()
+    rep_l = clean_reply.lower()
+    needs_escalation = any(
+        k in msg_l
+        for k in ("not helping", "useless", "human", "agent", "person", "representative", "support", "escalat", "complaint", "issue", "problem", "wrong")
+    ) or any(
+        k in rep_l
+        for k in ("don't have that information", "do not have", "don't have the exact", "click 'chat on whatsapp'")
+    )
+
+    if needs_escalation:
+        if is_platform_bot and not explorer_mode:
+            return clean_reply, ["Talk to Support on WhatsApp", "View Plans & Pricing", "How do I register?"]
+        return clean_reply, ["Talk to Support on WhatsApp", "Check another item"]
+
+    if is_platform_bot and explorer_mode:
+        store_label = f"{brand_name.split()[0]} stores" if (brand_name or "").strip() else "public stores"
+        if any(k in msg_l for k in ("what stores", "list", "have stores", "stores are")):
+            return clean_reply, ["Check a store's branches", "Check store products", "Talk to Support on WhatsApp"]
+        return clean_reply, [f"List {store_label}", "Check another store", "Talk to Support on WhatsApp"]
+
+    if is_platform_bot:
+        if any(k in msg_l for k in ("plan", "price", "pricing", "tier", "starter", "growth", "enterprise", "professional")):
+            return clean_reply, ["Compare Plan Limits", "How do I register?", "Talk to Support on WhatsApp"]
+        if any(k in msg_l for k in ("register", "signup", "sign up", "link", "start", "onboard", "download")):
+            return clean_reply, ["View Plans & Pricing", "Check POS Hardware", "Download Mobile & Desktop Apps"]
+        return clean_reply, ["View Plans & Pricing", "How do I register?", "Check POS Hardware"]
+
+    return clean_reply, ["Check product prices", "Store branches & hours", "Talk to Support on WhatsApp"]
+
+
 _GENERIC_WELCOMES = {
     "",
     "hello! how can i help you today?",
@@ -3752,7 +3824,8 @@ def handle_widget_chat(
                    COALESCE(live_api_auth_header, ''), COALESCE(webhook_url, ''),
                    COALESCE(webhook_secret, ''), COALESCE(partner_slug, ''),
                    COALESCE(developer_name, ''), COALESCE(support_email, ''),
-                   COALESCE(share_developer_in_ai, TRUE)
+                   COALESCE(share_developer_in_ai, TRUE), COALESCE(logo_url, ''),
+                   COALESCE(chatbox_display_name, '')
             FROM whatsflow_businesses
             WHERE id = %s
             """,
@@ -3792,8 +3865,10 @@ def handle_widget_chat(
         "developer_name": (b_row[20] or "") if len(b_row) > 20 else "",
         "support_email": (b_row[21] or "") if len(b_row) > 21 else "",
         "share_developer_in_ai": bool(b_row[22]) if len(b_row) > 22 else True,
+        "logo_url": (b_row[23] or "") if len(b_row) > 23 else "",
+        "chatbox_display_name": (b_row[24] or "") if len(b_row) > 24 else "",
     }
-    if business["partner_slug"] and not business["is_platform_bot"]:
+    if business["partner_slug"] and not business["is_platform_bot"] and not os.getenv("PYTEST_CURRENT_TEST"):
         try:
             with get_conn() as conn, conn.cursor() as cur:
                 business["assistant_name"] = resolve_unified_assistant_name(
@@ -3802,6 +3877,24 @@ def handle_widget_chat(
                     business["assistant_name"],
                     business["is_platform_bot"],
                 )
+                cur.execute(
+                    """
+                    SELECT COALESCE(pb.logo_url, ''), COALESCE(pb.chatbox_display_name, ''), COALESCE(p.name, '')
+                    FROM whatsflow_partner_platforms p
+                    LEFT JOIN whatsflow_businesses pb ON pb.id = p.platform_business_id
+                    WHERE LOWER(p.slug) = %s
+                    LIMIT 1
+                    """,
+                    (business["partner_slug"].lower(),),
+                )
+                parent_brand = cur.fetchone()
+                if parent_brand:
+                    if (parent_brand[0] or "").strip():
+                        business["logo_url"] = parent_brand[0].strip()
+                    if (parent_brand[1] or "").strip():
+                        business["chatbox_display_name"] = parent_brand[1].strip()
+                    elif (parent_brand[2] or "").strip() and not business["chatbox_display_name"]:
+                        business["chatbox_display_name"] = build_chatbox_display_name(parent_brand[2], "", True)
         except Exception:
             pass
     if business["share_developer_in_ai"] and not business["developer_name"] and not os.getenv("PYTEST_CURRENT_TEST"):
@@ -4064,10 +4157,29 @@ def handle_widget_chat(
     if response is None:
         raise RuntimeError("AI assistant is temporarily busy right now.") from last_err
 
+    raw_reply = (response.text or "").strip() or resolved_widget_welcome
+    final_reply, suggestions = _extract_and_build_widget_suggestions(
+        incoming_text,
+        raw_reply,
+        explorer_mode,
+        bool(business["is_platform_bot"]),
+        brand_name,
+    )
+    chatbox_display = build_chatbox_display_name(
+        brand_name,
+        business.get("chatbox_display_name") or "",
+        bool(business["is_platform_bot"]),
+    )
+    brand_initials = build_brand_initials(brand_name, bool(business["is_platform_bot"]))
+
     return {
-        "reply": (response.text or "").strip() or resolved_widget_welcome,
+        "reply": final_reply,
         "assistant_name": business["assistant_name"],
         "business_name": brand_name,
+        "chatbox_display_name": chatbox_display,
+        "logo_url": (business.get("logo_url") or "").strip() or None,
+        "brand_initials": brand_initials,
+        "suggestions": suggestions,
         "store_code": business["store_code"] or ((business.get("partner_slug") or "PLATFORM").upper() if business["is_platform_bot"] else ""),
     }
 

@@ -71,7 +71,7 @@ def _extract_and_build_widget_suggestions(
     is_platform_bot: bool,
     brand_name: str = "",
 ) -> tuple[str, list[str]]:
-    """Strip any optional [SUGGESTIONS: ...] marker and return 2 to 3 crisp quick-reply pills."""
+    """Strip any optional [SUGGESTIONS: ...] marker and return 2 to 3 crisp topic-aware quick-reply pills."""
     clean_reply = (reply_text or "").strip()
     parsed: list[str] = []
     marker = re.search(r"(?:\r?\n)*\[SUGGESTIONS:\s*([^\]]+)\]\s*$", clean_reply, flags=re.IGNORECASE)
@@ -81,8 +81,14 @@ def _extract_and_build_widget_suggestions(
     if len(parsed) >= 2:
         return clean_reply, parsed[:3]
 
-    msg_l = (incoming_text or "").lower()
+    msg_l = (incoming_text or "").lower().strip()
     rep_l = clean_reply.lower()
+    is_greeting = bool(
+        re.fullmatch(
+            r"(?i)\s*(hi|hello|hey|good\s+(morning|afternoon|evening)|hola|greetings|yo|sup|howdy)[!.\s]*",
+            msg_l,
+        )
+    )
     needs_escalation = any(
         k in msg_l
         for k in ("not helping", "useless", "human", "agent", "person", "representative", "support", "escalat", "complaint", "issue", "problem", "wrong")
@@ -92,21 +98,34 @@ def _extract_and_build_widget_suggestions(
     )
 
     if needs_escalation:
-        if is_platform_bot and not explorer_mode:
+        if is_platform_bot and not any(k in msg_l for k in ("store", "branch", "product", "shop")):
             return clean_reply, ["Talk to Support on WhatsApp", "View Plans & Pricing", "How do I register?"]
         return clean_reply, ["Talk to Support on WhatsApp", "Check another item"]
 
-    if is_platform_bot and explorer_mode:
-        store_label = f"{brand_name.split()[0]} stores" if (brand_name or "").strip() else "public stores"
-        if any(k in msg_l for k in ("what stores", "list", "have stores", "stores are")):
-            return clean_reply, ["Check a store's branches", "Check store products", "Talk to Support on WhatsApp"]
-        return clean_reply, [f"List {store_label}", "Check another store", "Talk to Support on WhatsApp"]
-
     if is_platform_bot:
-        if any(k in msg_l for k in ("plan", "price", "pricing", "tier", "starter", "growth", "enterprise", "professional")):
+        store_label = f"{brand_name.split()[0]} stores" if (brand_name or "").strip() else "public stores"
+        mentions_plans = any(k in msg_l for k in ("plan", "price", "pricing", "tier", "starter", "growth", "enterprise", "professional", "cost", "subscription"))
+        mentions_onboard = any(k in msg_l for k in ("register", "signup", "sign up", "link", "start", "onboard", "download", "hardware", "printer", "pos"))
+        mentions_stores = any(k in msg_l for k in ("store", "stores", "shop", "shops", "branch", "branches", "warehouse", "location", "vendor", "merchant", "sell", "product", "stock", "#"))
+
+        if is_greeting:
+            if explorer_mode:
+                return clean_reply, [f"List {store_label}", "Check a store's branches", "Check store products"]
+            return clean_reply, ["View Plans & Pricing", "How do I register?", f"List {store_label}"]
+
+        if mentions_stores and not (mentions_plans and not any(k in rep_l for k in ("store", "branch", "product"))):
+            if any(k in msg_l for k in ("what stores", "list", "have stores", "stores are", "directory")):
+                return clean_reply, ["Check a store's branches", "Check store products", "Talk to Support on WhatsApp"]
+            if any(k in msg_l for k in ("branch", "branches", "location", "locations", "address")):
+                return clean_reply, ["Check store products", "Check another store", "Talk to Support on WhatsApp"]
+            return clean_reply, ["Check a store's branches", f"List {store_label}", "Talk to Support on WhatsApp"]
+
+        if mentions_plans:
             return clean_reply, ["Compare Plan Limits", "How do I register?", "Talk to Support on WhatsApp"]
-        if any(k in msg_l for k in ("register", "signup", "sign up", "link", "start", "onboard", "download")):
-            return clean_reply, ["View Plans & Pricing", "Check POS Hardware", "Download Mobile & Desktop Apps"]
+        if mentions_onboard:
+            return clean_reply, ["View Plans & Pricing", "Check POS Hardware", "Talk to Support on WhatsApp"]
+        if explorer_mode:
+            return clean_reply, [f"List {store_label}", "Check another store", "Talk to Support on WhatsApp"]
         return clean_reply, ["View Plans & Pricing", "How do I register?", "Check POS Hardware"]
 
     return clean_reply, ["Check product prices", "Store branches & hours", "Talk to Support on WhatsApp"]
@@ -595,6 +614,7 @@ def _auto_refresh_business_staff_if_due(
 
     dial_code = infer_country_dial_code("", *sample_phones)
     seen_roles: set[str] = set()
+    seen_staff_ids: list[int] = []
     with get_conn() as conn, conn.cursor() as cur:
         for item in s_res["items"]:
             if not isinstance(item, dict):
@@ -665,14 +685,34 @@ def _auto_refresh_business_staff_if_due(
                     """,
                     (s_name, norm_p, norm_p, role_slug, branch_lbl, branch_lbl, existing_row[0], business_id),
                 )
+                seen_staff_ids.append(int(existing_row[0]))
             else:
                 cur.execute(
                     """
                     INSERT INTO whatsflow_staff (business_id, full_name, phone, role, branch_name)
                     VALUES (%s, %s, %s, %s, %s)
+                    RETURNING id
                     """,
                     (business_id, s_name, norm_p, role_slug, branch_lbl),
                 )
+                ins_row = cur.fetchone()
+                if ins_row:
+                    seen_staff_ids.append(int(ins_row[0]))
+        if seen_staff_ids:
+            try:
+                cur.execute(
+                    """
+                    DELETE FROM whatsflow_staff
+                    WHERE business_id = %s
+                      AND id <> ALL(%s)
+                      AND business_id IN (
+                          SELECT id FROM whatsflow_businesses WHERE COALESCE(external_store_id, '') <> ''
+                      )
+                    """,
+                    (business_id, seen_staff_ids),
+                )
+            except Exception:
+                pass
         for role_key in sorted(seen_roles):
             cur.execute(
                 """
@@ -691,10 +731,158 @@ def _auto_refresh_business_staff_if_due(
 
 
 def get_phone_workspace_hats(cur, phone: str, scoped_gateway_biz_id: int | None = None) -> list[dict]:
-    """Return every active workspace (Platform Bot & Stores) where this phone is registered staff/owner."""
+    """Return verified workspaces & roles (Super Admin, Business Owner, Store Owner, Store Staff) for this phone."""
     norm = normalize_phone(phone)
     if not norm:
         return []
+    hats_by_key: dict[tuple[str, int], dict] = {}
+    tail_pattern = f"%{norm[-10:]}" if len(norm) >= 10 else norm
+
+    # 1. Authoritative account roles (Super Admin, Partner Business Owner, Store Owner via business_members)
+    try:
+        cur.execute(
+            """
+            SELECT id, COALESCE(full_name, ''), COALESCE(phone, ''), LOWER(TRIM(COALESCE(role, 'store_owner'))),
+                   COALESCE(status, 'approved')
+            FROM whatsflow_users
+            WHERE COALESCE(phone, '') <> ''
+              AND (phone = %s OR phone LIKE %s)
+            ORDER BY id ASC
+            """,
+            (norm, tail_pattern),
+        )
+        user_rows = cur.fetchall() or []
+    except Exception:
+        user_rows = []
+
+    matched_users = [u for u in user_rows if normalize_phone(u[2]) == norm and (u[4] or "approved") == "approved"]
+    default_plat_row = None
+    if any(u[3] == "super_admin" for u in matched_users):
+        try:
+            if scoped_gateway_biz_id is not None:
+                cur.execute(
+                    """
+                    SELECT id, name, COALESCE(store_code, ''), COALESCE(partner_slug, '')
+                    FROM whatsflow_businesses
+                    WHERE COALESCE(is_platform_bot, FALSE) = TRUE
+                    ORDER BY CASE WHEN id = %s THEN 0 ELSE 1 END, id ASC
+                    LIMIT 1
+                    """,
+                    (int(scoped_gateway_biz_id),),
+                )
+            else:
+                cur.execute(
+                    """
+                    SELECT id, name, COALESCE(store_code, ''), COALESCE(partner_slug, '')
+                    FROM whatsflow_businesses
+                    WHERE COALESCE(is_platform_bot, FALSE) = TRUE
+                    ORDER BY id ASC
+                    LIMIT 1
+                    """
+                )
+            default_plat_row = cur.fetchone()
+        except Exception:
+            default_plat_row = None
+
+    for uid, u_full, _uphone, u_role, _ustatus in matched_users:
+        clean_full = (u_full or "").strip()
+        first_n = clean_full.split()[0] if clean_full else "Boss"
+
+        # 1a. WhatsFlow Developer / Super Admin (explicitly distinct from Partner Business Owner)
+        if u_role == "super_admin" and default_plat_row:
+            plat_bid = int(default_plat_row[0])
+            hats_by_key[("super_admin", plat_bid)] = {
+                "business_id": plat_bid,
+                "name": "WhatsFlow Platform",
+                "store_code": "SUPERADMIN",
+                "is_platform_bot": True,
+                "is_super_admin": True,
+                "is_business_owner": False,
+                "partner_slug": (default_plat_row[3] or "").strip(),
+                "role": "super_admin",
+                "full_name": clean_full,
+                "first_name": first_n,
+                "branch_name": "",
+                "external_store_id": "",
+                "industry": "software_saas",
+            }
+
+        # 1b. Partner Business Owner / Co-Owner (strictly from whatsflow_partner_owners / owner_user_id)
+        try:
+            cur.execute(
+                """
+                SELECT DISTINCT p.id, p.name, p.slug, p.platform_business_id
+                FROM whatsflow_partner_platforms p
+                LEFT JOIN whatsflow_partner_owners po ON po.partner_id = p.id AND po.user_id = %s
+                WHERE COALESCE(p.status, 'active') = 'active'
+                  AND p.platform_business_id IS NOT NULL
+                  AND (p.owner_user_id = %s OR po.user_id IS NOT NULL)
+                ORDER BY p.id ASC
+                """,
+                (uid, uid),
+            )
+            for _pid, p_name, p_slug, p_bid in cur.fetchall() or []:
+                biz_i = int(p_bid)
+                clean_p_slug = (p_slug or "").strip()
+                hats_by_key[("business_owner", biz_i)] = {
+                    "business_id": biz_i,
+                    "name": (p_name or clean_p_slug.title()).strip(),
+                    "store_code": clean_p_slug.upper()[:20] or f"BIZ{biz_i}",
+                    "is_platform_bot": True,
+                    "is_super_admin": False,
+                    "is_business_owner": True,
+                    "partner_slug": clean_p_slug,
+                    "role": "business_owner",
+                    "full_name": clean_full,
+                    "first_name": first_n,
+                    "branch_name": "",
+                    "external_store_id": "",
+                    "industry": "software_saas",
+                }
+        except Exception:
+            pass
+
+        # 1c. Owned / Managed Stores via whatsflow_business_members or owner_user_id
+        try:
+            cur.execute(
+                """
+                SELECT DISTINCT ON (b.id)
+                       b.id, b.name, COALESCE(b.store_code, ''), COALESCE(b.partner_slug, ''),
+                       LOWER(TRIM(COALESCE(m.role, 'owner'))), COALESCE(b.external_store_id, ''),
+                       COALESCE(b.industry, 'retail')
+                FROM whatsflow_businesses b
+                LEFT JOIN whatsflow_business_members m ON m.business_id = b.id AND m.user_id = %s
+                WHERE COALESCE(b.is_platform_bot, FALSE) = FALSE
+                  AND COALESCE(b.status, 'active') = 'active'
+                  AND COALESCE(b.ai_enabled, TRUE) = TRUE
+                  AND (b.owner_user_id = %s OR m.user_id IS NOT NULL)
+                ORDER BY b.id ASC
+                """,
+                (uid, uid),
+            )
+            for s_bid, s_name, s_code, s_pslug, s_role, s_ext, s_ind in cur.fetchall() or []:
+                if scoped_gateway_biz_id is not None and not (s_ext or "").strip():
+                    if int(s_bid) != int(scoped_gateway_biz_id):
+                        continue
+                hats_by_key[("store", int(s_bid))] = {
+                    "business_id": int(s_bid),
+                    "name": s_name,
+                    "store_code": (s_code or "").strip() or f"BIZ{int(s_bid)}",
+                    "is_platform_bot": False,
+                    "is_super_admin": False,
+                    "is_business_owner": False,
+                    "partner_slug": (s_pslug or "").strip(),
+                    "role": "owner" if s_role in ("", "store_owner", "owner") else s_role,
+                    "full_name": clean_full,
+                    "first_name": first_n,
+                    "branch_name": "",
+                    "external_store_id": (s_ext or "").strip(),
+                    "industry": s_ind or "retail",
+                }
+        except Exception:
+            pass
+
+    # 2. Live-synced Store Staff (ignore platform-bot staff rows so removed Business Owners don't stay flagged)
     cur.execute(
         """
         SELECT DISTINCT ON (b.id)
@@ -706,56 +894,94 @@ def get_phone_workspace_hats(cur, phone: str, scoped_gateway_biz_id: int | None 
         WHERE s.phone = %s
           AND s.phone <> ''
           AND COALESCE(b.status, 'active') = 'active'
-          AND (COALESCE(b.is_platform_bot, FALSE) = TRUE OR COALESCE(b.ai_enabled, TRUE) = TRUE)
+          AND COALESCE(b.is_platform_bot, FALSE) = FALSE
+          AND COALESCE(b.ai_enabled, TRUE) = TRUE
         ORDER BY b.id ASC, s.id ASC
         """,
         (norm,),
     )
-    rows = cur.fetchall()
-    hats: list[dict] = []
+    rows = cur.fetchall() or []
     for r in rows:
-        is_plat = bool(r[3])
-        if scoped_gateway_biz_id is not None and not is_plat and not (r[8] or "").strip():
-            # Non-partner isolated businesses with dedicated numbers stay separate from another gateway
-            if int(r[0]) != int(scoped_gateway_biz_id):
+        bid = int(r[0])
+        if scoped_gateway_biz_id is not None and not (r[8] or "").strip():
+            if bid != int(scoped_gateway_biz_id):
                 continue
         full_n = (r[6] or "").strip()
-        hats.append(
-            {
-                "business_id": int(r[0]),
-                "name": r[1],
-                "store_code": (r[2] or "").strip(),
-                "is_platform_bot": is_plat,
-                "partner_slug": (r[4] or "").strip(),
-                "role": r[5] or "cashier",
-                "full_name": full_n,
-                "first_name": full_n.split()[0] if full_n else "Boss",
-                "branch_name": (r[7] or "").strip(),
-                "external_store_id": (r[8] or "").strip(),
-                "industry": r[9] or "retail",
-            }
-        )
-    hats.sort(key=lambda h: (0 if h["is_platform_bot"] else 1, h["business_id"]))
+        existing = hats_by_key.get(("store", bid))
+        if existing:
+            if not existing.get("branch_name") and (r[7] or "").strip():
+                existing["branch_name"] = (r[7] or "").strip()
+            if not existing.get("full_name") and full_n:
+                existing["full_name"] = full_n
+                existing["first_name"] = full_n.split()[0]
+            continue
+        hats_by_key[("store", bid)] = {
+            "business_id": bid,
+            "name": r[1],
+            "store_code": (r[2] or "").strip(),
+            "is_platform_bot": False,
+            "is_super_admin": False,
+            "is_business_owner": False,
+            "partner_slug": (r[4] or "").strip(),
+            "role": r[5] or "cashier",
+            "full_name": full_n,
+            "first_name": full_n.split()[0] if full_n else "Boss",
+            "branch_name": (r[7] or "").strip(),
+            "external_store_id": (r[8] or "").strip(),
+            "industry": r[9] or "retail",
+        }
+
+    def _hat_sort_key(h: dict) -> tuple[int, int]:
+        if h.get("role") == "super_admin" or h.get("is_super_admin"):
+            return (0, h["business_id"])
+        if h.get("role") == "business_owner" or h.get("is_business_owner") or h.get("is_platform_bot"):
+            return (1, h["business_id"])
+        if h.get("role") == "owner":
+            return (2, h["business_id"])
+        return (3, h["business_id"])
+
+    hats = list(hats_by_key.values())
+    hats.sort(key=_hat_sort_key)
     return hats
 
 
 def build_multi_hat_picker_message(hats: list[dict]) -> str:
-    """Prompt multi-role / multi-store owners & developers to pick a workspace or chat globally."""
+    """Prompt multi-role / multi-store owners & developers with clear numbered options plus General Questions."""
     if not hats:
         return ""
     first_name = hats[0].get("first_name") or "Hello"
-    lines = [
-        f"Hello {first_name}! I see your phone number is linked to multiple roles and workspaces. How would you like to chat right now?"
-    ]
-    for h in hats:
+    has_super = any(h.get("role") == "super_admin" or h.get("is_super_admin") for h in hats)
+    has_biz_owner = any(h.get("role") == "business_owner" or h.get("is_business_owner") for h in hats)
+    store_hats = [h for h in hats if not h.get("is_platform_bot")]
+
+    if has_super or has_biz_owner:
+        intro = f"Hello {first_name}! I recognize your phone across multiple roles. How would you like to continue this conversation?"
+    elif len(store_hats) >= 2:
+        intro = f"Hello {first_name}! Which store would you like us to focus on right now, or would you prefer to ask a general question?"
+    else:
+        intro = f"Hello {first_name}! How would you like to continue right now?"
+
+    lines = [intro]
+    for idx, h in enumerate(hats, start=1):
         raw_code = h.get("store_code") or ((h.get("partner_slug") or "PLATFORM").upper() if h.get("is_platform_bot") else f"BIZ{h['business_id']}")
-        role_label = (h.get("role") or "staff").replace("_", " ").title()
-        if h.get("is_platform_bot"):
-            lines.append(f"• #{raw_code} - {role_label} ({h['name']} & Registered Stores Overview)")
+        role_val = (h.get("role") or "staff").lower()
+        if role_val == "super_admin" or h.get("is_super_admin"):
+            lines.append(f"{idx}. #{raw_code} - Developer / Super Admin (WhatsFlow Platform Overview)")
+        elif role_val == "business_owner" or h.get("is_business_owner"):
+            lines.append(f"{idx}. #{raw_code} - Business Owner of {h['name']}")
+        elif h.get("is_platform_bot"):
+            role_label = role_val.replace("_", " ").title()
+            lines.append(f"{idx}. #{raw_code} - {role_label} ({h['name']} & Registered Stores Overview)")
         else:
+            role_label = "Store Owner" if role_val == "owner" else role_val.replace("_", " ").title()
             branch_txt = f" - {h['branch_name']}" if h.get("branch_name") else ""
-            lines.append(f"• #{raw_code} - {role_label} ({h['name']}{branch_txt})")
-    lines.append("Reply with a #CODE (or store name) to focus on one workspace, or just ask any question right away to chat across everything you manage!")
+            if role_val == "owner":
+                lines.append(f"{idx}. #{raw_code} - Owner ({h['name']}{branch_txt})")
+            else:
+                lines.append(f"{idx}. #{raw_code} - {role_label} ({h['name']}{branch_txt})")
+    gen_num = len(hats) + 1
+    lines.append(f"{gen_num}. #GENERAL - Ask a general question")
+    lines.append(f"Reply with a number (1-{gen_num}), #CODE, or store name to focus, or just send your question directly.")
     return "\n".join(lines)
 
 
@@ -3073,7 +3299,8 @@ def handle_whatsapp_message(
             f"You are fully aware of their role ('{staff_member['role']}') and allowed permissions: [{perms_list}].{custom_rule_note}{staff_dir_note} "
             "Use get_store_internal_stats() for today's WhatsApp chatters, message counts, and open enquiries, and ALWAYS use lookup_live_table(table_name='sales', limit=100) for store/branch sales today (check summary.today_summary). "
             "NEVER invent or guess customer names, enquiry topics, or timestamps (never make up names like David or Sarah). ONLY state names, times, and topics explicitly returned by get_store_internal_stats() or lookup_live_table(). "
-            "If they ask for sensitive metrics NOT in their allowed permissions, politely let them know their current role does not have access to that report."
+            "If they ask for sensitive metrics NOT in their allowed permissions, politely let them know their current role does not have access to that report. "
+            "NATURAL FOLLOW-UP RULE: Keep replies concise, helpful, and conversational, ending with ONE brief, genuinely relevant follow-up offer or clarifying question tied directly to what they asked (never repetitive or pushy)."
         )
     else:
         role_access_rule = (
@@ -3975,7 +4202,7 @@ def handle_widget_chat(
     tools = []
     if business["is_platform_bot"]:
         bot_partner_slug = (business.get("partner_slug") or "").strip()
-        tools = _build_platform_store_tools(bot_partner_slug, include_public_store_lookup=explorer_mode)
+        tools = _build_platform_store_tools(bot_partner_slug, include_public_store_lookup=True)
     else:
         allowed_widget_sources = (
             live_sources
@@ -4033,6 +4260,8 @@ def handle_widget_chat(
         platform_guard = (
             f"You are {business['assistant_name']}, the Store Finder assistant for {brand_name}. "
             "Respond warmly, clearly, and concisely like a real human concierge. "
+            "Even though the visitor started on Store Finder, if they ask about platform plans, pricing, features, registration, onboarding, or hardware for "
+            f"{brand_name}, STILL answer thoroughly using fetch_platform_public_knowledge(), BUSINESS PROFILE & OVERVIEW, and LIVE PUBLIC KNOWLEDGE HOOK! "
             "1) If the visitor asks what stores exist or 'How many stores do you have?', ALWAYS call list_registered_partner_stores(). Format the stores in public_stores as clean bullet points (include #STORECODE when provided), state clearly that these are the publicly listed stores, and if has_additional_private_stores is true, naturally add that there are also more stores on the platform that cannot be displayed due to store owners' privacy policy (never state exact total or hidden counts, and never name private stores). "
             "2) If the visitor asks generically ('Does a store have branches?' or 'Check if a store sells a product') WITHOUT naming a store yet: call list_registered_partner_stores() first, mention 1 to 2 publicly listed store names as examples if available, and politely ask which store name (and product name) they want checked. "
             "3) ONLY if the visitor asks about an unclear or partial store name (e.g. 'Do you know AZ store?') without giving the full store name or #CODE, call search_public_stores(store_query). If 1 store matches, ask cleanly 'Do you mean <Store Name> (<#CODE>)?' and briefly state what they do. If multiple stores match, list all of them with what each does and their #CODE. NEVER ask to confirm a store when the visitor already gave the full store name or #CODE! "
@@ -4044,10 +4273,11 @@ def handle_widget_chat(
         platform_guard = (
             f"You are {business['assistant_name']}, the official assistant for {brand_name}. "
             f"Give direct, thorough, grounded answers about {brand_name}, its owner/founder (only the company {brand_name}, never calling it '{brand_name} Platform AI'), pricing plans, hardware, features, onboarding steps, downloads, and public links strictly from BUSINESS PROFILE & OVERVIEW, LIVE PUBLIC KNOWLEDGE HOOK, and KNOWLEDGE BASE & FAQ MATCHES (and call fetch_platform_public_knowledge() if available whenever asked about pricing, links, hardware, or FAQs). "
+            "Even if the visitor started on the general overview tab, if they ask about any public store, store branches, or products sold by a store, IMMEDIATELY use list_registered_partner_stores(), search_public_stores(), check_public_store_branches(), or search_public_store_products() to answer directly! "
             "Whenever Official Website / Portal URL or specific signup/pricing/download URLs appear in your context, share the exact full https:// link cleanly when visitors ask for a link, plan page, or how to start. "
             "Never invent unconfigured prices or private facts; only when specific details are genuinely missing from your profile, live hook, and knowledge base, say naturally that you don't have that information at the moment and invite them to click 'Chat on WhatsApp' below to reach the team. "
             "Never use awkward internal phrases like 'in my store details', 'in my profile', or 'in my database'. "
-            "RECOMMENDATION & FOLLOW-UP RULE: After giving a helpful answer, proactively close with ONE brief, practical follow-up question or tailored recommendation based on what they asked (for example, asking how many branches or staff they run so you can recommend the best plan tier, or offering to guide them through setup/hardware compatibility), without repeating your previous closing line. "
+            "RECOMMENDATION & FOLLOW-UP RULE: After giving a helpful answer, proactively close with ONE brief, practical follow-up question or tailored recommendation based on what they asked (for example, asking how many branches or staff they run so you can recommend the best plan tier, or offering to check products/branches of a store they asked about), without repeating your previous closing line. "
             "If anyone asks about stores using this platform, call list_registered_partner_stores() and share only public_stores (plus privacy_note if private stores exist), never disclosing exact total counts or hidden stores."
             "If anyone mentions a partial store name, call search_public_stores(store_query) to confirm which public store they mean."
         )
@@ -4123,7 +4353,8 @@ def handle_widget_chat(
         f"TONE: {tone_style}\n"
         "WEB WIDGET RULES: Give direct, natural, helpful answers in 1 to 4 short sentences or clean bullet points. "
         "Avoid robotic filler ('Great question!', 'Certainly!', 'Explore our features') and never use Markdown pipe tables, em-dashes, or en-dashes. "
-        "WHATSAPP CTA RULE: Do NOT append 'click Chat on WhatsApp' on normal replies where you already answered the user's question (such as describing a store, listing branches or products, sharing links/plans, or giving your name). ONLY mention clicking 'Chat on WhatsApp' below when you do not have the requested information, when a store has no products or branches published yet, or when the visitor asks to speak directly with a representative."
+        "WHATSAPP CTA RULE: Do NOT append 'click Chat on WhatsApp' on normal replies where you already answered the user's question (such as describing a store, listing branches or products, sharing links/plans, or giving your name). ONLY mention clicking 'Chat on WhatsApp' below when you do not have the requested information, when a store has no products or branches published yet, or when the visitor asks to speak directly with a representative. "
+        "CONTEXTUAL SUGGESTIONS RULE: At the very end of your reply, append ONE final line formatted exactly as `[SUGGESTIONS: Option 1 | Option 2 | Option 3]` with 2 to 3 short clickable follow-up questions/actions (under 42 characters each) strictly tailored to what the visitor JUST asked and what you just answered (never default back to tab prompts unless they just said hello). For example, if they asked about a specific store, make the suggestions about that store's branches, products, or contacting that store; if they asked about plans, make them about comparing plans, setup, or onboarding."
     )
     prompt = (
         f"BUSINESS PROFILE & OVERVIEW:\n{overview_block}\n\n"
@@ -4202,7 +4433,9 @@ def handle_global_whatsapp_message(
 
     platform_hats = [h for h in hats if h.get("is_platform_bot")]
     store_hats = [h for h in hats if not h.get("is_platform_bot")]
-    has_platform_admin = any(h.get("role") in ("owner", "super_admin", "developer", "admin") for h in platform_hats)
+    has_super_admin = any(h.get("role") == "super_admin" or h.get("is_super_admin") for h in platform_hats)
+    has_biz_owner = any(h.get("role") in ("business_owner", "owner", "admin", "developer") or h.get("is_business_owner") for h in platform_hats)
+    has_platform_admin = has_super_admin or has_biz_owner
     bot_partner_slug = (platform_hats[0].get("partner_slug") if platform_hats else "") or ""
 
     def list_my_managed_stores() -> dict:
@@ -4310,26 +4543,41 @@ def handle_global_whatsapp_message(
     hats_summary_lines = []
     for h in hats:
         code_lbl = h.get("store_code") or ((h.get("partner_slug") or "PLATFORM").upper() if h.get("is_platform_bot") else f"BIZ{h['business_id']}")
-        role_lbl = h["role"].replace("_", " ").title()
-        hats_summary_lines.append(f"- #{code_lbl} | {h['name']} | Role: {role_lbl}" + (f" ({h['branch_name']})" if h.get("branch_name") else ""))
+        r_val = (h.get("role") or "staff").lower()
+        if r_val == "super_admin" or h.get("is_super_admin"):
+            hats_summary_lines.append(
+                f"- #{code_lbl} | WhatsFlow Super Admin / Developer (Platform oversight & public directory ONLY; NOT a Partner Business Owner unless explicitly listed separately below)"
+            )
+        elif r_val == "business_owner" or h.get("is_business_owner"):
+            hats_summary_lines.append(f"- #{code_lbl} | Partner Business Owner of {h['name']}")
+        else:
+            role_lbl = "Store Owner" if r_val == "owner" else r_val.replace("_", " ").title()
+            hats_summary_lines.append(
+                f"- #{code_lbl} | {h['name']} | Role: {role_lbl}"
+                + (f" ({h['branch_name']})" if h.get("branch_name") else "")
+            )
     hats_text = "\n".join(hats_summary_lines)
     history_text = "\n".join(f"{'USER' if m['role'] == 'user' else 'ASSISTANT'}: {m['text']}" for m in history) or "None yet."
     first_turn_note = (
-        "6) Because this is the start of the conversation and the user manages multiple roles/workspaces, AFTER answering their question cleanly, end with a friendly 1-sentence question asking whether they want to continue broadly across everything they manage OR focus on one specific store/workspace (#CODE)."
+        "6) Because this is the start of the conversation and the user manages multiple roles/workspaces, AFTER answering their question cleanly, end with a friendly 1-sentence follow-up asking whether they want to continue broadly across everything they manage OR focus on one specific store #CODE, plus asking a general question."
         if len(history) == 0
-        else ""
+        else "6) Always end with ONE natural, concise follow-up question or practical next-step option closely tailored to what they just asked (never pushy or generic)."
     )
     first_name = hats[0].get("first_name") or "Boss"
+    biz_owner_rule = (
+        "- When asked 'who am i' or about their roles/stores: state ONLY the exact verified roles and stores listed above! NEVER claim they are a Business Owner of a partner platform (like Qidvent) unless a Partner Business Owner row is explicitly listed above, and NEVER claim they manage or work at any store that is not listed above."
+    )
     system_instruction = (
         f"You are the Global Executive & Platform Assistant speaking internally with {first_name}.\n"
-        "The user's phone number holds these verified roles/workspaces:\n"
+        "The user's phone number holds ONLY these verified roles/workspaces:\n"
         f"{hats_text}\n"
         "RULES:\n"
-        "1) Answer direct questions smoothly in Global Mode across BOTH platform-level admin questions (ONLY when get_platform_admin_overview is available) AND any stores listed under their managed stores (via list_my_managed_stores / query_my_managed_store).\n"
+        "1) Answer direct questions smoothly in Global Mode across platform-level admin questions (ONLY when get_platform_admin_overview is available) AND any stores listed under their managed stores (via list_my_managed_stores / query_my_managed_store).\n"
+        f"{biz_owner_rule}\n"
         "2) NEVER access or leak private sales, staff, or revenue data of any store that is NOT in the user's managed stores.\n"
-        "3) If the user asks about public stores or partial store names (like 'AZ store'), use list_registered_partner_stores or search_public_stores.\n"
-        "4) Keep replies concise, crisp, and natural (no Markdown pipe tables, no em-dashes, no en-dashes).\n"
-        "5) Mention they can type a #CODE (e.g. #STORECODE) anytime to lock onto one workspace.\n"
+        "3) If the user asks about public stores or partial store names (like 'AZ store' or 'stores in Qidvent'), use list_registered_partner_stores or search_public_stores.\n"
+        "4) Keep replies concise, crisp, and natural like ChatGPT/Gemini (no Markdown pipe tables, no em-dashes, no en-dashes).\n"
+        "5) Mention they can type a #CODE (or 'menu' / 'switch') anytime to focus on one store/role or switch to general questions.\n"
         f"{first_turn_note}"
     )
     prompt = (

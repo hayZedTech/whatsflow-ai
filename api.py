@@ -2525,14 +2525,41 @@ def serve_universal_widget_script(request: Request) -> Response:
     + '<div id="wf-msgs" style="position:relative;flex:1;overflow-y:auto;padding:12px;background:#f8fafc;display:flex;flex-direction:column;gap:8px;font-size:13px;"></div>'
     + '<div style="padding:12px 10px;border-top:1px solid #e2e8f0;background:#fff;display:flex;flex-direction:column;gap:10px;">'
     + '<form id="wf-form" style="display:flex;gap:6px;margin:0;"><input id="wf-in" placeholder="Enter message here..." style="flex:1;padding:8px 10px;border:1px solid #cbd5e1;border-radius:10px;font-size:13px;outline:none;"/><button type="submit" style="background:#0f172a;color:#fff;border:none;border-radius:10px;padding:8px 12px;font-weight:700;font-size:12px;cursor:pointer;">Send</button></form>'
-    + '<a id="wf-wa" target="_blank" rel="noopener noreferrer" style="display:none;margin-top:2px;text-align:center;background:#25D366;color:#fff;text-decoration:none;font-weight:700;font-size:12px;padding:9px;border-radius:10px;">Chat on WhatsApp</a></div>';
+    + '<a id="wf-wa" target="_blank" rel="noopener noreferrer" style="display:block;margin-top:2px;text-align:center;background:#25D366;color:#fff;text-decoration:none;font-weight:700;font-size:12px;padding:9px;border-radius:10px;cursor:pointer;">Chat on WhatsApp</a></div>';
   var btn = document.createElement('button');
   btn.textContent = 'Chat with Us';
   btn.style.cssText = 'background:#0f172a;color:#fff;border:1px solid rgba(255,255,255,.2);border-radius:999px;padding:12px 18px;font-weight:700;font-size:13px;cursor:pointer;box-shadow:0 18px 40px -6px rgba(15,23,42,.55),0 8px 18px -4px rgba(15,23,42,.35);';
   wrap.style.display = 'none';
   wrap.appendChild(box); wrap.appendChild(btn); document.body.appendChild(wrap);
   var msgsEl = box.querySelector('#wf-msgs'), inEl = box.querySelector('#wf-in'), waEl = box.querySelector('#wf-wa'), titleEl = box.querySelector('#wf-title'), hdrAvEl = box.querySelector('#wf-hdr-avatar');
-  var suggEl = null;
+  var waNoticeTimer = null;
+  function showWaUnavailableModal() {{
+    var existing = box.querySelector('#wf-wa-notice');
+    if (existing) existing.remove();
+    var ov = document.createElement('div');
+    ov.id = 'wf-wa-notice';
+    ov.style.cssText = 'position:absolute;inset:0;background:rgba(15,23,42,.45);display:flex;align-items:center;justify-content:center;padding:16px;z-index:20;';
+    var card = document.createElement('div');
+    card.style.cssText = 'background:#fff;border-radius:16px;padding:16px;max-width:280px;width:100%;text-align:center;box-shadow:0 20px 40px rgba(15,23,42,.25);border:1px solid #e2e8f0;';
+    var ttl = document.createElement('div');
+    ttl.textContent = 'WhatsApp Unavailable';
+    ttl.style.cssText = 'font-size:13px;font-weight:800;color:#0f172a;margin-bottom:6px;';
+    var msg = document.createElement('div');
+    msg.textContent = 'WhatsApp chat is not available at the moment. Please try again later.';
+    msg.style.cssText = 'font-size:12px;color:#475569;line-height:1.4;margin-bottom:12px;';
+    var ok = document.createElement('button');
+    ok.type = 'button';
+    ok.textContent = 'OK';
+    ok.style.cssText = 'background:#0f172a;color:#fff;border:none;border-radius:10px;padding:7px 18px;font-size:12px;font-weight:700;cursor:pointer;';
+    ok.onclick = function() {{ ov.remove(); }};
+    card.appendChild(ttl); card.appendChild(msg); card.appendChild(ok);
+    ov.appendChild(card);
+    ov.onclick = function(ev) {{ if (ev.target === ov) ov.remove(); }};
+    box.style.position = 'relative';
+    box.appendChild(ov);
+    if (waNoticeTimer) clearTimeout(waNoticeTimer);
+    waNoticeTimer = setTimeout(function() {{ if (ov.parentNode) ov.remove(); }}, 6000);
+  }}
   function fmtTime() {{
     try {{ return new Date().toLocaleTimeString([], {{ hour: 'numeric', minute: '2-digit' }}); }} catch (e) {{ return ''; }}
   }}
@@ -2583,6 +2610,7 @@ def serve_universal_widget_script(request: Request) -> Response:
     }};
     return cb;
   }}
+  var suggEl = null;
   function renderSuggestions(list) {{
     if (suggEl && suggEl.parentNode) {{ suggEl.parentNode.removeChild(suggEl); suggEl = null; }}
     if (!Array.isArray(list) || !list.length) return;
@@ -2595,8 +2623,12 @@ def serve_universal_widget_script(request: Request) -> Response:
       b.style.cssText = 'max-width:85%;text-align:right;background:#fff;color:#0369a1;border:1.5px solid #0284c7;border-radius:14px;padding:6px 12px;font-size:12px;font-weight:700;cursor:pointer;';
       b.onclick = function() {{
         var low = String(label || '').toLowerCase();
-        if ((low.indexOf('whatsapp') !== -1 || low.indexOf('talk to agent') !== -1 || low.indexOf('human') !== -1) && waEl && waEl.href) {{
-          window.open(waEl.href, '_blank', 'noopener,noreferrer');
+        if (low.indexOf('whatsapp') !== -1 || low.indexOf('talk to agent') !== -1 || low.indexOf('human') !== -1) {{
+          if (waEl && waEl.getAttribute('href')) {{
+            window.open(waEl.getAttribute('href'), '_blank', 'noopener,noreferrer');
+          }} else {{
+            showWaUnavailableModal();
+          }}
           return;
         }}
         sendUserText(label);
@@ -2693,10 +2725,19 @@ def serve_universal_widget_script(request: Request) -> Response:
   }}
   function refreshWa(lastText) {{
     var d = (cfg.whatsapp_number || '').replace(/\\D/g, '');
-    if (!d) {{ waEl.style.display = 'none'; return; }}
+    waEl.textContent = 'Chat on WhatsApp';
+    waEl.style.display = 'block';
+    if (!d) {{
+      waEl.removeAttribute('href');
+      waEl.onclick = function(ev) {{
+        ev.preventDefault();
+        showWaUnavailableModal();
+      }};
+      return;
+    }}
+    waEl.onclick = null;
     var msg = (cfg.use_code_prefix && cfg.store_code ? '#' + cfg.store_code + ' ' : '') + (lastText || 'Hello!');
     waEl.href = 'https://wa.me/' + d + '?text=' + encodeURIComponent(msg.slice(0, 350));
-    waEl.style.display = 'block';
   }}
   function sendUserText(text) {{
     var clean = String(text || '').trim(); if (!clean) return;
@@ -4425,6 +4466,15 @@ def remove_admin_partner_owner(partner_slug: str, user_id: int) -> dict:
         if p_row[1] == user_id:
             raise HTTPException(status_code=400, detail="Primary Business Owner cannot be deleted directly. Use Update / Transfer Primary Owner instead.")
         cur.execute("DELETE FROM whatsflow_partner_owners WHERE partner_id = %s AND user_id = %s", (p_row[0], user_id))
+        cur.execute("SELECT platform_business_id FROM whatsflow_partner_platforms WHERE id = %s LIMIT 1", (p_row[0],))
+        pb_row = cur.fetchone()
+        cur.execute("SELECT COALESCE(phone, '') FROM whatsflow_users WHERE id = %s LIMIT 1", (user_id,))
+        u_ph_row = cur.fetchone()
+        u_phone_norm = normalize_phone(u_ph_row[0]) if u_ph_row and u_ph_row[0] else ""
+        if pb_row and pb_row[0] and u_phone_norm:
+            cur.execute("DELETE FROM whatsflow_staff WHERE business_id = %s AND phone = %s", (pb_row[0], u_phone_norm))
+        if u_phone_norm:
+            cur.execute("DELETE FROM whatsflow_phone_routes WHERE customer_phone = %s", (u_phone_norm,))
     return {"ok": True, "partner_slug": clean_slug, "removed_user_id": user_id}
 
 
@@ -5648,6 +5698,16 @@ def remove_business_co_owner(
             "DELETE FROM whatsflow_partner_owners WHERE partner_id = %s AND user_id = %s",
             (p_info["id"], user_id),
         )
+        cur.execute("SELECT COALESCE(phone, '') FROM whatsflow_users WHERE id = %s LIMIT 1", (user_id,))
+        u_ph_row = cur.fetchone()
+        u_phone_norm = normalize_phone(u_ph_row[0]) if u_ph_row and u_ph_row[0] else ""
+        if p_info.get("platform_business_id") and u_phone_norm:
+            cur.execute(
+                "DELETE FROM whatsflow_staff WHERE business_id = %s AND phone = %s",
+                (p_info["platform_business_id"], u_phone_norm),
+            )
+        if u_phone_norm:
+            cur.execute("DELETE FROM whatsflow_phone_routes WHERE customer_phone = %s", (u_phone_norm,))
     return {"ok": True, "removed_user_id": user_id}
 
 
@@ -9802,18 +9862,67 @@ def _resolve_inbound_whatsapp_route(
             re.IGNORECASE,
         )
     )
+    wants_picker_cmd = lower_txt in (
+        "stores", "switch", "switch store", "my stores", "workspaces", "roles",
+        "menu", "options", "help", "start",
+    )
     wants_global_cmd = lower_txt in (
-        "global", "general", "all", "all stores", "all my stores",
-        "overview", "developer mode", "continue globally", "general questions",
+        "global", "all", "all stores", "all my stores",
+        "overview", "developer mode", "continue globally",
+    )
+    wants_general_cmd = lower_txt in (
+        "general", "general question", "general questions", "ask a general question",
+        "#general", "public", "platform question",
+    )
+    is_greeting = bool(
+        re.fullmatch(
+            r"(?i)\s*(hi|hello|hey|good\s+(morning|afternoon|evening)|hola|greetings|yo|sup|howdy)[!.\s]*",
+            raw_txt,
+        )
+    )
+    is_cross_store_or_identity = any(
+        kw in lower_txt
+        for kw in (
+            "who am i", "what is my role", "my role", "what are my roles",
+            "which stores do i", "stores do i", "store that i manage", "stores i own",
+            "stores in qidvent", "stores on qidvent", "registered stores", "list all stores",
+            "list out the stores", "switch role", "change role",
+        )
     )
 
     if has_explicit_code or has_switch_cmd:
+        if token_candidate := (re.search(r"#([A-Za-z0-9_-]{3,24})", raw_txt).group(1) if has_explicit_code else "").lower():
+            if token_candidate in ("general",):
+                cur.execute(
+                    """
+                    INSERT INTO whatsflow_phone_routes (customer_phone, active_business_id, route_mode, updated_at)
+                    VALUES (%s, %s, 'general', NOW())
+                    ON CONFLICT (customer_phone) DO UPDATE SET active_business_id = EXCLUDED.active_business_id, route_mode = 'general', updated_at = NOW()
+                    """,
+                    (sender_phone, default_biz_id),
+                )
+                return default_biz_id, None, None, _strip_routing_command(raw_txt)
         resolved_id = _resolve_shared_whatsapp_business(cur, default_biz_id, is_shared_gateway, sender_phone, raw_txt)
         if has_switch_cmd and not has_explicit_code and resolved_id == default_biz_id:
             cmd_target = re.sub(r"^(?:switch(?:\s+to)?|use\s+store|store|focus\s+on|continue\s+as)\s+", "", raw_txt, flags=re.IGNORECASE).strip().lower()
             for h in get_phone_workspace_hats(cur, sender_phone, scoped_gateway_biz_id=default_biz_id):
-                if cmd_target and (cmd_target in h["name"].lower() or (h.get("store_code") or "").lower() == cmd_target):
+                if cmd_target and (
+                    cmd_target in h["name"].lower()
+                    or (h.get("store_code") or "").lower() == cmd_target
+                    or (cmd_target in ("super admin", "developer", "superadmin") and h.get("role") == "super_admin")
+                    or (cmd_target in ("business owner", "owner") and h.get("role") == "business_owner")
+                ):
                     resolved_id = h["business_id"]
+                    if h.get("is_platform_bot"):
+                        cur.execute(
+                            """
+                            INSERT INTO whatsflow_phone_routes (customer_phone, active_business_id, route_mode, updated_at)
+                            VALUES (%s, %s, 'global', NOW())
+                            ON CONFLICT (customer_phone) DO UPDATE SET active_business_id = EXCLUDED.active_business_id, route_mode = 'global', updated_at = NOW()
+                            """,
+                            (sender_phone, resolved_id),
+                        )
+                        return resolved_id, None, [h], _strip_routing_command(raw_txt)
                     cur.execute(
                         """
                         INSERT INTO whatsflow_phone_routes (customer_phone, active_business_id, route_mode, updated_at)
@@ -9827,13 +9936,88 @@ def _resolve_inbound_whatsapp_route(
 
     hats = get_phone_workspace_hats(cur, sender_phone, scoped_gateway_biz_id=default_biz_id)
     if len(hats) >= 2:
-        if lower_txt in ("stores", "switch", "switch store", "my stores", "workspaces", "roles"):
-            return default_biz_id, build_multi_hat_picker_message(hats), None, None
         cur.execute(
-            "SELECT active_business_id, COALESCE(route_mode, 'store') FROM whatsflow_phone_routes WHERE customer_phone = %s LIMIT 1",
+            "SELECT active_business_id, COALESCE(route_mode, 'store'), updated_at FROM whatsflow_phone_routes WHERE customer_phone = %s LIMIT 1",
             (sender_phone,),
         )
         sticky_row = cur.fetchone()
+        sticky_mode = sticky_row[1] if sticky_row and len(sticky_row) > 1 else None
+        sticky_updated = sticky_row[2] if sticky_row and len(sticky_row) > 2 else None
+        sticky_stale = False
+        if sticky_updated is not None and hasattr(sticky_updated, "tzinfo"):
+            now_utc = datetime.now(timezone.utc)
+            upd_aware = sticky_updated if sticky_updated.tzinfo else sticky_updated.replace(tzinfo=timezone.utc)
+            sticky_stale = (now_utc - upd_aware) > timedelta(hours=2)
+
+        # 1. Handle explicit numeric selection (1..N+1) ONLY when user is in picker mode (or says "option N")
+        num_match = re.fullmatch(r"(?:option\s+|number\s+|#\s*)?(\d{1,2})", lower_txt)
+        if num_match and (sticky_mode == "picker" or lower_txt.startswith(("option ", "number "))):
+            choice_idx = int(num_match.group(1))
+            if 1 <= choice_idx <= len(hats):
+                picked = hats[choice_idx - 1]
+                if picked.get("is_platform_bot"):
+                    cur.execute(
+                        """
+                        INSERT INTO whatsflow_phone_routes (customer_phone, active_business_id, route_mode, updated_at)
+                        VALUES (%s, %s, 'global', NOW())
+                        ON CONFLICT (customer_phone) DO UPDATE SET active_business_id = EXCLUDED.active_business_id, route_mode = 'global', updated_at = NOW()
+                        """,
+                        (sender_phone, picked["business_id"]),
+                    )
+                    return picked["business_id"], None, [picked], (
+                        f"Confirm that we are continuing as {picked['role'].replace('_', ' ').title()} ({picked['name']}) and ask how I can help."
+                    )
+                cur.execute(
+                    """
+                    INSERT INTO whatsflow_phone_routes (customer_phone, active_business_id, route_mode, updated_at)
+                    VALUES (%s, %s, 'store', NOW())
+                    ON CONFLICT (customer_phone) DO UPDATE SET active_business_id = EXCLUDED.active_business_id, route_mode = 'store', updated_at = NOW()
+                    """,
+                    (sender_phone, picked["business_id"]),
+                )
+                r_lbl = "Store Owner" if picked.get("role") == "owner" else (picked.get("role") or "Staff").replace("_", " ").title()
+                return picked["business_id"], (
+                    f"Great! You are now chatting about {picked['name']} (#{picked.get('store_code') or picked['business_id']}) as {r_lbl}. What would you like to check or do?"
+                ), None, None
+            if choice_idx == len(hats) + 1:
+                cur.execute(
+                    """
+                    INSERT INTO whatsflow_phone_routes (customer_phone, active_business_id, route_mode, updated_at)
+                    VALUES (%s, %s, 'general', NOW())
+                    ON CONFLICT (customer_phone) DO UPDATE SET active_business_id = EXCLUDED.active_business_id, route_mode = 'general', updated_at = NOW()
+                    """,
+                    (sender_phone, default_biz_id),
+                )
+                return default_biz_id, (
+                    "Sure! You are now in General Question mode. Ask me anything about the platform, plans, or public stores!"
+                ), None, None
+
+        # 2. Explicit General Question mode switch
+        if wants_general_cmd:
+            cur.execute(
+                """
+                INSERT INTO whatsflow_phone_routes (customer_phone, active_business_id, route_mode, updated_at)
+                VALUES (%s, %s, 'general', NOW())
+                ON CONFLICT (customer_phone) DO UPDATE SET active_business_id = EXCLUDED.active_business_id, route_mode = 'general', updated_at = NOW()
+                """,
+                (sender_phone, default_biz_id),
+            )
+            return default_biz_id, (
+                "Sure! You are now in General Question mode. Ask me anything about the platform, plans, or public stores!"
+            ), None, None
+
+        # 3. Greeting, explicit switch/menu request, or stale >2h idle greeting -> show options picker
+        if wants_picker_cmd or (is_greeting and (not sticky_row or sticky_mode in ("picker", "store", "global", "general") or sticky_stale)):
+            cur.execute(
+                """
+                INSERT INTO whatsflow_phone_routes (customer_phone, active_business_id, route_mode, updated_at)
+                VALUES (%s, %s, 'picker', NOW())
+                ON CONFLICT (customer_phone) DO UPDATE SET active_business_id = EXCLUDED.active_business_id, route_mode = 'picker', updated_at = NOW()
+                """,
+                (sender_phone, default_biz_id),
+            )
+            return default_biz_id, build_multi_hat_picker_message(hats), None, None
+
         if wants_global_cmd:
             primary_id = hats[0]["business_id"]
             cur.execute(
@@ -9845,14 +10029,14 @@ def _resolve_inbound_whatsapp_route(
                 (sender_phone, primary_id),
             )
             return primary_id, None, hats, "Give me a quick overview of what I manage and ask how I want to continue."
-        if sticky_row and sticky_row[1] == "store":
+
+        # 4. Smart cross-store / identity breakout even if previously locked in 'store' or 'general'
+        if sticky_row and sticky_mode == "store" and not sticky_stale and not is_cross_store_or_identity:
             return int(sticky_row[0]), None, None, None
-        if not sticky_row and re.fullmatch(
-            r"(?i)\s*(hi|hello|hey|good\s+(morning|afternoon|evening)|hola|greetings|yo|sup|howdy)[!.\s]*",
-            raw_txt,
-        ):
-            return default_biz_id, build_multi_hat_picker_message(hats), None, None
-        primary_id = int(sticky_row[0]) if sticky_row else hats[0]["business_id"]
+        if sticky_row and sticky_mode == "general" and not sticky_stale and not is_cross_store_or_identity:
+            return default_biz_id, None, None, None
+
+        primary_id = hats[0]["business_id"] if is_cross_store_or_identity else (int(sticky_row[0]) if sticky_row and sticky_mode == "global" else hats[0]["business_id"])
         cur.execute(
             """
             INSERT INTO whatsflow_phone_routes (customer_phone, active_business_id, route_mode, updated_at)
@@ -9862,6 +10046,52 @@ def _resolve_inbound_whatsapp_route(
             (sender_phone, primary_id),
         )
         return primary_id, None, hats, None
+
+    if len(hats) == 1:
+        sole_hat = hats[0]
+        if sole_hat.get("is_platform_bot"):
+            cur.execute(
+                "SELECT active_business_id, COALESCE(route_mode, 'global') FROM whatsflow_phone_routes WHERE customer_phone = %s LIMIT 1",
+                (sender_phone,),
+            )
+            s_row = cur.fetchone()
+            s_mode = s_row[1] if s_row and len(s_row) > 1 else None
+            if is_greeting or wants_picker_cmd:
+                cur.execute(
+                    """
+                    INSERT INTO whatsflow_phone_routes (customer_phone, active_business_id, route_mode, updated_at)
+                    VALUES (%s, %s, 'picker', NOW())
+                    ON CONFLICT (customer_phone) DO UPDATE SET active_business_id = EXCLUDED.active_business_id, route_mode = 'picker', updated_at = NOW()
+                    """,
+                    (sender_phone, default_biz_id),
+                )
+                return default_biz_id, build_multi_hat_picker_message(hats), None, None
+            if s_mode == "picker" and raw_txt.strip() == "1":
+                cur.execute(
+                    """
+                    INSERT INTO whatsflow_phone_routes (customer_phone, active_business_id, route_mode, updated_at)
+                    VALUES (%s, %s, 'global', NOW())
+                    ON CONFLICT (customer_phone) DO UPDATE SET active_business_id = EXCLUDED.active_business_id, route_mode = 'global', updated_at = NOW()
+                    """,
+                    (sender_phone, sole_hat["business_id"]),
+                )
+                return sole_hat["business_id"], None, hats, "Confirm my role and ask how I can help."
+            if (s_mode == "picker" and raw_txt.strip() == "2") or wants_general_cmd:
+                cur.execute(
+                    """
+                    INSERT INTO whatsflow_phone_routes (customer_phone, active_business_id, route_mode, updated_at)
+                    VALUES (%s, %s, 'general', NOW())
+                    ON CONFLICT (customer_phone) DO UPDATE SET active_business_id = EXCLUDED.active_business_id, route_mode = 'general', updated_at = NOW()
+                    """,
+                    (sender_phone, default_biz_id),
+                )
+                return default_biz_id, "Sure! You are now in General Question mode. Ask me anything!", None, None
+            if s_mode == "general":
+                return default_biz_id, None, None, None
+            return sole_hat["business_id"], None, hats, None
+        # Single Store Staff (cashier/manager/etc.): greet & answer directly with NO picker menu!
+        if sole_hat.get("role") not in ("owner", "super_admin", "business_owner"):
+            return sole_hat["business_id"], None, None, None
 
     picker_prompt = _check_multi_store_switch_prompt(cur, is_shared_gateway, sender_phone, raw_txt)
     if picker_prompt:

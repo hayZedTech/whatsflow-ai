@@ -4509,6 +4509,106 @@ def test_business_chatbox_branding_desk_fallback_logo_and_suggestions():
     assert res.json()["logo_url"] == "https://res.cloudinary.com/demo/image/upload/qidvent-logo.png"
 
 
+def test_role_separation_numbered_picker_topic_suggestions_and_wa_cta():
+    """Verify Super Admin + Store Owner role separation, numbered picker, breakout, topic-following pills, and clean WA CTA."""
+    from unittest.mock import MagicMock
+    import api as api_mod
+    import sales_agent as sa
+
+    # 1. Super Admin + Store Owner of Hayzed Venture (NOT in whatsflow_partner_owners)
+    cur = MagicMock()
+    cur.fetchall.side_effect = [
+        [(1, "Azeez Ololade Musa", "+2348072178062", "super_admin", "approved")],  # whatsflow_users
+        [],  # whatsflow_partner_owners (removed from Qidvent Business Owners)
+        [(39, "Hayzed Venture", "HAYZEDVENTUR5938", "qidvent", "owner", "9", "retail")],  # whatsflow_business_members
+        [],  # whatsflow_staff on non-platform stores (none on Jim Marof)
+    ]
+    cur.fetchone.side_effect = [
+        (26, "Qidvent Platform AI", "QIDVENT", "qidvent"),  # default platform bot
+    ]
+    hats = sa.get_phone_workspace_hats(cur, "+2348072178062", scoped_gateway_biz_id=26)
+    assert len(hats) == 2
+    assert hats[0]["role"] == "super_admin" and hats[0]["store_code"] == "SUPERADMIN"
+    assert hats[1]["name"] == "Hayzed Venture" and hats[1]["role"] == "owner"
+    assert not any(h.get("role") == "business_owner" for h in hats)
+
+    picker = sa.build_multi_hat_picker_message(hats)
+    assert "1. #SUPERADMIN - Developer / Super Admin" in picker
+    assert "2. #HAYZEDVENTUR5938 - Owner (Hayzed Venture)" in picker
+    assert "3. #GENERAL - Ask a general question" in picker
+
+    # 2. Sticky store breakout on greeting/identity/cross-store questions + numeric picker selection
+    with patch("api.get_phone_workspace_hats", return_value=hats):
+        # 2a. Greeting while previously sticky on store -> re-prompts numbered picker
+        r_cur = MagicMock()
+        r_cur.fetchone.return_value = (99, "store", None)
+        biz_id, prompt_out, g_hats, _ = api_mod._resolve_inbound_whatsapp_route(
+            r_cur, 26, True, "+2348072178062", "Hi"
+        )
+        assert prompt_out is not None and "3. #GENERAL" in prompt_out and g_hats is None
+
+        # 2b. Selecting '2' while in picker mode locks to Hayzed Venture cleanly
+        r_cur.fetchone.return_value = (26, "picker", None)
+        biz_id, prompt_out, g_hats, _ = api_mod._resolve_inbound_whatsapp_route(
+            r_cur, 26, True, "+2348072178062", "2"
+        )
+        assert biz_id == 39 and "Hayzed Venture" in (prompt_out or "")
+
+        # 2c. Selecting '3' while in picker mode switches to General Question mode
+        r_cur.fetchone.return_value = (26, "picker", None)
+        biz_id, prompt_out, g_hats, _ = api_mod._resolve_inbound_whatsapp_route(
+            r_cur, 26, True, "+2348072178062", "3"
+        )
+        assert biz_id == 26 and "General Question" in (prompt_out or "")
+
+        # 2d. Identity/Qidvent-store question breaks out of sticky store into Global Mode
+        r_cur.fetchone.return_value = (39, "store", None)
+        biz_id, prompt_out, g_hats, _ = api_mod._resolve_inbound_whatsapp_route(
+            r_cur, 26, True, "+2348072178062", "list out the stores in qidvent"
+        )
+        assert prompt_out is None and g_hats == hats
+
+    # 3. Single Store Staff does NOT get a picker on greeting
+    staff_hat = [{
+        "business_id": 39, "name": "Hayzed Venture", "store_code": "HAYZEDVENTUR5938",
+        "is_platform_bot": False, "is_super_admin": False, "is_business_owner": False,
+        "partner_slug": "qidvent", "role": "cashier", "full_name": "Tunde Bello",
+        "first_name": "Tunde", "branch_name": "Ikeja", "external_store_id": "9", "industry": "retail",
+    }]
+    with patch("api.get_phone_workspace_hats", return_value=staff_hat):
+        s_cur = MagicMock()
+        biz_id, prompt_out, g_hats, _ = api_mod._resolve_inbound_whatsapp_route(
+            s_cur, 26, True, "+2348031234567", "Hello"
+        )
+        assert biz_id == 39 and prompt_out is None and g_hats is None
+
+    # 4. Dynamic topic-following widget suggestions override starting tab on real questions
+    _, store_pills_from_about_tab = sa._extract_and_build_widget_suggestions(
+        "Does Jim Marof store have branches?",
+        "Yes, they have 5 locations.",
+        explorer_mode=False,
+        is_platform_bot=True,
+        brand_name="Qidvent",
+    )
+    assert any("branch" in p.lower() or "product" in p.lower() or "store" in p.lower() for p in store_pills_from_about_tab)
+
+    _, plan_pills_from_store_tab = sa._extract_and_build_widget_suggestions(
+        "What are your pricing plans?",
+        "We offer Starter, Growth, Professional, and Enterprise.",
+        explorer_mode=True,
+        is_platform_bot=True,
+        brand_name="Qidvent",
+    )
+    assert "Compare Plan Limits" in plan_pills_from_store_tab
+
+    # 5. Central embed widget has clean Chat on WhatsApp button without internal admin copy
+    embed_resp = api_mod.serve_universal_widget_script(MagicMock(base_url="https://api.example.com/"))
+    body = embed_resp.body.decode("utf-8")
+    assert "WhatsApp chat is not available at the moment. Please try again later." in body
+    assert "Set WhatsApp number in Admin" not in body
+
+
+
 
 
 

@@ -4196,6 +4196,275 @@ def test_business_owner_portal_unified_ai_name_and_store_lockdown():
         assert approve_res.json()["status"] == "active"
 
 
+def test_vault_passcode_co_owners_widget_toggle_and_super_admin_separation():
+    import auth
+
+    primary_tok = auth.create_user_token(33, "jimohabdulquadri1960@gmail.com", "store_owner", "Jimoh Abdulquadri")
+    co_owner_tok = auth.create_user_token(34, "partner@qidvent.com", "store_owner", "Partner CoOwner")
+    super_admin_tok = auth.create_user_token(1, "ololadeazeez.m@gmail.com", "super_admin", "Azeez Musa")
+    vault_hash = auth.hash_password("8822")
+
+    with patch("api.ensure_schema_updates"), \
+         patch("api.get_conn") as mock_conn, \
+         patch("api.email_service.send_vault_passcode_email", return_value={"ok": True}) as mock_vault_mail, \
+         patch("api.email_service.send_co_owner_invite_email", return_value={"ok": True}) as mock_co_mail:
+        mock_cur = mock_conn.return_value.__enter__.return_value.cursor.return_value.__enter__.return_value
+
+        # 1. Super Admin is NOT auto-owner of client Businesses on /api/v1/business-portal/businesses/{slug}/stores
+        mock_cur.fetchone.side_effect = [
+            (1, "qidvent", "Qidvent", "https://qidvent.com", "", "", "sec", 26, "", "active", 33, False, True, vault_hash, False),
+        ]
+        admin_portal_block = client.get(
+            "/api/v1/business-portal/businesses/qidvent/stores",
+            headers={"Authorization": f"Bearer {super_admin_tok}"},
+        )
+        assert admin_portal_block.status_code == 403
+
+        # 2. Co-Owner CANNOT set up first-time Vault Passcode (Primary Owner only)
+        mock_cur.fetchone.side_effect = [
+            (1, "qidvent", "Qidvent", "https://qidvent.com", "", "", "sec", 26, "", "active", 33, True, True, "", False),
+        ]
+        co_setup_block = client.post(
+            "/api/v1/business-portal/businesses/qidvent/vault/setup",
+            headers={"Authorization": f"Bearer {co_owner_tok}"},
+            json={"pin": "8822", "confirm_pin": "8822"},
+        )
+        assert co_setup_block.status_code == 403
+
+        # 3. Primary Owner creates first-time Vault Passcode cleanly
+        mock_cur.fetchone.side_effect = [
+            (1, "qidvent", "Qidvent", "https://qidvent.com", "", "", "sec", 26, "", "active", 33, True, True, "", False),
+        ]
+        pri_setup_ok = client.post(
+            "/api/v1/business-portal/businesses/qidvent/vault/setup",
+            headers={"Authorization": f"Bearer {primary_tok}"},
+            json={"pin": "8822", "confirm_pin": "8822"},
+        )
+        assert pri_setup_ok.status_code == 200
+        assert pri_setup_ok.json()["has_vault_pin"] is True
+
+        # 4. Co-Owner CAN update AI Name & brand tone WITHOUT Vault Passcode,
+        #    but CANNOT change webhook / widget / secrets without valid Vault Passcode
+        mock_cur.fetchone.side_effect = [
+            (1, "qidvent", "Qidvent", "https://qidvent.com", "", "", "sec", 26, "", "active", 33, True, True, vault_hash, False),
+            (1, "qidvent", "Qidvent", "https://qidvent.com", "", "", 26, "", "active", True),
+        ]
+        brand_upd = client.patch(
+            "/api/v1/business-portal/businesses/qidvent",
+            headers={"Authorization": f"Bearer {co_owner_tok}"},
+            json={"assistant_name": "Kora", "ai_tone": "luxury", "welcome_message": "Welcome to Qidvent!"},
+        )
+        assert brand_upd.status_code == 200
+
+        mock_cur.fetchone.side_effect = [
+            (1, "qidvent", "Qidvent", "https://qidvent.com", "", "", "sec", 26, "", "active", 33, True, True, vault_hash, False),
+        ]
+        vault_block = client.patch(
+            "/api/v1/business-portal/businesses/qidvent",
+            headers={"Authorization": f"Bearer {co_owner_tok}"},
+            json={"enable_public_widget": False},
+        )
+        assert vault_block.status_code == 403
+
+        # 5. Primary Owner disables Website Widget using Vault Passcode -> widget endpoints return 403
+        mock_cur.fetchone.side_effect = [
+            (1, "qidvent", "Qidvent", "https://qidvent.com", "", "", "sec", 26, "", "active", 33, True, True, vault_hash, False),
+            (1, "qidvent", "Qidvent", "https://qidvent.com", "", "", 26, "", "active", False),
+        ]
+        disable_w = client.patch(
+            "/api/v1/business-portal/businesses/qidvent",
+            headers={"Authorization": f"Bearer {primary_tok}"},
+            json={"enable_public_widget": False, "vault_pin": "8822"},
+        )
+        assert disable_w.status_code == 200
+        assert disable_w.json()["widget_enabled"] is False
+
+        mock_cur.fetchone.side_effect = [
+            (1, "qidvent", "Qidvent", "https://qidvent.com", "", "", "sec", 26, "", "active", None, False),
+        ]
+        disabled_cfg = client.get("/api/v1/partners/qidvent/widget/config")
+        assert disabled_cfg.status_code == 403
+
+        mock_cur.fetchone.side_effect = [
+            (26, "Lina", "Qidvent Platform AI", "+2349031610338", "QIDVENT", "qidvent", False),
+        ]
+        disabled_pub_cfg = client.get("/api/v1/widget/config")
+        assert disabled_pub_cfg.status_code == 403
+
+        # 6. Primary Owner adds & removes Co-Owner; Primary Owner cannot be removed
+        mock_cur.fetchone.side_effect = [
+            (1, "qidvent", "Qidvent", "https://qidvent.com", "", "", "sec", 26, "", "active", 33, True, True, vault_hash, False),
+            (34, "partner@qidvent.com", "Partner CoOwner"),
+        ]
+        add_co = client.post(
+            "/api/v1/business-portal/businesses/qidvent/co-owners",
+            headers={"Authorization": f"Bearer {primary_tok}"},
+            json={"email": "partner@qidvent.com"},
+        )
+        assert add_co.status_code == 200
+        assert mock_co_mail.call_count == 1
+
+        mock_cur.fetchone.side_effect = [
+            (1, "qidvent", "Qidvent", "https://qidvent.com", "", "", "sec", 26, "", "active", 33, True, True, vault_hash, False),
+        ]
+        rm_primary_block = client.delete(
+            "/api/v1/business-portal/businesses/qidvent/co-owners/33",
+            headers={"Authorization": f"Bearer {primary_tok}"},
+        )
+        assert rm_primary_block.status_code == 400
+
+        # 7. Super Admin can update Primary Owner Gmail & email a new Vault Passcode strictly to Primary Owner Gmail
+        mock_cur.fetchone.side_effect = [
+            (1, "Qidvent", 33),
+            None,
+            (33, "newjimoh@gmail.com", "Jimoh Abdulquadri"),
+        ]
+        upd_gmail = client.patch(
+            "/api/v1/admin/partners/qidvent/primary-owner",
+            headers={"Authorization": f"Bearer {super_admin_tok}"},
+            json={"email": "newjimoh@gmail.com", "update_existing_email": True},
+        )
+        assert upd_gmail.status_code == 200
+        assert upd_gmail.json()["email"] == "newjimoh@gmail.com"
+
+        mock_cur.fetchone.side_effect = [
+            (1, "Qidvent", 33, "newjimoh@gmail.com", "Jimoh Abdulquadri"),
+        ]
+        reset_pin = client.post(
+            "/api/v1/admin/partners/qidvent/reset-vault-passcode",
+            headers={"Authorization": f"Bearer {super_admin_tok}"},
+        )
+        assert reset_pin.status_code == 200
+        assert reset_pin.json()["sent_to"] == "newjimoh@gmail.com"
+        assert mock_vault_mail.call_count == 1
+
+
+def test_vault_locked_public_knowledge_and_live_hook_in_ai_chat(monkeypatch):
+    """AI Brain (Live Public Knowledge Hook, PDF/FAQ) is Vault-locked and equips Platform AI with live links & plans."""
+    from unittest.mock import MagicMock
+    import auth as auth_mod
+    import sales_agent as sa
+
+    vault_hash = auth_mod.hash_password("8822")
+    co_owner_tok = auth_mod.create_user_token(34, "co@qidvent.com", "store_owner", "Partner CoOwner")
+
+    mock_cur = MagicMock()
+    mock_conn = MagicMock()
+    mock_conn.__enter__ = MagicMock(return_value=mock_conn)
+    mock_conn.__exit__ = MagicMock(return_value=False)
+    mock_conn.cursor.return_value.__enter__ = MagicMock(return_value=mock_cur)
+    mock_conn.cursor.return_value.__exit__ = MagicMock(return_value=False)
+
+    monkeypatch.setenv("ALLOW_TEST_RESET", "true")
+    with patch("api.get_conn", return_value=mock_conn), \
+         patch("api.ensure_schema_updates"), \
+         patch("api.ingest_catalog_text", return_value={"business_id": 26, "filename": "pricing.txt", "chunks_stored": 2}) as mock_ing, \
+         patch("api.fetch_platform_public_knowledge_feed", return_value={"ok": True, "url": "https://qidvent.com/api/v1/whatsflow-widget/public-knowledge", "content_type": "application/json", "data": {"plans": [{"name": "Enterprise", "monthly": 30000}], "public_links": {"register_account": "https://qidvent.com/register"}}}) as mock_hook:
+        # 1. Co-Owner WITHOUT Vault Passcode is blocked from reading or adding AI Brain knowledge
+        mock_cur.fetchone.side_effect = [
+            (1, "qidvent", "Qidvent", "https://qidvent.com", "", "", "sec", 26, "", "active", 33, True, True, vault_hash, False, ""),
+        ]
+        locked_get = client.get(
+            "/api/v1/business-portal/businesses/qidvent/knowledge",
+            headers={"Authorization": f"Bearer {co_owner_tok}"},
+        )
+        assert locked_get.status_code == 403
+
+        mock_cur.fetchone.side_effect = [
+            (1, "qidvent", "Qidvent", "https://qidvent.com", "", "", "sec", 26, "", "active", 33, True, True, vault_hash, False, ""),
+        ]
+        locked_patch = client.patch(
+            "/api/v1/business-portal/businesses/qidvent",
+            headers={"Authorization": f"Bearer {co_owner_tok}"},
+            json={"public_knowledge_api_url": "https://qidvent.com/api/v1/whatsflow-widget/public-knowledge"},
+        )
+        assert locked_patch.status_code == 403
+
+        # 2. Direct /businesses/{plat_id}/catalog bypass is also blocked for non-super-admin partner owners
+        mock_cur.fetchone.side_effect = [
+            (33, True, "active", "active", True, False, "", "qidvent", True),
+        ]
+        bypass_res = client.get(
+            "/api/v1/businesses/26/catalog",
+            headers={"Authorization": f"Bearer {co_owner_tok}"},
+        )
+        assert bypass_res.status_code == 403
+
+        # 3. With valid X-Vault-Pin, Knowledge read, hook test, FAQ upload, and hook save all succeed
+        mock_cur.fetchone.side_effect = [
+            (1, "qidvent", "Qidvent", "https://qidvent.com", "", "", "sec", 26, "", "active", 33, True, True, vault_hash, False, "https://qidvent.com/api/v1/whatsflow-widget/public-knowledge"),
+        ]
+        mock_cur.fetchall.side_effect = [
+            [("Qidvent_Public_Knowledge.pdf", 8, None, "Plans & registration guide", None)],
+        ]
+        ok_get = client.get(
+            "/api/v1/business-portal/businesses/qidvent/knowledge",
+            headers={"Authorization": f"Bearer {co_owner_tok}", "X-Vault-Pin": "8822"},
+        )
+        assert ok_get.status_code == 200
+        assert ok_get.json()["sources"][0]["filename"] == "Qidvent_Public_Knowledge.pdf"
+
+        mock_cur.fetchone.side_effect = [
+            (1, "qidvent", "Qidvent", "https://qidvent.com", "", "", "sec", 26, "", "active", 33, True, True, vault_hash, False, ""),
+        ]
+        ok_hook = client.post(
+            "/api/v1/business-portal/businesses/qidvent/knowledge/test-hook",
+            headers={"Authorization": f"Bearer {co_owner_tok}"},
+            json={"url": "https://qidvent.com/api/v1/whatsflow-widget/public-knowledge", "vault_pin": "8822"},
+        )
+        assert ok_hook.status_code == 200
+        assert "plans" in ok_hook.json()["sections"]
+        assert mock_hook.call_count == 1
+
+        mock_cur.fetchone.side_effect = [
+            (1, "qidvent", "Qidvent", "https://qidvent.com", "", "", "sec", 26, "", "active", 33, True, True, vault_hash, False, ""),
+        ]
+        ok_faq = client.post(
+            "/api/v1/business-portal/businesses/qidvent/knowledge/text",
+            headers={"Authorization": f"Bearer {co_owner_tok}"},
+            json={"filename": "pricing.txt", "raw_text": "Starter, Growth, Professional and Enterprise plans.", "vault_pin": "8822"},
+        )
+        assert ok_faq.status_code == 200
+        assert mock_ing.call_count == 1
+
+    # 4. handle_widget_chat injects Website URL + Live Public Knowledge Hook + fetch_platform_public_knowledge tool
+    captured_calls = []
+
+    class FakeResp:
+        text = "You can view plans at https://qidvent.com/#software-plans and register at https://qidvent.com/register. How many branches does your store have so I can recommend the right plan?"
+
+    def fake_generate_content(**kwargs):
+        captured_calls.append(kwargs)
+        return FakeResp()
+
+    sa_cur = MagicMock()
+    sa_conn = MagicMock()
+    sa_conn.__enter__ = MagicMock(return_value=sa_conn)
+    sa_conn.__exit__ = MagicMock(return_value=False)
+    sa_conn.cursor.return_value.__enter__ = MagicMock(return_value=sa_cur)
+    sa_conn.cursor.return_value.__exit__ = MagicMock(return_value=False)
+    sa_cur.fetchone.side_effect = [
+        (26, "Qidvent Platform AI", "software_saas", "Hello", "formal", "", "Lina", "Multi-branch POS & Inventory", "", "", "", "", "Quadri Olamilekan", True, "QIDVENT", "x_api_key", "", "", "", "qidvent", "", "", True),
+    ]
+
+    with patch.object(sa, "get_conn", return_value=sa_conn), \
+         patch.object(sa, "_load_partner_public_profile", return_value={"api_base_url": "https://qidvent.com", "public_directory_url": "", "public_knowledge_api_url": "https://qidvent.com/api/v1/whatsflow-widget/public-knowledge", "sync_secret": "sec"}), \
+         patch.object(sa, "search_business_catalog", return_value=[]), \
+         patch.object(sa, "fetch_platform_public_knowledge_feed", return_value={"ok": True, "url": "https://qidvent.com/api/v1/whatsflow-widget/public-knowledge", "content_type": "application/json", "data": {"public_links": {"register_account": "https://qidvent.com/register"}, "plans": [{"name": "Starter", "monthly": 5000}]}}), \
+         patch.object(sa.client.models, "generate_content", side_effect=fake_generate_content):
+        out = sa.handle_widget_chat(26, "what are plan?", history=[{"role": "user", "content": "any link to Qidvent pricing?"}])
+
+    assert "https://qidvent.com/register" in out["reply"]
+    assert len(captured_calls) == 1
+    prompt_sent = captured_calls[0]["contents"]
+    assert "Official Website / Portal URL: https://qidvent.com" in prompt_sent
+    assert "LIVE PUBLIC KNOWLEDGE HOOK:" in prompt_sent
+    tool_names = [fn.__name__ for fn in (captured_calls[0]["config"].tools or [])]
+    assert "fetch_platform_public_knowledge" in tool_names
+
+
+
+
 
 
 

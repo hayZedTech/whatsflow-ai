@@ -100,7 +100,13 @@ interface PartnerConnector {
   created_at: string | null;
   tenant_count: number;
   unified_assistant_name?: string;
-  owners?: { user_id: number; email: string; full_name: string; role: string }[];
+  owner_user_id?: number | null;
+  primary_owner_email?: string | null;
+  primary_owner_name?: string | null;
+  widget_enabled?: boolean;
+  has_vault_pin?: boolean;
+  vault_reset_requested?: boolean;
+  owners?: { user_id: number; email: string; full_name: string; role: string; is_primary?: boolean }[];
 }
 
 interface PlatformBot {
@@ -221,6 +227,22 @@ export default function SuperAdminPage() {
   } | null>(null);
   const [syncingPartnerSlug, setSyncingPartnerSlug] = useState<string | null>(null);
   const [ownerAssignEmails, setOwnerAssignEmails] = useState<Record<string, string>>({});
+  const [primaryOwnerModal, setPrimaryOwnerModal] = useState<{
+    slug: string;
+    name: string;
+    currentEmail: string;
+    newEmail: string;
+    fullName: string;
+    updateExistingEmail: boolean;
+  } | null>(null);
+  const [notifyOwnerModal, setNotifyOwnerModal] = useState<{
+    slug: string;
+    name: string;
+    ownerEmail: string;
+    subject: string;
+    message: string;
+  } | null>(null);
+  const [savingPartnerModal, setSavingPartnerModal] = useState(false);
   const [togglingTenantId, setTogglingTenantId] = useState<number | null>(null);
   const [actionUserId, setActionUserId] = useState<number | null>(null);
   const [updatingHelpId, setUpdatingHelpId] = useState<number | null>(null);
@@ -1023,6 +1045,85 @@ export default function SuperAdminPage() {
     }
   }
 
+  async function handleResetVaultPasscode(slug: string, name: string) {
+    setSyncingPartnerSlug(slug);
+    setErrorMsg("");
+    setNotice("");
+    try {
+      const res = await apiFetch(`/api/v1/admin/partners/${encodeURIComponent(slug)}/reset-vault-passcode`, {
+        method: "POST",
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.detail || "Failed resetting Vault Passcode.");
+      setNotice(`Generated new Security Vault Passcode for ${name} and emailed it strictly to ${data.sent_to}.`);
+      await refreshSection(["partners"]);
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : "Reset failed");
+    } finally {
+      setSyncingPartnerSlug(null);
+    }
+  }
+
+  async function handleSavePrimaryOwnerModal(e: React.FormEvent) {
+    e.preventDefault();
+    if (!primaryOwnerModal || !primaryOwnerModal.newEmail.trim()) return;
+    setSavingPartnerModal(true);
+    setErrorMsg("");
+    setNotice("");
+    try {
+      const res = await apiFetch(
+        `/api/v1/admin/partners/${encodeURIComponent(primaryOwnerModal.slug)}/primary-owner`,
+        {
+          method: "PATCH",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            email: primaryOwnerModal.newEmail.trim(),
+            full_name: primaryOwnerModal.fullName.trim() || undefined,
+            update_existing_email: primaryOwnerModal.updateExistingEmail,
+          }),
+        }
+      );
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.detail || "Could not update Primary Owner.");
+      setNotice(`Primary Owner for ${primaryOwnerModal.name} updated to ${data.full_name || data.email} (${data.email}).`);
+      setPrimaryOwnerModal(null);
+      await refreshSection(["partners", "users"]);
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : "Primary Owner update failed");
+    } finally {
+      setSavingPartnerModal(false);
+    }
+  }
+
+  async function handleSendPartnerNotice(e: React.FormEvent) {
+    e.preventDefault();
+    if (!notifyOwnerModal || !notifyOwnerModal.subject.trim() || !notifyOwnerModal.message.trim()) return;
+    setSavingPartnerModal(true);
+    setErrorMsg("");
+    setNotice("");
+    try {
+      const res = await apiFetch(
+        `/api/v1/admin/partners/${encodeURIComponent(notifyOwnerModal.slug)}/notify-owner`,
+        {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            subject: notifyOwnerModal.subject.trim(),
+            message: notifyOwnerModal.message.trim(),
+          }),
+        }
+      );
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.detail || "Could not notify Business Owner.");
+      setNotice(`Notice emailed to Primary Business Owner (${data.sent_to}).`);
+      setNotifyOwnerModal(null);
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : "Notification failed");
+    } finally {
+      setSavingPartnerModal(false);
+    }
+  }
+
   async function handleSyncFromQidvent() {
     setSyncingTenants(true);
     setErrorMsg("");
@@ -1448,24 +1549,26 @@ export default function SuperAdminPage() {
             </div>
           </div>
           <div className="flex flex-wrap items-center gap-2.5">
-            <button
-              type="button"
-              onClick={() => {
-                setAdminConfirmNotes("");
-                setAdminConfirm({
-                  title: "Switch to Business Owner Console?",
-                  message: "Leave Super Admin Console and manage Businesses, Unified AI Names, and Store Owners?",
-                  confirmLabel: "Open Business Console",
-                  tone: "indigo",
-                  onConfirm: async () => {
-                    window.location.href = "/business";
-                  },
-                });
-              }}
-              className="px-3 py-1.5 rounded-xl bg-sky-600 hover:bg-sky-700 text-white text-xs font-bold cursor-pointer"
-            >
-              Business Owner Console
-            </button>
+            {authStatus?.is_business_owner && (
+              <button
+                type="button"
+                onClick={() => {
+                  setAdminConfirmNotes("");
+                  setAdminConfirm({
+                    title: "Switch to Business Owner Console?",
+                    message: "Leave Super Admin Console and open your Business Owner Console?",
+                    confirmLabel: "Open Business Console",
+                    tone: "indigo",
+                    onConfirm: async () => {
+                      window.location.href = "/business";
+                    },
+                  });
+                }}
+                className="px-3 py-1.5 rounded-xl bg-sky-600 hover:bg-sky-700 text-white text-xs font-bold cursor-pointer"
+              >
+                Business Owner Console
+              </button>
+            )}
             <button
               type="button"
               onClick={() => {
@@ -1492,20 +1595,24 @@ export default function SuperAdminPage() {
               role={authStatus?.user?.role || "super_admin"}
               avatarUrl={authStatus?.user?.avatar_url}
               isSuperAdmin={true}
-              isBusinessOwner={true}
+              isBusinessOwner={Boolean(authStatus?.is_business_owner)}
               onOpenAccount={() => setShowAccountModal(true)}
-              onSwitchToBusiness={() => {
-                setAdminConfirmNotes("");
-                setAdminConfirm({
-                  title: "Switch to Business Owner Console?",
-                  message: "Leave Super Admin Console and open the Business Owner Console?",
-                  confirmLabel: "Open Business Console",
-                  tone: "indigo",
-                  onConfirm: async () => {
-                    window.location.href = "/business";
-                  },
-                });
-              }}
+              onSwitchToBusiness={
+                authStatus?.is_business_owner
+                  ? () => {
+                      setAdminConfirmNotes("");
+                      setAdminConfirm({
+                        title: "Switch to Business Owner Console?",
+                        message: "Leave Super Admin Console and open your Business Owner Console?",
+                        confirmLabel: "Open Business Console",
+                        tone: "indigo",
+                        onConfirm: async () => {
+                          window.location.href = "/business";
+                        },
+                      });
+                    }
+                  : undefined
+              }
               onSwitchToOwner={() => {
                 const targetUrl = myStores.length > 0 ? `/?biz=${myStores[0].id}` : "/";
                 const targetName = myStores.length > 0 ? myStores[0].name : "Store Owner Dashboard";
@@ -2933,8 +3040,24 @@ export default function SuperAdminPage() {
                           </span>
                         </div>
                         <p className="text-[11px] text-gray-500 font-mono mt-0.5">
-                          Secret: {p.secret_preview} | {p.tenant_count} synced store(s) | AI Name: {p.unified_assistant_name || "Lina"}
+                          Secret: {p.secret_preview} | {p.tenant_count} store(s) | AI: {p.unified_assistant_name || "Lina"} | Widget: {p.widget_enabled === false ? "Paused" : "Active"}
                         </p>
+                        <div className="flex flex-wrap items-center gap-1.5 mt-1">
+                          <span
+                            className={`px-2 py-0.5 rounded-full text-[10px] font-bold ${
+                              p.has_vault_pin
+                                ? "bg-emerald-50 text-emerald-700 border border-emerald-200"
+                                : "bg-slate-100 text-slate-600 border border-slate-200"
+                            }`}
+                          >
+                            {p.has_vault_pin ? "Vault Passcode Set" : "Vault Passcode Not Set"}
+                          </span>
+                          {p.vault_reset_requested && (
+                            <span className="px-2 py-0.5 rounded-full text-[10px] font-extrabold bg-amber-100 text-amber-900 border border-amber-300">
+                              Passcode Reset Requested
+                            </span>
+                          )}
+                        </div>
                       </div>
                     </div>
                     {p.api_base_url && (
@@ -2944,8 +3067,15 @@ export default function SuperAdminPage() {
                     )}
                     {/* Business Owners Management */}
                     <div className="rounded-xl bg-slate-50 dark:bg-slate-800/60 border border-gray-200 dark:border-slate-700/80 p-2.5 space-y-2">
-                      <div className="text-[10px] font-extrabold uppercase text-gray-500">
-                        Business Owners ({(p.owners || []).length})
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="text-[10px] font-extrabold uppercase text-gray-500">
+                          Business Owners ({(p.owners || []).length})
+                        </span>
+                        {p.primary_owner_email && (
+                          <span className="text-[10px] font-semibold text-indigo-700 dark:text-indigo-300 truncate">
+                            Primary Gmail: {p.primary_owner_email}
+                          </span>
+                        )}
                       </div>
                       <div className="flex flex-wrap gap-1.5">
                         {(p.owners || []).map((o) => (
@@ -2954,14 +3084,21 @@ export default function SuperAdminPage() {
                             className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-full text-[11px] font-semibold bg-white dark:bg-slate-900 border border-gray-200 dark:border-slate-700"
                           >
                             <span>{o.full_name || o.email}</span>
-                            <button
-                              type="button"
-                              title="Remove Business Owner"
-                              onClick={() => void handleRemovePartnerOwner(p.slug, o.user_id)}
-                              className="text-rose-500 hover:text-rose-700 font-black cursor-pointer"
-                            >
-                              &times;
-                            </button>
+                            {o.is_primary && (
+                              <span className="px-1.5 py-0 rounded-full text-[9px] font-black uppercase bg-indigo-100 text-indigo-800">
+                                Primary
+                              </span>
+                            )}
+                            {!o.is_primary && (
+                              <button
+                                type="button"
+                                title="Remove Co-Owner"
+                                onClick={() => void handleRemovePartnerOwner(p.slug, o.user_id)}
+                                className="text-rose-500 hover:text-rose-700 font-black cursor-pointer"
+                              >
+                                &times;
+                              </button>
+                            )}
                           </span>
                         ))}
                       </div>
@@ -3015,6 +3152,53 @@ export default function SuperAdminPage() {
                           <ButtonLoader busy={syncingPartnerSlug === p.slug} busyText="Syncing..." idleText="Sync Stores" />
                         </button>
                       )}
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setAdminConfirmNotes("");
+                          setAdminConfirm({
+                            title: `Send New Vault Passcode for ${p.name}?`,
+                            message: `Generate a fresh Security Vault Passcode and email it strictly to Primary Owner (${p.primary_owner_email || "No Gmail set"})?`,
+                            confirmLabel: "Email New Passcode",
+                            tone: "indigo",
+                            onConfirm: async () => handleResetVaultPasscode(p.slug, p.name),
+                          });
+                        }}
+                        className="px-2.5 py-1 rounded-lg bg-indigo-50 dark:bg-indigo-950/50 text-indigo-700 dark:text-indigo-200 border border-indigo-200 dark:border-indigo-500/40 text-[11px] font-bold cursor-pointer"
+                      >
+                        Email New Vault Passcode
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setPrimaryOwnerModal({
+                            slug: p.slug,
+                            name: p.name,
+                            currentEmail: p.primary_owner_email || "",
+                            newEmail: p.primary_owner_email || "",
+                            fullName: p.primary_owner_name || "",
+                            updateExistingEmail: Boolean(p.owner_user_id),
+                          })
+                        }
+                        className="px-2.5 py-1 rounded-lg bg-sky-50 dark:bg-sky-950/50 text-sky-700 dark:text-sky-200 border border-sky-200 dark:border-sky-500/40 text-[11px] font-bold cursor-pointer"
+                      >
+                        Update Primary Gmail
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setNotifyOwnerModal({
+                            slug: p.slug,
+                            name: p.name,
+                            ownerEmail: p.primary_owner_email || "",
+                            subject: `Important notice regarding ${p.name}`,
+                            message: "",
+                          })
+                        }
+                        className="px-2.5 py-1 rounded-lg bg-emerald-50 dark:bg-emerald-950/50 text-emerald-700 dark:text-emerald-200 border border-emerald-200 dark:border-emerald-500/40 text-[11px] font-bold cursor-pointer"
+                      >
+                        Notify Owner
+                      </button>
                       <button
                         type="button"
                         onClick={() => {
@@ -4087,6 +4271,134 @@ export default function SuperAdminPage() {
               </button>
             </div>
           </div>
+        </div>
+      )}
+      {/* PRIMARY OWNER EMAIL / TRANSFER MODAL */}
+      {primaryOwnerModal && (
+        <div className="fixed inset-0 z-50 bg-black/60 backdrop-blur-[2px] flex items-center justify-center p-4">
+          <form
+            onSubmit={handleSavePrimaryOwnerModal}
+            className="bg-white dark:bg-slate-900 rounded-2xl border border-gray-200 dark:border-slate-700 w-full max-w-md p-5 space-y-3"
+          >
+            <div className="flex items-center justify-between">
+              <h3 className="text-sm font-extrabold">Update Primary Owner ({primaryOwnerModal.name})</h3>
+              <button
+                type="button"
+                onClick={() => setPrimaryOwnerModal(null)}
+                className="text-xs font-bold text-gray-400 cursor-pointer"
+              >
+                Close
+              </button>
+            </div>
+            <p className="text-[11px] text-gray-500">
+              Update the Primary Owner&apos;s Gmail if they lost access, or transfer primary ownership to another registered account before sending a new Vault Passcode.
+            </p>
+            <div>
+              <label className="block text-[11px] font-bold mb-1">Primary Owner Gmail *</label>
+              <input
+                type="email"
+                required
+                value={primaryOwnerModal.newEmail}
+                onChange={(e) => setPrimaryOwnerModal((p) => (p ? { ...p, newEmail: e.target.value } : p))}
+                className="w-full bg-gray-50 dark:bg-slate-800 border border-gray-300 dark:border-slate-700 rounded-xl px-3 py-2 text-xs"
+              />
+            </div>
+            <div>
+              <label className="block text-[11px] font-bold mb-1">Full Name (Optional)</label>
+              <input
+                value={primaryOwnerModal.fullName}
+                onChange={(e) => setPrimaryOwnerModal((p) => (p ? { ...p, fullName: e.target.value } : p))}
+                className="w-full bg-gray-50 dark:bg-slate-800 border border-gray-300 dark:border-slate-700 rounded-xl px-3 py-2 text-xs"
+              />
+            </div>
+            <label className="flex items-center gap-2 text-[11px] font-semibold cursor-pointer">
+              <input
+                type="checkbox"
+                checked={primaryOwnerModal.updateExistingEmail}
+                onChange={(e) =>
+                  setPrimaryOwnerModal((p) => (p ? { ...p, updateExistingEmail: e.target.checked } : p))
+                }
+              />
+              <span>Update existing Primary Owner&apos;s lost Gmail directly (uncheck to transfer to another user)</span>
+            </label>
+            <div className="flex justify-end gap-2 pt-2">
+              <button
+                type="button"
+                onClick={() => setPrimaryOwnerModal(null)}
+                className="px-3.5 py-2 rounded-xl bg-gray-100 dark:bg-slate-800 text-xs font-bold cursor-pointer"
+              >
+                Cancel
+              </button>
+              <button
+                type="submit"
+                disabled={savingPartnerModal}
+                className="px-4 py-2 rounded-xl bg-sky-600 text-white text-xs font-extrabold cursor-pointer"
+              >
+                <ButtonLoader busy={savingPartnerModal} busyText="Updating..." idleText="Save Primary Owner" />
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
+
+      {/* NOTIFY BUSINESS OWNER MODAL */}
+      {notifyOwnerModal && (
+        <div className="fixed inset-0 z-50 bg-black/60 backdrop-blur-[2px] flex items-center justify-center p-4">
+          <form
+            onSubmit={handleSendPartnerNotice}
+            className="bg-white dark:bg-slate-900 rounded-2xl border border-gray-200 dark:border-slate-700 w-full max-w-md p-5 space-y-3"
+          >
+            <div className="flex items-center justify-between">
+              <h3 className="text-sm font-extrabold">Notify Business Owner ({notifyOwnerModal.name})</h3>
+              <button
+                type="button"
+                onClick={() => setNotifyOwnerModal(null)}
+                className="text-xs font-bold text-gray-400 cursor-pointer"
+              >
+                Close
+              </button>
+            </div>
+            <p className="text-[11px] text-gray-500">
+              Recipient: <strong>{notifyOwnerModal.ownerEmail || "No primary email"}</strong>
+            </p>
+            <div>
+              <label className="block text-[11px] font-bold mb-1">Subject *</label>
+              <input
+                required
+                value={notifyOwnerModal.subject}
+                onChange={(e) => setNotifyOwnerModal((p) => (p ? { ...p, subject: e.target.value } : p))}
+                className="w-full bg-gray-50 dark:bg-slate-800 border border-gray-300 dark:border-slate-700 rounded-xl px-3 py-2 text-xs"
+              />
+            </div>
+            <div>
+              <label className="block text-[11px] font-bold mb-1">Advisory Message *</label>
+              <textarea
+                rows={4}
+                required
+                minLength={5}
+                value={notifyOwnerModal.message}
+                onChange={(e) => setNotifyOwnerModal((p) => (p ? { ...p, message: e.target.value } : p))}
+                placeholder="Explain what needs attention on their Business setup or API..."
+                className="w-full bg-gray-50 dark:bg-slate-800 border border-gray-300 dark:border-slate-700 rounded-xl px-3 py-2 text-xs"
+              />
+            </div>
+            <div className="flex justify-end gap-2 pt-2">
+              <button
+                type="button"
+                onClick={() => setNotifyOwnerModal(null)}
+                className="px-3.5 py-2 rounded-xl bg-gray-100 dark:bg-slate-800 text-xs font-bold cursor-pointer"
+              >
+                Cancel
+              </button>
+              <button
+                type="submit"
+                disabled={savingPartnerModal}
+                className="px-4 py-2 rounded-xl bg-emerald-600 text-white text-xs font-extrabold cursor-pointer"
+              >
+                <ButtonLoader busy={savingPartnerModal} busyText="Sending..." idleText="Send Notice" />
+              </button>
+            </div>
+          </form>
         </div>
       )}
     </div>

@@ -20,7 +20,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse, PlainTextResponse, Response, StreamingResponse
 from pydantic import BaseModel, Field
 import auth
-from catalog_rag import ingest_catalog_pdf, ingest_catalog_text, ingest_catalog_url
+from catalog_rag import _validate_public_http_url, ingest_catalog_pdf, ingest_catalog_text, ingest_catalog_url
 from cloudinary_storage import upload_to_cloudinary
 import email_service
 from db import (
@@ -40,6 +40,7 @@ from sales_agent import (
     build_multi_hat_picker_message,
     dispatch_business_webhook,
     fetch_live_business_data,
+    fetch_platform_public_knowledge_feed,
     get_phone_workspace_hats,
     handle_demo_whatsapp_message,
     handle_global_whatsapp_message,
@@ -480,6 +481,7 @@ class BusinessPortalCreateRequest(BaseModel):
 class BusinessPortalUpdateRequest(BaseModel):
     name: Optional[str] = None
     assistant_name: Optional[str] = None
+    ai_tone: Optional[str] = None
     welcome_message: Optional[str] = None
     business_summary: Optional[str] = None
     escalation_phone: Optional[str] = None
@@ -491,7 +493,52 @@ class BusinessPortalUpdateRequest(BaseModel):
     webhook_url: Optional[str] = None
     webhook_secret: Optional[str] = None
     enable_public_widget: Optional[bool] = None
+    public_knowledge_api_url: Optional[str] = None
     rotate_secret: bool = False
+    vault_pin: Optional[str] = None
+
+
+class BusinessVaultKnowledgeTextRequest(BaseModel):
+    filename: str = Field(default="platform_faq.txt", min_length=1, max_length=120)
+    raw_text: str = Field(..., min_length=10)
+    vault_pin: Optional[str] = None
+
+
+class BusinessVaultKnowledgeUrlRequest(BaseModel):
+    url: str = Field(..., min_length=8)
+    follow_links: bool = True
+    filename: Optional[str] = None
+    vault_pin: Optional[str] = None
+
+
+class BusinessVaultTestHookRequest(BaseModel):
+    url: Optional[str] = None
+    vault_pin: Optional[str] = None
+
+
+class BusinessVaultSetupRequest(BaseModel):
+    pin: str = Field(..., min_length=4, max_length=32)
+    confirm_pin: str = Field(..., min_length=4, max_length=32)
+
+
+class BusinessVaultVerifyRequest(BaseModel):
+    pin: str = Field(..., min_length=1)
+
+
+class BusinessCoOwnerAddRequest(BaseModel):
+    email: str = Field(..., min_length=4)
+    full_name: Optional[str] = None
+
+
+class AdminPartnerPrimaryOwnerRequest(BaseModel):
+    email: str = Field(..., min_length=4)
+    full_name: Optional[str] = None
+    update_existing_email: bool = False
+
+
+class AdminPartnerNotifyRequest(BaseModel):
+    subject: str = Field(..., min_length=3)
+    message: str = Field(..., min_length=5)
 
 
 class BusinessOwnerEditStoreOwnerRequest(BaseModel):
@@ -918,10 +965,15 @@ def _assert_actor_business_access(business_id: int, actor: dict) -> None:
     if uid is None:
         return
     ctx = _get_actor_business_access_context(business_id, actor)
-    if ctx["is_super_admin"] or ctx["is_partner_owner"]:
+    if ctx["is_super_admin"]:
         return
     if ctx["is_platform_bot"]:
-        raise HTTPException(status_code=403, detail="Business Owner or Super Admin access required for Platform AI.")
+        raise HTTPException(
+            status_code=403,
+            detail="Platform AI Brain & Knowledge Base can only be managed inside the Security Vault using the Vault Passcode.",
+        )
+    if ctx["is_partner_owner"]:
+        return
     if ctx["owner_uid"] != uid and not ctx["is_member"]:
         raise HTTPException(status_code=403, detail="You do not have permission to access this business.")
     if ctx["biz_status"] == "pending_approval":
@@ -2025,20 +2077,24 @@ async def demo_sandbox_chat(payload: DemoChatRequest, request: Request) -> dict:
 
 
 def _resolve_widget_whatsapp_digits(cur, return_meta: bool = False) -> tuple:
-    """Return (platform_biz_id, assistant_name, bot_name, public_whatsapp_digits[, store_code, partner_slug])."""
+    """Return (platform_biz_id, assistant_name, bot_name, public_whatsapp_digits[, store_code, partner_slug, widget_enabled])."""
     cur.execute(
         """
-        SELECT id, COALESCE(assistant_name, 'Lina'), name, COALESCE(whatsapp_display_number, ''),
-               COALESCE(store_code, ''), COALESCE(partner_slug, '')
-        FROM whatsflow_businesses
-        WHERE COALESCE(is_platform_bot, FALSE) = TRUE
-        ORDER BY (COALESCE(partner_slug, '') <> '') DESC, id ASC
+        SELECT b.id, COALESCE(b.assistant_name, 'Lina'), b.name, COALESCE(b.whatsapp_display_number, ''),
+               COALESCE(b.store_code, ''), COALESCE(b.partner_slug, ''),
+               COALESCE((SELECT p.widget_enabled FROM whatsflow_partner_platforms p WHERE LOWER(p.slug) = LOWER(COALESCE(b.partner_slug, '')) LIMIT 1), TRUE)
+        FROM whatsflow_businesses b
+        WHERE COALESCE(b.is_platform_bot, FALSE) = TRUE
+        ORDER BY (COALESCE(b.partner_slug, '') <> '') DESC, b.id ASC
         LIMIT 1
         """
     )
     row = cur.fetchone()
     if not row:
         raise HTTPException(status_code=404, detail="Platform AI is not initialized yet.")
+    widget_enabled = bool(row[6]) if len(row) > 6 else True
+    if not widget_enabled:
+        raise HTTPException(status_code=403, detail="Chat widget is currently disabled by the business administrator.")
     raw_num = (row[3] or "").strip() or os.getenv("WHATSAPP_PUBLIC_NUMBER", "").strip() or os.getenv("QIDVENT_WHATSAPP_NUMBER", "").strip()
     digits = "".join(ch for ch in raw_num if ch.isdigit())
     base = (int(row[0]), (row[1] or "Lina"), (row[2] or "Platform AI"), digits)
@@ -2054,6 +2110,8 @@ def _resolve_partner_widget_bot(cur, partner_slug: str) -> tuple[int, str, str, 
     p_cfg = _resolve_partner_config(cur, clean_slug)
     if not p_cfg or p_cfg.get("status") != "active":
         raise HTTPException(status_code=404, detail=f"Partner connector '{clean_slug}' not found or inactive.")
+    if p_cfg.get("widget_enabled") is False:
+        raise HTTPException(status_code=403, detail="Chat widget is currently disabled by the business administrator.")
     p_bot_id = p_cfg.get("platform_business_id")
     if p_bot_id:
         cur.execute(
@@ -2114,6 +2172,7 @@ def get_partner_widget_config(partner_slug: str) -> dict:
         "bot_name": _clean_brand_display_name(bot_name, True),
         "store_code": clean_slug.upper()[:16],
         "whatsapp_number": wa_digits or None,
+        "widget_enabled": True,
         "public_stores": public_stores,
     }
 
@@ -2265,6 +2324,7 @@ def get_public_widget_config(
         "bot_name": bot_name,
         "store_code": bot_code,
         "whatsapp_number": wa_digits or None,
+        "widget_enabled": True,
         "public_stores": public_stores,
     }
 
@@ -2397,7 +2457,7 @@ def serve_universal_widget_script(request: Request) -> Response:
   var wrap = document.createElement('div');
   wrap.style.cssText = 'position:fixed;bottom:20px;right:20px;z-index:2147483000;font-family:system-ui,-apple-system,sans-serif;';
   var box = document.createElement('div');
-  box.style.cssText = 'display:none;flex-direction:column;width:350px;max-width:calc(100vw - 32px);height:470px;max-height:calc(100vh - 100px);background:#fff;border:1px solid #e2e8f0;border-radius:18px;box-shadow:0 20px 50px rgba(15,23,42,.22);overflow:hidden;margin-bottom:10px;';
+  box.style.cssText = 'display:none;flex-direction:column;width:350px;max-width:calc(100vw - 32px);height:470px;max-height:calc(100vh - 100px);background:#fff;border:1px solid #cbd5e1;border-radius:18px;box-shadow:0 28px 70px -10px rgba(15,23,42,.52),0 12px 30px -8px rgba(15,23,42,.34),0 0 0 1px rgba(15,23,42,.12);overflow:hidden;margin-bottom:10px;';
   box.innerHTML = '<div style="background:#0f172a;color:#fff;padding:12px 14px;display:flex;justify-content:space-between;align-items:center;"><div><div id="wf-title" style="font-weight:700;font-size:14px;">AI Assistant</div><div style="font-size:11px;color:#34d399;">Online</div></div><button id="wf-close" style="background:none;border:none;color:#fff;font-size:18px;cursor:pointer;">&times;</button></div>'
     + '<div id="wf-msgs" style="flex:1;overflow-y:auto;padding:12px;background:#f8fafc;display:flex;flex-direction:column;gap:8px;font-size:13px;"></div>'
     + '<div style="padding:12px 10px;border-top:1px solid #e2e8f0;background:#fff;display:flex;flex-direction:column;gap:12px;">'
@@ -2405,7 +2465,8 @@ def serve_universal_widget_script(request: Request) -> Response:
     + '<a id="wf-wa" target="_blank" rel="noopener noreferrer" style="display:none;margin-top:2px;text-align:center;background:#25D366;color:#fff;text-decoration:none;font-weight:700;font-size:12px;padding:9px;border-radius:10px;">Chat on WhatsApp</a></div>';
   var btn = document.createElement('button');
   btn.textContent = 'Chat with AI';
-  btn.style.cssText = 'background:#0f172a;color:#fff;border:none;border-radius:999px;padding:12px 18px;font-weight:700;font-size:13px;cursor:pointer;box-shadow:0 10px 25px rgba(15,23,42,.25);';
+  btn.style.cssText = 'background:#0f172a;color:#fff;border:1px solid rgba(255,255,255,.2);border-radius:999px;padding:12px 18px;font-weight:700;font-size:13px;cursor:pointer;box-shadow:0 18px 40px -6px rgba(15,23,42,.55),0 8px 18px -4px rgba(15,23,42,.35);';
+  wrap.style.display = 'none';
   wrap.appendChild(box); wrap.appendChild(btn); document.body.appendChild(wrap);
   var msgsEl = box.querySelector('#wf-msgs'), inEl = box.querySelector('#wf-in'), waEl = box.querySelector('#wf-wa'), titleEl = box.querySelector('#wf-title');
   function addMsg(role, text) {{
@@ -2420,13 +2481,15 @@ def serve_universal_widget_script(request: Request) -> Response:
     waEl.href = 'https://wa.me/' + d + '?text=' + encodeURIComponent(msg.slice(0, 350));
     waEl.style.display = 'block';
   }}
-  fetch(base + '/api/v1/widget/config?widget_key=' + encodeURIComponent(key)).then(function(r){{ return r.json(); }}).then(function(data){{
-    cfg = data || cfg;
+  fetch(base + '/api/v1/widget/config?widget_key=' + encodeURIComponent(key)).then(function(r){{ if (!r.ok) return null; return r.json(); }}).then(function(data){{
+    if (!data || data.widget_enabled === false) {{ wrap.remove(); return; }}
+    cfg = data;
+    wrap.style.display = 'block';
     titleEl.textContent = (cfg.assistant_name || 'Lina') + ' - ' + (cfg.business_name || 'Support');
     btn.textContent = 'Chat with ' + (cfg.business_name || 'Us');
     addMsg('assistant', cfg.welcome_message || 'Hello! How can I help you today?');
     refreshWa('');
-  }}).catch(function(){{ addMsg('assistant', 'Hello! How can I help you today?'); }});
+  }}).catch(function(){{ wrap.remove(); }});
   btn.onclick = function(){{ open = !open; box.style.display = open ? 'flex' : 'none'; }};
   box.querySelector('#wf-close').onclick = function(){{ open = false; box.style.display = 'none'; }};
   box.querySelector('#wf-form').onsubmit = function(e){{
@@ -3668,7 +3731,8 @@ def _resolve_partner_config(cur, partner_slug: str) -> dict | None:
         """
         SELECT id, slug, name, COALESCE(api_base_url, ''), COALESCE(tenants_sync_url, ''),
                COALESCE(public_directory_url, ''), sync_secret, platform_business_id,
-               COALESCE(whatsapp_number, ''), COALESCE(status, 'active'), created_at
+               COALESCE(whatsapp_number, ''), COALESCE(status, 'active'), created_at,
+               COALESCE(widget_enabled, TRUE), COALESCE(public_knowledge_api_url, '')
         FROM whatsflow_partner_platforms
         WHERE LOWER(slug) = %s
         LIMIT 1
@@ -3689,6 +3753,8 @@ def _resolve_partner_config(cur, partner_slug: str) -> dict | None:
             "whatsapp_number": row[8],
             "status": row[9],
             "created_at": row[10].isoformat() if row[10] else None,
+            "widget_enabled": bool(row[11]) if len(row) > 11 else True,
+            "public_knowledge_api_url": (row[12] or "") if len(row) > 12 else "",
         }
     if clean_slug == "qidvent":
         env_secret = os.getenv("QIDVENT_SYNC_SECRET", "").strip()
@@ -4001,26 +4067,41 @@ def list_admin_partners() -> list[dict]:
                       AND (LOWER(COALESCE(b.partner_slug, '')) = LOWER(p.slug)
                            OR (LOWER(p.slug) = 'qidvent' AND COALESCE(b.partner_slug, '') = '' AND COALESCE(b.external_store_id, '') <> ''))
                    ) AS tenant_count,
-                   COALESCE(pb.assistant_name, 'Lina') AS unified_assistant_name
+                   COALESCE(pb.assistant_name, 'Lina') AS unified_assistant_name,
+                   p.owner_user_id,
+                   COALESCE(pu.email, ''),
+                   COALESCE(pu.full_name, ''),
+                   COALESCE(p.widget_enabled, TRUE),
+                   (COALESCE(p.vault_pin_hash, '') <> '') AS has_vault_pin,
+                   COALESCE(p.vault_reset_requested, FALSE) AS vault_reset_requested,
+                   COALESCE(p.public_knowledge_api_url, '') AS public_knowledge_api_url
             FROM whatsflow_partner_platforms p
             LEFT JOIN whatsflow_businesses pb ON pb.id = p.platform_business_id
-            ORDER BY (COALESCE(p.status, 'active') = 'pending_review') DESC, p.id ASC
+            LEFT JOIN whatsflow_users pu ON pu.id = p.owner_user_id
+            ORDER BY COALESCE(p.vault_reset_requested, FALSE) DESC, (COALESCE(p.status, 'active') = 'pending_review') DESC, p.id ASC
             """
         )
         rows = cur.fetchall()
         cur.execute(
             """
-            SELECT po.partner_id, u.id, u.email, COALESCE(u.full_name, ''), po.role
+            SELECT po.partner_id, u.id, u.email, COALESCE(u.full_name, ''), po.role, p.owner_user_id
             FROM whatsflow_partner_owners po
             JOIN whatsflow_users u ON u.id = po.user_id
-            ORDER BY po.id ASC
+            JOIN whatsflow_partner_platforms p ON p.id = po.partner_id
+            ORDER BY (u.id = p.owner_user_id) DESC, po.id ASC
             """
         )
         owner_rows = cur.fetchall()
     owners_by_partner: dict[int, list[dict]] = defaultdict(list)
     for o in owner_rows:
         owners_by_partner[int(o[0])].append(
-            {"user_id": int(o[1]), "email": o[2], "full_name": o[3], "role": o[4]}
+            {
+                "user_id": int(o[1]),
+                "email": o[2],
+                "full_name": o[3],
+                "role": o[4],
+                "is_primary": o[5] == o[1],
+            }
         )
     return [
         {
@@ -4038,6 +4119,13 @@ def list_admin_partners() -> list[dict]:
             "created_at": r[10].isoformat() if r[10] else None,
             "tenant_count": int(r[11] or 0),
             "unified_assistant_name": (r[12] if len(r) > 12 else "Lina") or "Lina",
+            "owner_user_id": r[13] if len(r) > 13 else None,
+            "primary_owner_email": (r[14] or None) if len(r) > 14 else None,
+            "primary_owner_name": (r[15] or None) if len(r) > 15 else None,
+            "widget_enabled": bool(r[16]) if len(r) > 16 else True,
+            "has_vault_pin": bool(r[17]) if len(r) > 17 else False,
+            "vault_reset_requested": bool(r[18]) if len(r) > 18 else False,
+            "public_knowledge_api_url": (r[19] or "") if len(r) > 19 else "",
             "owners": owners_by_partner.get(int(r[0]), []),
         }
         for r in rows
@@ -4091,22 +4179,160 @@ def assign_admin_partner_owner(partner_slug: str, payload: PartnerOwnerAssignReq
             """,
             (p_row[0], u_row[0]),
         )
+        cur.execute(
+            "UPDATE whatsflow_partner_platforms SET owner_user_id = COALESCE(owner_user_id, %s) WHERE id = %s",
+            (u_row[0], p_row[0]),
+        )
     return {"partner_slug": clean_slug, "partner_name": p_row[1], "user_id": u_row[0], "email": u_row[1], "full_name": u_row[2]}
 
 
 @app.delete("/api/v1/admin/partners/{partner_slug}/owners/{user_id}", tags=["Partner Connectors"], dependencies=[Depends(auth.require_super_admin)])
 def remove_admin_partner_owner(partner_slug: str, user_id: int) -> dict:
-    """Remove Business Owner access for a user from a Partner Business."""
+    """Remove Co-Owner access for a user from a Partner Business (Primary Owner is protected unless transferred)."""
     ensure_schema_updates()
     clean_slug = _normalize_partner_slug(partner_slug)
     with get_conn() as conn, conn.cursor() as cur:
-        cur.execute("SELECT id FROM whatsflow_partner_platforms WHERE LOWER(slug) = %s LIMIT 1", (clean_slug,))
+        cur.execute("SELECT id, owner_user_id FROM whatsflow_partner_platforms WHERE LOWER(slug) = %s LIMIT 1", (clean_slug,))
         p_row = cur.fetchone()
         if not p_row:
             raise HTTPException(status_code=404, detail=f"Business '{clean_slug}' not found.")
+        if p_row[1] == user_id:
+            raise HTTPException(status_code=400, detail="Primary Business Owner cannot be deleted directly. Use Update / Transfer Primary Owner instead.")
         cur.execute("DELETE FROM whatsflow_partner_owners WHERE partner_id = %s AND user_id = %s", (p_row[0], user_id))
-        cur.execute("UPDATE whatsflow_partner_platforms SET owner_user_id = NULL WHERE id = %s AND owner_user_id = %s", (p_row[0], user_id))
     return {"ok": True, "partner_slug": clean_slug, "removed_user_id": user_id}
+
+
+@app.patch("/api/v1/admin/partners/{partner_slug}/primary-owner", tags=["Partner Connectors"], dependencies=[Depends(auth.require_super_admin)])
+def update_admin_partner_primary_owner(partner_slug: str, payload: AdminPartnerPrimaryOwnerRequest) -> dict:
+    """Super Admin updates a lost Primary Owner Gmail or transfers Primary Ownership cleanly."""
+    ensure_schema_updates()
+    clean_slug = _normalize_partner_slug(partner_slug)
+    clean_email = payload.email.strip().lower()
+    if "@" not in clean_email or "." not in clean_email.split("@", 1)[-1]:
+        raise HTTPException(status_code=400, detail="Please enter a valid email address.")
+    with get_conn() as conn, conn.cursor() as cur:
+        cur.execute("SELECT id, name, owner_user_id FROM whatsflow_partner_platforms WHERE LOWER(slug) = %s LIMIT 1", (clean_slug,))
+        p_row = cur.fetchone()
+        if not p_row:
+            raise HTTPException(status_code=404, detail=f"Business '{clean_slug}' not found.")
+        partner_id, biz_name, current_owner_id = int(p_row[0]), p_row[1], p_row[2]
+        if payload.update_existing_email and current_owner_id:
+            cur.execute("SELECT 1 FROM whatsflow_users WHERE LOWER(email) = %s AND id <> %s LIMIT 1", (clean_email, current_owner_id))
+            if cur.fetchone():
+                raise HTTPException(status_code=409, detail=f"Another account is already registered with {clean_email}.")
+            cur.execute(
+                """
+                UPDATE whatsflow_users
+                SET email = %s,
+                    full_name = COALESCE(NULLIF(%s, ''), full_name),
+                    email_verified = TRUE
+                WHERE id = %s
+                RETURNING id, email, COALESCE(full_name, '')
+                """,
+                (clean_email, (payload.full_name or "").strip(), current_owner_id),
+            )
+            u_row = cur.fetchone()
+            target_uid = int(u_row[0])
+        else:
+            cur.execute("SELECT id, email, COALESCE(full_name, '') FROM whatsflow_users WHERE LOWER(email) = %s LIMIT 1", (clean_email,))
+            u_row = cur.fetchone()
+            if not u_row:
+                raise HTTPException(status_code=404, detail=f"No registered WhatsFlow account found for '{clean_email}'.")
+            target_uid = int(u_row[0])
+            cur.execute("UPDATE whatsflow_partner_platforms SET owner_user_id = %s WHERE id = %s", (target_uid, partner_id))
+            cur.execute(
+                "INSERT INTO whatsflow_partner_owners (partner_id, user_id, role) VALUES (%s, %s, 'business_owner') ON CONFLICT (partner_id, user_id) DO NOTHING",
+                (partner_id, target_uid),
+            )
+    return {
+        "partner_slug": clean_slug,
+        "partner_name": biz_name,
+        "owner_user_id": target_uid,
+        "email": u_row[1],
+        "full_name": u_row[2],
+    }
+
+
+@app.post("/api/v1/admin/partners/{partner_slug}/reset-vault-passcode", tags=["Partner Connectors"], dependencies=[Depends(auth.require_super_admin)])
+def reset_admin_partner_vault_passcode(partner_slug: str) -> dict:
+    """Super Admin generates a fresh Security Vault Passcode and emails it strictly to the Primary Business Owner's Gmail."""
+    ensure_schema_updates()
+    clean_slug = _normalize_partner_slug(partner_slug)
+    new_passcode = f"WF{secrets.randbelow(900000) + 100000}"
+    pin_hash = auth.hash_password(new_passcode)
+    with get_conn() as conn, conn.cursor() as cur:
+        cur.execute(
+            """
+            SELECT p.id, p.name, p.owner_user_id, COALESCE(u.email, ''), COALESCE(u.full_name, '')
+            FROM whatsflow_partner_platforms p
+            LEFT JOIN whatsflow_users u ON u.id = p.owner_user_id
+            WHERE LOWER(p.slug) = %s
+            LIMIT 1
+            """,
+            (clean_slug,),
+        )
+        row = cur.fetchone()
+        if not row:
+            raise HTTPException(status_code=404, detail=f"Business '{clean_slug}' not found.")
+        if not row[2] or not (row[3] or "").strip():
+            raise HTTPException(status_code=400, detail="Assign or update the Primary Owner email before resetting the Vault Passcode.")
+        cur.execute(
+            """
+            UPDATE whatsflow_partner_platforms
+            SET vault_pin_hash = %s, vault_reset_requested = FALSE, vault_reset_requested_at = NULL
+            WHERE id = %s
+            """,
+            (pin_hash, row[0]),
+        )
+    mail_res = email_service.send_vault_passcode_email(row[3], row[4], row[1], new_passcode, reset_by_admin=True)
+    return {
+        "ok": True,
+        "partner_slug": clean_slug,
+        "partner_name": row[1],
+        "sent_to": row[3],
+        "email_sent": bool(mail_res.get("ok")) if isinstance(mail_res, dict) else bool(mail_res),
+    }
+
+
+@app.post("/api/v1/admin/partners/{partner_slug}/notify-owner", tags=["Partner Connectors"], dependencies=[Depends(auth.require_super_admin)])
+def notify_admin_partner_owner(partner_slug: str, payload: AdminPartnerNotifyRequest) -> dict:
+    """Super Admin sends an advisory email alert to a Business's Primary Owner when overseeing an issue."""
+    ensure_schema_updates()
+    clean_slug = _normalize_partner_slug(partner_slug)
+    with get_conn() as conn, conn.cursor() as cur:
+        cur.execute(
+            """
+            SELECT p.name, COALESCE(u.email, ''), COALESCE(u.full_name, ''), COALESCE(u.phone, '')
+            FROM whatsflow_partner_platforms p
+            LEFT JOIN whatsflow_users u ON u.id = p.owner_user_id
+            WHERE LOWER(p.slug) = %s
+            LIMIT 1
+            """,
+            (clean_slug,),
+        )
+        row = cur.fetchone()
+    if not row:
+        raise HTTPException(status_code=404, detail=f"Business '{clean_slug}' not found.")
+    if not (row[1] or "").strip():
+        raise HTTPException(status_code=400, detail="Primary Owner has no email configured yet.")
+    mail_res = email_service.send_admin_notification_email(
+        row[1],
+        row[2] or row[0],
+        f"[{row[0]}] {payload.subject.strip()}",
+        payload.subject.strip(),
+        [
+            f"Regarding Business: <strong>{row[0]}</strong>",
+            payload.message.strip(),
+            "Open your Business Owner Console to review or reply if assistance is needed.",
+        ],
+    )
+    wa_digits = "".join(ch for ch in (row[3] or "") if ch.isdigit())
+    return {
+        "ok": True,
+        "sent_to": row[1],
+        "email_sent": bool(mail_res.get("ok")) if isinstance(mail_res, dict) else bool(mail_res),
+        "owner_whatsapp_url": f"https://wa.me/{wa_digits}?text={payload.message.strip().replace(' ', '%20')}" if wa_digits else None,
+    }
 
 
 @app.post("/api/v1/admin/partners", tags=["Partner Connectors"], dependencies=[Depends(auth.require_super_admin)])
@@ -4334,10 +4560,10 @@ def sync_partner_store_entitlement(
 
 
 def _require_partner_owner_access(partner_slug: str, actor: dict) -> dict:
-    """Verify signed-in user owns this Business (or is Super Admin), returning partner metadata."""
+    """Verify signed-in user genuinely owns or co-owns this Business (Super Admin is NOT auto-owner)."""
     clean_slug = _normalize_partner_slug(partner_slug)
     uid = actor.get("user_id")
-    is_admin = actor.get("is_master") or auth.is_super_admin_actor(actor)
+    is_master = bool(actor.get("is_master"))
     with get_conn() as conn, conn.cursor() as cur:
         cur.execute(
             """
@@ -4347,7 +4573,11 @@ def _require_partner_owner_access(partner_slug: str, actor: dict) -> dict:
                    EXISTS(
                        SELECT 1 FROM whatsflow_partner_owners po
                        WHERE po.partner_id = p.id AND po.user_id = %s
-                   ) AS is_owner
+                   ) AS is_owner,
+                   COALESCE(p.widget_enabled, TRUE),
+                   COALESCE(p.vault_pin_hash, ''),
+                   COALESCE(p.vault_reset_requested, FALSE),
+                   COALESCE(p.public_knowledge_api_url, '')
             FROM whatsflow_partner_platforms p
             WHERE LOWER(p.slug) = %s
             LIMIT 1
@@ -4357,9 +4587,11 @@ def _require_partner_owner_access(partner_slug: str, actor: dict) -> dict:
         row = cur.fetchone()
     if not row:
         raise HTTPException(status_code=404, detail=f"Business '{clean_slug}' not found.")
-    is_owner = bool(row[11]) or (uid is not None and row[10] == uid)
-    if not is_admin and not is_owner:
+    is_primary = bool(is_master or (uid is not None and row[10] == uid))
+    is_owner = bool(is_primary or row[11])
+    if not is_owner:
         raise HTTPException(status_code=403, detail="Business Owner privileges required for this business.")
+    vault_pin_hash = (row[13] or "") if len(row) > 13 else ""
     return {
         "id": row[0],
         "slug": row[1],
@@ -4371,17 +4603,39 @@ def _require_partner_owner_access(partner_slug: str, actor: dict) -> dict:
         "platform_business_id": row[7],
         "whatsapp_number": row[8],
         "status": row[9],
+        "owner_user_id": row[10],
+        "is_primary_owner": is_primary,
+        "widget_enabled": bool(row[12]) if len(row) > 12 else True,
+        "has_vault_pin": bool(vault_pin_hash.strip()),
+        "vault_pin_hash": vault_pin_hash,
+        "vault_reset_requested": bool(row[14]) if len(row) > 14 else False,
+        "public_knowledge_api_url": (row[15] or "") if len(row) > 15 else "",
     }
+
+
+def _verify_partner_vault_pin(p_info: dict, vault_pin: str | None) -> None:
+    """Enforce Security Vault Passcode for sensitive APIs, Webhooks, Widget, and AI Brain Knowledge Base."""
+    if p_info.get("has_vault_pin"):
+        if not (vault_pin or "").strip() or not auth.verify_password(vault_pin.strip(), p_info["vault_pin_hash"]):
+            raise HTTPException(
+                status_code=403,
+                detail="Valid Security Vault Passcode required to access or modify APIs, Webhooks, Widget state, or AI Brain Knowledge.",
+            )
+    elif not p_info.get("is_primary_owner"):
+        raise HTTPException(
+            status_code=403,
+            detail="Security Vault requires the Primary Business Owner to create the Vault Passcode first.",
+        )
 
 
 @app.get("/api/v1/business-portal/businesses", tags=["Business Owner Portal"], dependencies=[Depends(auth.require_owner)])
 def list_my_business_portal_platforms(actor: dict = Depends(auth.get_auth_actor)) -> list[dict]:
-    """List Partner Businesses owned by the current Business Owner (never exposes store owners' notification_prefs)."""
+    """List ONLY Partner Businesses genuinely owned/co-owned by the current user (never exposes store owners' notification_prefs)."""
     ensure_schema_updates()
     uid = actor.get("user_id")
-    is_admin = actor.get("is_master") or auth.is_super_admin_actor(actor)
+    is_master = bool(actor.get("is_master"))
     with get_conn() as conn, conn.cursor() as cur:
-        if uid is None or is_admin:
+        if uid is None and is_master:
             cur.execute(
                 """
                 SELECT p.id, p.slug, p.name, COALESCE(p.api_base_url, ''), COALESCE(p.tenants_sync_url, ''),
@@ -4394,38 +4648,22 @@ def list_my_business_portal_platforms(actor: dict = Depends(auth.get_auth_actor)
                        COALESCE(pb.widget_key, ''),
                        (SELECT COUNT(*) FROM whatsflow_businesses b WHERE COALESCE(b.is_platform_bot, FALSE) = FALSE AND LOWER(COALESCE(b.partner_slug, '')) = LOWER(p.slug)),
                        (SELECT COUNT(*) FROM whatsflow_businesses b WHERE COALESCE(b.is_platform_bot, FALSE) = FALSE AND LOWER(COALESCE(b.partner_slug, '')) = LOWER(p.slug) AND COALESCE(b.status, 'active') = 'active' AND COALESCE(b.ai_enabled, TRUE) = TRUE),
-                       (SELECT COUNT(*) FROM whatsflow_businesses b WHERE COALESCE(b.is_platform_bot, FALSE) = FALSE AND LOWER(COALESCE(b.partner_slug, '')) = LOWER(p.slug) AND (COALESCE(b.status, 'active') <> 'active' OR COALESCE(b.ai_enabled, TRUE) = FALSE))
+                       (SELECT COUNT(*) FROM whatsflow_businesses b WHERE COALESCE(b.is_platform_bot, FALSE) = FALSE AND LOWER(COALESCE(b.partner_slug, '')) = LOWER(p.slug) AND (COALESCE(b.status, 'active') <> 'active' OR COALESCE(b.ai_enabled, TRUE) = FALSE)),
+                       COALESCE(pb.ai_tone, 'formal'),
+                       COALESCE(p.widget_enabled, TRUE),
+                       (COALESCE(p.vault_pin_hash, '') <> ''),
+                       COALESCE(p.vault_reset_requested, FALSE),
+                       p.owner_user_id,
+                       COALESCE(pu.email, ''),
+                       COALESCE(pu.full_name, ''),
+                       (COALESCE(p.public_knowledge_api_url, '') <> '') AS has_knowledge_hook
                 FROM whatsflow_partner_platforms p
                 LEFT JOIN whatsflow_businesses pb ON pb.id = p.platform_business_id
-                WHERE (%s = TRUE AND EXISTS(SELECT 1 FROM whatsflow_partner_owners po WHERE po.partner_id = p.id AND po.user_id = %s))
-                   OR %s IS NULL
-                   OR p.owner_user_id = %s
+                LEFT JOIN whatsflow_users pu ON pu.id = p.owner_user_id
                 ORDER BY p.id ASC
-                """,
-                (is_admin, uid, uid, uid),
+                """
             )
-            # If Super Admin owns none explicitly yet, fall back to listing all partners for supervision
             rows = cur.fetchall()
-            if not rows and is_admin:
-                cur.execute(
-                    """
-                    SELECT p.id, p.slug, p.name, COALESCE(p.api_base_url, ''), COALESCE(p.tenants_sync_url, ''),
-                           COALESCE(p.public_directory_url, ''), p.platform_business_id,
-                           COALESCE(p.whatsapp_number, ''), COALESCE(p.status, 'active'), p.created_at,
-                           COALESCE(pb.assistant_name, 'Lina'), COALESCE(pb.welcome_message, ''),
-                           COALESCE(pb.business_summary, ''), COALESCE(pb.escalation_phone, ''),
-                           COALESCE(pb.whatsapp_display_number, ''), (pb.whatsapp_phone_id IS NOT NULL AND pb.whatsapp_phone_id <> ''),
-                           COALESCE(pb.webhook_url, ''), (pb.webhook_secret IS NOT NULL AND pb.webhook_secret <> ''),
-                           COALESCE(pb.widget_key, ''),
-                           (SELECT COUNT(*) FROM whatsflow_businesses b WHERE COALESCE(b.is_platform_bot, FALSE) = FALSE AND LOWER(COALESCE(b.partner_slug, '')) = LOWER(p.slug)),
-                           (SELECT COUNT(*) FROM whatsflow_businesses b WHERE COALESCE(b.is_platform_bot, FALSE) = FALSE AND LOWER(COALESCE(b.partner_slug, '')) = LOWER(p.slug) AND COALESCE(b.status, 'active') = 'active' AND COALESCE(b.ai_enabled, TRUE) = TRUE),
-                           (SELECT COUNT(*) FROM whatsflow_businesses b WHERE COALESCE(b.is_platform_bot, FALSE) = FALSE AND LOWER(COALESCE(b.partner_slug, '')) = LOWER(p.slug) AND (COALESCE(b.status, 'active') <> 'active' OR COALESCE(b.ai_enabled, TRUE) = FALSE))
-                    FROM whatsflow_partner_platforms p
-                    LEFT JOIN whatsflow_businesses pb ON pb.id = p.platform_business_id
-                    ORDER BY p.id ASC
-                    """
-                )
-                rows = cur.fetchall()
         else:
             cur.execute(
                 """
@@ -4439,9 +4677,18 @@ def list_my_business_portal_platforms(actor: dict = Depends(auth.get_auth_actor)
                        COALESCE(pb.widget_key, ''),
                        (SELECT COUNT(*) FROM whatsflow_businesses b WHERE COALESCE(b.is_platform_bot, FALSE) = FALSE AND LOWER(COALESCE(b.partner_slug, '')) = LOWER(p.slug)),
                        (SELECT COUNT(*) FROM whatsflow_businesses b WHERE COALESCE(b.is_platform_bot, FALSE) = FALSE AND LOWER(COALESCE(b.partner_slug, '')) = LOWER(p.slug) AND COALESCE(b.status, 'active') = 'active' AND COALESCE(b.ai_enabled, TRUE) = TRUE),
-                       (SELECT COUNT(*) FROM whatsflow_businesses b WHERE COALESCE(b.is_platform_bot, FALSE) = FALSE AND LOWER(COALESCE(b.partner_slug, '')) = LOWER(p.slug) AND (COALESCE(b.status, 'active') <> 'active' OR COALESCE(b.ai_enabled, TRUE) = FALSE))
+                       (SELECT COUNT(*) FROM whatsflow_businesses b WHERE COALESCE(b.is_platform_bot, FALSE) = FALSE AND LOWER(COALESCE(b.partner_slug, '')) = LOWER(p.slug) AND (COALESCE(b.status, 'active') <> 'active' OR COALESCE(b.ai_enabled, TRUE) = FALSE)),
+                       COALESCE(pb.ai_tone, 'formal'),
+                       COALESCE(p.widget_enabled, TRUE),
+                       (COALESCE(p.vault_pin_hash, '') <> ''),
+                       COALESCE(p.vault_reset_requested, FALSE),
+                       p.owner_user_id,
+                       COALESCE(pu.email, ''),
+                       COALESCE(pu.full_name, ''),
+                       (COALESCE(p.public_knowledge_api_url, '') <> '') AS has_knowledge_hook
                 FROM whatsflow_partner_platforms p
                 LEFT JOIN whatsflow_businesses pb ON pb.id = p.platform_business_id
+                LEFT JOIN whatsflow_users pu ON pu.id = p.owner_user_id
                 WHERE p.owner_user_id = %s
                    OR EXISTS (
                        SELECT 1 FROM whatsflow_partner_owners po
@@ -4476,6 +4723,14 @@ def list_my_business_portal_platforms(actor: dict = Depends(auth.get_auth_actor)
             "total_stores": int(r[19] or 0),
             "active_ai_stores": int(r[20] or 0),
             "locked_stores": int(r[21] or 0),
+            "ai_tone": (r[22] or "formal") if len(r) > 22 else "formal",
+            "widget_enabled": bool(r[23]) if len(r) > 23 else True,
+            "has_vault_pin": bool(r[24]) if len(r) > 24 else False,
+            "vault_reset_requested": bool(r[25]) if len(r) > 25 else False,
+            "is_primary_owner": bool(is_master or (uid is not None and len(r) > 26 and r[26] == uid)),
+            "primary_owner_email": (r[27] or None) if len(r) > 27 else None,
+            "primary_owner_name": (r[28] or None) if len(r) > 28 else None,
+            "has_public_knowledge_hook": bool(r[29]) if len(r) > 29 else False,
         }
         for r in rows
     ]
@@ -4593,10 +4848,39 @@ def update_my_business_portal(
     payload: BusinessPortalUpdateRequest,
     actor: dict = Depends(auth.get_auth_actor),
 ) -> dict:
-    """Business Owner updates their Business configuration, Unified AI Name, APIs, Webhook, Widget & WhatsApp ID."""
+    """Business Owner updates Unified AI Name, brand tone, greetings, or (with Vault Passcode) APIs/Webhooks/Widget/Secrets."""
     ensure_schema_updates()
     p_info = _require_partner_owner_access(partner_slug, actor)
     clean_slug = p_info["slug"]
+
+    touches_vault = any(
+        [
+            bool((payload.whatsapp_phone_id or "").strip()),
+            payload.whatsapp_display_number is not None,
+            payload.api_base_url is not None,
+            payload.tenants_sync_url is not None,
+            payload.public_directory_url is not None,
+            payload.webhook_url is not None,
+            bool((payload.webhook_secret or "").strip()),
+            payload.enable_public_widget is not None,
+            payload.public_knowledge_api_url is not None,
+            bool(payload.rotate_secret),
+        ]
+    )
+    if touches_vault:
+        _verify_partner_vault_pin(p_info, payload.vault_pin)
+
+    clean_pub_knowledge_url: Optional[str] = None
+    if payload.public_knowledge_api_url is not None:
+        raw_pk = payload.public_knowledge_api_url.strip()
+        if raw_pk:
+            try:
+                clean_pub_knowledge_url = _validate_public_http_url(raw_pk)
+            except ValueError as exc:
+                raise HTTPException(status_code=400, detail=str(exc)) from exc
+        else:
+            clean_pub_knowledge_url = ""
+
     new_secret = f"wf_part_{secrets.token_urlsafe(24)}" if payload.rotate_secret else None
     clean_wa = (
         normalize_phone(payload.whatsapp_display_number)
@@ -4606,6 +4890,9 @@ def update_my_business_portal(
     asst_clean = (payload.assistant_name or "").strip() if payload.assistant_name is not None else None
     if asst_clean == "":
         asst_clean = "Lina"
+    tone_clean = (payload.ai_tone or "").strip() if payload.ai_tone is not None else None
+    if tone_clean == "":
+        tone_clean = None
 
     with get_conn() as conn, conn.cursor() as cur:
         cur.execute(
@@ -4616,11 +4903,13 @@ def update_my_business_portal(
                 tenants_sync_url = COALESCE(%s, tenants_sync_url),
                 public_directory_url = COALESCE(%s, public_directory_url),
                 whatsapp_number = COALESCE(%s, whatsapp_number),
-                sync_secret = COALESCE(%s, sync_secret)
+                sync_secret = COALESCE(%s, sync_secret),
+                widget_enabled = COALESCE(%s, widget_enabled),
+                public_knowledge_api_url = COALESCE(%s, public_knowledge_api_url)
             WHERE id = %s
             RETURNING id, slug, name, COALESCE(api_base_url, ''), COALESCE(tenants_sync_url, ''),
                       COALESCE(public_directory_url, ''), platform_business_id, COALESCE(whatsapp_number, ''),
-                      COALESCE(status, 'active')
+                      COALESCE(status, 'active'), COALESCE(widget_enabled, TRUE), COALESCE(public_knowledge_api_url, '')
             """,
             (
                 (payload.name or "").strip(),
@@ -4629,6 +4918,8 @@ def update_my_business_portal(
                 payload.public_directory_url.strip() if payload.public_directory_url is not None else None,
                 clean_wa,
                 new_secret,
+                payload.enable_public_widget,
+                clean_pub_knowledge_url,
                 p_info["id"],
             ),
         )
@@ -4646,6 +4937,7 @@ def update_my_business_portal(
                 f"""
                 UPDATE whatsflow_businesses
                 SET assistant_name = COALESCE(%s, assistant_name),
+                    ai_tone = COALESCE(%s, ai_tone),
                     welcome_message = COALESCE(%s, welcome_message),
                     business_summary = COALESCE(%s, business_summary),
                     escalation_phone = COALESCE(%s, escalation_phone),
@@ -4658,6 +4950,7 @@ def update_my_business_portal(
                 """,
                 (
                     asst_clean,
+                    tone_clean,
                     payload.welcome_message,
                     payload.business_summary,
                     format_escalation_phones(payload.escalation_phone) if payload.escalation_phone is not None else None,
@@ -4669,7 +4962,6 @@ def update_my_business_portal(
                     plat_id,
                 ),
             )
-        # Keep stored store assistant_name in sync as well (runtime resolution also inherits dynamically)
         if asst_clean is not None:
             cur.execute(
                 "UPDATE whatsflow_businesses SET assistant_name = %s WHERE COALESCE(is_platform_bot, FALSE) = FALSE AND LOWER(COALESCE(partner_slug, '')) = %s",
@@ -4685,10 +4977,379 @@ def update_my_business_portal(
         "platform_business_id": p_row[6],
         "whatsapp_number": p_row[7],
         "status": p_row[8],
+        "widget_enabled": bool(p_row[9]) if len(p_row) > 9 else True,
+        "public_knowledge_api_url": (p_row[10] or "") if len(p_row) > 10 else "",
     }
     if new_secret:
         out["sync_secret"] = new_secret
     return out
+
+
+@app.post("/api/v1/business-portal/businesses/{partner_slug}/vault/setup", tags=["Business Owner Portal"], dependencies=[Depends(auth.require_owner)])
+def setup_business_vault_passcode(
+    partner_slug: str,
+    payload: BusinessVaultSetupRequest,
+    actor: dict = Depends(auth.get_auth_actor),
+) -> dict:
+    """First-time Security Vault Passcode setup (Primary Business Owner only)."""
+    ensure_schema_updates()
+    p_info = _require_partner_owner_access(partner_slug, actor)
+    if not p_info.get("is_primary_owner"):
+        raise HTTPException(status_code=403, detail="Only the Primary Business Owner can create the Security Vault Passcode.")
+    if p_info.get("has_vault_pin"):
+        raise HTTPException(status_code=400, detail="Security Vault Passcode is already configured. Request a reset via Super Admin if forgotten.")
+    pin_a = payload.pin.strip()
+    if pin_a != payload.confirm_pin.strip():
+        raise HTTPException(status_code=400, detail="Vault Passcode and Confirm Passcode do not match.")
+    pin_hash = auth.hash_password(pin_a)
+    with get_conn() as conn, conn.cursor() as cur:
+        cur.execute(
+            "UPDATE whatsflow_partner_platforms SET vault_pin_hash = %s, vault_reset_requested = FALSE WHERE id = %s",
+            (pin_hash, p_info["id"]),
+        )
+    return {"ok": True, "has_vault_pin": True, "message": "Security Vault Passcode created cleanly."}
+
+
+@app.post("/api/v1/business-portal/businesses/{partner_slug}/vault/verify", tags=["Business Owner Portal"], dependencies=[Depends(auth.require_owner)])
+def verify_business_vault_passcode(
+    partner_slug: str,
+    payload: BusinessVaultVerifyRequest,
+    actor: dict = Depends(auth.get_auth_actor),
+) -> dict:
+    """Verify Security Vault Passcode before unlocking sensitive API & Webhook controls."""
+    ensure_schema_updates()
+    p_info = _require_partner_owner_access(partner_slug, actor)
+    if not p_info.get("has_vault_pin"):
+        return {"verified": True, "has_vault_pin": False}
+    if not auth.verify_password(payload.pin.strip(), p_info["vault_pin_hash"]):
+        raise HTTPException(status_code=403, detail="Incorrect Security Vault Passcode.")
+    return {"verified": True, "has_vault_pin": True}
+
+
+@app.post("/api/v1/business-portal/businesses/{partner_slug}/vault/request-reset", tags=["Business Owner Portal"], dependencies=[Depends(auth.require_owner)])
+def request_business_vault_reset(
+    partner_slug: str,
+    actor: dict = Depends(auth.get_auth_actor),
+) -> dict:
+    """Flag forgotten Security Vault Passcode so Super Admin can send a new passcode to the Primary Owner's Gmail."""
+    ensure_schema_updates()
+    p_info = _require_partner_owner_access(partner_slug, actor)
+    with get_conn() as conn, conn.cursor() as cur:
+        cur.execute(
+            "UPDATE whatsflow_partner_platforms SET vault_reset_requested = TRUE, vault_reset_requested_at = NOW() WHERE id = %s",
+            (p_info["id"],),
+        )
+    _notify_admins(
+        f"Vault Passcode Reset Requested: {p_info['name']}",
+        "Business Owner Requested Security Vault Passcode Reset",
+        [
+            f"Business: <strong>{p_info['name']}</strong> (<code>{p_info['slug']}</code>)",
+            f"Requested by: <strong>{actor.get('full_name') or actor.get('email') or 'Owner'}</strong>",
+            "Open Super Admin -> Partner Connectors and click Reset & Email Vault Passcode (sent strictly to the Primary Owner's Gmail).",
+        ],
+        pref_key="notify_setup_help",
+    )
+    return {"ok": True, "vault_reset_requested": True, "message": "Reset request sent to Super Admin. A new passcode will be emailed strictly to the Primary Owner's Gmail."}
+
+
+@app.get("/api/v1/business-portal/businesses/{partner_slug}/knowledge", tags=["Business Owner Portal"], dependencies=[Depends(auth.require_owner)])
+def get_business_vault_knowledge(
+    partner_slug: str,
+    x_vault_pin: Optional[str] = Header(default=None),
+    actor: dict = Depends(auth.get_auth_actor),
+) -> dict:
+    """Return Vault-protected AI Brain Knowledge Sources & Live Public Knowledge Hook URL."""
+    ensure_schema_updates()
+    p_info = _require_partner_owner_access(partner_slug, actor)
+    _verify_partner_vault_pin(p_info, x_vault_pin)
+    plat_id = p_info.get("platform_business_id")
+    sources: list[dict] = []
+    if plat_id:
+        with get_conn() as conn, conn.cursor() as cur:
+            cur.execute(
+                """
+                SELECT filename, COUNT(*) AS chunk_count, MAX(created_at) AS updated_at,
+                       MIN(content) AS sample_preview, MAX(source_url) AS source_url
+                FROM whatsflow_catalog_chunks
+                WHERE business_id = %s
+                GROUP BY filename
+                ORDER BY MAX(created_at) DESC
+                """,
+                (int(plat_id),),
+            )
+            sources = [
+                {
+                    "filename": r[0],
+                    "chunk_count": int(r[1]),
+                    "updated_at": r[2].isoformat() if r[2] else None,
+                    "preview": (r[3] or "")[:160],
+                    "source_url": r[4],
+                }
+                for r in cur.fetchall()
+            ]
+    return {
+        "platform_business_id": plat_id,
+        "public_knowledge_api_url": p_info.get("public_knowledge_api_url") or "",
+        "sources": sources,
+    }
+
+
+@app.post("/api/v1/business-portal/businesses/{partner_slug}/knowledge/test-hook", tags=["Business Owner Portal"], dependencies=[Depends(auth.require_owner)])
+def test_business_vault_knowledge_hook(
+    partner_slug: str,
+    payload: BusinessVaultTestHookRequest,
+    x_vault_pin: Optional[str] = Header(default=None),
+    actor: dict = Depends(auth.get_auth_actor),
+) -> dict:
+    """Vault-locked live preview test for a business's Public Knowledge API Hook URL."""
+    ensure_schema_updates()
+    p_info = _require_partner_owner_access(partner_slug, actor)
+    _verify_partner_vault_pin(p_info, payload.vault_pin or x_vault_pin)
+    target_url = (payload.url or p_info.get("public_knowledge_api_url") or "").strip()
+    if not target_url:
+        raise HTTPException(status_code=400, detail="Enter a Live Public Knowledge API URL to test.")
+    try:
+        res = fetch_platform_public_knowledge_feed(target_url, p_info.get("sync_secret") or "", force_refresh=True)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except Exception as exc:
+        raise HTTPException(status_code=502, detail=f"Could not reach hook URL: {exc}") from exc
+    if not res.get("ok"):
+        raise HTTPException(status_code=502, detail=res.get("error") or "Hook request failed.")
+    raw_data = res.get("data")
+    sections: list[str] = []
+    if isinstance(raw_data, dict):
+        inner = raw_data.get("data") if isinstance(raw_data.get("data"), dict) else raw_data
+        if isinstance(inner, dict):
+            sections = [str(k) for k in list(inner.keys())[:15]]
+    preview_txt = json.dumps(raw_data, ensure_ascii=False)[:600] if not isinstance(raw_data, str) else raw_data[:600]
+    return {
+        "ok": True,
+        "url": res.get("url"),
+        "content_type": res.get("content_type"),
+        "sections": sections,
+        "preview": preview_txt,
+    }
+
+
+@app.post("/api/v1/business-portal/businesses/{partner_slug}/knowledge/text", tags=["Business Owner Portal"], dependencies=[Depends(auth.require_owner)])
+async def upload_business_vault_knowledge_text(
+    partner_slug: str,
+    payload: BusinessVaultKnowledgeTextRequest,
+    x_vault_pin: Optional[str] = Header(default=None),
+    actor: dict = Depends(auth.get_auth_actor),
+) -> dict:
+    """Vault-locked endpoint to index text/FAQ into the Business Platform AI Brain."""
+    ensure_schema_updates()
+    p_info = _require_partner_owner_access(partner_slug, actor)
+    _verify_partner_vault_pin(p_info, payload.vault_pin or x_vault_pin)
+    plat_id = p_info.get("platform_business_id")
+    if not plat_id:
+        raise HTTPException(status_code=404, detail="Platform AI bot is not initialized for this business.")
+    try:
+        return await asyncio.to_thread(ingest_catalog_text, int(plat_id), payload.raw_text, payload.filename)
+    except Exception as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
+
+
+@app.post("/api/v1/business-portal/businesses/{partner_slug}/knowledge/pdf", tags=["Business Owner Portal"], dependencies=[Depends(auth.require_owner)])
+async def upload_business_vault_knowledge_pdf(
+    partner_slug: str,
+    file: UploadFile = File(...),
+    vault_pin: Optional[str] = Form(default=None),
+    x_vault_pin: Optional[str] = Header(default=None),
+    actor: dict = Depends(auth.get_auth_actor),
+) -> dict:
+    """Vault-locked endpoint to index an official Public App PDF into the Business Platform AI Brain."""
+    ensure_schema_updates()
+    p_info = _require_partner_owner_access(partner_slug, actor)
+    _verify_partner_vault_pin(p_info, vault_pin or x_vault_pin)
+    plat_id = p_info.get("platform_business_id")
+    if not plat_id:
+        raise HTTPException(status_code=404, detail="Platform AI bot is not initialized for this business.")
+    if not file.filename or not file.filename.lower().endswith(".pdf"):
+        raise HTTPException(status_code=400, detail="Only .pdf files are supported.")
+    try:
+        pdf_bytes = await file.read()
+        return await asyncio.to_thread(ingest_catalog_pdf, int(plat_id), pdf_bytes, file.filename)
+    except Exception as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
+
+
+@app.post("/api/v1/business-portal/businesses/{partner_slug}/knowledge/url", tags=["Business Owner Portal"], dependencies=[Depends(auth.require_owner)])
+async def upload_business_vault_knowledge_url(
+    partner_slug: str,
+    payload: BusinessVaultKnowledgeUrlRequest,
+    x_vault_pin: Optional[str] = Header(default=None),
+    actor: dict = Depends(auth.get_auth_actor),
+) -> dict:
+    """Vault-locked endpoint to crawl & index public website pages into the Business Platform AI Brain."""
+    ensure_schema_updates()
+    p_info = _require_partner_owner_access(partner_slug, actor)
+    _verify_partner_vault_pin(p_info, payload.vault_pin or x_vault_pin)
+    plat_id = p_info.get("platform_business_id")
+    if not plat_id:
+        raise HTTPException(status_code=404, detail="Platform AI bot is not initialized for this business.")
+    try:
+        return await asyncio.to_thread(
+            ingest_catalog_url,
+            int(plat_id),
+            payload.url,
+            payload.follow_links,
+            5,
+            payload.filename,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except Exception as exc:
+        raise HTTPException(status_code=503, detail=f"Could not import website right now: {exc}") from exc
+
+
+@app.delete("/api/v1/business-portal/businesses/{partner_slug}/knowledge/source", tags=["Business Owner Portal"], dependencies=[Depends(auth.require_owner)])
+def delete_business_vault_knowledge_source(
+    partner_slug: str,
+    filename: str = Query(..., min_length=1),
+    x_vault_pin: Optional[str] = Header(default=None),
+    actor: dict = Depends(auth.get_auth_actor),
+) -> dict:
+    """Vault-locked endpoint to remove an indexed source from the Business Platform AI Brain."""
+    ensure_schema_updates()
+    p_info = _require_partner_owner_access(partner_slug, actor)
+    _verify_partner_vault_pin(p_info, x_vault_pin)
+    plat_id = p_info.get("platform_business_id")
+    if not plat_id:
+        raise HTTPException(status_code=404, detail="Platform AI bot is not initialized for this business.")
+    with get_conn() as conn, conn.cursor() as cur:
+        cur.execute(
+            "DELETE FROM whatsflow_catalog_chunks WHERE business_id = %s AND filename = %s",
+            (int(plat_id), filename),
+        )
+        deleted = cur.rowcount
+    if deleted == 0:
+        raise HTTPException(status_code=404, detail="Knowledge source not found.")
+    return {"filename": filename, "chunks_deleted": deleted}
+
+
+@app.get("/api/v1/business-portal/businesses/{partner_slug}/co-owners", tags=["Business Owner Portal"], dependencies=[Depends(auth.require_owner)])
+def list_business_co_owners(partner_slug: str, actor: dict = Depends(auth.get_auth_actor)) -> list[dict]:
+    """List Primary Owner and all Co-Owners for this Business."""
+    ensure_schema_updates()
+    p_info = _require_partner_owner_access(partner_slug, actor)
+    with get_conn() as conn, conn.cursor() as cur:
+        cur.execute(
+            """
+            SELECT u.id, u.email, COALESCE(u.full_name, ''), COALESCE(u.phone, ''),
+                   COALESCE(u.email_verified, TRUE), COALESCE(u.status, 'active'),
+                   (u.id = p.owner_user_id) AS is_primary, po.created_at
+            FROM whatsflow_partner_owners po
+            JOIN whatsflow_users u ON u.id = po.user_id
+            JOIN whatsflow_partner_platforms p ON p.id = po.partner_id
+            WHERE p.id = %s
+            ORDER BY (u.id = p.owner_user_id) DESC, po.id ASC
+            """,
+            (p_info["id"],),
+        )
+        rows = cur.fetchall()
+    return [
+        {
+            "user_id": r[0],
+            "email": r[1],
+            "full_name": r[2],
+            "phone": r[3],
+            "email_verified": bool(r[4]),
+            "status": r[5],
+            "is_primary": bool(r[6]),
+            "created_at": r[7].isoformat() if r[7] else None,
+        }
+        for r in rows
+    ]
+
+
+@app.post("/api/v1/business-portal/businesses/{partner_slug}/co-owners", tags=["Business Owner Portal"], dependencies=[Depends(auth.require_owner)])
+def add_business_co_owner(
+    partner_slug: str,
+    payload: BusinessCoOwnerAddRequest,
+    actor: dict = Depends(auth.get_auth_actor),
+) -> dict:
+    """Primary Business Owner adds a partner / Co-Owner by email (invites if new, links immediately if registered)."""
+    ensure_schema_updates()
+    p_info = _require_partner_owner_access(partner_slug, actor)
+    if not p_info.get("is_primary_owner"):
+        raise HTTPException(status_code=403, detail="Only the Primary Business Owner can add or remove Co-Owners.")
+    clean_email = payload.email.strip().lower()
+    if "@" not in clean_email or "." not in clean_email.split("@", 1)[-1]:
+        raise HTTPException(status_code=400, detail="Please enter a valid email address.")
+    invited_by = actor.get("full_name") or actor.get("email") or f"{p_info['name']} Primary Owner"
+    raw_reset = ""
+    is_new_account = False
+
+    with get_conn() as conn, conn.cursor() as cur:
+        cur.execute("SELECT id, email, COALESCE(full_name, '') FROM whatsflow_users WHERE LOWER(email) = %s LIMIT 1", (clean_email,))
+        u_row = cur.fetchone()
+        if u_row:
+            target_uid = int(u_row[0])
+            target_name = u_row[2] or clean_email
+        else:
+            is_new_account = True
+            target_name = (payload.full_name or "").strip() or clean_email.split("@", 1)[0].title()
+            raw_reset = auth.generate_url_token()
+            reset_hash = auth.hash_url_token(raw_reset)
+            pw_hash = auth.hash_password(secrets.token_urlsafe(24))
+            cur.execute(
+                """
+                INSERT INTO whatsflow_users (
+                    email, full_name, password_hash, role, status, email_verified,
+                    reset_token_hash, reset_expires_at, allowed_store_limit
+                )
+                VALUES (%s, %s, %s, 'store_owner', 'active', TRUE, %s, NOW() + INTERVAL '48 hours', 5)
+                RETURNING id
+                """,
+                (clean_email, target_name, pw_hash, reset_hash),
+            )
+            target_uid = int(cur.fetchone()[0])
+        cur.execute(
+            """
+            INSERT INTO whatsflow_partner_owners (partner_id, user_id, role)
+            VALUES (%s, %s, 'business_owner')
+            ON CONFLICT (partner_id, user_id) DO NOTHING
+            """,
+            (p_info["id"], target_uid),
+        )
+    email_service.send_co_owner_invite_email(
+        clean_email,
+        target_name,
+        p_info["name"],
+        invited_by,
+        reset_token=raw_reset,
+    )
+    return {
+        "user_id": target_uid,
+        "email": clean_email,
+        "full_name": target_name,
+        "is_primary": False,
+        "invited_new_user": is_new_account,
+    }
+
+
+@app.delete("/api/v1/business-portal/businesses/{partner_slug}/co-owners/{user_id}", tags=["Business Owner Portal"], dependencies=[Depends(auth.require_owner)])
+def remove_business_co_owner(
+    partner_slug: str,
+    user_id: int,
+    actor: dict = Depends(auth.get_auth_actor),
+) -> dict:
+    """Primary Business Owner removes a Co-Owner (Primary Owner is strictly protected)."""
+    ensure_schema_updates()
+    p_info = _require_partner_owner_access(partner_slug, actor)
+    if not p_info.get("is_primary_owner"):
+        raise HTTPException(status_code=403, detail="Only the Primary Business Owner can remove Co-Owners.")
+    if p_info.get("owner_user_id") == user_id:
+        raise HTTPException(status_code=400, detail="Primary Business Owner cannot be removed.")
+    with get_conn() as conn, conn.cursor() as cur:
+        cur.execute(
+            "DELETE FROM whatsflow_partner_owners WHERE partner_id = %s AND user_id = %s",
+            (p_info["id"], user_id),
+        )
+    return {"ok": True, "removed_user_id": user_id}
 
 
 @app.post("/api/v1/business-portal/businesses/{partner_slug}/sync", tags=["Business Owner Portal"], dependencies=[Depends(auth.require_owner)])

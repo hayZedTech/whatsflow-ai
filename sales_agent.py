@@ -20,7 +20,7 @@ from google.genai import types
 import httpx
 import psycopg2
 from pypdf import PdfReader
-from catalog_rag import search_business_catalog
+from catalog_rag import _validate_public_http_url, search_business_catalog
 from db import DEFAULT_ROLE_PERMISSIONS, ensure_schema_updates, get_conn, normalize_phone, parse_escalation_phones
 from payment_providers import build_payment_options
 
@@ -822,8 +822,92 @@ def _sanitize_public_catalog_items(items: list) -> list:
     return sanitized
 
 
+_PUBLIC_KNOWLEDGE_CACHE: dict[str, tuple[float, str, dict | str]] = {}
+_PUBLIC_KNOWLEDGE_LOCK = threading.Lock()
+
+
+def _load_partner_public_profile(partner_slug: str) -> dict:
+    """Load public links & Public Knowledge API Hook URL for any Partner SaaS."""
+    clean_slug = (partner_slug or "").strip().lower()
+    if not clean_slug or os.getenv("PYTEST_CURRENT_TEST"):
+        return {}
+    try:
+        with get_conn() as conn, conn.cursor() as cur:
+            cur.execute(
+                """
+                SELECT COALESCE(api_base_url, ''), COALESCE(public_directory_url, ''),
+                       COALESCE(public_knowledge_api_url, ''), COALESCE(sync_secret, '')
+                FROM whatsflow_partner_platforms
+                WHERE LOWER(slug) = %s
+                LIMIT 1
+                """,
+                (clean_slug,),
+            )
+            row = cur.fetchone()
+        if row:
+            return {
+                "api_base_url": (row[0] or "").strip().rstrip("/"),
+                "public_directory_url": (row[1] or "").strip(),
+                "public_knowledge_api_url": (row[2] or "").strip(),
+                "sync_secret": (row[3] or "").strip(),
+            }
+    except Exception:
+        pass
+    return {}
+
+
+def fetch_platform_public_knowledge_feed(
+    url: str,
+    sync_secret: str = "",
+    force_refresh: bool = False,
+) -> dict:
+    """Safely fetch non-sensitive public knowledge JSON or text from a business's plugged hook URL."""
+    clean_url = _validate_public_http_url(url)
+    now = time.time()
+    cache_key = clean_url
+    if not force_refresh:
+        with _PUBLIC_KNOWLEDGE_LOCK:
+            cached = _PUBLIC_KNOWLEDGE_CACHE.get(cache_key)
+            if cached and (now - cached[0]) < 60.0:
+                return {"ok": True, "url": clean_url, "content_type": cached[1], "data": cached[2], "cached": True}
+
+    headers = {
+        "User-Agent": "WhatsFlowPublicKnowledgeBot/1.0",
+        "Accept": "application/json, text/plain, */*",
+    }
+    if (sync_secret or "").strip():
+        headers["X-Partner-Secret"] = sync_secret.strip()
+        headers["X-Qidvent-Sync-Secret"] = sync_secret.strip()
+
+    res = httpx.get(clean_url, headers=headers, follow_redirects=True, timeout=8.0)
+    if res.status_code != 200:
+        return {"ok": False, "url": clean_url, "status_code": res.status_code, "error": f"Hook returned HTTP {res.status_code}"}
+
+    ctype = (res.headers.get("content-type") or "").lower()
+    parsed_data: dict | str
+    if "json" in ctype:
+        try:
+            raw_json = res.json()
+            serialized = json.dumps(raw_json, ensure_ascii=False)
+            if len(serialized) > 14000:
+                parsed_data = {"summary_truncated": serialized[:14000]}
+            else:
+                parsed_data = raw_json
+        except Exception:
+            parsed_data = res.text[:14000]
+    else:
+        parsed_data = res.text[:14000]
+
+    with _PUBLIC_KNOWLEDGE_LOCK:
+        _PUBLIC_KNOWLEDGE_CACHE[cache_key] = (now, ctype or "application/json", parsed_data)
+    return {"ok": True, "url": clean_url, "content_type": ctype or "application/json", "data": parsed_data, "cached": False}
+
+
 def _build_platform_store_tools(bot_partner_slug: str, include_public_store_lookup: bool = True) -> list:
-    """Shared directory, partial-name disambiguation, and public store branch/product tools for Chatbox & WhatsApp."""
+    """Shared directory, public knowledge hook, partial-name disambiguation, and public store tools."""
+    partner_profile = _load_partner_public_profile(bot_partner_slug)
+    pub_hook_url = partner_profile.get("public_knowledge_api_url", "")
+    pub_secret = partner_profile.get("sync_secret", "")
 
     def list_registered_partner_stores() -> dict:
         """List ONLY stores whose owners opted into public directory visibility, plus a general privacy note if private stores exist."""
@@ -840,6 +924,29 @@ def _build_platform_store_tools(bot_partner_slug: str, include_public_store_look
         }
 
     tools = [list_registered_partner_stores]
+    if pub_hook_url:
+        def fetch_platform_public_knowledge(topic: str = "") -> dict:
+            """Fetch live non-sensitive public business knowledge (plans, pricing, hardware, onboarding, FAQs, public links) from the plugged Live Public Knowledge API."""
+            try:
+                res = fetch_platform_public_knowledge_feed(pub_hook_url, pub_secret)
+                if not res.get("ok"):
+                    return {"ok": False, "error": res.get("error") or "Live public knowledge hook unavailable."}
+                data = res.get("data")
+                clean_topic = (topic or "").strip().lower()
+                if clean_topic and isinstance(data, dict):
+                    payload_inner = data.get("data") if isinstance(data.get("data"), dict) else data
+                    if isinstance(payload_inner, dict):
+                        matched = {
+                            k: v for k, v in payload_inner.items()
+                            if clean_topic in k.lower() or clean_topic in json.dumps(v, ensure_ascii=False).lower()
+                        }
+                        if matched:
+                            return {"ok": True, "topic": topic, "matched_sections": matched, "links": payload_inner.get("public_links") or payload_inner.get("links")}
+                return {"ok": True, "knowledge": data}
+            except Exception as exc:
+                return {"ok": False, "error": str(exc)}
+
+        tools.append(fetch_platform_public_knowledge)
     if not include_public_store_lookup:
         return tools
 
@@ -3231,7 +3338,8 @@ def handle_whatsapp_message(
     elif business.get("is_platform_bot"):
         platform_bot_rule = (
             f"PLATFORM ASSISTANT MODE ({brand_name}): You are the official onboarding and support assistant for {brand_name}. "
-            "Answer general questions about platform plans, pricing, supported hardware, features, and getting started as a business owner. "
+            "Answer general questions about platform plans, pricing, supported hardware, features, links, and getting started as a business owner (call fetch_platform_public_knowledge() first whenever available). "
+            "Close helpful answers with one concise follow-up question or tailored plan recommendation when appropriate. "
             "If anyone asks which stores use this platform or how many stores you have, call list_registered_partner_stores(). ONLY list the stores in public_stores whose owners enabled public visibility (including #STORECODE when provided). "
             "NEVER disclose exact total registered store counts or how many private stores exist. If has_additional_private_stores is true, simply add that more stores exist on the platform that cannot be displayed due to owners' privacy policy. "
             "If anyone asks about a store using a partial or informal name (e.g. 'Do you know AZ store?'), call search_public_stores(store_query) and confirm cleanly ('Do you mean AZ Group of Company (#AZGROUP)?') or list all matches with what they do. "
@@ -3724,7 +3832,18 @@ def handle_widget_chat(
         else list(DEFAULT_ROLE_PERMISSIONS.get("customer", []))
     )
 
-    catalog_hits = search_business_catalog(business_id, incoming_text, top_k=5) or []
+    safe_history = (history or [])[-8:]
+    rag_query = incoming_text
+    if len((incoming_text or "").strip()) < 45 and safe_history:
+        recent_ctx = " ".join(
+            str(m.get("content", ""))[:140]
+            for m in safe_history[-2:]
+            if str(m.get("content", "")).strip()
+        )
+        if recent_ctx:
+            rag_query = f"{recent_ctx} {incoming_text}"
+
+    catalog_hits = search_business_catalog(business_id, rag_query, top_k=6) or []
     formatted_chunks: list[str] = []
     seen_chunks: set[str] = set()
     for item in catalog_hits:
@@ -3743,7 +3862,7 @@ def handle_widget_chat(
         try:
             with get_conn() as conn, conn.cursor() as cur:
                 cur.execute(
-                    "SELECT filename, content FROM whatsflow_catalog_chunks WHERE business_id = %s ORDER BY chunk_index ASC, id ASC LIMIT 3",
+                    "SELECT filename, content FROM whatsflow_catalog_chunks WHERE business_id = %s ORDER BY chunk_index ASC, id ASC LIMIT 5",
                     (business_id,),
                 )
                 for fname, txt in cur.fetchall() or []:
@@ -3755,7 +3874,6 @@ def handle_widget_chat(
             pass
     catalog_text = "\n\n".join(formatted_chunks) if formatted_chunks else "No uploaded PDF/text catalog snippets matched directly."
 
-    safe_history = (history or [])[-8:]
     history_text = (
         "\n".join(f"{str(m.get('role', 'user')).upper()}: {str(m.get('content', ''))[:400]}" for m in safe_history)
         or "None yet."
@@ -3832,9 +3950,11 @@ def handle_widget_chat(
     elif business["is_platform_bot"]:
         platform_guard = (
             f"You are {business['assistant_name']}, the official assistant for {brand_name}. "
-            f"Give direct, helpful, grounded answers about {brand_name}, its owner/founder (only the company {brand_name}, never calling it '{brand_name} Platform AI'), pricing plans, product capabilities, onboarding, and setup strictly from BUSINESS PROFILE & OVERVIEW and KNOWLEDGE BASE & FAQ MATCHES. "
-            "Never invent unconfigured prices or private facts; only when specific details are genuinely missing from your profile and knowledge base, say naturally that you don't have that information at the moment and invite them to click 'Chat on WhatsApp' below to reach the team. "
+            f"Give direct, thorough, grounded answers about {brand_name}, its owner/founder (only the company {brand_name}, never calling it '{brand_name} Platform AI'), pricing plans, hardware, features, onboarding steps, downloads, and public links strictly from BUSINESS PROFILE & OVERVIEW, LIVE PUBLIC KNOWLEDGE HOOK, and KNOWLEDGE BASE & FAQ MATCHES (and call fetch_platform_public_knowledge() if available whenever asked about pricing, links, hardware, or FAQs). "
+            "Whenever Official Website / Portal URL or specific signup/pricing/download URLs appear in your context, share the exact full https:// link cleanly when visitors ask for a link, plan page, or how to start. "
+            "Never invent unconfigured prices or private facts; only when specific details are genuinely missing from your profile, live hook, and knowledge base, say naturally that you don't have that information at the moment and invite them to click 'Chat on WhatsApp' below to reach the team. "
             "Never use awkward internal phrases like 'in my store details', 'in my profile', or 'in my database'. "
+            "RECOMMENDATION & FOLLOW-UP RULE: After giving a helpful answer, proactively close with ONE brief, practical follow-up question or tailored recommendation based on what they asked (for example, asking how many branches or staff they run so you can recommend the best plan tier, or offering to guide them through setup/hardware compatibility), without repeating your previous closing line. "
             "If anyone asks about stores using this platform, call list_registered_partner_stores() and share only public_stores (plus privacy_note if private stores exist), never disclosing exact total counts or hidden stores."
             "If anyone mentions a partial store name, call search_public_stores(store_query) to confirm which public store they mean."
         )
@@ -3871,6 +3991,15 @@ def handle_widget_chat(
         profile_lines.append(f"Support Email: {business['support_email'].strip()}")
     if (business.get("escalation_phone") or "").strip():
         profile_lines.append(f"Support Contact: {business['escalation_phone'].strip()}")
+    partner_public_profile = (
+        _load_partner_public_profile(business.get("partner_slug") or "")
+        if business["is_platform_bot"] and (business.get("partner_slug") or "").strip()
+        else {}
+    )
+    if (partner_public_profile.get("api_base_url") or "").strip():
+        profile_lines.append(f"Official Website / Portal URL: {partner_public_profile['api_base_url']}")
+    if (partner_public_profile.get("public_directory_url") or "").strip():
+        profile_lines.append(f"Public Directory / Catalog URL: {partner_public_profile['public_directory_url']}")
     resolved_widget_welcome = _resolve_welcome_message(business["welcome_message"], brand_name)
     if (business.get("business_summary") or "").strip():
         profile_lines.append(f"Overview: {business['business_summary'].strip()}")
@@ -3878,15 +4007,34 @@ def handle_widget_chat(
         profile_lines.append(f"Welcome Message: {resolved_widget_welcome}")
     overview_block = "\n".join(profile_lines)
 
+    live_hook_block = ""
+    if business["is_platform_bot"] and (partner_public_profile.get("public_knowledge_api_url") or "").strip():
+        try:
+            hook_res = fetch_platform_public_knowledge_feed(
+                partner_public_profile["public_knowledge_api_url"],
+                partner_public_profile.get("sync_secret", ""),
+            )
+            if hook_res.get("ok"):
+                hook_data = hook_res.get("data")
+                hook_str = (
+                    json.dumps(hook_data, ensure_ascii=False)
+                    if not isinstance(hook_data, str)
+                    else hook_data
+                )
+                live_hook_block = f"LIVE PUBLIC KNOWLEDGE HOOK:\n{hook_str[:10000]}\n\n"
+        except Exception:
+            live_hook_block = ""
+
     system_instruction = (
         f"{platform_guard}\n"
         f"TONE: {tone_style}\n"
         "WEB WIDGET RULES: Give direct, natural, helpful answers in 1 to 4 short sentences or clean bullet points. "
         "Avoid robotic filler ('Great question!', 'Certainly!', 'Explore our features') and never use Markdown pipe tables, em-dashes, or en-dashes. "
-        "WHATSAPP CTA RULE: Do NOT append 'click Chat on WhatsApp' on normal replies where you already answered the user's question (such as describing a store, listing branches or products, or giving your name). ONLY mention clicking 'Chat on WhatsApp' below when you do not have the requested information, when a store has no products or branches published yet, or when the visitor asks to speak directly with a representative."
+        "WHATSAPP CTA RULE: Do NOT append 'click Chat on WhatsApp' on normal replies where you already answered the user's question (such as describing a store, listing branches or products, sharing links/plans, or giving your name). ONLY mention clicking 'Chat on WhatsApp' below when you do not have the requested information, when a store has no products or branches published yet, or when the visitor asks to speak directly with a representative."
     )
     prompt = (
         f"BUSINESS PROFILE & OVERVIEW:\n{overview_block}\n\n"
+        f"{live_hook_block}"
         f"KNOWLEDGE BASE & FAQ MATCHES:\n{catalog_text}\n\n"
         f"RECENT WIDGET CHAT:\n{history_text}\n\n"
         f"USER QUESTION:\n{incoming_text[:600]}"

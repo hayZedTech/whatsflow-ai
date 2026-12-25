@@ -420,6 +420,11 @@ def _run_schema_ddl(conn) -> None:
         cur.execute("ALTER TABLE whatsflow_partner_platforms ADD COLUMN IF NOT EXISTS owner_user_id INTEGER DEFAULT NULL")
         cur.execute("ALTER TABLE whatsflow_partner_platforms ADD COLUMN IF NOT EXISTS approved_by_user_id INTEGER DEFAULT NULL")
         cur.execute("ALTER TABLE whatsflow_partner_platforms ADD COLUMN IF NOT EXISTS approved_at TIMESTAMPTZ DEFAULT NULL")
+        cur.execute("ALTER TABLE whatsflow_partner_platforms ADD COLUMN IF NOT EXISTS widget_enabled BOOLEAN NOT NULL DEFAULT TRUE")
+        cur.execute("ALTER TABLE whatsflow_partner_platforms ADD COLUMN IF NOT EXISTS vault_pin_hash TEXT DEFAULT ''")
+        cur.execute("ALTER TABLE whatsflow_partner_platforms ADD COLUMN IF NOT EXISTS vault_reset_requested BOOLEAN NOT NULL DEFAULT FALSE")
+        cur.execute("ALTER TABLE whatsflow_partner_platforms ADD COLUMN IF NOT EXISTS vault_reset_requested_at TIMESTAMPTZ DEFAULT NULL")
+        cur.execute("ALTER TABLE whatsflow_partner_platforms ADD COLUMN IF NOT EXISTS public_knowledge_api_url TEXT DEFAULT ''")
         cur.execute(
             """
             CREATE TABLE IF NOT EXISTS whatsflow_partner_owners (
@@ -578,7 +583,18 @@ def _run_schema_ddl(conn) -> None:
                         qid_wa,
                     ),
                 )
-        # Backfill primary owner_user_id into whatsflow_partner_owners
+        # Set Qidvent primary owner_user_id to Jimoh Abdulquadri if currently unassigned
+        cur.execute(
+            """
+            UPDATE whatsflow_partner_platforms p
+            SET owner_user_id = u.id
+            FROM whatsflow_users u
+            WHERE LOWER(p.slug) = 'qidvent'
+              AND p.owner_user_id IS NULL
+              AND LOWER(u.email) = 'jimohabdulquadri1960@gmail.com'
+            """
+        )
+        # Backfill primary owner_user_id into whatsflow_partner_owners (Super Admin is NOT auto-linked)
         cur.execute(
             """
             INSERT INTO whatsflow_partner_owners (partner_id, user_id, role)
@@ -588,17 +604,43 @@ def _run_schema_ddl(conn) -> None:
             ON CONFLICT (partner_id, user_id) DO NOTHING
             """
         )
-        # Ensure Azeez (Super Admin/Developer) can test Super Admin + Business Owner (Qidvent) + Store Owner seamlessly
+        # Migrate legacy Qidvent knowledge chunks (if stored on non-platform 'Qidvent' slot) onto Qidvent Platform AI bot
         cur.execute(
             """
-            INSERT INTO whatsflow_partner_owners (partner_id, user_id, role)
-            SELECT p.id, u.id, 'business_owner'
+            SELECT p.platform_business_id
             FROM whatsflow_partner_platforms p
-            JOIN whatsflow_users u ON LOWER(u.email) = 'ololadeazeez.m@gmail.com'
-            WHERE LOWER(p.slug) = 'qidvent'
-            ON CONFLICT (partner_id, user_id) DO NOTHING
+            WHERE LOWER(p.slug) = 'qidvent' AND p.platform_business_id IS NOT NULL
+            LIMIT 1
             """
         )
+        qid_plat_row = cur.fetchone()
+        if qid_plat_row and qid_plat_row[0]:
+            qid_plat_id = int(qid_plat_row[0])
+            cur.execute("SELECT 1 FROM whatsflow_catalog_chunks WHERE business_id = %s LIMIT 1", (qid_plat_id,))
+            if not cur.fetchone():
+                cur.execute(
+                    """
+                    SELECT b.id
+                    FROM whatsflow_businesses b
+                    WHERE COALESCE(b.is_platform_bot, FALSE) = FALSE
+                      AND COALESCE(b.external_store_id, '') = ''
+                      AND LOWER(TRIM(b.name)) = 'qidvent'
+                      AND EXISTS (SELECT 1 FROM whatsflow_catalog_chunks c WHERE c.business_id = b.id)
+                    ORDER BY b.id ASC
+                    LIMIT 1
+                    """
+                )
+                legacy_biz = cur.fetchone()
+                if legacy_biz and legacy_biz[0] and int(legacy_biz[0]) != qid_plat_id:
+                    cur.execute(
+                        """
+                        INSERT INTO whatsflow_catalog_chunks (business_id, filename, chunk_index, content, embedding, source_url)
+                        SELECT %s, filename, chunk_index, content, embedding, source_url
+                        FROM whatsflow_catalog_chunks
+                        WHERE business_id = %s
+                        """,
+                        (qid_plat_id, int(legacy_biz[0])),
+                    )
 
 
 def ensure_schema_updates() -> None:

@@ -3454,7 +3454,7 @@ export default function WhatsFlowDashboard() {
                       onOpenAccount={() => setShowAccountModal(true)}
                       onOpenHelp={() => setShowPlatformHelpModal(true)}
                       onSwitchToBusiness={
-                        authStatus?.is_business_owner || authStatus?.is_super_admin
+                        authStatus?.is_business_owner
                           ? () => {
                               confirmAction({
                                 title: "Open Business Owner Console?",
@@ -3611,7 +3611,7 @@ export default function WhatsFlowDashboard() {
               </button>
             ) : (
               <>
-                {(authStatus?.is_business_owner || authStatus?.is_super_admin) && (
+                {authStatus?.is_business_owner && (
                   <button
                     type="button"
                     onClick={() => {
@@ -3678,7 +3678,7 @@ export default function WhatsFlowDashboard() {
                       onOpenAccount={() => setShowAccountModal(true)}
                       onOpenHelp={() => setShowPlatformHelpModal(true)}
                       onSwitchToBusiness={
-                        authStatus?.is_business_owner || authStatus?.is_super_admin
+                        authStatus?.is_business_owner
                           ? () => {
                               confirmAction({
                                 title: "Open Business Owner Console?",

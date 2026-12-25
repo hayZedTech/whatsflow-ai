@@ -265,3 +265,59 @@ def send_account_activity_email(to_email: str, full_name: str, subject: str, hea
         note="You can toggle notification preferences anytime inside My Account -> Email Notifications.",
     )
     return send_brevo_email(to_email, subject, html, to_name=full_name)
+
+
+def send_vault_passcode_email(
+    to_email: str,
+    full_name: str,
+    business_name: str,
+    new_passcode: str,
+    reset_by_admin: bool = True,
+) -> dict:
+    cfg = _brevo_config()
+    actor_text = "WhatsFlow Administration" if reset_by_admin else "your Primary Business Owner account"
+    html = _build_html_shell(
+        f"New Security Vault Passcode for {business_name}",
+        f"Hi {full_name or 'there'},",
+        [
+            f"A new Security Vault Passcode was generated for <strong>{business_name}</strong> by {actor_text}.",
+            f"Your new Vault Passcode is: <strong style='font-size:16px;letter-spacing:1px'>{new_passcode}</strong>",
+            "Use this passcode inside Business Owner Console -> Unified AI & Business APIs to unlock Meta WhatsApp Phone IDs, Sync URLs, Webhooks, and Widget controls. Please keep it confidential and only share it with trusted co-owners.",
+        ],
+        cta_label="Open Business Console",
+        cta_url=f"{cfg['app_url']}/business",
+    )
+    return send_brevo_email(to_email, f"Security Vault Passcode for {business_name}", html, to_name=full_name)
+
+
+def send_co_owner_invite_email(
+    to_email: str,
+    full_name: str,
+    business_name: str,
+    invited_by_name: str,
+    reset_token: str = "",
+) -> dict:
+    cfg = _brevo_config()
+    cta_url = (
+        f"{cfg['app_url']}/?reset_token={reset_token}"
+        if reset_token
+        else f"{cfg['app_url']}/business"
+    )
+    cta_label = "Set Password & Open Business Console" if reset_token else "Open Business Owner Console"
+    extra = (
+        "Click the button below to confirm your account and set your login password."
+        if reset_token
+        else "Sign in to WhatsFlow AI anytime and switch into the Business Owner Console."
+    )
+    html = _build_html_shell(
+        f"Co-Owner Access Granted: {business_name}",
+        f"Hi {full_name or 'there'},",
+        [
+            f"<strong>{invited_by_name}</strong> added your account as a Co-Owner for <strong>{business_name}</strong> on WhatsFlow AI.",
+            "As a Co-Owner, you can manage synced stores, send upgrade invites, assist store owners, and adjust Unified AI Name, brand tone, and greetings.",
+            extra,
+        ],
+        cta_label=cta_label,
+        cta_url=cta_url,
+    )
+    return send_brevo_email(to_email, f"Co-Owner Access: {business_name}", html, to_name=full_name)

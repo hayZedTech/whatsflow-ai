@@ -39,6 +39,33 @@ interface BusinessPortalPlatform {
   total_stores: number;
   active_ai_stores: number;
   locked_stores: number;
+  ai_tone?: string;
+  widget_enabled?: boolean;
+  has_vault_pin?: boolean;
+  vault_reset_requested?: boolean;
+  is_primary_owner?: boolean;
+  primary_owner_email?: string | null;
+  primary_owner_name?: string | null;
+  has_public_knowledge_hook?: boolean;
+}
+
+interface VaultKnowledgeSource {
+  filename: string;
+  chunk_count: number;
+  updated_at: string | null;
+  preview: string;
+  source_url?: string | null;
+}
+
+interface CoOwnerRow {
+  user_id: number;
+  email: string;
+  full_name: string;
+  phone: string;
+  email_verified: boolean;
+  status: string;
+  is_primary: boolean;
+  created_at: string | null;
 }
 
 interface BusinessStoreRow {
@@ -89,6 +116,7 @@ export default function BusinessOwnerPortalPage() {
   const [businesses, setBusinesses] = useState<BusinessPortalPlatform[]>([]);
   const [selectedSlug, setSelectedSlug] = useState<string>("");
   const [stores, setStores] = useState<BusinessStoreRow[]>([]);
+  const [coOwners, setCoOwners] = useState<CoOwnerRow[]>([]);
   const [helpRequests, setHelpRequests] = useState<BusinessHelpRequest[]>([]);
 
   const [activeTab, setActiveTab] = useState<"stores" | "config" | "support">("stores");
@@ -127,6 +155,7 @@ export default function BusinessOwnerPortalPage() {
   // Business config form
   const [cfgName, setCfgName] = useState("");
   const [cfgAssistantName, setCfgAssistantName] = useState("Lina");
+  const [cfgTone, setCfgTone] = useState("formal");
   const [cfgWelcome, setCfgWelcome] = useState("");
   const [cfgSummary, setCfgSummary] = useState("");
   const [cfgEscalations, setCfgEscalations] = useState<string[]>([""]);
@@ -139,6 +168,34 @@ export default function BusinessOwnerPortalPage() {
   const [cfgWebhookSecret, setCfgWebhookSecret] = useState("");
   const [savingConfig, setSavingConfig] = useState(false);
   const [togglingWidget, setTogglingWidget] = useState(false);
+
+  // Security Vault & Co-Owners states
+  const [unlockedVaultPin, setUnlockedVaultPin] = useState<string>("");
+  const [vaultPinInput, setVaultPinInput] = useState("");
+  const [setupPin, setSetupPin] = useState("");
+  const [setupConfirmPin, setSetupConfirmPin] = useState("");
+  const [vaultBusy, setVaultBusy] = useState(false);
+  const [coOwnerEmail, setCoOwnerEmail] = useState("");
+  const [coOwnerName, setCoOwnerName] = useState("");
+  const [addingCoOwner, setAddingCoOwner] = useState(false);
+
+  // Vault-locked AI Brain & Public Knowledge state
+  const [cfgKnowledgeHookUrl, setCfgKnowledgeHookUrl] = useState("");
+  const [vaultKnowledgeSources, setVaultKnowledgeSources] = useState<VaultKnowledgeSource[]>([]);
+  const [loadingVaultKnowledge, setLoadingVaultKnowledge] = useState(false);
+  const [testingHook, setTestingHook] = useState(false);
+  const [hookTestPreview, setHookTestPreview] = useState<{
+    ok: boolean;
+    sections?: string[];
+    preview?: string;
+  } | null>(null);
+  const [vaultFaqFilename, setVaultFaqFilename] = useState("platform_faq.txt");
+  const [vaultFaqText, setVaultFaqText] = useState("");
+  const [vaultPdfFile, setVaultPdfFile] = useState<File | null>(null);
+  const [vaultWebUrl, setVaultWebUrl] = useState("");
+  const [vaultWebFollow, setVaultWebFollow] = useState(true);
+  const [savingVaultKnowledge, setSavingVaultKnowledge] = useState(false);
+  const [deletingKnowledgeName, setDeletingKnowledgeName] = useState<string | null>(null);
 
   // Register new Business modal
   const [showRegisterModal, setShowRegisterModal] = useState(false);
@@ -205,6 +262,7 @@ export default function BusinessOwnerPortalPage() {
     if (!biz) return;
     setCfgName(biz.name || "");
     setCfgAssistantName(biz.assistant_name || "Lina");
+    setCfgTone(biz.ai_tone || "formal");
     setCfgWelcome(biz.welcome_message || "");
     setCfgSummary(biz.business_summary || "");
     const parts = (biz.escalation_phone || "")
@@ -224,18 +282,21 @@ export default function BusinessOwnerPortalPage() {
   const loadBizChildren = useCallback(async (slug: string) => {
     if (!slug) {
       setStores([]);
+      setCoOwners([]);
       setHelpRequests([]);
       return;
     }
     setLoadingStores(true);
     setLoadingHelp(true);
     try {
-      const [sRes, hRes] = await Promise.all([
+      const [sRes, hRes, cRes] = await Promise.all([
         apiFetch(`/api/v1/business-portal/businesses/${encodeURIComponent(slug)}/stores`),
         apiFetch(`/api/v1/business-portal/businesses/${encodeURIComponent(slug)}/help-requests`),
+        apiFetch(`/api/v1/business-portal/businesses/${encodeURIComponent(slug)}/co-owners`),
       ]);
       if (sRes.ok) setStores(await sRes.json());
       if (hRes.ok) setHelpRequests(await hRes.json());
+      if (cRes.ok) setCoOwners(await cRes.json());
     } finally {
       setLoadingStores(false);
       setLoadingHelp(false);
@@ -297,10 +358,39 @@ export default function BusinessOwnerPortalPage() {
     };
   }, [openStoreMenu]);
 
+  const loadVaultKnowledge = useCallback(async (slug: string, pin: string) => {
+    if (!slug) {
+      setVaultKnowledgeSources([]);
+      setCfgKnowledgeHookUrl("");
+      return;
+    }
+    setLoadingVaultKnowledge(true);
+    try {
+      const res = await apiFetch(
+        `/api/v1/business-portal/businesses/${encodeURIComponent(slug)}/knowledge`,
+        {
+          headers: pin ? { "X-Vault-Pin": pin } : undefined,
+        }
+      );
+      if (res.ok) {
+        const data = await res.json();
+        setCfgKnowledgeHookUrl(data.public_knowledge_api_url || "");
+        setVaultKnowledgeSources(Array.isArray(data.sources) ? data.sources : []);
+      }
+    } finally {
+      setLoadingVaultKnowledge(false);
+    }
+  }, []);
+
   async function handleSelectBusiness(nextSlug: string) {
     setSelectedSlug(nextSlug);
     setStorePage(1);
     setOpenStoreMenu(null);
+    setUnlockedVaultPin("");
+    setVaultPinInput("");
+    setVaultKnowledgeSources([]);
+    setCfgKnowledgeHookUrl("");
+    setHookTestPreview(null);
     const chosen = businesses.find((b) => b.slug === nextSlug) || null;
     populateConfigForm(chosen);
     await loadBizChildren(nextSlug);
@@ -353,7 +443,7 @@ export default function BusinessOwnerPortalPage() {
     }
   }
 
-  async function handleSaveBusinessConfig(e: React.FormEvent) {
+  async function handleSaveBrandProfile(e: React.FormEvent) {
     e.preventDefault();
     if (!activeBiz || savingConfig) return;
     setSavingConfig(true);
@@ -368,25 +458,17 @@ export default function BusinessOwnerPortalPage() {
           body: JSON.stringify({
             name: cfgName.trim() || activeBiz.name,
             assistant_name: cfgAssistantName.trim() || "Lina",
+            ai_tone: cfgTone,
             welcome_message: cfgWelcome.trim(),
             business_summary: cfgSummary.trim(),
             escalation_phone: cfgEscalations.map((s) => s.trim()).filter(Boolean).slice(0, 5).join(", "),
-            whatsapp_display_number: cfgDisplayNumber.trim(),
-            whatsapp_phone_id: cfgPhoneId.trim() || undefined,
-            api_base_url: cfgApiBase.trim(),
-            tenants_sync_url: cfgTenantsUrl.trim(),
-            public_directory_url: cfgDirUrl.trim(),
-            webhook_url: cfgWebhookUrl.trim(),
-            webhook_secret: cfgWebhookSecret.trim() || undefined,
           }),
         }
       );
       const data = await res.json();
-      if (!res.ok) throw new Error(data.detail || "Failed updating Business settings.");
-      setCfgPhoneId("");
-      setCfgWebhookSecret("");
+      if (!res.ok) throw new Error(data.detail || "Failed saving Business profile.");
       setNotice(
-        `Saved ${data.name}. Unified AI Name "${cfgAssistantName.trim() || "Lina"}" now applies across all ${data.name} stores.`
+        `Saved ${data.name}. Unified AI Name "${cfgAssistantName.trim() || "Lina"}" & brand tone now apply across all stores.`
       );
       await loadPortalData(activeBiz.slug);
     } catch (err) {
@@ -396,7 +478,324 @@ export default function BusinessOwnerPortalPage() {
     }
   }
 
-  async function handleToggleBusinessWidget() {
+  async function handleSaveVaultSettings() {
+    if (!activeBiz || savingConfig) return;
+    setSavingConfig(true);
+    setErrorMsg("");
+    setNotice("");
+    try {
+      const res = await apiFetch(
+        `/api/v1/business-portal/businesses/${encodeURIComponent(activeBiz.slug)}`,
+        {
+          method: "PATCH",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            whatsapp_display_number: cfgDisplayNumber.trim(),
+            whatsapp_phone_id: cfgPhoneId.trim() || undefined,
+            api_base_url: cfgApiBase.trim(),
+            tenants_sync_url: cfgTenantsUrl.trim(),
+            public_directory_url: cfgDirUrl.trim(),
+            public_knowledge_api_url: cfgKnowledgeHookUrl.trim(),
+            webhook_url: cfgWebhookUrl.trim(),
+            webhook_secret: cfgWebhookSecret.trim() || undefined,
+            vault_pin: unlockedVaultPin || undefined,
+          }),
+        }
+      );
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.detail || "Failed updating Sensitive Vault settings.");
+      setCfgPhoneId("");
+      setCfgWebhookSecret("");
+      setNotice(`Sensitive API, AI Knowledge Hook, Webhook & Meta WhatsApp settings updated cleanly for ${data.name}.`);
+      await loadPortalData(activeBiz.slug);
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : "Save failed.");
+    } finally {
+      setSavingConfig(false);
+    }
+  }
+
+  async function handleSetupVaultPin(e: React.FormEvent) {
+    e.preventDefault();
+    if (!activeBiz || vaultBusy) return;
+    if (setupPin.trim() !== setupConfirmPin.trim()) {
+      setErrorMsg("Vault Passcode and Confirm Passcode do not match.");
+      return;
+    }
+    setVaultBusy(true);
+    setErrorMsg("");
+    setNotice("");
+    try {
+      const res = await apiFetch(
+        `/api/v1/business-portal/businesses/${encodeURIComponent(activeBiz.slug)}/vault/setup`,
+        {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ pin: setupPin.trim(), confirm_pin: setupConfirmPin.trim() }),
+        }
+      );
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.detail || "Could not create Vault Passcode.");
+      const createdPin = setupPin.trim();
+      setUnlockedVaultPin(createdPin);
+      setSetupPin("");
+      setSetupConfirmPin("");
+      setNotice("Security Vault Passcode created and unlocked.");
+      await loadPortalData(activeBiz.slug);
+      await loadVaultKnowledge(activeBiz.slug, createdPin);
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : "Setup failed.");
+    } finally {
+      setVaultBusy(false);
+    }
+  }
+
+  async function handleVerifyVaultPin(e: React.FormEvent) {
+    e.preventDefault();
+    if (!activeBiz || !vaultPinInput.trim() || vaultBusy) return;
+    setVaultBusy(true);
+    setErrorMsg("");
+    try {
+      const res = await apiFetch(
+        `/api/v1/business-portal/businesses/${encodeURIComponent(activeBiz.slug)}/vault/verify`,
+        {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ pin: vaultPinInput.trim() }),
+        }
+      );
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.detail || "Incorrect Vault Passcode.");
+      const validPin = vaultPinInput.trim();
+      setUnlockedVaultPin(validPin);
+      setVaultPinInput("");
+      await loadVaultKnowledge(activeBiz.slug, validPin);
+      setNotice("Security Vault unlocked.");
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : "Unlock failed.");
+    } finally {
+      setVaultBusy(false);
+    }
+  }
+
+  async function handleRequestVaultReset() {
+    if (!activeBiz || vaultBusy) return;
+    setVaultBusy(true);
+    setErrorMsg("");
+    try {
+      const res = await apiFetch(
+        `/api/v1/business-portal/businesses/${encodeURIComponent(activeBiz.slug)}/vault/request-reset`,
+        { method: "POST" }
+      );
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.detail || "Could not submit reset request.");
+      setNotice(data.message || "Reset request sent to Super Admin.");
+      await loadPortalData(activeBiz.slug);
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : "Reset request failed.");
+    } finally {
+      setVaultBusy(false);
+    }
+  }
+
+  async function handleTestKnowledgeHook() {
+    if (!activeBiz || !cfgKnowledgeHookUrl.trim() || testingHook) return;
+    setTestingHook(true);
+    setErrorMsg("");
+    setHookTestPreview(null);
+    try {
+      const res = await apiFetch(
+        `/api/v1/business-portal/businesses/${encodeURIComponent(activeBiz.slug)}/knowledge/test-hook`,
+        {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            ...(unlockedVaultPin ? { "X-Vault-Pin": unlockedVaultPin } : {}),
+          },
+          body: JSON.stringify({
+            url: cfgKnowledgeHookUrl.trim(),
+            vault_pin: unlockedVaultPin || undefined,
+          }),
+        }
+      );
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.detail || "Hook test failed.");
+      setHookTestPreview({
+        ok: true,
+        sections: Array.isArray(data.sections) ? data.sections : [],
+        preview: data.preview || "",
+      });
+      setNotice("Live Public Knowledge Hook responded cleanly! Click Save Sensitive API & Knowledge Settings to lock it in.");
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : "Could not reach Public Knowledge Hook.");
+    } finally {
+      setTestingHook(false);
+    }
+  }
+
+  async function handleUploadVaultFaq(e: React.FormEvent) {
+    e.preventDefault();
+    if (!activeBiz || vaultFaqText.trim().length < 10 || savingVaultKnowledge) return;
+    setSavingVaultKnowledge(true);
+    setErrorMsg("");
+    setNotice("");
+    try {
+      const res = await apiFetch(
+        `/api/v1/business-portal/businesses/${encodeURIComponent(activeBiz.slug)}/knowledge/text`,
+        {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            ...(unlockedVaultPin ? { "X-Vault-Pin": unlockedVaultPin } : {}),
+          },
+          body: JSON.stringify({
+            filename: vaultFaqFilename.trim() || "platform_faq.txt",
+            raw_text: vaultFaqText.trim(),
+            vault_pin: unlockedVaultPin || undefined,
+          }),
+        }
+      );
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.detail || "Could not index FAQ knowledge.");
+      setVaultFaqText("");
+      await loadVaultKnowledge(activeBiz.slug, unlockedVaultPin);
+      setNotice(`Indexed "${data.filename}" (${data.chunks_stored} chunks) into ${activeBiz.name}'s AI Brain.`);
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : "Failed indexing FAQ.");
+    } finally {
+      setSavingVaultKnowledge(false);
+    }
+  }
+
+  async function handleUploadVaultPdf(e: React.FormEvent) {
+    e.preventDefault();
+    if (!activeBiz || !vaultPdfFile || savingVaultKnowledge) return;
+    setSavingVaultKnowledge(true);
+    setErrorMsg("");
+    setNotice("");
+    try {
+      const fd = new FormData();
+      fd.append("file", vaultPdfFile);
+      if (unlockedVaultPin) fd.append("vault_pin", unlockedVaultPin);
+      const res = await apiFetch(
+        `/api/v1/business-portal/businesses/${encodeURIComponent(activeBiz.slug)}/knowledge/pdf`,
+        {
+          method: "POST",
+          headers: unlockedVaultPin ? { "X-Vault-Pin": unlockedVaultPin } : undefined,
+          body: fd,
+        }
+      );
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.detail || "Could not upload Public Knowledge PDF.");
+      setVaultPdfFile(null);
+      await loadVaultKnowledge(activeBiz.slug, unlockedVaultPin);
+      setNotice(`Indexed PDF "${data.filename}" (${data.chunks_stored} chunks) into ${activeBiz.name}'s AI Brain.`);
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : "PDF upload failed.");
+    } finally {
+      setSavingVaultKnowledge(false);
+    }
+  }
+
+  async function handleImportVaultUrl(e: React.FormEvent) {
+    e.preventDefault();
+    if (!activeBiz || !vaultWebUrl.trim() || savingVaultKnowledge) return;
+    setSavingVaultKnowledge(true);
+    setErrorMsg("");
+    setNotice("");
+    try {
+      const res = await apiFetch(
+        `/api/v1/business-portal/businesses/${encodeURIComponent(activeBiz.slug)}/knowledge/url`,
+        {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            ...(unlockedVaultPin ? { "X-Vault-Pin": unlockedVaultPin } : {}),
+          },
+          body: JSON.stringify({
+            url: vaultWebUrl.trim(),
+            follow_links: vaultWebFollow,
+            vault_pin: unlockedVaultPin || undefined,
+          }),
+        }
+      );
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.detail || "Website import failed.");
+      setVaultWebUrl("");
+      await loadVaultKnowledge(activeBiz.slug, unlockedVaultPin);
+      setNotice(`Imported ${data.pages_indexed?.length || 1} page(s) (${data.chunks_stored} chunks) into ${activeBiz.name}'s AI Brain.`);
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : "Website import failed.");
+    } finally {
+      setSavingVaultKnowledge(false);
+    }
+  }
+
+  async function handleDeleteVaultSource(filename: string) {
+    if (!activeBiz) return;
+    setDeletingKnowledgeName(filename);
+    setErrorMsg("");
+    try {
+      const res = await apiFetch(
+        `/api/v1/business-portal/businesses/${encodeURIComponent(activeBiz.slug)}/knowledge/source?filename=${encodeURIComponent(filename)}`,
+        {
+          method: "DELETE",
+          headers: unlockedVaultPin ? { "X-Vault-Pin": unlockedVaultPin } : undefined,
+        }
+      );
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(data.detail || "Could not remove knowledge source.");
+      setVaultKnowledgeSources((prev) => prev.filter((s) => s.filename !== filename));
+      setNotice(`Removed "${filename}" from ${activeBiz.name}'s AI Brain.`);
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : "Delete failed.");
+    } finally {
+      setDeletingKnowledgeName(null);
+    }
+  }
+
+  async function handleAddCoOwner(e: React.FormEvent) {
+    e.preventDefault();
+    if (!activeBiz || !coOwnerEmail.trim() || addingCoOwner) return;
+    setAddingCoOwner(true);
+    setErrorMsg("");
+    setNotice("");
+    try {
+      const res = await apiFetch(
+        `/api/v1/business-portal/businesses/${encodeURIComponent(activeBiz.slug)}/co-owners`,
+        {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ email: coOwnerEmail.trim(), full_name: coOwnerName.trim() || undefined }),
+        }
+      );
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.detail || "Could not add Co-Owner.");
+      setCoOwnerEmail("");
+      setCoOwnerName("");
+      setNotice(`Added ${data.full_name || data.email} as Co-Owner of ${activeBiz.name}.`);
+      await loadBizChildren(activeBiz.slug);
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : "Could not add Co-Owner.");
+    } finally {
+      setAddingCoOwner(false);
+    }
+  }
+
+  async function handleRemoveCoOwner(userId: number) {
+    if (!activeBiz) return;
+    setErrorMsg("");
+    const res = await apiFetch(
+      `/api/v1/business-portal/businesses/${encodeURIComponent(activeBiz.slug)}/co-owners/${userId}`,
+      { method: "DELETE" }
+    );
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) throw new Error(data.detail || "Could not remove Co-Owner.");
+    setNotice("Co-Owner removed.");
+    await loadBizChildren(activeBiz.slug);
+  }
+
+  async function executeToggleBusinessWidget(enable: boolean) {
     if (!activeBiz || togglingWidget) return;
     setTogglingWidget(true);
     setErrorMsg("");
@@ -406,12 +805,19 @@ export default function BusinessOwnerPortalPage() {
         {
           method: "PATCH",
           headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ enable_public_widget: !activeBiz.widget_key }),
+          body: JSON.stringify({
+            enable_public_widget: enable,
+            vault_pin: unlockedVaultPin || undefined,
+          }),
         }
       );
       const data = await res.json();
       if (!res.ok) throw new Error(data.detail || "Could not update website widget.");
-      setNotice(activeBiz.widget_key ? "Website Chatbox Widget disabled." : "Website Chatbox Widget enabled.");
+      setNotice(
+        enable
+          ? "Website Chatbox Widget enabled and visible cleanly."
+          : "Website Chatbox Widget disabled and hidden for maintenance."
+      );
       await loadPortalData(activeBiz.slug);
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : "Widget update failed.");
@@ -1131,290 +1537,744 @@ export default function BusinessOwnerPortalPage() {
               </div>
             )}
 
-            {/* TAB 2: UNIFIED AI & BUSINESS APIS */}
+            {/* TAB 2: UNIFIED AI, CO-OWNERS & SENSITIVE VAULT */}
             {activeTab === "config" && (
-              <form
-                onSubmit={handleSaveBusinessConfig}
-                className="bg-white dark:bg-slate-900 rounded-2xl border border-gray-200 dark:border-slate-800 p-4 sm:p-5 space-y-4"
-              >
-                <div>
-                  <h2 className="text-sm font-extrabold">
-                    {activeBiz.name} Unified AI Identity &amp; Developer Connectors
-                  </h2>
-                  <p className="text-xs text-gray-500 dark:text-slate-400">
-                    The AI Name and Business APIs configured here automatically apply across every synced store under {activeBiz.name}. Store Owners cannot override your Business AI Name or API endpoints.
-                  </p>
-                </div>
-
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <div className="space-y-4">
+                {/* Card 1: Unified AI Identity & Greetings (Open to Primary Owner + Co-Owners) */}
+                <form
+                  onSubmit={handleSaveBrandProfile}
+                  className="bg-white dark:bg-slate-900 rounded-2xl border border-gray-200 dark:border-slate-800 p-4 sm:p-5 space-y-4"
+                >
                   <div>
-                    <label className="block text-[11px] font-bold mb-1">Business Name</label>
+                    <h2 className="text-sm font-extrabold">
+                      {activeBiz.name} Unified AI Identity, Brand Tone &amp; Greetings
+                    </h2>
+                    <p className="text-xs text-gray-500 dark:text-slate-400">
+                      Co-Owners can safely adjust the Unified AI Name, brand tone, welcome greeting, and escalation numbers without needing the Security Vault Passcode.
+                    </p>
+                  </div>
+
+                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                    <div>
+                      <label className="block text-[11px] font-bold mb-1">Business Name</label>
+                      <input
+                        value={cfgName}
+                        onChange={(e) => setCfgName(e.target.value)}
+                        required
+                        className="w-full bg-gray-50 dark:bg-slate-800 border border-gray-300 dark:border-slate-700 rounded-xl px-3 py-2 text-xs"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-[11px] font-bold mb-1">
+                        Unified AI Assistant Name (All {activeBiz.name} Stores)
+                      </label>
+                      <input
+                        value={cfgAssistantName}
+                        onChange={(e) => setCfgAssistantName(e.target.value)}
+                        placeholder="Lina"
+                        className="w-full bg-emerald-50/70 dark:bg-emerald-950/30 border border-emerald-300 dark:border-emerald-500/40 rounded-xl px-3 py-2 text-xs font-bold"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-[11px] font-bold mb-1">Business Brand AI Tone</label>
+                      <select
+                        value={cfgTone}
+                        onChange={(e) => setCfgTone(e.target.value)}
+                        className="w-full bg-gray-50 dark:bg-slate-800 border border-gray-300 dark:border-slate-700 rounded-xl px-3 py-2 text-xs font-semibold"
+                      >
+                        <option value="formal">Formal / Corporate (Default SaaS)</option>
+                        <option value="friendly_lagos">Warm &amp; Friendly</option>
+                        <option value="concise">Short &amp; Concise</option>
+                        <option value="luxury">Luxury Concierge</option>
+                        <option value="informal">Casual &amp; Relaxed</option>
+                        <option value="playful">Funny &amp; Playful</option>
+                      </select>
+                    </div>
+                  </div>
+
+                  <div>
+                    <label className="block text-[11px] font-bold mb-1">Business Welcome Greeting</label>
                     <input
-                      value={cfgName}
-                      onChange={(e) => setCfgName(e.target.value)}
-                      required
+                      value={cfgWelcome}
+                      onChange={(e) => setCfgWelcome(e.target.value)}
                       className="w-full bg-gray-50 dark:bg-slate-800 border border-gray-300 dark:border-slate-700 rounded-xl px-3 py-2 text-xs"
                     />
                   </div>
-                  <div>
-                    <label className="block text-[11px] font-bold mb-1">
-                      Unified AI Assistant Name (Used by ALL {activeBiz.name} Stores)
-                    </label>
-                    <input
-                      value={cfgAssistantName}
-                      onChange={(e) => setCfgAssistantName(e.target.value)}
-                      placeholder="Lina"
-                      className="w-full bg-emerald-50/70 dark:bg-emerald-950/30 border border-emerald-300 dark:border-emerald-500/40 rounded-xl px-3 py-2 text-xs font-bold"
-                    />
-                  </div>
-                </div>
 
-                <div>
-                  <label className="block text-[11px] font-bold mb-1">Business Welcome Greeting</label>
-                  <input
-                    value={cfgWelcome}
-                    onChange={(e) => setCfgWelcome(e.target.value)}
-                    className="w-full bg-gray-50 dark:bg-slate-800 border border-gray-300 dark:border-slate-700 rounded-xl px-3 py-2 text-xs"
-                  />
-                </div>
+                  <div>
+                    <label className="block text-[11px] font-bold mb-1">
+                      Business Overview, Plans &amp; Onboarding Context
+                    </label>
+                    <textarea
+                      rows={3}
+                      value={cfgSummary}
+                      onChange={(e) => setCfgSummary(e.target.value)}
+                      className="w-full bg-gray-50 dark:bg-slate-800 border border-gray-300 dark:border-slate-700 rounded-xl px-3 py-2 text-xs"
+                    />
+                  </div>
 
-                <div>
-                  <label className="block text-[11px] font-bold mb-1">
-                    Business Overview, Plans &amp; Onboarding Context
-                  </label>
-                  <textarea
-                    rows={4}
-                    value={cfgSummary}
-                    onChange={(e) => setCfgSummary(e.target.value)}
-                    className="w-full bg-gray-50 dark:bg-slate-800 border border-gray-300 dark:border-slate-700 rounded-xl px-3 py-2 text-xs"
-                  />
-                </div>
+                  <div>
+                    <div className="flex items-center justify-between mb-1">
+                      <label className="block text-[11px] font-bold">
+                        Business Escalation Phones ({cfgEscalations.length}/5 max)
+                      </label>
+                      {cfgEscalations.length < 5 && (
+                        <button
+                          type="button"
+                          onClick={() => setCfgEscalations((p) => (p.length >= 5 ? p : [...p, ""]))}
+                          className="text-[11px] font-bold text-sky-600 cursor-pointer"
+                        >
+                          + Add Number
+                        </button>
+                      )}
+                    </div>
+                    <div className="grid sm:grid-cols-2 gap-2">
+                      {cfgEscalations.map((num, idx) => (
+                        <div key={idx} className="flex items-center gap-1.5">
+                          <PhoneInput
+                            wrapperClassName="flex-1"
+                            value={num}
+                            onChange={(val) =>
+                              setCfgEscalations((p) => p.map((v, i) => (i === idx ? val : v)))
+                            }
+                            placeholder="8012345678"
+                            inputClassName="bg-gray-50 dark:bg-slate-800 border border-gray-300 dark:border-slate-700 rounded-xl px-3 py-1.5 text-xs"
+                            selectClassName="bg-gray-50 dark:bg-slate-800 border border-gray-300 dark:border-slate-700 rounded-xl px-2 py-1.5 text-xs font-semibold shrink-0"
+                          />
+                          {cfgEscalations.length > 1 && (
+                            <button
+                              type="button"
+                              onClick={() =>
+                                setCfgEscalations((p) => p.filter((_, i) => i !== idx))
+                              }
+                              className="px-2 py-1.5 rounded-xl border border-rose-300/40 text-rose-500 text-xs font-bold cursor-pointer"
+                            >
+                              &times;
+                            </button>
+                          )}
+                        </div>
+                      ))}
+                    </div>
+                  </div>
 
-                <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
                   <div>
-                    <label className="block text-[11px] font-bold mb-1">
-                      Partner Base API URL
-                    </label>
-                    <input
-                      value={cfgApiBase}
-                      onChange={(e) => setCfgApiBase(e.target.value)}
-                      placeholder="https://qidvent.com"
-                      className="w-full bg-gray-50 dark:bg-slate-800 border border-gray-300 dark:border-slate-700 rounded-xl px-3 py-2 text-xs font-mono"
-                    />
+                    <button
+                      type="submit"
+                      disabled={savingConfig}
+                      className="px-5 py-2 rounded-xl bg-sky-600 hover:bg-sky-700 text-white text-xs font-extrabold cursor-pointer disabled:opacity-60"
+                    >
+                      <ButtonLoader
+                        busy={savingConfig}
+                        busyText="Saving Profile..."
+                        idleText="Save Brand & AI Settings"
+                      />
+                    </button>
                   </div>
-                  <div>
-                    <label className="block text-[11px] font-bold mb-1">
-                      Store Sync Pull URL
-                    </label>
-                    <input
-                      value={cfgTenantsUrl}
-                      onChange={(e) => setCfgTenantsUrl(e.target.value)}
-                      placeholder="https://.../internal-tenants"
-                      className="w-full bg-gray-50 dark:bg-slate-800 border border-gray-300 dark:border-slate-700 rounded-xl px-3 py-2 text-xs font-mono"
-                    />
-                  </div>
-                  <div>
-                    <label className="block text-[11px] font-bold mb-1">
-                      Public Directory URL (Optional)
-                    </label>
-                    <input
-                      value={cfgDirUrl}
-                      onChange={(e) => setCfgDirUrl(e.target.value)}
-                      placeholder="https://.../public-directory"
-                      className="w-full bg-gray-50 dark:bg-slate-800 border border-gray-300 dark:border-slate-700 rounded-xl px-3 py-2 text-xs font-mono"
-                    />
-                  </div>
-                </div>
+                </form>
 
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                  <div>
-                    <label className="block text-[11px] font-bold mb-1">
-                      Meta WhatsApp Phone Number ID ({activeBiz.has_whatsapp_phone ? "Connected" : "Optional"})
-                    </label>
-                    <input
-                      value={cfgPhoneId}
-                      onChange={(e) => setCfgPhoneId(e.target.value)}
-                      placeholder="Leave blank to keep existing"
-                      className="w-full bg-gray-50 dark:bg-slate-800 border border-gray-300 dark:border-slate-700 rounded-xl px-3 py-2 text-xs font-mono"
-                    />
+                {/* Card 2: Business Co-Owners (Primary Owner Adds/Removes Partners) */}
+                <div className="bg-white dark:bg-slate-900 rounded-2xl border border-gray-200 dark:border-slate-800 p-4 sm:p-5 space-y-3">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div>
+                      <h3 className="text-sm font-extrabold">Business Owners &amp; Co-Owners ({coOwners.length})</h3>
+                      <p className="text-xs text-gray-500 dark:text-slate-400">
+                        {activeBiz.is_primary_owner
+                          ? "As Primary Owner, you can add or remove partners/co-owners anytime. Share the Security Vault Passcode separately only with co-owners who should edit APIs."
+                          : "Only the Primary Business Owner can add or remove Co-Owners."}
+                      </p>
+                    </div>
                   </div>
-                  <div>
-                    <label className="block text-[11px] font-bold mb-1">
-                      Shared AI WhatsApp Display Number
-                    </label>
-                    <PhoneInput
-                      value={cfgDisplayNumber}
-                      onChange={(val) => setCfgDisplayNumber(val)}
-                      placeholder="8012345678"
-                      inputClassName="bg-gray-50 dark:bg-slate-800 border border-gray-300 dark:border-slate-700 rounded-xl px-3 py-2 text-xs"
-                      selectClassName="bg-gray-50 dark:bg-slate-800 border border-gray-300 dark:border-slate-700 rounded-xl px-2 py-2 text-xs font-semibold shrink-0"
-                    />
-                  </div>
-                </div>
 
-                <div>
-                  <div className="flex items-center justify-between mb-1">
-                    <label className="block text-[11px] font-bold">
-                      Business Escalation Phones ({cfgEscalations.length}/5 max)
-                    </label>
-                    {cfgEscalations.length < 5 && (
-                      <button
-                        type="button"
-                        onClick={() => setCfgEscalations((p) => (p.length >= 5 ? p : [...p, ""]))}
-                        className="text-[11px] font-bold text-sky-600 cursor-pointer"
-                      >
-                        + Add Number
-                      </button>
-                    )}
-                  </div>
                   <div className="grid sm:grid-cols-2 gap-2">
-                    {cfgEscalations.map((num, idx) => (
-                      <div key={idx} className="flex items-center gap-1.5">
-                        <PhoneInput
-                          wrapperClassName="flex-1"
-                          value={num}
-                          onChange={(val) =>
-                            setCfgEscalations((p) => p.map((v, i) => (i === idx ? val : v)))
-                          }
-                          placeholder="8012345678"
-                          inputClassName="bg-gray-50 dark:bg-slate-800 border border-gray-300 dark:border-slate-700 rounded-xl px-3 py-1.5 text-xs"
-                          selectClassName="bg-gray-50 dark:bg-slate-800 border border-gray-300 dark:border-slate-700 rounded-xl px-2 py-1.5 text-xs font-semibold shrink-0"
-                        />
-                        {cfgEscalations.length > 1 && (
+                    {coOwners.map((co) => (
+                      <div
+                        key={co.user_id}
+                        className="flex items-center justify-between gap-2 rounded-xl border border-gray-200 dark:border-slate-700 bg-gray-50 dark:bg-slate-800/60 px-3 py-2 text-xs"
+                      >
+                        <div className="min-w-0">
+                          <div className="font-extrabold flex items-center gap-1.5 flex-wrap">
+                            <span className="truncate">{co.full_name || co.email}</span>
+                            {co.is_primary ? (
+                              <span className="px-2 py-0.5 rounded-full text-[10px] font-black uppercase bg-indigo-100 text-indigo-800 dark:bg-indigo-950/60 dark:text-indigo-200">
+                                Primary Owner
+                              </span>
+                            ) : (
+                              <span className="px-2 py-0.5 rounded-full text-[10px] font-bold uppercase bg-sky-100 text-sky-800 dark:bg-sky-950/60 dark:text-sky-200">
+                                Co-Owner
+                              </span>
+                            )}
+                          </div>
+                          <div className="text-[11px] text-gray-500 truncate">{co.email}</div>
+                        </div>
+                        {activeBiz.is_primary_owner && !co.is_primary && (
                           <button
                             type="button"
-                            onClick={() =>
-                              setCfgEscalations((p) => p.filter((_, i) => i !== idx))
-                            }
-                            className="px-2 py-1.5 rounded-xl border border-rose-300/40 text-rose-500 text-xs font-bold cursor-pointer"
+                            onClick={() => {
+                              setConfirmNotes("");
+                              setConfirmState({
+                                title: `Remove Co-Owner "${co.full_name || co.email}"?`,
+                                message: `Revoke Co-Owner access for ${co.email} from ${activeBiz.name}?`,
+                                confirmLabel: "Yes, Remove",
+                                tone: "rose",
+                                onConfirm: async () => handleRemoveCoOwner(co.user_id),
+                              });
+                            }}
+                            className="px-2.5 py-1 rounded-lg bg-rose-50 text-rose-700 border border-rose-200 text-[11px] font-bold cursor-pointer shrink-0"
                           >
-                            &times;
+                            Remove
                           </button>
                         )}
                       </div>
                     ))}
                   </div>
-                </div>
 
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-2 border-t border-gray-100 dark:border-slate-800">
-                  <div>
-                    <label className="block text-[11px] font-bold mb-1">Outbound Actions Webhook URL</label>
-                    <input
-                      type="url"
-                      value={cfgWebhookUrl}
-                      onChange={(e) => setCfgWebhookUrl(e.target.value)}
-                      placeholder="https://api.yourapp.com/webhooks/whatsflow"
-                      className="w-full bg-gray-50 dark:bg-slate-800 border border-gray-300 dark:border-slate-700 rounded-xl px-3 py-2 text-xs font-mono"
-                    />
-                  </div>
-                  <div>
-                    <label className="block text-[11px] font-bold mb-1">Webhook Signing Secret</label>
-                    <PasswordInput
-                      value={cfgWebhookSecret}
-                      onChange={(e) => setCfgWebhookSecret(e.target.value)}
-                      autoComplete="new-password"
-                      placeholder={activeBiz.has_webhook_secret ? "Saved (leave blank to keep)" : "Optional HMAC secret"}
-                      className="w-full bg-gray-50 dark:bg-slate-800 border border-gray-300 dark:border-slate-700 rounded-xl px-3 py-2 text-xs font-mono"
-                    />
-                  </div>
-                </div>
-
-                {/* Public Website Widget */}
-                <div className="rounded-xl border border-sky-200 dark:border-sky-500/30 bg-sky-50/50 dark:bg-slate-800/40 p-3.5 space-y-2">
-                  <div className="flex flex-wrap items-center justify-between gap-2">
-                    <div>
-                      <div className="text-xs font-extrabold">Business Website Chatbox Widget</div>
-                      <div className="text-[11px] text-gray-500 dark:text-slate-400">
-                        Embed floating AI concierge + Store Finder on {activeBiz.name}&apos;s website.
-                      </div>
-                    </div>
-                    <button
-                      type="button"
-                      disabled={togglingWidget}
-                      onClick={() => void handleToggleBusinessWidget()}
-                      className={`px-3 py-1.5 rounded-xl text-xs font-bold cursor-pointer ${
-                        activeBiz.widget_key
-                          ? "bg-rose-50 text-rose-700 border border-rose-200"
-                          : "bg-sky-600 text-white"
-                      }`}
-                    >
-                      <ButtonLoader
-                        busy={togglingWidget}
-                        busyText="Updating..."
-                        idleText={activeBiz.widget_key ? "Disable Widget" : "Enable Widget"}
-                      />
-                    </button>
-                  </div>
-                  {activeBiz.widget_key && (
-                    <div className="flex items-center gap-2">
+                  {activeBiz.is_primary_owner && (
+                    <form onSubmit={handleAddCoOwner} className="grid sm:grid-cols-12 gap-2 pt-1">
                       <input
-                        readOnly
-                        value={`<script src="${API_BASE}/embed/widget.js" data-key="${activeBiz.widget_key}" async></script>`}
-                        className="flex-1 bg-white dark:bg-slate-900 border border-gray-300 dark:border-slate-700 rounded-xl px-3 py-1.5 text-[11px] font-mono"
+                        type="email"
+                        required
+                        value={coOwnerEmail}
+                        onChange={(e) => setCoOwnerEmail(e.target.value)}
+                        placeholder="Partner / Co-Owner email *"
+                        className="sm:col-span-5 bg-gray-50 dark:bg-slate-800 border border-gray-300 dark:border-slate-700 rounded-xl px-3 py-2 text-xs"
+                      />
+                      <input
+                        value={coOwnerName}
+                        onChange={(e) => setCoOwnerName(e.target.value)}
+                        placeholder="Full name (if new account)"
+                        className="sm:col-span-4 bg-gray-50 dark:bg-slate-800 border border-gray-300 dark:border-slate-700 rounded-xl px-3 py-2 text-xs"
                       />
                       <button
-                        type="button"
-                        onClick={() => {
-                          void navigator.clipboard?.writeText(
-                            `<script src="${API_BASE}/embed/widget.js" data-key="${activeBiz.widget_key}" async></script>`
-                          );
-                          setNotice("Website widget embed script copied!");
-                        }}
-                        className="px-3 py-1.5 rounded-xl bg-slate-900 text-white text-xs font-bold cursor-pointer"
+                        type="submit"
+                        disabled={addingCoOwner}
+                        className="sm:col-span-3 px-3 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-extrabold cursor-pointer disabled:opacity-60"
                       >
-                        Copy
+                        <ButtonLoader busy={addingCoOwner} busyText="Adding..." idleText="+ Add Co-Owner" />
                       </button>
-                    </div>
+                    </form>
                   )}
                 </div>
 
-                <div className="flex flex-wrap items-center justify-between gap-2 pt-2">
-                  <button
-                    type="submit"
-                    disabled={savingConfig}
-                    className="px-5 py-2.5 rounded-xl bg-sky-600 hover:bg-sky-700 text-white text-xs font-extrabold cursor-pointer disabled:opacity-60"
-                  >
-                    <ButtonLoader
-                      busy={savingConfig}
-                      busyText="Saving Business Settings..."
-                      idleText="Save Unified AI & Business APIs"
-                    />
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setConfirmNotes("");
-                      setConfirmState({
-                        title: `Rotate API Sync Secret for ${activeBiz.name}?`,
-                        message: "Rotating invalidates the current Partner Sync Secret immediately. Update your server right away.",
-                        confirmLabel: "Rotate Secret",
-                        tone: "amber",
-                        onConfirm: async () => {
-                          const res = await apiFetch(
-                            `/api/v1/business-portal/businesses/${encodeURIComponent(activeBiz.slug)}`,
-                            {
-                              method: "PATCH",
-                              headers: { "Content-Type": "application/json" },
-                              body: JSON.stringify({ rotate_secret: true }),
-                            }
-                          );
-                          const data = await res.json();
-                          if (!res.ok) throw new Error(data.detail || "Rotation failed.");
-                          setRevealedSecretCreds({
-                            slug: activeBiz.slug,
-                            name: activeBiz.name,
-                            sync_secret: data.sync_secret,
-                          });
-                          setNotice("New Partner Sync Secret generated.");
-                        },
-                      });
-                    }}
-                    className="px-3.5 py-2 rounded-xl bg-amber-50 dark:bg-amber-950/40 text-amber-800 dark:text-amber-200 border border-amber-200 dark:border-amber-500/30 text-xs font-bold cursor-pointer"
-                  >
-                    Rotate Sync Secret
-                  </button>
+                {/* Card 3: Sensitive APIs, Secrets & Webhooks Vault (Passcode Locked) */}
+                <div className="bg-white dark:bg-slate-900 rounded-2xl border-2 border-amber-300/80 dark:border-amber-500/40 p-4 sm:p-5 space-y-4">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div>
+                      <div className="flex items-center gap-2">
+                        <h3 className="text-sm font-extrabold">
+                          Sensitive APIs, Secrets &amp; Webhooks Vault
+                        </h3>
+                        <span
+                          className={`px-2 py-0.5 rounded-full text-[10px] font-black uppercase ${
+                            unlockedVaultPin
+                              ? "bg-emerald-100 text-emerald-800"
+                              : "bg-amber-100 text-amber-800"
+                          }`}
+                        >
+                          {unlockedVaultPin ? "Unlocked" : activeBiz.has_vault_pin ? "Locked" : "Setup Required"}
+                        </span>
+                      </div>
+                      <p className="text-xs text-gray-500 dark:text-slate-400">
+                        AI Brain (Live Knowledge Hook URL, PDFs, Website Crawl &amp; FAQs), Meta WhatsApp Phone ID, Sync URLs, Outbound Webhook Secrets, Website Widget switch, and Secret Rotation are strictly locked here.
+                      </p>
+                    </div>
+                    {unlockedVaultPin && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setUnlockedVaultPin("");
+                          setVaultKnowledgeSources([]);
+                          setCfgKnowledgeHookUrl("");
+                          setHookTestPreview(null);
+                        }}
+                        className="px-3 py-1.5 rounded-xl bg-slate-100 dark:bg-slate-800 text-xs font-bold cursor-pointer"
+                      >
+                        Lock Vault
+                      </button>
+                    )}
+                  </div>
+
+                  {!activeBiz.has_vault_pin && !unlockedVaultPin ? (
+                    activeBiz.is_primary_owner ? (
+                      <form onSubmit={handleSetupVaultPin} className="rounded-xl bg-amber-50/70 dark:bg-amber-950/20 border border-amber-200 dark:border-amber-500/30 p-4 space-y-3">
+                        <div className="text-xs font-extrabold text-amber-950 dark:text-amber-100">
+                          First-Time Primary Owner Setup: Create Your Security Vault Passcode
+                        </div>
+                        <p className="text-[11px] text-amber-900/80 dark:text-amber-200/80">
+                          Set a passcode (minimum 4 characters) to protect your Meta WhatsApp IDs, Sync URLs, Webhooks, Widget control, and Sync Secrets. Only you (or Super Admin upon reset request) control this passcode.
+                        </p>
+                        <div className="grid sm:grid-cols-2 gap-2.5">
+                          <PasswordInput
+                            required
+                            minLength={4}
+                            value={setupPin}
+                            onChange={(e) => setSetupPin(e.target.value)}
+                            placeholder="Create Vault Passcode *"
+                            className="w-full bg-white dark:bg-slate-900 border border-amber-300 dark:border-amber-500/40 rounded-xl px-3 py-2 text-xs"
+                          />
+                          <PasswordInput
+                            required
+                            minLength={4}
+                            value={setupConfirmPin}
+                            onChange={(e) => setSetupConfirmPin(e.target.value)}
+                            placeholder="Confirm Vault Passcode *"
+                            className="w-full bg-white dark:bg-slate-900 border border-amber-300 dark:border-amber-500/40 rounded-xl px-3 py-2 text-xs"
+                          />
+                        </div>
+                        <button
+                          type="submit"
+                          disabled={vaultBusy}
+                          className="px-4 py-2 rounded-xl bg-amber-600 hover:bg-amber-700 text-white text-xs font-extrabold cursor-pointer"
+                        >
+                          <ButtonLoader busy={vaultBusy} busyText="Saving Passcode..." idleText="Create Security Vault Passcode" />
+                        </button>
+                      </form>
+                    ) : (
+                      <div className="rounded-xl bg-slate-50 dark:bg-slate-800/60 border border-gray-200 dark:border-slate-700 p-4 text-xs text-gray-600 dark:text-slate-300">
+                        Sensitive APIs &amp; Secrets are locked until the Primary Business Owner ({activeBiz.primary_owner_name || activeBiz.primary_owner_email || "Founder"}) sets up the Security Vault Passcode.
+                      </div>
+                    )
+                  ) : !unlockedVaultPin ? (
+                    <form onSubmit={handleVerifyVaultPin} className="rounded-xl bg-slate-50 dark:bg-slate-800/60 border border-gray-200 dark:border-slate-700 p-4 space-y-3">
+                      <div className="text-xs font-bold">
+                        Enter Security Vault Passcode to view or modify API URLs, Meta Phone ID, Webhooks, Widget, or Sync Secrets:
+                      </div>
+                      <div className="flex flex-wrap items-center gap-2">
+                        <PasswordInput
+                          wrapperClassName="flex-1 min-w-[200px]"
+                          required
+                          value={vaultPinInput}
+                          onChange={(e) => setVaultPinInput(e.target.value)}
+                          placeholder="Enter Security Vault Passcode..."
+                          className="w-full bg-white dark:bg-slate-900 border border-gray-300 dark:border-slate-700 rounded-xl px-3 py-2 text-xs"
+                        />
+                        <button
+                          type="submit"
+                          disabled={vaultBusy}
+                          className="px-4 py-2 rounded-xl bg-amber-600 hover:bg-amber-700 text-white text-xs font-extrabold cursor-pointer"
+                        >
+                          <ButtonLoader busy={vaultBusy} busyText="Verifying..." idleText="Unlock Vault" />
+                        </button>
+                        <button
+                          type="button"
+                          disabled={vaultBusy || activeBiz.vault_reset_requested}
+                          onClick={() => {
+                            setConfirmNotes("");
+                            setConfirmState({
+                              title: "Request Security Vault Passcode Reset?",
+                              message: `Notify Super Admin to generate a new Security Vault Passcode and email it strictly to the Primary Owner's Gmail (${activeBiz.primary_owner_email || "primary owner email"})?`,
+                              confirmLabel: "Request Passcode Reset",
+                              tone: "amber",
+                              onConfirm: async () => handleRequestVaultReset(),
+                            });
+                          }}
+                          className="px-3 py-2 rounded-xl bg-white dark:bg-slate-900 border border-gray-300 dark:border-slate-700 text-xs font-bold cursor-pointer disabled:opacity-50"
+                        >
+                          {activeBiz.vault_reset_requested ? "Reset Requested" : "Forgot Passcode?"}
+                        </button>
+                      </div>
+                    </form>
+                  ) : (
+                    <div className="space-y-4">
+                      <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                        <div>
+                          <label className="block text-[11px] font-bold mb-1">Partner Base API URL</label>
+                          <input
+                            value={cfgApiBase}
+                            onChange={(e) => setCfgApiBase(e.target.value)}
+                            placeholder="https://qidvent.com"
+                            className="w-full bg-gray-50 dark:bg-slate-800 border border-gray-300 dark:border-slate-700 rounded-xl px-3 py-2 text-xs font-mono"
+                          />
+                        </div>
+                        <div>
+                          <label className="block text-[11px] font-bold mb-1">Store Sync Pull URL</label>
+                          <input
+                            value={cfgTenantsUrl}
+                            onChange={(e) => setCfgTenantsUrl(e.target.value)}
+                            placeholder="https://.../internal-tenants"
+                            className="w-full bg-gray-50 dark:bg-slate-800 border border-gray-300 dark:border-slate-700 rounded-xl px-3 py-2 text-xs font-mono"
+                          />
+                        </div>
+                        <div>
+                          <label className="block text-[11px] font-bold mb-1">Public Directory URL (Optional)</label>
+                          <input
+                            value={cfgDirUrl}
+                            onChange={(e) => setCfgDirUrl(e.target.value)}
+                            placeholder="https://.../public-directory"
+                            className="w-full bg-gray-50 dark:bg-slate-800 border border-gray-300 dark:border-slate-700 rounded-xl px-3 py-2 text-xs font-mono"
+                          />
+                        </div>
+                      </div>
+
+                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                        <div>
+                          <label className="block text-[11px] font-bold mb-1">
+                            Meta WhatsApp Phone Number ID ({activeBiz.has_whatsapp_phone ? "Connected" : "Optional"})
+                          </label>
+                          <input
+                            value={cfgPhoneId}
+                            onChange={(e) => setCfgPhoneId(e.target.value)}
+                            placeholder="Leave blank to keep existing"
+                            className="w-full bg-gray-50 dark:bg-slate-800 border border-gray-300 dark:border-slate-700 rounded-xl px-3 py-2 text-xs font-mono"
+                          />
+                        </div>
+                        <div>
+                          <label className="block text-[11px] font-bold mb-1">
+                            Shared AI WhatsApp Display Number
+                          </label>
+                          <PhoneInput
+                            value={cfgDisplayNumber}
+                            onChange={(val) => setCfgDisplayNumber(val)}
+                            placeholder="8012345678"
+                            inputClassName="bg-gray-50 dark:bg-slate-800 border border-gray-300 dark:border-slate-700 rounded-xl px-3 py-2 text-xs"
+                            selectClassName="bg-gray-50 dark:bg-slate-800 border border-gray-300 dark:border-slate-700 rounded-xl px-2 py-2 text-xs font-semibold shrink-0"
+                          />
+                        </div>
+                      </div>
+
+                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-2 border-t border-gray-100 dark:border-slate-800">
+                        <div>
+                          <label className="block text-[11px] font-bold mb-1">Outbound Actions Webhook URL</label>
+                          <input
+                            type="url"
+                            value={cfgWebhookUrl}
+                            onChange={(e) => setCfgWebhookUrl(e.target.value)}
+                            placeholder="https://api.yourapp.com/webhooks/whatsflow"
+                            className="w-full bg-gray-50 dark:bg-slate-800 border border-gray-300 dark:border-slate-700 rounded-xl px-3 py-2 text-xs font-mono"
+                          />
+                        </div>
+                        <div>
+                          <label className="block text-[11px] font-bold mb-1">Webhook Signing Secret</label>
+                          <PasswordInput
+                            value={cfgWebhookSecret}
+                            onChange={(e) => setCfgWebhookSecret(e.target.value)}
+                            autoComplete="new-password"
+                            placeholder={activeBiz.has_webhook_secret ? "Saved (leave blank to keep)" : "Optional HMAC secret"}
+                            className="w-full bg-gray-50 dark:bg-slate-800 border border-gray-300 dark:border-slate-700 rounded-xl px-3 py-2 text-xs font-mono"
+                          />
+                        </div>
+                      </div>
+
+                      <div className="rounded-xl border border-emerald-200 dark:border-emerald-500/30 bg-emerald-50/40 dark:bg-slate-800/50 p-4 space-y-4">
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <div>
+                            <h4 className="text-xs font-extrabold uppercase tracking-wide text-emerald-900 dark:text-emerald-200">
+                              AI Brain &amp; Public Knowledge Base (Live Hook OR PDF / FAQ)
+                            </h4>
+                            <p className="text-[11px] text-gray-600 dark:text-slate-300 mt-0.5">
+                              Plug a live non-sensitive Public Knowledge API Hook URL from your app, upload a Public Knowledge PDF, crawl public pages, or paste FAQs so {activeBiz.assistant_name || "Lina"} answers plans, links, hardware, and onboarding accurately.
+                            </p>
+                          </div>
+                          <SectionSyncBadge busy={loadingVaultKnowledge} label="Loading AI Brain..." />
+                        </div>
+
+                        <div className="space-y-2">
+                          <label className="block text-[11px] font-bold">
+                            Live Public Knowledge API Hook URL (Optional, Recommended)
+                          </label>
+                          <div className="flex flex-wrap gap-2">
+                            <input
+                              type="url"
+                              value={cfgKnowledgeHookUrl}
+                              onChange={(e) => setCfgKnowledgeHookUrl(e.target.value)}
+                              placeholder="https://yourapp.com/api/v1/whatsflow-widget/public-knowledge"
+                              className="flex-1 min-w-[220px] bg-white dark:bg-slate-900 border border-gray-300 dark:border-slate-700 rounded-xl px-3 py-2 text-xs font-mono"
+                            />
+                            <button
+                              type="button"
+                              disabled={testingHook || !cfgKnowledgeHookUrl.trim()}
+                              onClick={() => void handleTestKnowledgeHook()}
+                              className="px-3.5 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-extrabold cursor-pointer disabled:opacity-50 shrink-0"
+                            >
+                              <ButtonLoader busy={testingHook} busyText="Testing..." idleText="Test Hook" />
+                            </button>
+                          </div>
+                          {hookTestPreview?.ok && (
+                            <div className="rounded-xl bg-white dark:bg-slate-900 border border-emerald-300 dark:border-emerald-700 p-2.5 text-[11px] space-y-1">
+                              <div className="font-bold text-emerald-700 dark:text-emerald-300">
+                                Hook Verified{hookTestPreview.sections?.length ? ` (${hookTestPreview.sections.join(", ")})` : ""}
+                              </div>
+                              {hookTestPreview.preview && (
+                                <pre className="text-[10px] font-mono text-gray-600 dark:text-slate-300 whitespace-pre-wrap break-all max-h-24 overflow-y-auto">
+                                  {hookTestPreview.preview}...
+                                </pre>
+                              )}
+                            </div>
+                          )}
+                        </div>
+
+                        <div className="grid grid-cols-1 lg:grid-cols-2 gap-3 pt-2 border-t border-emerald-200/70 dark:border-slate-700">
+                          <form onSubmit={handleUploadVaultPdf} className="rounded-xl bg-white dark:bg-slate-900 border border-gray-200 dark:border-slate-700 p-3 space-y-2">
+                            <div className="text-[11px] font-extrabold uppercase tracking-wide">
+                              Upload Public Knowledge PDF
+                            </div>
+                            <div className="flex flex-wrap items-center gap-2">
+                              <input
+                                type="file"
+                                accept=".pdf"
+                                onChange={(e) => setVaultPdfFile(e.target.files?.[0] || null)}
+                                className="flex-1 text-xs text-gray-600 dark:text-slate-300"
+                              />
+                              <button
+                                type="submit"
+                                disabled={savingVaultKnowledge || !vaultPdfFile}
+                                className="px-3 py-1.5 rounded-xl bg-sky-600 hover:bg-sky-700 text-white text-xs font-extrabold cursor-pointer disabled:opacity-50"
+                              >
+                                <ButtonLoader busy={savingVaultKnowledge} busyText="Uploading..." idleText="Upload PDF" />
+                              </button>
+                            </div>
+                          </form>
+
+                          <form onSubmit={handleImportVaultUrl} className="rounded-xl bg-white dark:bg-slate-900 border border-gray-200 dark:border-slate-700 p-3 space-y-2">
+                            <div className="text-[11px] font-extrabold uppercase tracking-wide">
+                              Import Public Website URL
+                            </div>
+                            <div className="flex gap-2">
+                              <input
+                                type="url"
+                                value={vaultWebUrl}
+                                onChange={(e) => setVaultWebUrl(e.target.value)}
+                                placeholder="https://yourapp.com"
+                                className="flex-1 bg-gray-50 dark:bg-slate-800 border border-gray-300 dark:border-slate-700 rounded-xl px-2.5 py-1.5 text-xs"
+                              />
+                              <button
+                                type="submit"
+                                disabled={savingVaultKnowledge || !vaultWebUrl.trim()}
+                                className="px-3 py-1.5 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-extrabold cursor-pointer disabled:opacity-50 shrink-0"
+                              >
+                                <ButtonLoader busy={savingVaultKnowledge} busyText="Scanning..." idleText="Import URL" />
+                              </button>
+                            </div>
+                            <label className="inline-flex items-center gap-1.5 text-[11px] text-gray-500 dark:text-slate-400 cursor-pointer">
+                              <input
+                                type="checkbox"
+                                checked={vaultWebFollow}
+                                onChange={(e) => setVaultWebFollow(e.target.checked)}
+                                className="rounded text-indigo-600"
+                              />
+                              <span>Scan Pricing / About / FAQ subpages</span>
+                            </label>
+                          </form>
+                        </div>
+
+                        <form onSubmit={handleUploadVaultFaq} className="rounded-xl bg-white dark:bg-slate-900 border border-gray-200 dark:border-slate-700 p-3 space-y-2">
+                          <div className="text-[11px] font-extrabold uppercase tracking-wide">
+                            Add Knowledge Text / FAQ
+                          </div>
+                          <div className="grid sm:grid-cols-3 gap-2">
+                            <input
+                              value={vaultFaqFilename}
+                              onChange={(e) => setVaultFaqFilename(e.target.value)}
+                              placeholder="Source Name (e.g. pricing.txt, platform_faq.txt)"
+                              className="bg-gray-50 dark:bg-slate-800 border border-gray-300 dark:border-slate-700 rounded-xl px-3 py-1.5 text-xs"
+                            />
+                            <div className="sm:col-span-2 text-[11px] text-gray-500 dark:text-slate-400 flex items-center">
+                              Use separate Source Names for Pricing Plans, Founder Bio, Hardware, or Policies.
+                            </div>
+                          </div>
+                          <textarea
+                            rows={4}
+                            value={vaultFaqText}
+                            onChange={(e) => setVaultFaqText(e.target.value)}
+                            placeholder="Paste official links, pricing tiers, founder details, POS hardware, or onboarding policies..."
+                            className="w-full bg-gray-50 dark:bg-slate-800 border border-gray-300 dark:border-slate-700 rounded-xl px-3 py-2 text-xs"
+                          />
+                          <button
+                            type="submit"
+                            disabled={savingVaultKnowledge || vaultFaqText.trim().length < 10}
+                            className="px-4 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-extrabold cursor-pointer disabled:opacity-50"
+                          >
+                            <ButtonLoader busy={savingVaultKnowledge} busyText="Indexing..." idleText="Save & Index FAQ" />
+                          </button>
+                        </form>
+
+                        <div className="space-y-2">
+                          <div className="text-[11px] font-extrabold uppercase tracking-wide">
+                            Indexed AI Brain Sources ({vaultKnowledgeSources.length})
+                          </div>
+                          {loadingVaultKnowledge && vaultKnowledgeSources.length === 0 ? (
+                            <CardGridSkeleton count={2} label="Loading indexed sources..." />
+                          ) : vaultKnowledgeSources.length === 0 ? (
+                            <div className="text-xs text-gray-500 dark:text-slate-400">
+                              No PDF or text knowledge sources indexed yet. Plug a Live Hook URL or upload a PDF above.
+                            </div>
+                          ) : (
+                            <div className="grid sm:grid-cols-2 gap-2">
+                              {vaultKnowledgeSources.map((src) => (
+                                <div
+                                  key={src.filename}
+                                  className="rounded-xl bg-white dark:bg-slate-900 border border-gray-200 dark:border-slate-700 p-2.5 flex items-start justify-between gap-2"
+                                >
+                                  <div className="min-w-0">
+                                    <div className="text-xs font-bold truncate">{src.filename}</div>
+                                    <div className="text-[11px] text-gray-500 dark:text-slate-400 line-clamp-2">
+                                      {src.preview}...
+                                    </div>
+                                    <div className="text-[10px] text-emerald-700 dark:text-emerald-300 font-semibold mt-0.5">
+                                      {src.chunk_count} chunk(s)
+                                    </div>
+                                  </div>
+                                  <button
+                                    type="button"
+                                    disabled={deletingKnowledgeName === src.filename}
+                                    onClick={() => {
+                                      setConfirmNotes("");
+                                      setConfirmState({
+                                        title: `Remove "${src.filename}"?`,
+                                        message: `Delete "${src.filename}" from ${activeBiz.name}'s AI Brain?`,
+                                        confirmLabel: "Yes, Remove",
+                                        tone: "rose",
+                                        onConfirm: async () => handleDeleteVaultSource(src.filename),
+                                      });
+                                    }}
+                                    className="px-2 py-1 rounded-lg bg-rose-50 dark:bg-rose-950/40 text-rose-700 dark:text-rose-300 text-[11px] font-bold cursor-pointer shrink-0 disabled:opacity-50"
+                                  >
+                                    <ButtonLoader
+                                      busy={deletingKnowledgeName === src.filename}
+                                      busyText="Removing..."
+                                      idleText="Remove"
+                                    />
+                                  </button>
+                                </div>
+                              ))}
+                            </div>
+                          )}
+                        </div>
+                      </div>
+
+                      {/* Public Website Widget Maintenance Switch */}
+                      <div className="rounded-xl border border-sky-200 dark:border-sky-500/30 bg-sky-50/50 dark:bg-slate-800/40 p-3.5 space-y-2">
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <div>
+                            <div className="flex items-center gap-2">
+                              <span className="text-xs font-extrabold">Business Website Chatbox Widget</span>
+                              <span
+                                className={`px-2 py-0.5 rounded-full text-[10px] font-bold uppercase ${
+                                  activeBiz.widget_enabled !== false
+                                    ? "bg-emerald-100 text-emerald-800"
+                                    : "bg-rose-100 text-rose-800"
+                                }`}
+                              >
+                                {activeBiz.widget_enabled !== false ? "Active & Visible" : "Hidden / Maintenance"}
+                              </span>
+                            </div>
+                            <div className="text-[11px] text-gray-500 dark:text-slate-400">
+                              Disable anytime during maintenance to hide the chat widget on {activeBiz.name}&apos;s site; enable again when ready.
+                            </div>
+                          </div>
+                          <button
+                            type="button"
+                            disabled={togglingWidget}
+                            onClick={() => {
+                              const currentlyEnabled = activeBiz.widget_enabled !== false;
+                              setConfirmNotes("");
+                              setConfirmState({
+                                title: currentlyEnabled
+                                  ? `Disable Website Widget for ${activeBiz.name}?`
+                                  : `Enable Website Widget for ${activeBiz.name}?`,
+                                message: currentlyEnabled
+                                  ? "This immediately hides the website AI chatbox and pauses widget AI replies for maintenance."
+                                  : "Make the website AI chatbox live and visible on your platform again?",
+                                confirmLabel: currentlyEnabled ? "Yes, Disable & Hide Widget" : "Yes, Enable Widget",
+                                tone: currentlyEnabled ? "rose" : "emerald",
+                                onConfirm: async () => executeToggleBusinessWidget(!currentlyEnabled),
+                              });
+                            }}
+                            className={`px-3 py-1.5 rounded-xl text-xs font-bold cursor-pointer ${
+                              activeBiz.widget_enabled !== false
+                                ? "bg-rose-50 text-rose-700 border border-rose-200"
+                                : "bg-sky-600 text-white"
+                            }`}
+                          >
+                            <ButtonLoader
+                              busy={togglingWidget}
+                              busyText="Updating..."
+                              idleText={activeBiz.widget_enabled !== false ? "Disable Widget" : "Enable Widget"}
+                            />
+                          </button>
+                        </div>
+                        {activeBiz.widget_key && activeBiz.widget_enabled !== false && (
+                          <div className="flex items-center gap-2">
+                            <input
+                              readOnly
+                              value={`<script src="${API_BASE}/embed/widget.js" data-key="${activeBiz.widget_key}" async></script>`}
+                              className="flex-1 bg-white dark:bg-slate-900 border border-gray-300 dark:border-slate-700 rounded-xl px-3 py-1.5 text-[11px] font-mono"
+                            />
+                            <button
+                              type="button"
+                              onClick={() => {
+                                void navigator.clipboard?.writeText(
+                                  `<script src="${API_BASE}/embed/widget.js" data-key="${activeBiz.widget_key}" async></script>`
+                                );
+                                setNotice("Website widget embed script copied!");
+                              }}
+                              className="px-3 py-1.5 rounded-xl bg-slate-900 text-white text-xs font-bold cursor-pointer"
+                            >
+                              Copy
+                            </button>
+                          </div>
+                        )}
+                      </div>
+
+                      <div className="flex flex-wrap items-center justify-between gap-2 pt-2">
+                        <button
+                          type="button"
+                          disabled={savingConfig}
+                          onClick={() => {
+                            setConfirmNotes("");
+                            setConfirmState({
+                              title: `Save Sensitive API & Webhook Settings for ${activeBiz.name}?`,
+                              message: "Applying changes to Meta WhatsApp IDs, Sync URLs, or Outbound Webhooks affects live routing and data sync.",
+                              confirmLabel: "Yes, Save Sensitive Settings",
+                              tone: "indigo",
+                              onConfirm: async () => handleSaveVaultSettings(),
+                            });
+                          }}
+                          className="px-5 py-2.5 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-extrabold cursor-pointer disabled:opacity-60"
+                        >
+                          <ButtonLoader
+                            busy={savingConfig}
+                            busyText="Saving Vault Settings..."
+                            idleText="Save Sensitive API & Webhook Settings"
+                          />
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setConfirmNotes("");
+                            setConfirmState({
+                              title: `Rotate API Sync Secret for ${activeBiz.name}?`,
+                              message: "Rotating invalidates the current Partner Sync Secret immediately. Update your server right away.",
+                              confirmLabel: "Rotate Secret",
+                              tone: "amber",
+                              onConfirm: async () => {
+                                const res = await apiFetch(
+                                  `/api/v1/business-portal/businesses/${encodeURIComponent(activeBiz.slug)}`,
+                                  {
+                                    method: "PATCH",
+                                    headers: { "Content-Type": "application/json" },
+                                    body: JSON.stringify({ rotate_secret: true, vault_pin: unlockedVaultPin || undefined }),
+                                  }
+                                );
+                                const data = await res.json();
+                                if (!res.ok) throw new Error(data.detail || "Rotation failed.");
+                                setRevealedSecretCreds({
+                                  slug: activeBiz.slug,
+                                  name: activeBiz.name,
+                                  sync_secret: data.sync_secret,
+                                });
+                                setNotice("New Partner Sync Secret generated.");
+                              },
+                            });
+                          }}
+                          className="px-3.5 py-2 rounded-xl bg-amber-50 dark:bg-amber-950/40 text-amber-800 dark:text-amber-200 border border-amber-200 dark:border-amber-500/30 text-xs font-bold cursor-pointer"
+                        >
+                          Rotate Sync Secret
+                        </button>
+                      </div>
+                    </div>
+                  )}
                 </div>
-              </form>
+              </div>
             )}
 
             {/* TAB 3: SUPPORT & SUPER ADMIN ESCALATIONS */}

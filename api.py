@@ -2469,10 +2469,66 @@ def serve_universal_widget_script(request: Request) -> Response:
   wrap.style.display = 'none';
   wrap.appendChild(box); wrap.appendChild(btn); document.body.appendChild(wrap);
   var msgsEl = box.querySelector('#wf-msgs'), inEl = box.querySelector('#wf-in'), waEl = box.querySelector('#wf-wa'), titleEl = box.querySelector('#wf-title');
+  function appendFormattedText(parent, segment) {{
+    var parts = String(segment || '').split(/(\\*\\*[^*\\n]+\\*\\*)/g);
+    for (var i = 0; i < parts.length; i++) {{
+      var p = parts[i];
+      if (!p) continue;
+      if (p.length > 4 && p.slice(0, 2) === '**' && p.slice(-2) === '**') {{
+        var b = document.createElement('strong');
+        b.textContent = p.slice(2, -2);
+        parent.appendChild(b);
+      }} else {{
+        parent.appendChild(document.createTextNode(p));
+      }}
+    }}
+  }}
+  function makeCopyBtn(textToCopy, isUser, idleLabel) {{
+    var cb = document.createElement('button');
+    cb.type = 'button';
+    cb.textContent = idleLabel || 'Copy';
+    cb.style.cssText = 'margin-left:4px;padding:1px 6px;border-radius:6px;font-size:10px;font-weight:700;cursor:pointer;border:1px solid ' + (isUser ? 'rgba(255,255,255,.3);background:rgba(255,255,255,.15);color:#fff;' : '#cbd5e1;background:#f1f5f9;color:#334155;');
+    cb.onclick = function(ev) {{
+      ev.stopPropagation();
+      if (navigator.clipboard && navigator.clipboard.writeText) {{ navigator.clipboard.writeText(textToCopy); }}
+      var old = cb.textContent;
+      cb.textContent = 'Copied!';
+      setTimeout(function(){{ cb.textContent = old; }}, 1500);
+    }};
+    return cb;
+  }}
   function addMsg(role, text) {{
+    var isUser = role === 'user';
     var d = document.createElement('div');
-    d.style.cssText = 'padding:8px 11px;border-radius:12px;max-width:85%;white-space:pre-wrap;line-height:1.4;' + (role === 'user' ? 'align-self:flex-end;background:#0f172a;color:#fff;' : 'align-self:flex-start;background:#fff;border:1px solid #e2e8f0;color:#0f172a;');
-    d.textContent = text; msgsEl.appendChild(d); msgsEl.scrollTop = msgsEl.scrollHeight;
+    d.style.cssText = 'padding:8px 11px;border-radius:12px;max-width:85%;white-space:pre-wrap;line-height:1.4;' + (isUser ? 'align-self:flex-end;background:#0f172a;color:#fff;' : 'align-self:flex-start;background:#fff;border:1px solid #e2e8f0;color:#0f172a;');
+    var raw = String(text || '');
+    var rx = /\\[([^\\]]+)\\]\\((https?:\\/\\/[^\\s)]+)\\)|(https?:\\/\\/[^\\s<>"')\\]]+)/g;
+    var last = 0, m;
+    while ((m = rx.exec(raw)) !== null) {{
+      if (m.index > last) appendFormattedText(d, raw.slice(last, m.index));
+      var url = m[2] || m[3] || '';
+      var trail = '';
+      if (!m[1]) {{
+        var cm = url.match(/^(.*?)([.,!?;:]+)$/);
+        if (cm) {{ url = cm[1]; trail = cm[2]; }}
+      }}
+      var a = document.createElement('a');
+      a.href = url; a.target = '_blank'; a.rel = 'noopener noreferrer';
+      a.textContent = m[1] || url;
+      a.style.cssText = 'font-weight:700;text-decoration:underline;word-break:break-all;color:' + (isUser ? '#93c5fd;' : '#0369a1;');
+      d.appendChild(a);
+      d.appendChild(makeCopyBtn(url, isUser, 'Copy'));
+      if (trail) d.appendChild(document.createTextNode(trail));
+      last = rx.lastIndex;
+    }}
+    if (last < raw.length) appendFormattedText(d, raw.slice(last));
+    if (!isUser && raw) {{
+      var row = document.createElement('div');
+      row.style.cssText = 'margin-top:6px;padding-top:4px;border-top:1px solid #f1f5f9;display:flex;justify-content:flex-end;';
+      row.appendChild(makeCopyBtn(raw, false, 'Copy reply'));
+      d.appendChild(row);
+    }}
+    msgsEl.appendChild(d); msgsEl.scrollTop = msgsEl.scrollHeight;
   }}
   function refreshWa(lastText) {{
     var d = (cfg.whatsapp_number || '').replace(/\\D/g, '');

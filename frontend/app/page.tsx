@@ -6,6 +6,7 @@ import Pagination from "../components/Pagination";
 import LockScreen from "../components/LockScreen";
 import AccountSettingsModal from "../components/AccountSettingsModal";
 import PasswordInput from "../components/PasswordInput";
+import FileUploadDropzone from "../components/FileUploadDropzone";
 import UserProfileMenu from "../components/UserProfileMenu";
 import VoiceCallsTab from "../components/VoiceCallsTab";
 import {
@@ -870,6 +871,7 @@ export default function WhatsFlowDashboard() {
   const [newMemberPassword, setNewMemberPassword] = useState("");
   const [savingMember, setSavingMember] = useState(false);
   const [savingSettings, setSavingSettings] = useState(false);
+  const [savingSectionKey, setSavingSectionKey] = useState<string | null>(null);
   const [catalogFilename, setCatalogFilename] = useState("");
   const [catalogText, setCatalogText] = useState("");
   const [pdfFile, setPdfFile] = useState<File | null>(null);
@@ -2333,27 +2335,35 @@ export default function WhatsFlowDashboard() {
     void executeTogglePublicWidget(true);
   }
 
-  async function handleSaveBusinessSettings(e: React.FormEvent, developerPin?: string) {
-    e.preventDefault();
+  async function saveSettingsPatch(opts?: {
+    sectionKey?: string;
+    title?: string;
+    message?: string;
+    developerPin?: string;
+  }) {
     const active = businesses.find((b) => b.id === selectedBizId);
     const partnerLocked = Boolean(active?.is_partner_store || active?.external_store_id || active?.partner_slug);
     if (!partnerLocked && settingsOwnerName.trim().length < 2) {
       notifyError("Business Owner Name is required (at least 2 characters).");
       return;
     }
-    if (!partnerLocked && active?.has_developer_pin && (settingsPhoneId.trim() || settingsLiveApiKey.trim()) && !developerPin) {
+    if (!partnerLocked && active?.has_developer_pin && (settingsPhoneId.trim() || settingsLiveApiKey.trim()) && !opts?.developerPin) {
       setPinPromptValue("");
       setPinPrompt({
         pinType: "developer",
         title: "Developer PIN Required",
         subtitle: "Enter your Developer PIN before replacing WhatsApp Phone Number ID or Live API Key.",
         onVerified: async (pin) => {
-          await handleSaveBusinessSettings(e, pin);
+          await saveSettingsPatch({ ...opts, developerPin: pin });
         },
       });
       return;
     }
-    setSavingSettings(true);
+    if (opts?.sectionKey) {
+      setSavingSectionKey(opts.sectionKey);
+    } else {
+      setSavingSettings(true);
+    }
     const formattedEscalationList = Array.from(
       new Set(
         settingsEscalationEntries
@@ -2403,7 +2413,7 @@ export default function WhatsFlowDashboard() {
           live_api_auth_header: settingsLiveAuthType === "custom_header" ? (settingsLiveAuthHeader.trim() || null) : null,
           webhook_url: settingsWebhookUrl.trim() || "",
           webhook_secret: settingsWebhookSecret.trim() || null,
-          developer_pin: developerPin || null,
+          developer_pin: opts?.developerPin || null,
         };
     try {
       const res = await apiFetch(`/api/v1/businesses/${selectedBizId}/settings`, {
@@ -2420,12 +2430,18 @@ export default function WhatsFlowDashboard() {
       setSettingsPhoneId("");
       setSettingsLiveApiKey("");
       setSettingsWebhookSecret("");
-      notify("Business & AI settings saved.", "Settings Saved");
+      notify(opts?.message || "Business & AI settings saved.", opts?.title || "Settings Saved");
     } catch (err) {
       notifyError(err instanceof Error ? err.message : "Failed to save settings");
     } finally {
       setSavingSettings(false);
+      setSavingSectionKey(null);
     }
+  }
+
+  async function handleSaveBusinessSettings(e: React.FormEvent, developerPin?: string) {
+    e.preventDefault();
+    await saveSettingsPatch({ developerPin });
   }
 
   function handleDeleteBusiness() {
@@ -5313,8 +5329,11 @@ export default function WhatsFlowDashboard() {
               >
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <h2 className="font-bold text-base text-gray-900 dark:text-white">Paste Text Price List / Business Info</h2>
-                  <label className="text-[11px] font-semibold px-2.5 py-1 rounded-xl bg-gray-100 dark:bg-slate-800 hover:bg-gray-200 dark:hover:bg-slate-700 text-gray-700 dark:text-slate-100 border border-gray-200 dark:border-slate-700 cursor-pointer transition">
-                    Import .txt / .csv
+                  <label className="inline-flex items-center gap-1.5 text-[11px] font-bold px-3 py-1.5 rounded-xl bg-gray-100 dark:bg-slate-800 hover:bg-gray-200 dark:hover:bg-slate-700 text-gray-700 dark:text-slate-100 border border-gray-200 dark:border-slate-700 cursor-pointer transition">
+                    <svg className="w-3.5 h-3.5" fill="none" stroke="currentColor" strokeWidth={2.2} viewBox="0 0 24 24">
+                      <path strokeLinecap="round" strokeLinejoin="round" d="M3 16.5v2.25A2.25 2.25 0 005.25 21h13.5A2.25 2.25 0 0021 18.75V16.5m-13.5-9L12 3m0 0l4.5 4.5M12 3v13.5" />
+                    </svg>
+                    <span>Import .txt / .csv</span>
                     <input
                       type="file"
                       accept=".txt,.md,.csv,.json,.pdf"
@@ -5388,26 +5407,28 @@ export default function WhatsFlowDashboard() {
                 className="bg-white dark:bg-slate-900 rounded-2xl border border-gray-200 dark:border-slate-700/80 p-4 sm:p-5 shadow-2xs space-y-3.5 flex flex-col justify-between"
               >
                 <div className="space-y-3">
-                  <h2 className="font-bold text-base text-gray-900">Upload PDF Catalog / Brochure</h2>
+                  <h2 className="font-bold text-base text-gray-900 dark:text-white">Upload PDF Catalog / Brochure</h2>
                   <p className="text-xs text-gray-600 dark:text-slate-100 leading-relaxed">
                     Upload a business PDF menu, property brochure, or product price sheet. WhatsFlow AI chunks, embeds,
                     and isolates it strictly for <strong>{activeBiz?.name}</strong>.
                   </p>
-                  <input
-                    type="file"
+                  <FileUploadDropzone
+                    kind="pdf"
                     accept=".pdf"
-                    onChange={(e) => {
-                      const f = e.target.files?.[0] || null;
+                    file={pdfFile}
+                    disabled={savingCatalog}
+                    title="Click to choose PDF catalog or drag & drop here"
+                    subtitle="Supported: .pdf product sheets, menus & brochures"
+                    onFileSelect={(f) => {
                       setPdfFile(f);
                       if (f) setCatalogFilename(f.name);
                     }}
-                    className="block w-full text-xs sm:text-sm text-gray-700 file:mr-3 file:py-2 file:px-4 file:rounded-xl file:border-0 file:bg-emerald-50 dark:file:bg-emerald-500/20 file:text-emerald-700 dark:text-emerald-300 dark:file:text-emerald-200 file:font-semibold hover:file:bg-emerald-100 dark:hover:file:bg-emerald-500/30"
                   />
                 </div>
                 <button
                   type="submit"
                   disabled={savingCatalog || !pdfFile}
-                  className="w-full bg-sky-600 hover:bg-sky-700 text-white py-2.5 rounded-xl text-sm font-bold disabled:opacity-60 cursor-pointer flex items-center justify-center"
+                  className="w-full bg-sky-600 hover:bg-sky-700 text-white py-2.5 rounded-xl text-sm font-bold disabled:opacity-50 cursor-pointer flex items-center justify-center"
                 >
                   <ButtonLoader busy={savingCatalog} busyText="Uploading & Indexing..." idleText="Upload & Index PDF" />
                 </button>
@@ -6920,6 +6941,22 @@ export default function WhatsFlowDashboard() {
                     placeholder="e.g. Sample Bank | 0123456789 | Business Name Ltd"
                     className="w-full bg-gray-50 dark:bg-slate-800 border border-gray-300 dark:border-slate-700 text-gray-900 dark:text-white placeholder-gray-400 dark:placeholder-slate-300 rounded-xl px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-emerald-500"
                   />
+                  <div className="mt-1.5">
+                    <button
+                      type="button"
+                      disabled={savingSettings || Boolean(savingSectionKey)}
+                      onClick={() =>
+                        void saveSettingsPatch({
+                          sectionKey: "payment",
+                          title: "Payment Details Saved",
+                          message: "Payment mode and bank transfer details saved.",
+                        })
+                      }
+                      className="px-3 py-1 rounded-lg bg-slate-100 dark:bg-slate-800 hover:bg-emerald-50 dark:hover:bg-emerald-950/50 text-emerald-700 dark:text-emerald-300 border border-slate-200 dark:border-slate-700 text-[11px] font-bold cursor-pointer disabled:opacity-50"
+                    >
+                      <ButtonLoader busy={savingSectionKey === "payment"} busyText="Saving..." idleText="Save Payment & Bank Details" />
+                    </button>
+                  </div>
                 </div>
 
                 <div className="sm:col-span-3">
@@ -6950,6 +6987,22 @@ export default function WhatsFlowDashboard() {
                   <p className="text-[11px] text-gray-500 dark:text-slate-200 mt-1">
                     Used to greet first-time WhatsApp customers and set the opening tone for this business.
                   </p>
+                  <div className="mt-2">
+                    <button
+                      type="button"
+                      disabled={savingSettings || Boolean(savingSectionKey)}
+                      onClick={() =>
+                        void saveSettingsPatch({
+                          sectionKey: "greeting",
+                          title: "Identity & Greeting Saved",
+                          message: "AI profile, overview, and welcome greeting saved.",
+                        })
+                      }
+                      className="px-3 py-1 rounded-lg bg-slate-100 dark:bg-slate-800 hover:bg-emerald-50 dark:hover:bg-emerald-950/50 text-emerald-700 dark:text-emerald-300 border border-slate-200 dark:border-slate-700 text-[11px] font-bold cursor-pointer disabled:opacity-50"
+                    >
+                      <ButtonLoader busy={savingSectionKey === "greeting"} busyText="Saving..." idleText="Save Identity, Overview & Greeting" />
+                    </button>
+                  </div>
                 </div>
               </div>
 
@@ -7160,8 +7213,11 @@ export default function WhatsFlowDashboard() {
                     >
                       {showApiGuide ? "Hide Developer Guide" : "API Format Guide"}
                     </button>
-                    <label className="px-3 py-1.5 rounded-xl text-xs font-bold bg-amber-100 dark:bg-amber-900/50 hover:bg-amber-200 dark:hover:bg-amber-900/70 text-amber-900 dark:text-amber-100 border border-amber-300 dark:border-amber-500/40 cursor-pointer">
-                      Upload CSV / JSON
+                    <label className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-bold bg-amber-100 dark:bg-amber-900/50 hover:bg-amber-200 dark:hover:bg-amber-900/70 text-amber-900 dark:text-amber-100 border border-amber-300 dark:border-amber-500/40 cursor-pointer">
+                      <svg className="w-3.5 h-3.5" fill="none" stroke="currentColor" strokeWidth={2.2} viewBox="0 0 24 24">
+                        <path strokeLinecap="round" strokeLinejoin="round" d="M3 16.5v2.25A2.25 2.25 0 005.25 21h13.5A2.25 2.25 0 0021 18.75V16.5m-13.5-9L12 3m0 0l4.5 4.5M12 3v13.5" />
+                      </svg>
+                      <span>Upload CSV / JSON</span>
                       <input
                         type="file"
                         accept=".csv,.json,.txt"
@@ -7281,6 +7337,22 @@ export default function WhatsFlowDashboard() {
                         }
                         className="w-full bg-white dark:bg-slate-900 border border-gray-300 dark:border-slate-700 text-gray-900 dark:text-white rounded-xl px-3 py-2 text-xs sm:text-sm font-mono focus:outline-none focus:ring-2 focus:ring-emerald-500 disabled:opacity-50"
                       />
+                      <div className="mt-1.5">
+                        <button
+                          type="button"
+                          disabled={savingSettings || Boolean(savingSectionKey)}
+                          onClick={() =>
+                            void saveSettingsPatch({
+                              sectionKey: "live_api_key",
+                              title: "Live API Credentials Saved",
+                              message: "Live Database API tables and auth header key saved.",
+                            })
+                          }
+                          className="px-3 py-1 rounded-lg bg-emerald-50 dark:bg-emerald-950/50 hover:bg-emerald-100 text-emerald-700 dark:text-emerald-200 border border-emerald-200 dark:border-emerald-500/40 text-[11px] font-bold cursor-pointer disabled:opacity-50"
+                        >
+                          <ButtonLoader busy={savingSectionKey === "live_api_key"} busyText="Saving..." idleText="Save API Key & Auth Settings" />
+                        </button>
+                      </div>
                     </div>
                   </div>
                 </div>
@@ -7332,16 +7404,32 @@ export default function WhatsFlowDashboard() {
                   </div>
                   <div className="flex flex-wrap items-center justify-between gap-2">
                     <span className="text-[11px] text-gray-500 dark:text-slate-400">
-                      Click &quot;Save Store Settings&quot; below first if you changed the Webhook URL, then test.
+                      Save your Webhook URL / Signing Secret right here before sending a test event.
                     </span>
-                    <button
-                      type="button"
-                      disabled={testingWebhook || !activeBiz?.webhook_url}
-                      onClick={() => void handleTestWebhook()}
-                      className="px-3 py-1.5 rounded-xl text-xs font-bold bg-indigo-600 hover:bg-indigo-700 text-white disabled:opacity-60 cursor-pointer"
-                    >
-                      <ButtonLoader busy={testingWebhook} busyText="Sending..." idleText="Test Webhook" />
-                    </button>
+                    <div className="flex flex-wrap items-center gap-2">
+                      <button
+                        type="button"
+                        disabled={savingSettings || Boolean(savingSectionKey)}
+                        onClick={() =>
+                          void saveSettingsPatch({
+                            sectionKey: "webhook",
+                            title: "Webhook Settings Saved",
+                            message: "Outbound Webhook URL and signing secret saved.",
+                          })
+                        }
+                        className="px-3 py-1.5 rounded-xl text-xs font-bold bg-white dark:bg-slate-900 hover:bg-indigo-50 text-indigo-700 dark:text-indigo-200 border border-indigo-300 dark:border-indigo-500/40 disabled:opacity-60 cursor-pointer"
+                      >
+                        <ButtonLoader busy={savingSectionKey === "webhook"} busyText="Saving..." idleText="Save Webhook Settings" />
+                      </button>
+                      <button
+                        type="button"
+                        disabled={testingWebhook || !activeBiz?.webhook_url}
+                        onClick={() => void handleTestWebhook()}
+                        className="px-3 py-1.5 rounded-xl text-xs font-bold bg-indigo-600 hover:bg-indigo-700 text-white disabled:opacity-60 cursor-pointer"
+                      >
+                        <ButtonLoader busy={testingWebhook} busyText="Sending..." idleText="Test Webhook" />
+                      </button>
+                    </div>
                   </div>
                 </div>
               </details>
@@ -7456,6 +7544,22 @@ export default function WhatsFlowDashboard() {
                       className="w-full bg-white dark:bg-slate-900 border border-gray-300 dark:border-slate-700 text-gray-900 dark:text-white placeholder-gray-400 dark:placeholder-slate-300 rounded-xl px-3 py-2 text-sm font-mono focus:outline-none focus:ring-2 focus:ring-emerald-500"
                     />
                   </div>
+                  <div>
+                    <button
+                      type="button"
+                      disabled={savingSettings || Boolean(savingSectionKey)}
+                      onClick={() =>
+                        void saveSettingsPatch({
+                          sectionKey: "whatsapp",
+                          title: "WhatsApp Connection Saved",
+                          message: "WhatsApp Phone Number ID and display number saved.",
+                        })
+                      }
+                      className="px-3.5 py-1.5 rounded-xl text-xs font-bold bg-emerald-600 hover:bg-emerald-700 text-white cursor-pointer disabled:opacity-50"
+                    >
+                      <ButtonLoader busy={savingSectionKey === "whatsapp"} busyText="Saving..." idleText="Save WhatsApp Connection" />
+                    </button>
+                  </div>
                 </div>
               </details>
                 </>
@@ -7563,11 +7667,22 @@ export default function WhatsFlowDashboard() {
                 </div>
               </div>
 
-              {!isPartnerStore && (
-                <div className="pt-2 border-t border-gray-200 dark:border-slate-800 flex flex-wrap items-center justify-between gap-3">
-                  <span className="text-xs text-gray-500 dark:text-slate-300">
-                    Remove this business and all of its chats, orders, and catalog files permanently
-                  </span>
+              <div className="pt-3 border-t border-gray-200 dark:border-slate-800 flex flex-wrap items-center justify-between gap-3">
+                <div className="flex flex-wrap items-center gap-3">
+                  <button
+                    type="submit"
+                    disabled={savingSettings || Boolean(savingSectionKey)}
+                    className="bg-emerald-600 hover:bg-emerald-700 text-white text-xs sm:text-sm font-bold px-5 py-2.5 rounded-xl disabled:opacity-60 cursor-pointer"
+                  >
+                    <ButtonLoader busy={savingSettings} busyText="Saving All Settings..." idleText="Save All Store Settings" />
+                  </button>
+                  {!isPartnerStore && (
+                    <span className="text-xs text-gray-500 dark:text-slate-300">
+                      Or delete this store permanently
+                    </span>
+                  )}
+                </div>
+                {!isPartnerStore && (
                   <button
                     type="button"
                     onClick={handleDeleteBusiness}
@@ -7575,8 +7690,8 @@ export default function WhatsFlowDashboard() {
                   >
                     Delete Store
                   </button>
-                </div>
-              )}
+                )}
+              </div>
             </form>
           </section>
           ))}

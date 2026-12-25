@@ -10,6 +10,7 @@ import {
   TableSectionSkeleton,
 } from "../../components/Loaders";
 import LockScreen from "../../components/LockScreen";
+import FileUploadDropzone from "../../components/FileUploadDropzone";
 import Pagination from "../../components/Pagination";
 import PasswordInput from "../../components/PasswordInput";
 import PhoneInput from "../../components/PhoneInput";
@@ -187,6 +188,7 @@ export default function BusinessOwnerPortalPage() {
   const [cfgWebhookUrl, setCfgWebhookUrl] = useState("");
   const [cfgWebhookSecret, setCfgWebhookSecret] = useState("");
   const [savingConfig, setSavingConfig] = useState(false);
+  const [savingFieldKey, setSavingFieldKey] = useState<string | null>(null);
   const [togglingWidget, setTogglingWidget] = useState(false);
 
   // Security Vault & Co-Owners states
@@ -578,6 +580,38 @@ export default function BusinessOwnerPortalPage() {
       setErrorMsg(err instanceof Error ? err.message : "Save failed.");
     } finally {
       setSavingConfig(false);
+    }
+  }
+
+  async function handlePatchSingleField(
+    fieldKey: string,
+    payload: Record<string, unknown>,
+    successMsg: string,
+    clearAfter?: Array<"phoneId" | "webhookSecret">
+  ) {
+    if (!activeBiz || savingConfig || savingFieldKey) return;
+    setSavingFieldKey(fieldKey);
+    setErrorMsg("");
+    setNotice("");
+    try {
+      const res = await apiFetch(
+        `/api/v1/business-portal/businesses/${encodeURIComponent(activeBiz.slug)}`,
+        {
+          method: "PATCH",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(payload),
+        }
+      );
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.detail || "Could not save field.");
+      if (clearAfter?.includes("phoneId")) setCfgPhoneId("");
+      if (clearAfter?.includes("webhookSecret")) setCfgWebhookSecret("");
+      setNotice(successMsg);
+      await loadPortalData(activeBiz.slug);
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : "Save failed.");
+    } finally {
+      setSavingFieldKey(null);
     }
   }
 
@@ -1634,7 +1668,10 @@ export default function BusinessOwnerPortalPage() {
                       </div>
                     </div>
                     <div className="flex items-center gap-2 shrink-0">
-                      <label className="px-3 py-1.5 rounded-xl bg-slate-900 hover:bg-slate-800 text-white text-xs font-bold cursor-pointer">
+                      <label className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-slate-900 hover:bg-slate-800 text-white text-xs font-bold cursor-pointer shadow-2xs">
+                        <svg className="w-3.5 h-3.5" fill="none" stroke="currentColor" strokeWidth={2.2} viewBox="0 0 24 24">
+                          <path strokeLinecap="round" strokeLinejoin="round" d="M3 16.5v2.25A2.25 2.25 0 005.25 21h13.5A2.25 2.25 0 0021 18.75V16.5m-13.5-9L12 3m0 0l4.5 4.5M12 3v13.5" />
+                        </svg>
                         <input
                           type="file"
                           accept="image/*"
@@ -1671,17 +1708,31 @@ export default function BusinessOwnerPortalPage() {
                   </div>
 
                   <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
-                    <div>
-                      <label className="block text-[11px] font-bold mb-1">Business Name</label>
+                    <div className="space-y-1.5">
+                      <label className="block text-[11px] font-bold">Business Name</label>
                       <input
                         value={cfgName}
                         onChange={(e) => setCfgName(e.target.value)}
                         required
                         className="w-full bg-gray-50 dark:bg-slate-800 border border-gray-300 dark:border-slate-700 rounded-xl px-3 py-2 text-xs"
                       />
+                      <button
+                        type="button"
+                        disabled={savingConfig || savingFieldKey === "name" || !cfgName.trim()}
+                        onClick={() =>
+                          void handlePatchSingleField(
+                            "name",
+                            { name: cfgName.trim() },
+                            `Business Name updated to "${cfgName.trim()}".`
+                          )
+                        }
+                        className="px-2.5 py-1 rounded-lg bg-slate-100 dark:bg-slate-800 hover:bg-sky-50 dark:hover:bg-sky-950/50 text-sky-700 dark:text-sky-300 border border-slate-200 dark:border-slate-700 text-[11px] font-bold cursor-pointer disabled:opacity-50"
+                      >
+                        <ButtonLoader busy={savingFieldKey === "name"} busyText="Saving..." idleText="Save Name" />
+                      </button>
                     </div>
-                    <div>
-                      <label className="block text-[11px] font-bold mb-1">
+                    <div className="space-y-1.5">
+                      <label className="block text-[11px] font-bold">
                         Chatbox Display Name
                       </label>
                       <input
@@ -1690,9 +1741,23 @@ export default function BusinessOwnerPortalPage() {
                         placeholder={activeBiz.effective_chatbox_display_name || `${activeBiz.name.split(/\s+/)[0]} Desk`}
                         className="w-full bg-sky-50/70 dark:bg-sky-950/30 border border-sky-300 dark:border-sky-500/40 rounded-xl px-3 py-2 text-xs font-bold"
                       />
+                      <button
+                        type="button"
+                        disabled={savingConfig || savingFieldKey === "chatbox_display_name"}
+                        onClick={() =>
+                          void handlePatchSingleField(
+                            "chatbox_display_name",
+                            { chatbox_display_name: cfgChatboxName.trim() },
+                            "Chatbox Display Name saved."
+                          )
+                        }
+                        className="px-2.5 py-1 rounded-lg bg-slate-100 dark:bg-slate-800 hover:bg-sky-50 dark:hover:bg-sky-950/50 text-sky-700 dark:text-sky-300 border border-slate-200 dark:border-slate-700 text-[11px] font-bold cursor-pointer disabled:opacity-50"
+                      >
+                        <ButtonLoader busy={savingFieldKey === "chatbox_display_name"} busyText="Saving..." idleText="Save Display Name" />
+                      </button>
                     </div>
-                    <div>
-                      <label className="block text-[11px] font-bold mb-1">
+                    <div className="space-y-1.5">
+                      <label className="block text-[11px] font-bold">
                         Unified AI Name (All Stores)
                       </label>
                       <input
@@ -1701,9 +1766,23 @@ export default function BusinessOwnerPortalPage() {
                         placeholder="Lina"
                         className="w-full bg-emerald-50/70 dark:bg-emerald-950/30 border border-emerald-300 dark:border-emerald-500/40 rounded-xl px-3 py-2 text-xs font-bold"
                       />
+                      <button
+                        type="button"
+                        disabled={savingConfig || savingFieldKey === "assistant_name"}
+                        onClick={() =>
+                          void handlePatchSingleField(
+                            "assistant_name",
+                            { assistant_name: cfgAssistantName.trim() || "Lina" },
+                            `Unified AI Name set to "${cfgAssistantName.trim() || "Lina"}".`
+                          )
+                        }
+                        className="px-2.5 py-1 rounded-lg bg-slate-100 dark:bg-slate-800 hover:bg-emerald-50 dark:hover:bg-emerald-950/50 text-emerald-700 dark:text-emerald-300 border border-slate-200 dark:border-slate-700 text-[11px] font-bold cursor-pointer disabled:opacity-50"
+                      >
+                        <ButtonLoader busy={savingFieldKey === "assistant_name"} busyText="Saving..." idleText="Save AI Name" />
+                      </button>
                     </div>
-                    <div>
-                      <label className="block text-[11px] font-bold mb-1">Business Brand AI Tone</label>
+                    <div className="space-y-1.5">
+                      <label className="block text-[11px] font-bold">Business Brand AI Tone</label>
                       <select
                         value={cfgTone}
                         onChange={(e) => setCfgTone(e.target.value)}
@@ -1716,20 +1795,48 @@ export default function BusinessOwnerPortalPage() {
                         <option value="informal">Casual &amp; Relaxed</option>
                         <option value="playful">Funny &amp; Playful</option>
                       </select>
+                      <button
+                        type="button"
+                        disabled={savingConfig || savingFieldKey === "ai_tone"}
+                        onClick={() =>
+                          void handlePatchSingleField(
+                            "ai_tone",
+                            { ai_tone: cfgTone },
+                            "Business Brand AI Tone updated."
+                          )
+                        }
+                        className="px-2.5 py-1 rounded-lg bg-slate-100 dark:bg-slate-800 hover:bg-sky-50 dark:hover:bg-sky-950/50 text-sky-700 dark:text-sky-300 border border-slate-200 dark:border-slate-700 text-[11px] font-bold cursor-pointer disabled:opacity-50"
+                      >
+                        <ButtonLoader busy={savingFieldKey === "ai_tone"} busyText="Saving..." idleText="Save Tone" />
+                      </button>
                     </div>
                   </div>
 
-                  <div>
-                    <label className="block text-[11px] font-bold mb-1">Business Welcome Greeting</label>
+                  <div className="space-y-1.5">
+                    <label className="block text-[11px] font-bold">Business Welcome Greeting</label>
                     <input
                       value={cfgWelcome}
                       onChange={(e) => setCfgWelcome(e.target.value)}
                       className="w-full bg-gray-50 dark:bg-slate-800 border border-gray-300 dark:border-slate-700 rounded-xl px-3 py-2 text-xs"
                     />
+                    <button
+                      type="button"
+                      disabled={savingConfig || savingFieldKey === "welcome_message"}
+                      onClick={() =>
+                        void handlePatchSingleField(
+                          "welcome_message",
+                          { welcome_message: cfgWelcome.trim() },
+                          "Business Welcome Greeting saved."
+                        )
+                      }
+                      className="px-2.5 py-1 rounded-lg bg-slate-100 dark:bg-slate-800 hover:bg-sky-50 dark:hover:bg-sky-950/50 text-sky-700 dark:text-sky-300 border border-slate-200 dark:border-slate-700 text-[11px] font-bold cursor-pointer disabled:opacity-50"
+                    >
+                      <ButtonLoader busy={savingFieldKey === "welcome_message"} busyText="Saving..." idleText="Save Greeting" />
+                    </button>
                   </div>
 
-                  <div>
-                    <label className="block text-[11px] font-bold mb-1">
+                  <div className="space-y-1.5">
+                    <label className="block text-[11px] font-bold">
                       Business Overview, Plans &amp; Onboarding Context
                     </label>
                     <textarea
@@ -1738,6 +1845,20 @@ export default function BusinessOwnerPortalPage() {
                       onChange={(e) => setCfgSummary(e.target.value)}
                       className="w-full bg-gray-50 dark:bg-slate-800 border border-gray-300 dark:border-slate-700 rounded-xl px-3 py-2 text-xs"
                     />
+                    <button
+                      type="button"
+                      disabled={savingConfig || savingFieldKey === "business_summary"}
+                      onClick={() =>
+                        void handlePatchSingleField(
+                          "business_summary",
+                          { business_summary: cfgSummary.trim() },
+                          "Business Overview & Context saved."
+                        )
+                      }
+                      className="px-2.5 py-1 rounded-lg bg-slate-100 dark:bg-slate-800 hover:bg-sky-50 dark:hover:bg-sky-950/50 text-sky-700 dark:text-sky-300 border border-slate-200 dark:border-slate-700 text-[11px] font-bold cursor-pointer disabled:opacity-50"
+                    >
+                      <ButtonLoader busy={savingFieldKey === "business_summary"} busyText="Saving..." idleText="Save Overview" />
+                    </button>
                   </div>
 
                   <div>
@@ -1782,18 +1903,37 @@ export default function BusinessOwnerPortalPage() {
                         </div>
                       ))}
                     </div>
+                    <div className="mt-2">
+                      <button
+                        type="button"
+                        disabled={savingConfig || savingFieldKey === "escalation_phone"}
+                        onClick={() =>
+                          void handlePatchSingleField(
+                            "escalation_phone",
+                            { escalation_phone: cfgEscalations.map((s) => s.trim()).filter(Boolean).slice(0, 5).join(", ") },
+                            "Business Escalation Phones saved."
+                          )
+                        }
+                        className="px-2.5 py-1 rounded-lg bg-slate-100 dark:bg-slate-800 hover:bg-sky-50 dark:hover:bg-sky-950/50 text-sky-700 dark:text-sky-300 border border-slate-200 dark:border-slate-700 text-[11px] font-bold cursor-pointer disabled:opacity-50"
+                      >
+                        <ButtonLoader busy={savingFieldKey === "escalation_phone"} busyText="Saving..." idleText="Save Escalation Phones" />
+                      </button>
+                    </div>
                   </div>
 
-                  <div>
+                  <div className="pt-2 border-t border-gray-100 dark:border-slate-800 flex flex-wrap items-center justify-between gap-2">
+                    <span className="text-[11px] text-gray-500 dark:text-slate-400">
+                      Save any single field right under it, or save all modified identity fields together:
+                    </span>
                     <button
                       type="submit"
-                      disabled={savingConfig}
+                      disabled={savingConfig || Boolean(savingFieldKey)}
                       className="px-5 py-2 rounded-xl bg-sky-600 hover:bg-sky-700 text-white text-xs font-extrabold cursor-pointer disabled:opacity-60"
                     >
                       <ButtonLoader
                         busy={savingConfig}
                         busyText="Saving Profile..."
-                        idleText="Save Brand & AI Settings"
+                        idleText="Save All Brand & AI Settings"
                       />
                     </button>
                   </div>
@@ -2009,38 +2149,104 @@ export default function BusinessOwnerPortalPage() {
                   ) : (
                     <div className="space-y-4">
                       <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-                        <div>
-                          <label className="block text-[11px] font-bold mb-1">Partner Base API URL</label>
+                        <div className="space-y-1.5">
+                          <label className="block text-[11px] font-bold">Partner Base API URL</label>
                           <input
                             value={cfgApiBase}
                             onChange={(e) => setCfgApiBase(e.target.value)}
                             placeholder="https://qidvent.com"
                             className="w-full bg-gray-50 dark:bg-slate-800 border border-gray-300 dark:border-slate-700 rounded-xl px-3 py-2 text-xs font-mono"
                           />
+                          <button
+                            type="button"
+                            disabled={savingConfig || savingFieldKey === "api_base_url"}
+                            onClick={() => {
+                              setConfirmNotes("");
+                              setConfirmState({
+                                title: `Save Partner Base API URL for ${activeBiz.name}?`,
+                                message: `Update Partner Base API URL to "${cfgApiBase.trim() || "(empty)"}"?`,
+                                confirmLabel: "Save Base URL",
+                                tone: "indigo",
+                                onConfirm: async () =>
+                                  handlePatchSingleField(
+                                    "api_base_url",
+                                    { api_base_url: cfgApiBase.trim(), vault_pin: unlockedVaultPin || undefined },
+                                    "Partner Base API URL saved."
+                                  ),
+                              });
+                            }}
+                            className="px-2.5 py-1 rounded-lg bg-indigo-50 dark:bg-indigo-950/50 hover:bg-indigo-100 text-indigo-700 dark:text-indigo-200 border border-indigo-200 dark:border-indigo-500/40 text-[11px] font-bold cursor-pointer disabled:opacity-50"
+                          >
+                            <ButtonLoader busy={savingFieldKey === "api_base_url"} busyText="Saving..." idleText="Save Base URL" />
+                          </button>
                         </div>
-                        <div>
-                          <label className="block text-[11px] font-bold mb-1">Store Sync Pull URL</label>
+                        <div className="space-y-1.5">
+                          <label className="block text-[11px] font-bold">Store Sync Pull URL</label>
                           <input
                             value={cfgTenantsUrl}
                             onChange={(e) => setCfgTenantsUrl(e.target.value)}
                             placeholder="https://.../internal-tenants"
                             className="w-full bg-gray-50 dark:bg-slate-800 border border-gray-300 dark:border-slate-700 rounded-xl px-3 py-2 text-xs font-mono"
                           />
+                          <button
+                            type="button"
+                            disabled={savingConfig || savingFieldKey === "tenants_sync_url"}
+                            onClick={() => {
+                              setConfirmNotes("");
+                              setConfirmState({
+                                title: `Save Store Sync Pull URL for ${activeBiz.name}?`,
+                                message: `Update Store Sync Pull URL to "${cfgTenantsUrl.trim() || "(empty)"}"?`,
+                                confirmLabel: "Save Sync URL",
+                                tone: "indigo",
+                                onConfirm: async () =>
+                                  handlePatchSingleField(
+                                    "tenants_sync_url",
+                                    { tenants_sync_url: cfgTenantsUrl.trim(), vault_pin: unlockedVaultPin || undefined },
+                                    "Store Sync Pull URL saved."
+                                  ),
+                              });
+                            }}
+                            className="px-2.5 py-1 rounded-lg bg-indigo-50 dark:bg-indigo-950/50 hover:bg-indigo-100 text-indigo-700 dark:text-indigo-200 border border-indigo-200 dark:border-indigo-500/40 text-[11px] font-bold cursor-pointer disabled:opacity-50"
+                          >
+                            <ButtonLoader busy={savingFieldKey === "tenants_sync_url"} busyText="Saving..." idleText="Save Sync URL" />
+                          </button>
                         </div>
-                        <div>
-                          <label className="block text-[11px] font-bold mb-1">Public Directory URL (Optional)</label>
+                        <div className="space-y-1.5">
+                          <label className="block text-[11px] font-bold">Public Directory URL (Optional)</label>
                           <input
                             value={cfgDirUrl}
                             onChange={(e) => setCfgDirUrl(e.target.value)}
                             placeholder="https://.../public-directory"
                             className="w-full bg-gray-50 dark:bg-slate-800 border border-gray-300 dark:border-slate-700 rounded-xl px-3 py-2 text-xs font-mono"
                           />
+                          <button
+                            type="button"
+                            disabled={savingConfig || savingFieldKey === "public_directory_url"}
+                            onClick={() => {
+                              setConfirmNotes("");
+                              setConfirmState({
+                                title: `Save Public Directory URL for ${activeBiz.name}?`,
+                                message: `Update Public Directory URL to "${cfgDirUrl.trim() || "(empty)"}"?`,
+                                confirmLabel: "Save Directory URL",
+                                tone: "indigo",
+                                onConfirm: async () =>
+                                  handlePatchSingleField(
+                                    "public_directory_url",
+                                    { public_directory_url: cfgDirUrl.trim(), vault_pin: unlockedVaultPin || undefined },
+                                    "Public Directory URL saved."
+                                  ),
+                              });
+                            }}
+                            className="px-2.5 py-1 rounded-lg bg-indigo-50 dark:bg-indigo-950/50 hover:bg-indigo-100 text-indigo-700 dark:text-indigo-200 border border-indigo-200 dark:border-indigo-500/40 text-[11px] font-bold cursor-pointer disabled:opacity-50"
+                          >
+                            <ButtonLoader busy={savingFieldKey === "public_directory_url"} busyText="Saving..." idleText="Save Directory URL" />
+                          </button>
                         </div>
                       </div>
 
-                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                        <div>
-                          <label className="block text-[11px] font-bold mb-1">
+                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-2 border-t border-gray-100 dark:border-slate-800">
+                        <div className="space-y-1.5">
+                          <label className="block text-[11px] font-bold">
                             Meta WhatsApp Phone Number ID ({activeBiz.has_whatsapp_phone ? "Connected" : "Optional"})
                           </label>
                           <input
@@ -2049,9 +2255,32 @@ export default function BusinessOwnerPortalPage() {
                             placeholder="Leave blank to keep existing"
                             className="w-full bg-gray-50 dark:bg-slate-800 border border-gray-300 dark:border-slate-700 rounded-xl px-3 py-2 text-xs font-mono"
                           />
+                          <button
+                            type="button"
+                            disabled={savingConfig || savingFieldKey === "whatsapp_phone_id" || !cfgPhoneId.trim()}
+                            onClick={() => {
+                              setConfirmNotes("");
+                              setConfirmState({
+                                title: `Save Meta WhatsApp Phone ID for ${activeBiz.name}?`,
+                                message: "This updates the live Meta Cloud API Phone Number ID used for incoming/outgoing WhatsApp routing.",
+                                confirmLabel: "Save Phone ID",
+                                tone: "indigo",
+                                onConfirm: async () =>
+                                  handlePatchSingleField(
+                                    "whatsapp_phone_id",
+                                    { whatsapp_phone_id: cfgPhoneId.trim(), vault_pin: unlockedVaultPin || undefined },
+                                    "Meta WhatsApp Phone Number ID saved.",
+                                    ["phoneId"]
+                                  ),
+                              });
+                            }}
+                            className="px-2.5 py-1 rounded-lg bg-indigo-50 dark:bg-indigo-950/50 hover:bg-indigo-100 text-indigo-700 dark:text-indigo-200 border border-indigo-200 dark:border-indigo-500/40 text-[11px] font-bold cursor-pointer disabled:opacity-50"
+                          >
+                            <ButtonLoader busy={savingFieldKey === "whatsapp_phone_id"} busyText="Saving..." idleText="Save Phone ID" />
+                          </button>
                         </div>
-                        <div>
-                          <label className="block text-[11px] font-bold mb-1">
+                        <div className="space-y-1.5">
+                          <label className="block text-[11px] font-bold">
                             Shared AI WhatsApp Display Number
                           </label>
                           <PhoneInput
@@ -2061,12 +2290,34 @@ export default function BusinessOwnerPortalPage() {
                             inputClassName="bg-gray-50 dark:bg-slate-800 border border-gray-300 dark:border-slate-700 rounded-xl px-3 py-2 text-xs"
                             selectClassName="bg-gray-50 dark:bg-slate-800 border border-gray-300 dark:border-slate-700 rounded-xl px-2 py-2 text-xs font-semibold shrink-0"
                           />
+                          <button
+                            type="button"
+                            disabled={savingConfig || savingFieldKey === "whatsapp_display_number"}
+                            onClick={() => {
+                              setConfirmNotes("");
+                              setConfirmState({
+                                title: `Save Shared AI WhatsApp Number for ${activeBiz.name}?`,
+                                message: `Update the public Chat on WhatsApp display number to "${cfgDisplayNumber.trim() || "(empty)"}"?`,
+                                confirmLabel: "Save Display Number",
+                                tone: "indigo",
+                                onConfirm: async () =>
+                                  handlePatchSingleField(
+                                    "whatsapp_display_number",
+                                    { whatsapp_display_number: cfgDisplayNumber.trim(), vault_pin: unlockedVaultPin || undefined },
+                                    "Shared AI WhatsApp Display Number saved."
+                                  ),
+                              });
+                            }}
+                            className="px-2.5 py-1 rounded-lg bg-indigo-50 dark:bg-indigo-950/50 hover:bg-indigo-100 text-indigo-700 dark:text-indigo-200 border border-indigo-200 dark:border-indigo-500/40 text-[11px] font-bold cursor-pointer disabled:opacity-50"
+                          >
+                            <ButtonLoader busy={savingFieldKey === "whatsapp_display_number"} busyText="Saving..." idleText="Save WhatsApp Number" />
+                          </button>
                         </div>
                       </div>
 
                       <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-2 border-t border-gray-100 dark:border-slate-800">
-                        <div>
-                          <label className="block text-[11px] font-bold mb-1">Outbound Actions Webhook URL</label>
+                        <div className="space-y-1.5">
+                          <label className="block text-[11px] font-bold">Outbound Actions Webhook URL</label>
                           <input
                             type="url"
                             value={cfgWebhookUrl}
@@ -2074,9 +2325,31 @@ export default function BusinessOwnerPortalPage() {
                             placeholder="https://api.yourapp.com/webhooks/whatsflow"
                             className="w-full bg-gray-50 dark:bg-slate-800 border border-gray-300 dark:border-slate-700 rounded-xl px-3 py-2 text-xs font-mono"
                           />
+                          <button
+                            type="button"
+                            disabled={savingConfig || savingFieldKey === "webhook_url"}
+                            onClick={() => {
+                              setConfirmNotes("");
+                              setConfirmState({
+                                title: `Save Outbound Webhook URL for ${activeBiz.name}?`,
+                                message: `Update Outbound Actions Webhook URL to "${cfgWebhookUrl.trim() || "(empty)"}"?`,
+                                confirmLabel: "Save Webhook URL",
+                                tone: "indigo",
+                                onConfirm: async () =>
+                                  handlePatchSingleField(
+                                    "webhook_url",
+                                    { webhook_url: cfgWebhookUrl.trim(), vault_pin: unlockedVaultPin || undefined },
+                                    "Outbound Actions Webhook URL saved."
+                                  ),
+                              });
+                            }}
+                            className="px-2.5 py-1 rounded-lg bg-indigo-50 dark:bg-indigo-950/50 hover:bg-indigo-100 text-indigo-700 dark:text-indigo-200 border border-indigo-200 dark:border-indigo-500/40 text-[11px] font-bold cursor-pointer disabled:opacity-50"
+                          >
+                            <ButtonLoader busy={savingFieldKey === "webhook_url"} busyText="Saving..." idleText="Save Webhook URL" />
+                          </button>
                         </div>
-                        <div>
-                          <label className="block text-[11px] font-bold mb-1">Webhook Signing Secret</label>
+                        <div className="space-y-1.5">
+                          <label className="block text-[11px] font-bold">Webhook Signing Secret</label>
                           <PasswordInput
                             preventAutofill
                             name="biz_webhook_signing_secret"
@@ -2085,6 +2358,29 @@ export default function BusinessOwnerPortalPage() {
                             placeholder={activeBiz.has_webhook_secret ? "Saved (leave blank to keep)" : "Optional HMAC secret"}
                             className="w-full bg-gray-50 dark:bg-slate-800 border border-gray-300 dark:border-slate-700 rounded-xl px-3 py-2 text-xs font-mono"
                           />
+                          <button
+                            type="button"
+                            disabled={savingConfig || savingFieldKey === "webhook_secret" || !cfgWebhookSecret.trim()}
+                            onClick={() => {
+                              setConfirmNotes("");
+                              setConfirmState({
+                                title: `Save Webhook Signing Secret for ${activeBiz.name}?`,
+                                message: "This rotates the HMAC signing secret sent on outbound webhook requests.",
+                                confirmLabel: "Save Signing Secret",
+                                tone: "indigo",
+                                onConfirm: async () =>
+                                  handlePatchSingleField(
+                                    "webhook_secret",
+                                    { webhook_secret: cfgWebhookSecret.trim(), vault_pin: unlockedVaultPin || undefined },
+                                    "Webhook Signing Secret saved.",
+                                    ["webhookSecret"]
+                                  ),
+                              });
+                            }}
+                            className="px-2.5 py-1 rounded-lg bg-indigo-50 dark:bg-indigo-950/50 hover:bg-indigo-100 text-indigo-700 dark:text-indigo-200 border border-indigo-200 dark:border-indigo-500/40 text-[11px] font-bold cursor-pointer disabled:opacity-50"
+                          >
+                            <ButtonLoader busy={savingFieldKey === "webhook_secret"} busyText="Saving..." idleText="Save Signing Secret" />
+                          </button>
                         </div>
                       </div>
 
@@ -2121,6 +2417,30 @@ export default function BusinessOwnerPortalPage() {
                             >
                               <ButtonLoader busy={testingHook} busyText="Testing..." idleText="Test Hook" />
                             </button>
+                            <button
+                              type="button"
+                              disabled={savingConfig || savingFieldKey === "public_knowledge_api_url"}
+                              onClick={() => {
+                                setConfirmNotes("");
+                                setConfirmState({
+                                  title: `Save Public Knowledge Hook URL for ${activeBiz.name}?`,
+                                  message: cfgKnowledgeHookUrl.trim()
+                                    ? `Connect Live Public Knowledge API Hook URL "${cfgKnowledgeHookUrl.trim()}" to ${activeBiz.name}'s AI Brain?`
+                                    : `Clear the Live Public Knowledge API Hook URL for ${activeBiz.name}?`,
+                                  confirmLabel: "Save Hook URL",
+                                  tone: "emerald",
+                                  onConfirm: async () =>
+                                    handlePatchSingleField(
+                                      "public_knowledge_api_url",
+                                      { public_knowledge_api_url: cfgKnowledgeHookUrl.trim(), vault_pin: unlockedVaultPin || undefined },
+                                      "Live Public Knowledge Hook URL saved."
+                                    ),
+                                });
+                              }}
+                              className="px-3.5 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-extrabold cursor-pointer disabled:opacity-50 shrink-0"
+                            >
+                              <ButtonLoader busy={savingFieldKey === "public_knowledge_api_url"} busyText="Saving..." idleText="Save Hook URL" />
+                            </button>
                           </div>
                           {hookTestPreview?.ok && (
                             <div className="rounded-xl bg-white dark:bg-slate-900 border border-emerald-300 dark:border-emerald-700 p-2.5 text-[11px] space-y-1">
@@ -2137,23 +2457,33 @@ export default function BusinessOwnerPortalPage() {
                         </div>
 
                         <div className="grid grid-cols-1 lg:grid-cols-2 gap-3 pt-2 border-t border-emerald-200/70 dark:border-slate-700">
-                          <form onSubmit={handleUploadVaultPdf} className="rounded-xl bg-white dark:bg-slate-900 border border-gray-200 dark:border-slate-700 p-3 space-y-2">
-                            <div className="text-[11px] font-extrabold uppercase tracking-wide">
-                              Upload Public Knowledge PDF
-                            </div>
-                            <div className="flex flex-wrap items-center gap-2">
-                              <input
-                                type="file"
+                          <form onSubmit={handleUploadVaultPdf} className="rounded-xl bg-white dark:bg-slate-900 border border-gray-200 dark:border-slate-700 p-3.5 space-y-3 flex flex-col justify-between">
+                            <div className="space-y-2">
+                              <div>
+                                <div className="text-[11px] font-extrabold uppercase tracking-wide">
+                                  Upload Public Knowledge PDF
+                                </div>
+                                <p className="text-[11px] text-gray-500 dark:text-slate-400 mt-0.5">
+                                  Attach public plans, hardware specs, or onboarding PDFs for AI retrieval.
+                                </p>
+                              </div>
+                              <FileUploadDropzone
+                                kind="pdf"
                                 accept=".pdf"
-                                onChange={(e) => setVaultPdfFile(e.target.files?.[0] || null)}
-                                className="flex-1 text-xs text-gray-600 dark:text-slate-300"
+                                file={vaultPdfFile}
+                                onFileSelect={setVaultPdfFile}
+                                disabled={savingVaultKnowledge}
+                                title="Click to choose PDF or drag & drop here"
+                                subtitle="Accepted: .pdf public knowledge guide"
                               />
+                            </div>
+                            <div className="flex justify-end">
                               <button
                                 type="submit"
                                 disabled={savingVaultKnowledge || !vaultPdfFile}
-                                className="px-3 py-1.5 rounded-xl bg-sky-600 hover:bg-sky-700 text-white text-xs font-extrabold cursor-pointer disabled:opacity-50"
+                                className="px-4 py-2 rounded-xl bg-sky-600 hover:bg-sky-700 text-white text-xs font-extrabold cursor-pointer disabled:opacity-50"
                               >
-                                <ButtonLoader busy={savingVaultKnowledge} busyText="Uploading..." idleText="Upload PDF" />
+                                <ButtonLoader busy={savingVaultKnowledge} busyText="Uploading..." idleText="Upload & Index PDF" />
                               </button>
                             </div>
                           </form>
@@ -2352,13 +2682,13 @@ export default function BusinessOwnerPortalPage() {
                       <div className="flex flex-wrap items-center justify-between gap-2 pt-2">
                         <button
                           type="button"
-                          disabled={savingConfig}
+                          disabled={savingConfig || Boolean(savingFieldKey)}
                           onClick={() => {
                             setConfirmNotes("");
                             setConfirmState({
-                              title: `Save Sensitive API & Webhook Settings for ${activeBiz.name}?`,
-                              message: "Applying changes to Meta WhatsApp IDs, Sync URLs, or Outbound Webhooks affects live routing and data sync.",
-                              confirmLabel: "Yes, Save Sensitive Settings",
+                              title: `Save All Sensitive API & Webhook Settings for ${activeBiz.name}?`,
+                              message: "Applying changes to Meta WhatsApp IDs, Sync URLs, Knowledge Hook, or Outbound Webhooks affects live routing and data sync.",
+                              confirmLabel: "Yes, Save All Sensitive Settings",
                               tone: "indigo",
                               onConfirm: async () => handleSaveVaultSettings(),
                             });
@@ -2367,8 +2697,8 @@ export default function BusinessOwnerPortalPage() {
                         >
                           <ButtonLoader
                             busy={savingConfig}
-                            busyText="Saving Vault Settings..."
-                            idleText="Save Sensitive API & Webhook Settings"
+                            busyText="Saving All Vault Settings..."
+                            idleText="Save All Sensitive API & Webhook Settings"
                           />
                         </button>
                         <button

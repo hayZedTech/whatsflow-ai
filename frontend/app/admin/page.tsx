@@ -6,6 +6,7 @@ import Pagination from "../../components/Pagination";
 import AccountSettingsModal from "../../components/AccountSettingsModal";
 import { emitPopupAlert, emitToastAlert } from "../../components/AlertSystem";
 import LockScreen from "../../components/LockScreen";
+import FileUploadDropzone from "../../components/FileUploadDropzone";
 import PasswordInput from "../../components/PasswordInput";
 import PhoneInput from "../../components/PhoneInput";
 import UserProfileMenu from "../../components/UserProfileMenu";
@@ -3521,22 +3522,30 @@ export default function SuperAdminPage() {
 
               <form
                 onSubmit={handleUploadPlatformPdf}
-                className="bg-white dark:bg-slate-900 rounded-2xl border border-gray-200 dark:border-slate-800 p-4 sm:p-5 space-y-2.5"
+                className="bg-white dark:bg-slate-900 rounded-2xl border border-gray-200 dark:border-slate-800 p-4 sm:p-5 space-y-3"
               >
-                <h3 className="text-xs font-extrabold uppercase tracking-wide">Upload PDF Brochure / Guide</h3>
-                <div className="flex flex-wrap items-center gap-2">
-                  <input
-                    type="file"
-                    accept=".pdf"
-                    onChange={(e) => setBotPdfFile(e.target.files?.[0] || null)}
-                    className="flex-1 text-xs text-gray-600 dark:text-slate-300"
-                  />
+                <div>
+                  <h3 className="text-xs font-extrabold uppercase tracking-wide">Upload PDF Brochure / Guide</h3>
+                  <p className="text-[11px] text-gray-500 dark:text-slate-400 mt-0.5">
+                    Attach product brochures, pricing sheets, or platform manuals for {platformBot.name}.
+                  </p>
+                </div>
+                <FileUploadDropzone
+                  kind="pdf"
+                  accept=".pdf"
+                  file={botPdfFile}
+                  onFileSelect={setBotPdfFile}
+                  disabled={importingBotKnowledge}
+                  title="Click to choose PDF brochure or drag & drop here"
+                  subtitle="Accepted: .pdf documents"
+                />
+                <div className="flex justify-end">
                   <button
                     type="submit"
                     disabled={importingBotKnowledge || !botPdfFile}
-                    className="px-3.5 py-2 rounded-xl bg-sky-600 hover:bg-sky-700 text-white text-xs font-extrabold cursor-pointer disabled:opacity-60 shrink-0"
+                    className="px-4 py-2 rounded-xl bg-sky-600 hover:bg-sky-700 text-white text-xs font-extrabold cursor-pointer disabled:opacity-50 shrink-0"
                   >
-                    <ButtonLoader busy={importingBotKnowledge} busyText="Uploading..." idleText="Upload PDF" />
+                    <ButtonLoader busy={importingBotKnowledge} busyText="Uploading..." idleText="Upload & Index PDF" />
                   </button>
                 </div>
               </form>

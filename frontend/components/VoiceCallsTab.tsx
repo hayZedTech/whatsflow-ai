@@ -3,6 +3,7 @@
 import React, { useCallback, useEffect, useRef, useState } from "react";
 import { API_BASE, apiFetch } from "../lib/auth";
 import type { AlertVariant } from "./AlertSystem";
+import FileUploadDropzone from "./FileUploadDropzone";
 import { ButtonLoader } from "./Loaders";
 
 interface VoiceCapabilities {
@@ -1255,22 +1256,27 @@ export default function VoiceCallsTab({
               />
             </div>
             <div>
-              <label className="block text-[11px] font-semibold text-gray-600 dark:text-slate-300 mb-1">
+              <label className="block text-[11px] font-semibold text-gray-600 dark:text-slate-300 mb-1.5">
                 Voice Clone Reference Sample (5-10s WAV/MP3)
               </label>
-              <div className="flex items-center gap-2">
-                <input
-                  type="file"
+              <div className="space-y-2">
+                <FileUploadDropzone
+                  kind="audio"
                   accept="audio/*"
+                  compact
+                  file={null}
                   disabled={uploadingClone}
-                  onChange={(e) => {
-                    const f = e.target.files?.[0];
+                  title={uploadingClone ? "Uploading reference voice sample..." : "Choose or drop WAV/MP3 voice sample"}
+                  subtitle="5-10 second clear spoken sample to clone voice tone"
+                  onFileSelect={(f) => {
                     if (f) handleUploadCloneSample(f);
                   }}
-                  className="text-xs text-gray-600 dark:text-slate-300"
                 />
                 {settings.cloned_voice_url && (
-                  <audio controls src={settings.cloned_voice_url} className="h-8 max-w-[160px]" />
+                  <div className="flex items-center gap-2 rounded-xl bg-gray-50 dark:bg-slate-800/60 border border-gray-200 dark:border-slate-700 px-3 py-1.5">
+                    <span className="text-[11px] font-bold text-emerald-700 dark:text-emerald-300 shrink-0">Active Sample:</span>
+                    <audio controls src={settings.cloned_voice_url} className="h-8 flex-1 min-w-0" />
+                  </div>
                 )}
               </div>
             </div>

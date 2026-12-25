@@ -4,6 +4,7 @@ import React, { useCallback, useEffect, useMemo, useState } from "react";
 import ResponsiveMobileCard, { MobileCardBadge } from "../../components/ResponsiveMobileCard";
 import Pagination from "../../components/Pagination";
 import AccountSettingsModal from "../../components/AccountSettingsModal";
+import { emitPopupAlert, emitToastAlert } from "../../components/AlertSystem";
 import LockScreen from "../../components/LockScreen";
 import PasswordInput from "../../components/PasswordInput";
 import PhoneInput from "../../components/PhoneInput";
@@ -172,6 +173,24 @@ export default function SuperAdminPage() {
   const [showPasscodeFallback, setShowPasscodeFallback] = useState(false);
   const [notice, setNotice] = useState("");
   const [errorMsg, setErrorMsg] = useState("");
+
+  useEffect(() => {
+    if (!errorMsg) return;
+    emitPopupAlert({ variant: "error", title: "Action Failed", message: errorMsg });
+    setErrorMsg("");
+  }, [errorMsg]);
+
+  useEffect(() => {
+    if (!authError) return;
+    emitPopupAlert({ variant: "error", title: "Authentication Error", message: authError });
+    setAuthError("");
+  }, [authError]);
+
+  useEffect(() => {
+    if (!notice) return;
+    emitToastAlert({ variant: "success", title: "Updated", message: notice });
+    setNotice("");
+  }, [notice]);
 
   const [platformBot, setPlatformBot] = useState<PlatformBot | null>(null);
   const [platformBots, setPlatformBots] = useState<PlatformBot[]>([]);
@@ -1495,12 +1514,6 @@ export default function SuperAdminPage() {
               </>
             )}
 
-            {authError && (
-              <div className="rounded-xl bg-rose-50 dark:bg-rose-950/60 border border-rose-200 dark:border-rose-500/40 px-3 py-2 text-xs text-rose-700 dark:text-rose-200 font-semibold">
-                {authError}
-              </div>
-            )}
-
             <button
               type="submit"
               disabled={authBusy}
@@ -1671,17 +1684,6 @@ export default function SuperAdminPage() {
                 <div className="text-xl font-black mt-0.5">{c.val}</div>
               </div>
             ))}
-          </div>
-        )}
-
-        {notice && (
-          <div className="rounded-xl bg-emerald-50 dark:bg-emerald-950/60 border border-emerald-200 dark:border-emerald-500/40 px-4 py-2.5 text-xs font-semibold text-emerald-800 dark:text-emerald-200">
-            {notice}
-          </div>
-        )}
-        {errorMsg && (
-          <div className="rounded-xl bg-rose-50 dark:bg-rose-950/60 border border-rose-200 dark:border-rose-500/40 px-4 py-2.5 text-xs font-semibold text-rose-800 dark:text-rose-200">
-            {errorMsg}
           </div>
         )}
 

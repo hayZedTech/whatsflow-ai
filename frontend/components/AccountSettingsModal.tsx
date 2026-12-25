@@ -4,6 +4,7 @@ import React, { useEffect, useState } from "react";
 import { apiFetch, NotificationPrefs, setOwnerToken } from "../lib/auth";
 import PasswordInput from "./PasswordInput";
 import PhoneInput from "./PhoneInput";
+import { emitPopupAlert, emitToastAlert } from "./AlertSystem";
 import { ButtonLoader, FormSkeleton, Spinner } from "./Loaders";
 
 interface AccountSettingsModalProps {
@@ -39,6 +40,18 @@ export default function AccountSettingsModal({ open, onClose, onUpdated }: Accou
   const [savingPrefKey, setSavingPrefKey] = useState<string | null>(null);
   const [notice, setNotice] = useState("");
   const [error, setError] = useState("");
+
+  useEffect(() => {
+    if (!error) return;
+    emitPopupAlert({ variant: "error", title: "Account Update Issue", message: error });
+    setError("");
+  }, [error]);
+
+  useEffect(() => {
+    if (!notice) return;
+    emitToastAlert({ variant: "success", title: "Saved", message: notice });
+    setNotice("");
+  }, [notice]);
 
   const [email, setEmail] = useState("");
   const [pendingEmail, setPendingEmail] = useState<string | null>(null);
@@ -300,17 +313,6 @@ export default function AccountSettingsModal({ open, onClose, onUpdated }: Accou
             </button>
           ))}
         </div>
-
-        {notice && (
-          <div className="rounded-xl bg-emerald-50 dark:bg-emerald-950/60 border border-emerald-200 dark:border-emerald-500/40 px-3.5 py-2 text-xs font-semibold text-emerald-800 dark:text-emerald-200">
-            {notice}
-          </div>
-        )}
-        {error && (
-          <div className="rounded-xl bg-rose-50 dark:bg-rose-950/60 border border-rose-200 dark:border-rose-500/40 px-3.5 py-2 text-xs font-semibold text-rose-800 dark:text-rose-200">
-            {error}
-          </div>
-        )}
 
         {loading ? (
           <FormSkeleton lines={4} label="Loading your account details..." />

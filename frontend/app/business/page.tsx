@@ -2,6 +2,7 @@
 
 import React, { useCallback, useEffect, useMemo, useState } from "react";
 import AccountSettingsModal from "../../components/AccountSettingsModal";
+import { emitPopupAlert, emitToastAlert } from "../../components/AlertSystem";
 import {
   ButtonLoader,
   CardGridSkeleton,
@@ -130,6 +131,18 @@ export default function BusinessOwnerPortalPage() {
 
   const [notice, setNotice] = useState("");
   const [errorMsg, setErrorMsg] = useState("");
+
+  useEffect(() => {
+    if (!errorMsg) return;
+    emitPopupAlert({ variant: "error", title: "Attention", message: errorMsg });
+    setErrorMsg("");
+  }, [errorMsg]);
+
+  useEffect(() => {
+    if (!notice) return;
+    emitToastAlert({ variant: "success", title: "Updated", message: notice });
+    setNotice("");
+  }, [notice]);
 
   // Store filters & pagination
   const [storeSearch, setStoreSearch] = useState("");
@@ -1229,17 +1242,6 @@ export default function BusinessOwnerPortalPage() {
       </header>
 
       <main className="max-w-6xl mx-auto p-4 sm:p-6 space-y-5">
-        {notice && (
-          <div className="rounded-xl bg-emerald-50 dark:bg-emerald-950/60 border border-emerald-200 dark:border-emerald-500/40 px-4 py-2.5 text-xs font-semibold text-emerald-800 dark:text-emerald-200">
-            {notice}
-          </div>
-        )}
-        {errorMsg && (
-          <div className="rounded-xl bg-rose-50 dark:bg-rose-950/60 border border-rose-200 dark:border-rose-500/40 px-4 py-2.5 text-xs font-semibold text-rose-800 dark:text-rose-200">
-            {errorMsg}
-          </div>
-        )}
-
         {revealedSecretCreds && (
           <div className="rounded-2xl border border-emerald-300 dark:border-emerald-500/40 bg-emerald-50 dark:bg-emerald-950/40 p-4 space-y-2 text-xs">
             <div className="flex items-center justify-between gap-2">

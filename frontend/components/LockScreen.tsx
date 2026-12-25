@@ -4,6 +4,7 @@ import React, { useEffect, useState } from "react";
 import { apiFetch, AuthStatus, setOwnerToken } from "../lib/auth";
 import PasswordInput from "./PasswordInput";
 import PhoneInput from "./PhoneInput";
+import { emitPopupAlert, emitToastAlert } from "./AlertSystem";
 import { ButtonLoader } from "./Loaders";
 
 interface LockScreenProps {
@@ -32,6 +33,39 @@ export default function LockScreen({ isModal = false, onUnlocked, onCloseModal, 
     email: "",
     verified: false,
   });
+
+  useEffect(() => {
+    if (!error) return;
+    if (underReviewModal.open) {
+      setError("");
+      return;
+    }
+    emitPopupAlert({
+      variant: upgradeLock ? "warning" : "error",
+      title: upgradeLock ? `Plan Upgrade Required on ${upgradeLock.businessName}` : "Sign-In Alert",
+      message: upgradeLock ? upgradeLock.detail : error,
+      actionLabel: unverifiedEmail ? "Resend Confirmation Email" : undefined,
+      onAction: unverifiedEmail ? async () => handleResendVerification(unverifiedEmail) : undefined,
+    });
+    setError("");
+    setUpgradeLock(null);
+  }, [error, upgradeLock, unverifiedEmail, underReviewModal.open]);
+
+  useEffect(() => {
+    if (!notice) return;
+    if (unverifiedEmail) {
+      emitPopupAlert({
+        variant: "success",
+        title: "Confirm Your Email",
+        message: notice,
+        actionLabel: "Resend Confirmation Email",
+        onAction: async () => handleResendVerification(unverifiedEmail),
+      });
+    } else {
+      emitToastAlert({ variant: "success", title: "Done", message: notice });
+    }
+    setNotice("");
+  }, [notice, unverifiedEmail]);
 
   useEffect(() => {
     if (typeof window === "undefined") return;
@@ -286,44 +320,6 @@ export default function LockScreen({ isModal = false, onUnlocked, onCloseModal, 
               {t.label}
             </button>
           ))}
-        </div>
-      )}
-
-      {notice && (
-        <div className="rounded-2xl bg-emerald-50 dark:bg-emerald-950/60 border border-emerald-200 dark:border-emerald-500/40 px-4 py-3 text-xs font-semibold text-emerald-800 dark:text-emerald-200 space-y-2">
-          <p>{notice}</p>
-          {unverifiedEmail && (
-            <button
-              type="button"
-              onClick={() => void handleResendVerification(unverifiedEmail)}
-              className="underline font-extrabold text-emerald-900 dark:text-emerald-100 cursor-pointer"
-            >
-              Resend Confirmation Email
-            </button>
-          )}
-        </div>
-      )}
-
-      {upgradeLock ? (
-        <div className="rounded-2xl bg-amber-50 dark:bg-amber-950/50 border border-amber-300 dark:border-amber-500/40 px-4 py-3.5 text-xs text-amber-950 dark:text-amber-100 space-y-1.5">
-          <div className="font-extrabold flex items-center gap-1.5">
-            <span className="inline-block w-2 h-2 rounded-full bg-amber-500" />
-            <span>Plan Upgrade Required on {upgradeLock.businessName}</span>
-          </div>
-          <p className="text-[11px] leading-relaxed text-amber-900 dark:text-amber-200/90">{upgradeLock.detail}</p>
-        </div>
-      ) : error && (
-        <div className="rounded-2xl bg-rose-50 dark:bg-rose-950/60 border border-rose-200 dark:border-rose-500/40 px-4 py-3 text-xs font-semibold text-rose-800 dark:text-rose-200 space-y-2">
-          <p>{error}</p>
-          {unverifiedEmail && (
-            <button
-              type="button"
-              onClick={() => void handleResendVerification(unverifiedEmail)}
-              className="inline-block px-3 py-1 rounded-lg bg-rose-600 hover:bg-rose-700 text-white text-[11px] font-bold cursor-pointer"
-            >
-              Resend Confirmation Email
-            </button>
-          )}
         </div>
       )}
 

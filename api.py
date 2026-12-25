@@ -2648,11 +2648,27 @@ def serve_universal_widget_script(request: Request) -> Response:
     }}
     itemWrap.appendChild(d);
     var ts = fmtTime();
-    if (ts) {{
-      var tEl = document.createElement('div');
-      tEl.textContent = ts;
-      tEl.style.cssText = 'font-size:10px;color:#64748b;margin-top:3px;padding:0 2px;';
-      itemWrap.appendChild(tEl);
+    if (ts || (isUser && raw)) {{
+      var metaRow = document.createElement('div');
+      metaRow.style.cssText = 'display:flex;align-items:center;gap:6px;margin-top:3px;padding:0 2px;font-size:10px;color:#64748b;';
+      if (isUser && raw) {{
+        var uCopy = document.createElement('button');
+        uCopy.type = 'button';
+        uCopy.textContent = 'Copy';
+        uCopy.style.cssText = 'background:none;border:none;padding:0;font-size:10px;font-weight:700;color:#64748b;cursor:pointer;';
+        uCopy.onclick = function() {{
+          if (navigator.clipboard && navigator.clipboard.writeText) {{ navigator.clipboard.writeText(raw); }}
+          uCopy.textContent = 'Copied!';
+          setTimeout(function(){{ uCopy.textContent = 'Copy'; }}, 1500);
+        }};
+        metaRow.appendChild(uCopy);
+      }}
+      if (ts) {{
+        var tEl = document.createElement('span');
+        tEl.textContent = ts;
+        metaRow.appendChild(tEl);
+      }}
+      itemWrap.appendChild(metaRow);
     }}
     msgsEl.appendChild(itemWrap);
     if (!isUser && Array.isArray(suggestions) && suggestions.length) {{

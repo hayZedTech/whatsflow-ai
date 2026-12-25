@@ -1,5 +1,6 @@
 import os
 import re
+import secrets
 import threading
 from contextlib import contextmanager
 from dotenv import load_dotenv
@@ -409,10 +410,32 @@ def _run_schema_ddl(conn) -> None:
                 platform_business_id INTEGER DEFAULT NULL,
                 whatsapp_number TEXT DEFAULT '',
                 status TEXT NOT NULL DEFAULT 'active',
+                owner_user_id INTEGER DEFAULT NULL,
+                approved_by_user_id INTEGER DEFAULT NULL,
+                approved_at TIMESTAMPTZ DEFAULT NULL,
                 created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
             )
             """
         )
+        cur.execute("ALTER TABLE whatsflow_partner_platforms ADD COLUMN IF NOT EXISTS owner_user_id INTEGER DEFAULT NULL")
+        cur.execute("ALTER TABLE whatsflow_partner_platforms ADD COLUMN IF NOT EXISTS approved_by_user_id INTEGER DEFAULT NULL")
+        cur.execute("ALTER TABLE whatsflow_partner_platforms ADD COLUMN IF NOT EXISTS approved_at TIMESTAMPTZ DEFAULT NULL")
+        cur.execute(
+            """
+            CREATE TABLE IF NOT EXISTS whatsflow_partner_owners (
+                id SERIAL PRIMARY KEY,
+                partner_id INTEGER NOT NULL,
+                user_id INTEGER NOT NULL,
+                role TEXT NOT NULL DEFAULT 'business_owner',
+                created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+                UNIQUE (partner_id, user_id)
+            )
+            """
+        )
+        cur.execute("ALTER TABLE whatsflow_setup_requests ADD COLUMN IF NOT EXISTS partner_slug TEXT DEFAULT ''")
+        cur.execute("ALTER TABLE whatsflow_setup_requests ADD COLUMN IF NOT EXISTS escalated_to_super_admin BOOLEAN NOT NULL DEFAULT FALSE")
+        cur.execute("ALTER TABLE whatsflow_setup_requests ADD COLUMN IF NOT EXISTS escalated_at TIMESTAMPTZ DEFAULT NULL")
+        cur.execute("ALTER TABLE whatsflow_setup_requests ADD COLUMN IF NOT EXISTS escalated_by_user_id INTEGER DEFAULT NULL")
         cur.execute(
             """
             UPDATE whatsflow_businesses
@@ -506,6 +529,75 @@ def _run_schema_ddl(conn) -> None:
         )
         cur.execute(
             "UPDATE whatsflow_orders SET customer_phone = '+' || customer_phone WHERE customer_phone ~ '^[0-9]{7,}$'"
+        )
+        # Auto-materialize Qidvent partner row if QIDVENT_SYNC_SECRET or Qidvent stores exist,
+        # and ensure existing owners + Super Admin test access are linked cleanly.
+        qid_secret = os.getenv("QIDVENT_SYNC_SECRET", "").strip()
+        qid_base = (
+            os.getenv("QIDVENT_API_URL")
+            or os.getenv("QIDVENT_PUBLIC_URL")
+            or "https://qidvent.com"
+        ).strip().rstrip("/")
+        qid_wa = os.getenv("WHATSAPP_PUBLIC_NUMBER", "").strip()
+        cur.execute("SELECT id, platform_business_id FROM whatsflow_partner_platforms WHERE LOWER(slug) = 'qidvent' LIMIT 1")
+        qid_row = cur.fetchone()
+        if not qid_row:
+            cur.execute("SELECT 1 FROM whatsflow_businesses WHERE LOWER(COALESCE(partner_slug, '')) = 'qidvent' LIMIT 1")
+            has_qid_stores = bool(cur.fetchone())
+            if qid_secret or has_qid_stores:
+                cur.execute(
+                    """
+                    SELECT id FROM whatsflow_businesses
+                    WHERE COALESCE(is_platform_bot, FALSE) = TRUE
+                    ORDER BY (LOWER(COALESCE(partner_slug, '')) = 'qidvent') DESC, id ASC
+                    LIMIT 1
+                    """
+                )
+                bot_row = cur.fetchone()
+                bot_id = int(bot_row[0]) if bot_row else None
+                if bot_id:
+                    cur.execute(
+                        "UPDATE whatsflow_businesses SET partner_slug = COALESCE(NULLIF(partner_slug, ''), 'qidvent') WHERE id = %s",
+                        (bot_id,),
+                    )
+                cur.execute(
+                    """
+                    INSERT INTO whatsflow_partner_platforms (
+                        slug, name, api_base_url, tenants_sync_url, sync_secret,
+                        platform_business_id, whatsapp_number, status
+                    )
+                    VALUES ('qidvent', 'Qidvent', %s, %s, %s, %s, %s, 'active')
+                    ON CONFLICT (slug) DO NOTHING
+                    RETURNING id
+                    """,
+                    (
+                        qid_base,
+                        f"{qid_base}/api/v1/whatsflow-widget/internal-tenants",
+                        qid_secret or f"wf_part_{secrets.token_urlsafe(24)}",
+                        bot_id,
+                        qid_wa,
+                    ),
+                )
+        # Backfill primary owner_user_id into whatsflow_partner_owners
+        cur.execute(
+            """
+            INSERT INTO whatsflow_partner_owners (partner_id, user_id, role)
+            SELECT id, owner_user_id, 'business_owner'
+            FROM whatsflow_partner_platforms
+            WHERE owner_user_id IS NOT NULL
+            ON CONFLICT (partner_id, user_id) DO NOTHING
+            """
+        )
+        # Ensure Azeez (Super Admin/Developer) can test Super Admin + Business Owner (Qidvent) + Store Owner seamlessly
+        cur.execute(
+            """
+            INSERT INTO whatsflow_partner_owners (partner_id, user_id, role)
+            SELECT p.id, u.id, 'business_owner'
+            FROM whatsflow_partner_platforms p
+            JOIN whatsflow_users u ON LOWER(u.email) = 'ololadeazeez.m@gmail.com'
+            WHERE LOWER(p.slug) = 'qidvent'
+            ON CONFLICT (partner_id, user_id) DO NOTHING
+            """
         )
 
 

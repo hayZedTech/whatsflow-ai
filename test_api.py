@@ -4049,6 +4049,154 @@ def test_business_name_always_used_in_welcome_and_ai_identity():
     assert api.BusinessCreate(name="Demo Biz", owner_name="Owner Name").assistant_name == "Lina"
 
 
+def test_business_owner_portal_unified_ai_name_and_store_lockdown():
+    from unittest.mock import MagicMock
+    import auth
+    import sales_agent
+
+    # 1. Unified Business AI Name inheritance resolves from parent Business dynamically
+    fake_cur = MagicMock()
+    fake_cur.fetchone.return_value = ("Zara",)
+    assert sales_agent.resolve_unified_assistant_name(fake_cur, "kidaf", "OldLocalName", False) == "Zara"
+    assert sales_agent.resolve_unified_assistant_name(fake_cur, "kidaf", "Zara", True) == "Zara"
+
+    pw_hash = auth.hash_password("secret123")
+    store_owner_tok = auth.create_user_token(44, "merchant@kidaf.com", "store_owner", "Merchant Ada")
+    biz_owner_tok = auth.create_user_token(33, "boss@kidaf.com", "store_owner", "Boss Kidaf")
+    admin_tok = auth.create_user_token(1, "admin@whatsflow.ai", "super_admin", "Super Admin")
+
+    with patch("api.ensure_schema_updates"), \
+         patch("api.get_conn") as mock_conn, \
+         patch("api._notify_admins"):
+        mock_cur = mock_conn.return_value.__enter__.return_value.cursor.return_value.__enter__.return_value
+
+        # 2. Downgraded Store Owner (all stores ai_enabled=False) receives dynamic PLAN_UPGRADE_REQUIRED Naming 'Kidaf'
+        mock_cur.fetchone.side_effect = [
+            (44, "merchant@kidaf.com", "Merchant Ada", pw_hash, "store_owner", "active", 2, True, "+2348011122233", "{}", 1, ""),
+            (2, "active"),
+        ]
+        mock_cur.fetchall.return_value = [
+            (91, "Ada Boutique", "starter", False, "active", "ADA91", 44, "ext-91", "kidaf", "Kidaf"),
+        ]
+        locked_login = client.post(
+            "/api/v1/auth/login-email",
+            json={"email": "merchant@kidaf.com", "password": "secret123"},
+        )
+        assert locked_login.status_code == 403
+        assert locked_login.json()["code"] == "PLAN_UPGRADE_REQUIRED"
+        assert locked_login.json()["partner_name"] == "Kidaf"
+        assert "Kidaf" in locked_login.json()["detail"]
+
+        # 3. Store Owner saving Settings on a Business-synced store CANNOT change Store Name, #Code, AI Name, or API URLs
+        captured_sql_params = []
+
+        def fake_execute(sql_txt, params=None):
+            if "UPDATE whatsflow_businesses" in str(sql_txt) and "SET name =" in str(sql_txt):
+                captured_sql_params.append(params)
+
+        mock_cur.execute.side_effect = fake_execute
+        mock_cur.fetchone.side_effect = [
+            # _assert_actor_business_access -> _get_actor_business_access_context
+            (44, False, "active", True, "enterprise", True, "ext-91", "kidaf", False, "Kidaf"),
+            # update_business_settings -> _get_actor_business_access_context
+            (44, False, "active", True, "enterprise", True, "ext-91", "kidaf", False, "Kidaf"),
+            # UPDATE RETURNING 35 cols
+            (
+                91, "Ada Boutique", "fashion", None, "Custom Welcome!", "luxury", "+2348011122233",
+                "bank_transfer", "GTBank 0123456789", None, "Zara", "Boutique details",
+                "serious_buyer", 0, "", "", None, "", None, None, "Merchant Ada", "ADA91",
+                "enterprise", True, "active", False, "ext-91", 50000, "", "x_api_key", "", "", None, None, "kidaf",
+            ),
+            ("Zara",),
+        ]
+        patch_res = client.patch(
+            "/api/v1/businesses/91/settings",
+            headers={"Authorization": f"Bearer {store_owner_tok}"},
+            json={
+                "name": "Hacked Store Name",
+                "store_code": "HACKED99",
+                "assistant_name": "UnauthorizedBot",
+                "owner_name": "Fake Owner",
+                "ai_tone": "luxury",
+                "welcome_message": "Custom Welcome!",
+                "bank_details": "GTBank 0123456789",
+                "live_products_url": "https://evil.test/products",
+                "webhook_url": "https://evil.test/hook",
+                "whatsapp_phone_id": "999999",
+            },
+        )
+        assert patch_res.status_code == 200
+        assert captured_sql_params, "Expected UPDATE parameters"
+        upd_params = captured_sql_params[0]
+        assert upd_params[0] == ""          # name locked
+        assert upd_params[5] == ""          # whatsapp_phone_id locked
+        assert upd_params[8] is None        # assistant_name locked
+        assert upd_params[12] is None       # live_products_url locked
+        assert upd_params[18] is None       # webhook_url locked
+        assert upd_params[20] is None       # owner_name locked
+        assert upd_params[21] == ""         # store_code (#Code) NEVER editable!
+        assert patch_res.json()["assistant_name"] == "Zara"
+        assert patch_res.json()["store_code"] == "ADA91"
+        mock_cur.execute.side_effect = None
+
+        # 4. Non-Business-Owner Store Owner is blocked from /api/v1/business-portal/businesses/kidaf/stores
+        mock_cur.fetchone.side_effect = [
+            (7, "kidaf", "Kidaf", "https://kidaf.com", "", "", "sec_1", 12, "", "active", 33, False),
+        ]
+        portal_block = client.get(
+            "/api/v1/business-portal/businesses/kidaf/stores",
+            headers={"Authorization": f"Bearer {store_owner_tok}"},
+        )
+        assert portal_block.status_code == 403
+
+        # 5. Business Owner CAN view ALL stores (AI Active + Plan Locked) without seeing notification_prefs
+        mock_cur.fetchone.side_effect = [
+            (7, "kidaf", "Kidaf", "https://kidaf.com", "", "", "sec_1", 12, "", "active", 33, True),
+        ]
+        mock_cur.fetchall.return_value = [
+            (91, "Ada Boutique", "ADA91", "ext-91", "enterprise", True, "active", 50000, 44, "merchant@kidaf.com", "Merchant Ada", "+2348011122233", True, "active", True, "fashion", False, 2, 140, 2, None),
+            (92, "Ada Mini", "MINI92", "ext-92", "starter", False, "active", 0, 44, "merchant@kidaf.com", "Merchant Ada", "+2348011122233", True, "active", True, "retail", False, 0, 0, 2, None),
+        ]
+        stores_res = client.get(
+            "/api/v1/business-portal/businesses/kidaf/stores",
+            headers={"Authorization": f"Bearer {biz_owner_tok}"},
+        )
+        assert stores_res.status_code == 200
+        stores_body = stores_res.json()
+        assert len(stores_body) == 2
+        assert stores_body[0]["ai_enabled"] is True
+        assert stores_body[1]["ai_enabled"] is False
+        assert "notification_prefs" not in stores_body[0]
+
+        # 6. User registers a new Business -> starts pending_review until Super Admin approves
+        mock_cur.fetchone.side_effect = [
+            None,    # slug available
+            None,    # store_code available
+            (15,),   # INSERT platform_bot returning id
+            (8, "kidaf-plus", "Kidaf Plus", "pending_review", 15, None),
+        ]
+        create_biz_res = client.post(
+            "/api/v1/business-portal/businesses",
+            headers={"Authorization": f"Bearer {biz_owner_tok}"},
+            json={"name": "Kidaf Plus", "assistant_name": "Nova"},
+        )
+        assert create_biz_res.status_code == 200
+        assert create_biz_res.json()["status"] == "pending_review"
+        assert create_biz_res.json()["assistant_name"] == "Nova"
+
+        # 7. Super Admin approves pending Business
+        mock_cur.fetchone.side_effect = [
+            (8, "kidaf-plus", "Kidaf Plus", "active", 15),
+        ]
+        approve_res = client.post(
+            "/api/v1/admin/partners/kidaf-plus/approve",
+            headers={"Authorization": f"Bearer {admin_tok}"},
+        )
+        assert approve_res.status_code == 200
+        assert approve_res.json()["status"] == "active"
+
+
+
 
 
 

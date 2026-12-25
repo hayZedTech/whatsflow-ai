@@ -77,6 +77,9 @@ interface Business {
   is_platform_bot?: boolean;
   status?: string;
   approval_escalated?: boolean;
+  partner_slug?: string | null;
+  partner_name?: string | null;
+  is_partner_store?: boolean;
 }
 
 interface StaffMember {
@@ -2331,12 +2334,13 @@ export default function WhatsFlowDashboard() {
 
   async function handleSaveBusinessSettings(e: React.FormEvent, developerPin?: string) {
     e.preventDefault();
-    if (settingsOwnerName.trim().length < 2) {
+    const active = businesses.find((b) => b.id === selectedBizId);
+    const partnerLocked = Boolean(active?.is_partner_store || active?.external_store_id || active?.partner_slug);
+    if (!partnerLocked && settingsOwnerName.trim().length < 2) {
       notifyError("Business Owner Name is required (at least 2 characters).");
       return;
     }
-    const active = businesses.find((b) => b.id === selectedBizId);
-    if (active?.has_developer_pin && (settingsPhoneId.trim() || settingsLiveApiKey.trim()) && !developerPin) {
+    if (!partnerLocked && active?.has_developer_pin && (settingsPhoneId.trim() || settingsLiveApiKey.trim()) && !developerPin) {
       setPinPromptValue("");
       setPinPrompt({
         pinType: "developer",
@@ -2356,13 +2360,20 @@ export default function WhatsFlowDashboard() {
           .filter(Boolean)
       )
     );
-    try {
-      const res = await apiFetch(`/api/v1/businesses/${selectedBizId}/settings`, {
-        method: "PATCH",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
+    const payloadBody = partnerLocked
+      ? {
+          industry: (settingsBizIndustry || settingsIndustryQuery).trim() || undefined,
+          ai_tone: settingsTone,
+          welcome_message: settingsWelcome.trim() || "Hello! How can I help you today?",
+          escalation_phone: formattedEscalationList.join(", ") || null,
+          payment_mode: settingsPaymentMode,
+          bank_details: settingsBankDetails.trim() || null,
+          business_summary: settingsBusinessSummary.trim() || null,
+          escalation_stages: settingsEscalationStages.join(","),
+          auto_remind_hours: settingsAutoRemindHours,
+        }
+      : {
           name: settingsBizName.trim() || undefined,
-          store_code: settingsStoreCode.trim() || null,
           industry: (settingsBizIndustry || settingsIndustryQuery).trim() || undefined,
           ai_tone: settingsTone,
           welcome_message: settingsWelcome.trim() || "Hello! How can I help you today?",
@@ -2392,7 +2403,12 @@ export default function WhatsFlowDashboard() {
           webhook_url: settingsWebhookUrl.trim() || "",
           webhook_secret: settingsWebhookSecret.trim() || null,
           developer_pin: developerPin || null,
-        }),
+        };
+    try {
+      const res = await apiFetch(`/api/v1/businesses/${selectedBizId}/settings`, {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(payloadBody),
       });
       if (!res.ok) {
         const errBody = await res.json().catch(() => ({}));
@@ -3278,6 +3294,8 @@ export default function WhatsFlowDashboard() {
   }
 
   const activeBiz = businesses.find((b) => b.id === selectedBizId);
+  const isPartnerStore = Boolean(activeBiz?.is_partner_store || activeBiz?.external_store_id || activeBiz?.partner_slug);
+  const partnerBrandName = activeBiz?.partner_name || "Business Platform";
 
   const filteredOrders = useMemo(() => {
     const q = orderSearch.trim().toLowerCase();
@@ -3416,13 +3434,15 @@ export default function WhatsFlowDashboard() {
                       Trash
                     </button>
                   )}
-                  <button
-                    type="button"
-                    onClick={() => setShowNewBiz(true)}
-                    className="inline-flex items-center gap-1 bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-semibold px-2.5 py-2 rounded-xl shadow-xs cursor-pointer"
-                  >
-                    + Business
-                  </button>
+                  {(authStatus?.is_super_admin || authStatus?.user?.can_create_store) && !authStatus?.user?.has_only_locked_stores && (
+                    <button
+                      type="button"
+                      onClick={() => setShowNewBiz(true)}
+                      className="inline-flex items-center gap-1 bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-semibold px-2.5 py-2 rounded-xl shadow-xs cursor-pointer"
+                    >
+                      + Business
+                    </button>
+                  )}
                   {authStatus?.user ? (
                     <UserProfileMenu
                       fullName={authStatus.user.full_name}
@@ -3430,8 +3450,24 @@ export default function WhatsFlowDashboard() {
                       role={authStatus.user.role}
                       avatarUrl={authStatus.user.avatar_url}
                       isSuperAdmin={Boolean(authStatus?.is_super_admin)}
+                      isBusinessOwner={Boolean(authStatus?.is_business_owner)}
                       onOpenAccount={() => setShowAccountModal(true)}
                       onOpenHelp={() => setShowPlatformHelpModal(true)}
+                      onSwitchToBusiness={
+                        authStatus?.is_business_owner || authStatus?.is_super_admin
+                          ? () => {
+                              confirmAction({
+                                title: "Open Business Owner Console?",
+                                message: "Switch from your store workspace to the Business Owner Console?",
+                                confirmLabel: "Open Business Console",
+                                variant: "emerald",
+                                onConfirm: () => {
+                                  window.location.href = "/business";
+                                },
+                              });
+                            }
+                          : undefined
+                      }
                       onSwitchToAdmin={
                         authStatus?.is_super_admin
                           ? () => {
@@ -3575,6 +3611,25 @@ export default function WhatsFlowDashboard() {
               </button>
             ) : (
               <>
+                {(authStatus?.is_business_owner || authStatus?.is_super_admin) && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      confirmAction({
+                        title: "Open Business Owner Console?",
+                        message: "Switch from your store workspace to manage your Businesses, Unified AI Name, APIs & Store Owners?",
+                        confirmLabel: "Open Business Console",
+                        variant: "emerald",
+                        onConfirm: () => {
+                          window.location.href = "/business";
+                        },
+                      });
+                    }}
+                    className="hidden sm:inline-flex items-center gap-1 bg-sky-50 dark:bg-sky-950/60 hover:bg-sky-100 dark:hover:bg-sky-900/70 text-sky-700 dark:text-sky-200 border border-sky-200 dark:border-sky-500/40 text-xs font-bold px-3 py-2 rounded-xl transition cursor-pointer shrink-0 whitespace-nowrap"
+                  >
+                    Business Console
+                  </button>
+                )}
                 {authStatus?.is_super_admin && (
                   <button
                     type="button"
@@ -3594,7 +3649,7 @@ export default function WhatsFlowDashboard() {
                     Admin Console
                   </button>
                 )}
-                {(authStatus?.is_super_admin || authStatus?.user?.can_create_store) && (
+                {(authStatus?.is_super_admin || authStatus?.user?.can_create_store) && !authStatus?.user?.has_only_locked_stores && (
                   <button
                     type="button"
                     onClick={() => setShowNewBiz(true)}
@@ -3619,8 +3674,24 @@ export default function WhatsFlowDashboard() {
                       role={authStatus.user.role}
                       avatarUrl={authStatus.user.avatar_url}
                       isSuperAdmin={Boolean(authStatus?.is_super_admin)}
+                      isBusinessOwner={Boolean(authStatus?.is_business_owner)}
                       onOpenAccount={() => setShowAccountModal(true)}
                       onOpenHelp={() => setShowPlatformHelpModal(true)}
+                      onSwitchToBusiness={
+                        authStatus?.is_business_owner || authStatus?.is_super_admin
+                          ? () => {
+                              confirmAction({
+                                title: "Open Business Owner Console?",
+                                message: "Switch from your store workspace to the Business Owner Console?",
+                                confirmLabel: "Open Business Console",
+                                variant: "emerald",
+                                onConfirm: () => {
+                                  window.location.href = "/business";
+                                },
+                              });
+                            }
+                          : undefined
+                      }
                       onSwitchToAdmin={
                         authStatus?.is_super_admin
                           ? () => {
@@ -3905,37 +3976,80 @@ export default function WhatsFlowDashboard() {
           </div>
         )}
 
-        {/* EMPTY OWNER WORKSPACE ONBOARDING */}
+        {/* EMPTY / DOWNGRADED WORKSPACE */}
         {!isDemoSandbox && authChecked && !loadingBusinesses && authStatus?.authenticated && businesses.length === 0 ? (
-          <section className="bg-white dark:bg-slate-900 rounded-2xl border border-gray-200 dark:border-slate-700/80 p-6 sm:p-10 text-center space-y-4 shadow-2xs max-w-xl mx-auto">
-            <div className="w-12 h-12 rounded-2xl bg-emerald-600 text-white flex items-center justify-center font-black text-xl mx-auto shadow-xs">
-              W
-            </div>
-            <h2 className="text-lg sm:text-xl font-extrabold text-gray-900 dark:text-white">
-              Create Your First Business
-            </h2>
-            <p className="text-xs sm:text-sm text-gray-600 dark:text-slate-200 leading-relaxed">
-              Your account is active and ready. Create your first business workspace to configure your AI assistant, WhatsApp Phone Number ID, live APIs, and product catalog. New owner-submitted businesses are reviewed quickly by a Super Admin.
-            </p>
-            <div className="flex flex-wrap items-center justify-center gap-2.5">
-              <button
-                type="button"
-                onClick={() => setShowNewBiz(true)}
-                className="inline-flex items-center justify-center bg-emerald-600 hover:bg-emerald-700 text-white text-sm font-bold px-5 py-2.5 rounded-xl shadow-xs cursor-pointer"
-              >
-                + Create First Business
-              </button>
-              {authStatus?.user && (
+          authStatus?.user?.has_only_locked_stores ? (
+            <section className="bg-white dark:bg-slate-900 rounded-2xl border border-amber-300 dark:border-amber-500/40 p-6 sm:p-10 text-center space-y-4 shadow-2xs max-w-xl mx-auto">
+              <div className="w-12 h-12 rounded-2xl bg-amber-500 text-white flex items-center justify-center font-black text-xl mx-auto shadow-xs">
+                !
+              </div>
+              <h2 className="text-lg sm:text-xl font-extrabold text-gray-900 dark:text-white">
+                Plan Upgrade Required on {authStatus?.user?.upgrade_required_business || "Your Business App"}
+              </h2>
+              <p className="text-xs sm:text-sm text-gray-600 dark:text-slate-200 leading-relaxed">
+                None of your active stores currently include WhatsFlow AI access (or your plan was downgraded). Upgrade your store plan inside{" "}
+                <strong>{authStatus?.user?.upgrade_required_business || "your platform"}</strong> to unlock WhatsFlow AI again.
+              </p>
+              <div className="flex flex-wrap items-center justify-center gap-2.5">
+                {authStatus?.is_business_owner && (
+                  <a
+                    href="/business"
+                    className="inline-flex items-center justify-center bg-sky-600 hover:bg-sky-700 text-white text-sm font-bold px-5 py-2.5 rounded-xl shadow-xs cursor-pointer"
+                  >
+                    Open Business Owner Console
+                  </a>
+                )}
                 <button
                   type="button"
-                  onClick={() => setShowAccountModal(true)}
-                  className="inline-flex items-center justify-center bg-gray-100 dark:bg-slate-800 hover:bg-gray-200 dark:hover:bg-slate-700 text-gray-800 dark:text-white text-sm font-bold px-4 py-2.5 rounded-xl border border-gray-200 dark:border-slate-700 cursor-pointer"
+                  onClick={() => {
+                    clearOwnerToken();
+                    setSelectedBizId(0);
+                    setBusinesses([]);
+                    void loadBusinesses();
+                  }}
+                  className="inline-flex items-center justify-center bg-slate-900 dark:bg-slate-800 hover:bg-slate-800 text-white text-sm font-bold px-5 py-2.5 rounded-xl cursor-pointer"
                 >
-                  Account &amp; Email Alerts
+                  Sign Out
                 </button>
-              )}
-            </div>
-          </section>
+              </div>
+            </section>
+          ) : (
+            <section className="bg-white dark:bg-slate-900 rounded-2xl border border-gray-200 dark:border-slate-700/80 p-6 sm:p-10 text-center space-y-4 shadow-2xs max-w-xl mx-auto">
+              <div className="w-12 h-12 rounded-2xl bg-emerald-600 text-white flex items-center justify-center font-black text-xl mx-auto shadow-xs">
+                W
+              </div>
+              <h2 className="text-lg sm:text-xl font-extrabold text-gray-900 dark:text-white">
+                Register Your First Business
+              </h2>
+              <p className="text-xs sm:text-sm text-gray-600 dark:text-slate-200 leading-relaxed">
+                Your account is verified and approved. Register a multi-store SaaS Business (such as Qidvent or Kidaf) to connect APIs and manage store owners, or create a standalone business workspace.
+              </p>
+              <div className="flex flex-wrap items-center justify-center gap-2.5">
+                <a
+                  href="/business"
+                  className="inline-flex items-center justify-center bg-sky-600 hover:bg-sky-700 text-white text-sm font-bold px-5 py-2.5 rounded-xl shadow-xs cursor-pointer"
+                >
+                  + Register SaaS Business
+                </a>
+                <button
+                  type="button"
+                  onClick={() => setShowNewBiz(true)}
+                  className="inline-flex items-center justify-center bg-emerald-600 hover:bg-emerald-700 text-white text-sm font-bold px-5 py-2.5 rounded-xl shadow-xs cursor-pointer"
+                >
+                  + Standalone Workspace
+                </button>
+                {authStatus?.user && (
+                  <button
+                    type="button"
+                    onClick={() => setShowAccountModal(true)}
+                    className="inline-flex items-center justify-center bg-gray-100 dark:bg-slate-800 hover:bg-gray-200 dark:hover:bg-slate-700 text-gray-800 dark:text-white text-sm font-bold px-4 py-2.5 rounded-xl border border-gray-200 dark:border-slate-700 cursor-pointer"
+                  >
+                    Account &amp; Email Alerts
+                  </button>
+                )}
+              </div>
+            </section>
+          )
         ) : (
         <>
         {activeBiz?.status === "pending_approval" && (
@@ -6572,39 +6686,76 @@ export default function WhatsFlowDashboard() {
                 </button>
               </div>
 
-              <div className="grid sm:grid-cols-3 gap-4">
-                <div>
-                  <label className="block text-xs font-semibold text-gray-700 dark:text-slate-100 mb-1">
-                    Business / Store Name
-                  </label>
-                  <input
-                    value={settingsBizName}
-                    onChange={(e) => setSettingsBizName(e.target.value)}
-                    className="w-full bg-gray-50 dark:bg-slate-800 border border-gray-300 dark:border-slate-700 text-gray-900 dark:text-white rounded-xl px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-emerald-500"
-                  />
-                  {Boolean(activeBiz?.external_store_id) && (
-                    <div className="mt-2">
-                      <label className="block text-[11px] font-semibold text-gray-600 dark:text-slate-300 mb-0.5">
-                        Shared WhatsApp Routing Code (#Code)
-                      </label>
-                      <input
-                        value={settingsStoreCode}
-                        onChange={(e) => setSettingsStoreCode(e.target.value.toUpperCase().replace(/[^A-Z0-9]/g, ""))}
-                        placeholder="e.g. ACME01"
-                        className="w-full bg-gray-50 dark:bg-slate-800 border border-gray-300 dark:border-slate-700 text-gray-900 dark:text-white rounded-xl px-3 py-1.5 text-xs font-mono uppercase focus:outline-none focus:ring-2 focus:ring-emerald-500"
-                      />
-                      {settingsStoreCode && (
-                        <p className="text-[10px] text-emerald-700 dark:text-emerald-300 mt-0.5">
-                          Customers texting <strong>#{settingsStoreCode}</strong> on the shared gateway route straight to this store.
-                        </p>
-                      )}
+              {isPartnerStore && activeBiz && (
+                <div className="rounded-2xl border border-emerald-200 dark:border-emerald-500/40 bg-emerald-50/70 dark:bg-emerald-950/30 p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                  <div className="space-y-1 min-w-0">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <span className="text-xs font-extrabold text-emerald-950 dark:text-emerald-100">
+                        Store: {activeBiz.name}
+                      </span>
+                      <span className="px-2 py-0.5 rounded-full text-[10px] font-bold uppercase bg-white dark:bg-slate-900 border border-emerald-200 dark:border-emerald-500/40 text-emerald-800 dark:text-emerald-200">
+                        Synced from {partnerBrandName} (Read-Only)
+                      </span>
+                    </div>
+                    <p className="text-[11px] text-emerald-900/80 dark:text-emerald-200/80">
+                      Unified AI Assistant: <strong>{activeBiz.assistant_name || "Lina"}</strong> (Managed by {partnerBrandName})
+                    </p>
+                  </div>
+                  {settingsStoreCode && (
+                    <div className="flex items-center gap-2 shrink-0 bg-white dark:bg-slate-900 border border-emerald-200 dark:border-emerald-500/40 rounded-xl px-3 py-2">
+                      <div>
+                        <div className="text-[10px] font-bold uppercase text-gray-500 dark:text-slate-400">
+                          Routing Code (#Code)
+                        </div>
+                        <div className="text-xs font-mono font-black text-emerald-700 dark:text-emerald-300">
+                          #{settingsStoreCode}
+                        </div>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          void navigator.clipboard?.writeText(`#${settingsStoreCode}`);
+                          notify(`Copied #${settingsStoreCode} to clipboard!`, "Copied");
+                        }}
+                        className="px-2.5 py-1 rounded-lg bg-emerald-600 text-white text-[11px] font-bold cursor-pointer"
+                      >
+                        Copy
+                      </button>
                     </div>
                   )}
                 </div>
+              )}
+
+              <div className="grid sm:grid-cols-3 gap-4">
+                {!isPartnerStore && (
+                  <div>
+                    <label className="block text-xs font-semibold text-gray-700 dark:text-slate-100 mb-1">
+                      Business / Store Name
+                    </label>
+                    <input
+                      value={settingsBizName}
+                      onChange={(e) => setSettingsBizName(e.target.value)}
+                      className="w-full bg-gray-50 dark:bg-slate-800 border border-gray-300 dark:border-slate-700 text-gray-900 dark:text-white rounded-xl px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-emerald-500"
+                    />
+                    {Boolean(settingsStoreCode) && (
+                      <div className="mt-2">
+                        <label className="block text-[11px] font-semibold text-gray-600 dark:text-slate-300 mb-0.5">
+                          Shared WhatsApp Routing Code (#Code - Read Only)
+                        </label>
+                        <input
+                          readOnly
+                          disabled
+                          value={`#${settingsStoreCode}`}
+                          className="w-full bg-gray-100 dark:bg-slate-800/70 border border-gray-200 dark:border-slate-700 text-gray-600 dark:text-slate-300 rounded-xl px-3 py-1.5 text-xs font-mono uppercase cursor-not-allowed"
+                        />
+                      </div>
+                    )}
+                  </div>
+                )}
 
                 <div>
                   <label className="block text-xs font-semibold text-gray-700 dark:text-slate-100 mb-1">
-                    Industry (Search or Custom)
+                    Industry (Optional)
                   </label>
                   <IndustryCombobox
                     value={settingsBizIndustry}
@@ -6614,31 +6765,35 @@ export default function WhatsFlowDashboard() {
                   />
                 </div>
 
-                <div>
-                  <label className="block text-xs font-semibold text-gray-700 dark:text-slate-100 mb-1">
-                    AI Assistant Name (Editable)
-                  </label>
-                  <input
-                    value={settingsAssistantName}
-                    onChange={(e) => setSettingsAssistantName(e.target.value)}
-                    placeholder="Lina"
-                    className="w-full bg-gray-50 dark:bg-slate-800 border border-gray-300 dark:border-slate-700 text-gray-900 dark:text-white placeholder-gray-400 dark:placeholder-slate-300 rounded-xl px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-emerald-500"
-                  />
-                </div>
+                {!isPartnerStore && (
+                  <div>
+                    <label className="block text-xs font-semibold text-gray-700 dark:text-slate-100 mb-1">
+                      AI Assistant Name (Editable)
+                    </label>
+                    <input
+                      value={settingsAssistantName}
+                      onChange={(e) => setSettingsAssistantName(e.target.value)}
+                      placeholder="Lina"
+                      className="w-full bg-gray-50 dark:bg-slate-800 border border-gray-300 dark:border-slate-700 text-gray-900 dark:text-white placeholder-gray-400 dark:placeholder-slate-300 rounded-xl px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-emerald-500"
+                    />
+                  </div>
+                )}
 
-                <div>
-                  <label className="block text-xs font-semibold text-gray-700 dark:text-slate-100 mb-1">
-                    Business Owner Name *
-                  </label>
-                  <input
-                    value={settingsOwnerName}
-                    onChange={(e) => setSettingsOwnerName(e.target.value)}
-                    placeholder="e.g. Azeez, Chief, Mrs. Ade"
-                    required
-                    minLength={2}
-                    className="w-full bg-gray-50 dark:bg-slate-800 border border-gray-300 dark:border-slate-700 text-gray-900 dark:text-white placeholder-gray-400 dark:placeholder-slate-300 rounded-xl px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-emerald-500"
-                  />
-                </div>
+                {!isPartnerStore && (
+                  <div>
+                    <label className="block text-xs font-semibold text-gray-700 dark:text-slate-100 mb-1">
+                      Business Owner Name *
+                    </label>
+                    <input
+                      value={settingsOwnerName}
+                      onChange={(e) => setSettingsOwnerName(e.target.value)}
+                      placeholder="e.g. Azeez, Chief, Mrs. Ade"
+                      required
+                      minLength={2}
+                      className="w-full bg-gray-50 dark:bg-slate-800 border border-gray-300 dark:border-slate-700 text-gray-900 dark:text-white placeholder-gray-400 dark:placeholder-slate-300 rounded-xl px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-emerald-500"
+                    />
+                  </div>
+                )}
 
                 <div>
                   <label className="block text-xs font-semibold text-gray-700 dark:text-slate-100 mb-1">AI Sales Tone</label>
@@ -6863,6 +7018,29 @@ export default function WhatsFlowDashboard() {
                 </select>
               </div>
 
+              {isPartnerStore ? (
+                <div className="rounded-xl border border-emerald-200 dark:border-emerald-500/40 bg-emerald-50/60 dark:bg-emerald-950/30 p-3.5 flex flex-wrap items-center justify-between gap-3">
+                  <div className="space-y-0.5 max-w-xl">
+                    <div className="flex items-center gap-2">
+                      <span className="inline-block w-2 h-2 rounded-full bg-emerald-500" />
+                      <h4 className="text-xs font-extrabold text-emerald-950 dark:text-emerald-100">
+                        Connected via {partnerBrandName} Live Sync
+                      </h4>
+                    </div>
+                    <p className="text-[11px] text-emerald-900/80 dark:text-emerald-200/80">
+                      Live inventory, staff sync, WhatsApp gateway routing, website widget, and API connectors are managed automatically by {partnerBrandName}.
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => setShowHelpModal(true)}
+                    className="px-3.5 py-2 rounded-xl text-xs font-extrabold bg-emerald-600 hover:bg-emerald-700 text-white cursor-pointer shrink-0"
+                  >
+                    Request {partnerBrandName} Admin Support
+                  </button>
+                </div>
+              ) : (
+                <>
               {/* Live Business Database API (Any Tables) */}
               <details className="rounded-xl border border-gray-200 dark:border-slate-700/80 bg-gray-50/70 dark:bg-slate-800/50 p-3.5">
                 <summary className="cursor-pointer text-xs font-bold text-gray-700 dark:text-slate-200 flex items-center justify-between">
@@ -7279,6 +7457,8 @@ export default function WhatsFlowDashboard() {
                   </div>
                 </div>
               </details>
+                </>
+              )}
 
               {/* Dashboard Login Accounts */}
               <details className="rounded-xl border border-gray-200 dark:border-slate-700/80 bg-gray-50/70 dark:bg-slate-800/50 p-3.5">
@@ -7382,18 +7562,20 @@ export default function WhatsFlowDashboard() {
                 </div>
               </div>
 
-              <div className="pt-2 border-t border-gray-200 dark:border-slate-800 flex flex-wrap items-center justify-between gap-3">
-                <span className="text-xs text-gray-500 dark:text-slate-300">
-                  Remove this business and all of its chats, orders, and catalog files permanently
-                </span>
-                <button
-                  type="button"
-                  onClick={handleDeleteBusiness}
-                  className="px-3.5 py-2 rounded-xl text-xs font-bold bg-rose-50 dark:bg-rose-500/20 hover:bg-rose-100 dark:hover:bg-rose-500/30 text-rose-700 dark:text-rose-200 border border-rose-200 dark:border-rose-500/40 cursor-pointer shrink-0"
-                >
-                  Delete Store
-                </button>
-              </div>
+              {!isPartnerStore && (
+                <div className="pt-2 border-t border-gray-200 dark:border-slate-800 flex flex-wrap items-center justify-between gap-3">
+                  <span className="text-xs text-gray-500 dark:text-slate-300">
+                    Remove this business and all of its chats, orders, and catalog files permanently
+                  </span>
+                  <button
+                    type="button"
+                    onClick={handleDeleteBusiness}
+                    className="px-3.5 py-2 rounded-xl text-xs font-bold bg-rose-50 dark:bg-rose-500/20 hover:bg-rose-100 dark:hover:bg-rose-500/30 text-rose-700 dark:text-rose-200 border border-rose-200 dark:border-rose-500/40 cursor-pointer shrink-0"
+                  >
+                    Delete Store
+                  </button>
+                </div>
+              )}
             </form>
           </section>
           ))}

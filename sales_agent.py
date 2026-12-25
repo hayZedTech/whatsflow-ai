@@ -1089,6 +1089,45 @@ TONE_INSTRUCTIONS = {
 }
 
 
+def resolve_unified_assistant_name(cur, partner_slug: str, own_assistant_name: str, is_platform_bot: bool = False) -> str:
+    """Resolve unified AI assistant name for partner-synced stores from their parent Business."""
+    fallback = (own_assistant_name or "").strip() or "Lina"
+    clean_slug = (partner_slug or "").strip().lower()
+    if is_platform_bot or not clean_slug:
+        return fallback
+    try:
+        cur.execute(
+            """
+            SELECT COALESCE(NULLIF(TRIM(b.assistant_name), ''), 'Lina')
+            FROM whatsflow_partner_platforms p
+            JOIN whatsflow_businesses b ON b.id = p.platform_business_id
+            WHERE LOWER(p.slug) = %s
+            LIMIT 1
+            """,
+            (clean_slug,),
+        )
+        row = cur.fetchone()
+        if row and (row[0] or "").strip():
+            return row[0].strip()
+        cur.execute(
+            """
+            SELECT COALESCE(NULLIF(TRIM(assistant_name), ''), 'Lina')
+            FROM whatsflow_businesses
+            WHERE COALESCE(is_platform_bot, FALSE) = TRUE
+              AND LOWER(COALESCE(partner_slug, '')) = %s
+            ORDER BY id ASC
+            LIMIT 1
+            """,
+            (clean_slug,),
+        )
+        b_row = cur.fetchone()
+        if b_row and (b_row[0] or "").strip():
+            return b_row[0].strip()
+    except Exception:
+        pass
+    return fallback
+
+
 def get_business(business_id: int) -> dict | None:
     with get_conn() as conn, conn.cursor() as cur:
         cur.execute(
@@ -1096,15 +1135,19 @@ def get_business(business_id: int) -> dict | None:
             SELECT id, name, industry, welcome_message,
                    COALESCE(ai_tone, 'friendly_lagos'), escalation_phone,
                    COALESCE(payment_mode, 'bank_transfer'), bank_details,
-                   COALESCE(assistant_name, ''), COALESCE(business_summary, '')
+                   COALESCE(assistant_name, ''), COALESCE(business_summary, ''),
+                   COALESCE(partner_slug, ''), COALESCE(is_platform_bot, FALSE)
             FROM whatsflow_businesses
             WHERE id = %s
             """,
             (business_id,),
         )
         row = cur.fetchone()
-    if not row:
-        return None
+        if not row:
+            return None
+        p_slug = (row[10] or "") if len(row) > 10 else ""
+        is_plat = bool(row[11]) if len(row) > 11 else False
+        unified_name = resolve_unified_assistant_name(cur, p_slug, row[8], is_plat)
     return {
         "id": row[0],
         "name": row[1],
@@ -1114,7 +1157,7 @@ def get_business(business_id: int) -> dict | None:
         "escalation_phone": row[5],
         "payment_mode": row[6],
         "bank_details": row[7],
-        "assistant_name": row[8],
+        "assistant_name": unified_name,
         "business_summary": row[9],
     }
 
@@ -1367,6 +1410,13 @@ def get_chat_context(business_id: int, customer_phone: str, msg_limit: int = 8, 
             "support_email": (b_row[25] or "") if len(b_row) > 25 else "",
             "share_developer_in_ai": bool(b_row[26]) if len(b_row) > 26 else True,
         }
+        if business["partner_slug"] and not business["is_platform_bot"]:
+            business["assistant_name"] = resolve_unified_assistant_name(
+                cur,
+                business["partner_slug"],
+                business["assistant_name"],
+                business["is_platform_bot"],
+            )
         if business["share_developer_in_ai"] and not business["developer_name"] and not os.getenv("PYTEST_CURRENT_TEST"):
             try:
                 cur.execute(
@@ -3635,6 +3685,17 @@ def handle_widget_chat(
         "support_email": (b_row[21] or "") if len(b_row) > 21 else "",
         "share_developer_in_ai": bool(b_row[22]) if len(b_row) > 22 else True,
     }
+    if business["partner_slug"] and not business["is_platform_bot"]:
+        try:
+            with get_conn() as conn, conn.cursor() as cur:
+                business["assistant_name"] = resolve_unified_assistant_name(
+                    cur,
+                    business["partner_slug"],
+                    business["assistant_name"],
+                    business["is_platform_bot"],
+                )
+        except Exception:
+            pass
     if business["share_developer_in_ai"] and not business["developer_name"] and not os.getenv("PYTEST_CURRENT_TEST"):
         try:
             with get_conn() as conn, conn.cursor() as cur:

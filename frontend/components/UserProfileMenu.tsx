@@ -8,9 +8,12 @@ interface UserProfileMenuProps {
   role?: string | null;
   avatarUrl?: string | null;
   isSuperAdmin?: boolean;
+  isBusinessOwner?: boolean;
   onOpenAccount: () => void;
   onOpenHelp?: () => void;
   onSwitchToAdmin?: () => void;
+  onSwitchToBusiness?: () => void;
+  switchToBusinessLabel?: string;
   onSwitchToOwner?: () => void;
   switchToOwnerLabel?: string;
   onSignOut: () => void;
@@ -36,9 +39,12 @@ export default function UserProfileMenu({
   role,
   avatarUrl,
   isSuperAdmin = false,
+  isBusinessOwner = false,
   onOpenAccount,
   onOpenHelp,
   onSwitchToAdmin,
+  onSwitchToBusiness,
+  switchToBusinessLabel = "Switch to Business Console",
   onSwitchToOwner,
   switchToOwnerLabel = "Switch to Store Dashboard",
   onSignOut,
@@ -145,6 +151,19 @@ export default function UserProfileMenu({
                 className="w-full text-left px-3 py-2 rounded-xl hover:bg-indigo-50 dark:hover:bg-indigo-950/40 text-indigo-700 dark:text-indigo-200 font-bold cursor-pointer"
               >
                 Switch to Super Admin Console
+              </button>
+            )}
+
+            {(isBusinessOwner || isSuperAdmin) && onSwitchToBusiness && (
+              <button
+                type="button"
+                onClick={() => {
+                  setOpen(false);
+                  onSwitchToBusiness();
+                }}
+                className="w-full text-left px-3 py-2 rounded-xl hover:bg-sky-50 dark:hover:bg-sky-950/40 text-sky-700 dark:text-sky-200 font-bold cursor-pointer"
+              >
+                {switchToBusinessLabel}
               </button>
             )}
 

@@ -14,6 +14,14 @@ export interface NotificationPrefs {
   notify_setup_help: boolean;
 }
 
+export interface OwnedPartnerSummary {
+  id: number;
+  slug: string;
+  name: string;
+  status: string;
+  platform_business_id?: number | null;
+}
+
 export interface AuthUser {
   id: number;
   email: string;
@@ -23,6 +31,11 @@ export interface AuthUser {
   status?: string;
   email_verified?: boolean;
   is_super_admin?: boolean;
+  is_business_owner?: boolean;
+  owned_partners?: OwnedPartnerSummary[];
+  active_ai_store_count?: number;
+  has_only_locked_stores?: boolean;
+  upgrade_required_business?: string | null;
   avatar_url?: string | null;
   allowed_store_limit?: number;
   owned_store_count?: number;
@@ -36,6 +49,8 @@ export interface AuthStatus {
   authenticated: boolean;
   demo_available: boolean;
   is_super_admin?: boolean;
+  is_business_owner?: boolean;
+  owned_partners?: OwnedPartnerSummary[];
   has_super_admin?: boolean;
   admin_whatsapp_number?: string | null;
   platform_info?: {

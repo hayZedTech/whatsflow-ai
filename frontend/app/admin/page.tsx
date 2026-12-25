@@ -79,6 +79,8 @@ interface SetupHelpRequest {
   allow_admin_access: boolean;
   status: "open" | "in_progress" | "resolved";
   admin_notes: string;
+  partner_slug?: string;
+  escalated_to_super_admin?: boolean;
   created_at: string | null;
   updated_at: string | null;
 }
@@ -94,9 +96,11 @@ interface PartnerConnector {
   secret_preview: string;
   platform_business_id: number | null;
   whatsapp_number: string;
-  status: "active" | "paused";
+  status: "active" | "paused" | "pending_review";
   created_at: string | null;
   tenant_count: number;
+  unified_assistant_name?: string;
+  owners?: { user_id: number; email: string; full_name: string; role: string }[];
 }
 
 interface PlatformBot {
@@ -216,6 +220,7 @@ export default function SuperAdminPage() {
     endpoints?: { sync_url?: string; sso_url?: string; widget_config_url?: string; widget_chat_url?: string };
   } | null>(null);
   const [syncingPartnerSlug, setSyncingPartnerSlug] = useState<string | null>(null);
+  const [ownerAssignEmails, setOwnerAssignEmails] = useState<Record<string, string>>({});
   const [togglingTenantId, setTogglingTenantId] = useState<number | null>(null);
   const [actionUserId, setActionUserId] = useState<number | null>(null);
   const [updatingHelpId, setUpdatingHelpId] = useState<number | null>(null);
@@ -611,7 +616,6 @@ export default function SuperAdminPage() {
           whatsapp_phone_id: botSharedPhoneId.trim() || null,
           whatsapp_display_number: botDisplayNumber.trim() || "",
           payment_mode: "paystack",
-          assistant_name: botAssistant.trim() || "Lina",
           owner_name: botOwnerName.trim() || "Platform Admin",
           business_summary: botSummary.trim() || null,
           developer_name: botDeveloperName.trim(),
@@ -925,14 +929,20 @@ export default function SuperAdminPage() {
 
   async function handlePartnerAction(
     slug: string,
-    action: "sync" | "rotate" | "toggle" | "delete",
-    currentStatus?: "active" | "paused"
+    action: "sync" | "rotate" | "toggle" | "delete" | "approve",
+    currentStatus?: "active" | "paused" | "pending_review"
   ) {
     setErrorMsg("");
     setNotice("");
     setSyncingPartnerSlug(slug);
     try {
-      if (action === "sync") {
+      if (action === "approve") {
+        const res = await apiFetch(`/api/v1/admin/partners/${encodeURIComponent(slug)}/approve`, { method: "POST" });
+        const data = await res.json();
+        if (!res.ok) throw new Error(data.detail || "Approval failed");
+        setNotice(`Business "${data.name}" approved and activated!`);
+        await refreshSection(["partners", "overview"]);
+      } else if (action === "sync") {
         const res = await apiFetch(`/api/v1/admin/partners/${encodeURIComponent(slug)}/sync`, { method: "POST" });
         const data = await res.json();
         if (!res.ok) throw new Error(data.detail || "Sync failed");
@@ -967,6 +977,47 @@ export default function SuperAdminPage() {
       }
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : "Partner action failed");
+    } finally {
+      setSyncingPartnerSlug(null);
+    }
+  }
+
+  async function handleAssignPartnerOwner(slug: string) {
+    const email = (ownerAssignEmails[slug] || "").trim();
+    if (!email) return;
+    setSyncingPartnerSlug(slug);
+    setErrorMsg("");
+    setNotice("");
+    try {
+      const res = await apiFetch(`/api/v1/admin/partners/${encodeURIComponent(slug)}/owners`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ email }),
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.detail || "Could not assign Business Owner.");
+      setOwnerAssignEmails((prev) => ({ ...prev, [slug]: "" }));
+      setNotice(`Assigned ${data.full_name || data.email} as Business Owner for ${data.partner_name}.`);
+      await refreshSection(["partners"]);
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : "Assign failed");
+    } finally {
+      setSyncingPartnerSlug(null);
+    }
+  }
+
+  async function handleRemovePartnerOwner(slug: string, userId: number) {
+    setSyncingPartnerSlug(slug);
+    setErrorMsg("");
+    try {
+      const res = await apiFetch(`/api/v1/admin/partners/${encodeURIComponent(slug)}/owners/${userId}`, {
+        method: "DELETE",
+      });
+      if (!res.ok) throw new Error("Failed removing Business Owner.");
+      setNotice("Removed Business Owner link.");
+      await refreshSection(["partners"]);
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : "Remove failed");
     } finally {
       setSyncingPartnerSlug(null);
     }
@@ -1400,6 +1451,24 @@ export default function SuperAdminPage() {
             <button
               type="button"
               onClick={() => {
+                setAdminConfirmNotes("");
+                setAdminConfirm({
+                  title: "Switch to Business Owner Console?",
+                  message: "Leave Super Admin Console and manage Businesses, Unified AI Names, and Store Owners?",
+                  confirmLabel: "Open Business Console",
+                  tone: "indigo",
+                  onConfirm: async () => {
+                    window.location.href = "/business";
+                  },
+                });
+              }}
+              className="px-3 py-1.5 rounded-xl bg-sky-600 hover:bg-sky-700 text-white text-xs font-bold cursor-pointer"
+            >
+              Business Owner Console
+            </button>
+            <button
+              type="button"
+              onClick={() => {
                 const targetUrl = myStores.length > 0 ? `/?biz=${myStores[0].id}` : "/";
                 const targetName = myStores.length > 0 ? myStores[0].name : "Store Owner Dashboard";
                 setAdminConfirmNotes("");
@@ -1423,7 +1492,20 @@ export default function SuperAdminPage() {
               role={authStatus?.user?.role || "super_admin"}
               avatarUrl={authStatus?.user?.avatar_url}
               isSuperAdmin={true}
+              isBusinessOwner={true}
               onOpenAccount={() => setShowAccountModal(true)}
+              onSwitchToBusiness={() => {
+                setAdminConfirmNotes("");
+                setAdminConfirm({
+                  title: "Switch to Business Owner Console?",
+                  message: "Leave Super Admin Console and open the Business Owner Console?",
+                  confirmLabel: "Open Business Console",
+                  tone: "indigo",
+                  onConfirm: async () => {
+                    window.location.href = "/business";
+                  },
+                });
+              }}
               onSwitchToOwner={() => {
                 const targetUrl = myStores.length > 0 ? `/?biz=${myStores[0].id}` : "/";
                 const targetName = myStores.length > 0 ? myStores[0].name : "Store Owner Dashboard";
@@ -2603,7 +2685,14 @@ export default function SuperAdminPage() {
                     {paginatedHelp.map((req) => (
                       <tr key={req.id}>
                         <td className="p-3">
-                          <div className="font-bold text-gray-900 dark:text-white">{req.business_name}</div>
+                          <div className="flex items-center gap-1.5 flex-wrap">
+                            <span className="font-bold text-gray-900 dark:text-white">{req.business_name}</span>
+                            {req.escalated_to_super_admin && (
+                              <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-indigo-100 text-indigo-800 dark:bg-indigo-950/60 dark:text-indigo-200">
+                                Escalated by Business Owner
+                              </span>
+                            )}
+                          </div>
                           <div className="text-[11px] text-indigo-600 dark:text-indigo-300 font-semibold">{req.topic}</div>
                         </td>
                         <td className="p-3">
@@ -2835,14 +2924,16 @@ export default function SuperAdminPage() {
                             className={`px-2 py-0.5 rounded-full text-[10px] font-bold uppercase ${
                               p.status === "active"
                                 ? "bg-emerald-100 text-emerald-800 dark:bg-emerald-950/60 dark:text-emerald-200"
-                                : "bg-amber-100 text-amber-800"
+                                : p.status === "pending_review"
+                                ? "bg-amber-100 text-amber-800 dark:bg-amber-950/60 dark:text-amber-200"
+                                : "bg-slate-200 text-slate-700"
                             }`}
                           >
-                            {p.status}
+                            {p.status === "pending_review" ? "Pending Approval" : p.status}
                           </span>
                         </div>
                         <p className="text-[11px] text-gray-500 font-mono mt-0.5">
-                          Secret: {p.secret_preview} | {p.tenant_count} synced store(s)
+                          Secret: {p.secret_preview} | {p.tenant_count} synced store(s) | AI Name: {p.unified_assistant_name || "Lina"}
                         </p>
                       </div>
                     </div>
@@ -2851,8 +2942,70 @@ export default function SuperAdminPage() {
                         Base URL: <span className="font-mono">{p.api_base_url}</span>
                       </div>
                     )}
+                    {/* Business Owners Management */}
+                    <div className="rounded-xl bg-slate-50 dark:bg-slate-800/60 border border-gray-200 dark:border-slate-700/80 p-2.5 space-y-2">
+                      <div className="text-[10px] font-extrabold uppercase text-gray-500">
+                        Business Owners ({(p.owners || []).length})
+                      </div>
+                      <div className="flex flex-wrap gap-1.5">
+                        {(p.owners || []).map((o) => (
+                          <span
+                            key={o.user_id}
+                            className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-full text-[11px] font-semibold bg-white dark:bg-slate-900 border border-gray-200 dark:border-slate-700"
+                          >
+                            <span>{o.full_name || o.email}</span>
+                            <button
+                              type="button"
+                              title="Remove Business Owner"
+                              onClick={() => void handleRemovePartnerOwner(p.slug, o.user_id)}
+                              className="text-rose-500 hover:text-rose-700 font-black cursor-pointer"
+                            >
+                              &times;
+                            </button>
+                          </span>
+                        ))}
+                      </div>
+                      <div className="flex items-center gap-1.5">
+                        <input
+                          type="email"
+                          value={ownerAssignEmails[p.slug] || ""}
+                          onChange={(e) =>
+                            setOwnerAssignEmails((prev) => ({ ...prev, [p.slug]: e.target.value }))
+                          }
+                          placeholder="Assign Business Owner email..."
+                          className="flex-1 bg-white dark:bg-slate-900 border border-gray-300 dark:border-slate-700 rounded-lg px-2.5 py-1 text-[11px]"
+                        />
+                        <button
+                          type="button"
+                          disabled={syncingPartnerSlug === p.slug || !(ownerAssignEmails[p.slug] || "").trim()}
+                          onClick={() => void handleAssignPartnerOwner(p.slug)}
+                          className="px-2.5 py-1 rounded-lg bg-sky-600 text-white text-[11px] font-bold cursor-pointer disabled:opacity-50"
+                        >
+                          + Assign
+                        </button>
+                      </div>
+                    </div>
                     <div className="flex flex-wrap gap-1.5 pt-1">
-                      {(p.tenants_sync_url || p.api_base_url) && (
+                      {p.status === "pending_review" && (
+                        <button
+                          type="button"
+                          disabled={syncingPartnerSlug === p.slug}
+                          onClick={() => {
+                            setAdminConfirmNotes("");
+                            setAdminConfirm({
+                              title: `Approve Business "${p.name}"?`,
+                              message: `Activate "${p.name}" (${p.slug}) so the Business Owner can sync stores and connect APIs?`,
+                              confirmLabel: "Approve Business",
+                              tone: "emerald",
+                              onConfirm: async () => handlePartnerAction(p.slug, "approve"),
+                            });
+                          }}
+                          className="px-2.5 py-1 rounded-lg bg-emerald-600 text-white text-[11px] font-bold cursor-pointer"
+                        >
+                          Approve Business
+                        </button>
+                      )}
+                      {(p.tenants_sync_url || p.api_base_url) && p.status === "active" && (
                         <button
                           type="button"
                           disabled={syncingPartnerSlug === p.slug}
@@ -2954,7 +3107,7 @@ export default function SuperAdminPage() {
                   Answers prospective clients and general inquiries on the shared gateway. Never sees private tenant sales, patients, or customers.
                 </p>
               </div>
-              <div className="grid grid-cols-2 gap-2.5">
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
                 <div>
                   <label className="block text-[11px] font-semibold mb-1">Bot Name</label>
                   <input
@@ -2963,13 +3116,11 @@ export default function SuperAdminPage() {
                     className="w-full bg-gray-50 dark:bg-slate-800 border border-gray-300 dark:border-slate-700 rounded-xl px-3 py-2 text-xs"
                   />
                 </div>
-                <div>
-                  <label className="block text-[11px] font-semibold mb-1">Assistant Persona</label>
-                  <input
-                    value={botAssistant}
-                    onChange={(e) => setBotAssistant(e.target.value)}
-                    className="w-full bg-gray-50 dark:bg-slate-800 border border-gray-300 dark:border-slate-700 rounded-xl px-3 py-2 text-xs"
-                  />
+                <div className="rounded-xl bg-slate-50 dark:bg-slate-800/70 border border-gray-200 dark:border-slate-700 px-3 py-2">
+                  <div className="text-[10px] font-bold uppercase text-gray-500">Unified Business AI Name</div>
+                  <div className="text-xs font-extrabold text-gray-800 dark:text-slate-100 mt-0.5">
+                    {botAssistant || "Lina"} <span className="font-normal text-[11px] text-gray-500">(Managed by Business Owner)</span>
+                  </div>
                 </div>
               </div>
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">

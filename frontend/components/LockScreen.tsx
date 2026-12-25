@@ -26,6 +26,7 @@ export default function LockScreen({ isModal = false, onUnlocked, onCloseModal, 
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
   const [unverifiedEmail, setUnverifiedEmail] = useState<string | null>(null);
+  const [upgradeLock, setUpgradeLock] = useState<{ businessName: string; detail: string } | null>(null);
   const [underReviewModal, setUnderReviewModal] = useState<{ open: boolean; email: string; verified: boolean }>({
     open: false,
     email: "",
@@ -106,6 +107,7 @@ export default function LockScreen({ isModal = false, onUnlocked, onCloseModal, 
     setError("");
     setNotice("");
     setUnverifiedEmail(null);
+    setUpgradeLock(null);
 
     try {
       if (view === "signin") {
@@ -120,17 +122,28 @@ export default function LockScreen({ isModal = false, onUnlocked, onCloseModal, 
             setUnverifiedEmail(data.email || email.trim());
           } else if (data.code === "UNDER_REVIEW") {
             setUnderReviewModal({ open: true, email: data.email || email.trim(), verified: true });
+          } else if (data.code === "PLAN_UPGRADE_REQUIRED") {
+            setUpgradeLock({
+              businessName: data.partner_name || "your business platform",
+              detail: data.detail || "Your current plan does not cover WhatsFlow AI.",
+            });
           }
           throw new Error(data.detail || "Sign in failed.");
         }
         setOwnerToken(data.token);
         setPassword("");
         if (onCloseModal) onCloseModal();
-        if (data.is_super_admin && typeof window !== "undefined") {
+        if (typeof window !== "undefined") {
           const params = new URLSearchParams(window.location.search);
           if (!params.get("biz")) {
-            window.location.href = "/admin";
-            return;
+            if (data.is_super_admin) {
+              window.location.href = "/admin";
+              return;
+            }
+            if (data.is_business_owner) {
+              window.location.href = "/business";
+              return;
+            }
           }
         }
         void onUnlocked({ isSuperAdmin: Boolean(data.is_super_admin) });
@@ -291,7 +304,15 @@ export default function LockScreen({ isModal = false, onUnlocked, onCloseModal, 
         </div>
       )}
 
-      {error && (
+      {upgradeLock ? (
+        <div className="rounded-2xl bg-amber-50 dark:bg-amber-950/50 border border-amber-300 dark:border-amber-500/40 px-4 py-3.5 text-xs text-amber-950 dark:text-amber-100 space-y-1.5">
+          <div className="font-extrabold flex items-center gap-1.5">
+            <span className="inline-block w-2 h-2 rounded-full bg-amber-500" />
+            <span>Plan Upgrade Required on {upgradeLock.businessName}</span>
+          </div>
+          <p className="text-[11px] leading-relaxed text-amber-900 dark:text-amber-200/90">{upgradeLock.detail}</p>
+        </div>
+      ) : error && (
         <div className="rounded-2xl bg-rose-50 dark:bg-rose-950/60 border border-rose-200 dark:border-rose-500/40 px-4 py-3 text-xs font-semibold text-rose-800 dark:text-rose-200 space-y-2">
           <p>{error}</p>
           {unverifiedEmail && (

@@ -1442,6 +1442,8 @@ export default function SuperAdminPage() {
               <div>
                 <label className="block text-xs font-bold text-gray-700 dark:text-slate-200 mb-1">Owner / Admin Passcode</label>
                 <PasswordInput
+                  preventAutofill
+                  name="admin_server_passcode"
                   required
                   value={passcodeInput}
                   onChange={(e) => setPasscodeInput(e.target.value)}
@@ -1456,6 +1458,8 @@ export default function SuperAdminPage() {
                     <div>
                       <label className="block text-xs font-bold text-gray-700 dark:text-slate-200 mb-1">Server Bootstrap Passcode</label>
                       <PasswordInput
+                        preventAutofill
+                        name="admin_bootstrap_passcode"
                         required
                         value={bootstrapPasscode}
                         onChange={(e) => setBootstrapPasscode(e.target.value)}
@@ -4069,6 +4073,8 @@ export default function SuperAdminPage() {
                 </button>
               </div>
               <PasswordInput
+                preventAutofill
+                name="admin_edit_user_new_pw"
                 minLength={8}
                 value={editingUser.new_password}
                 onChange={(e) => setEditingUser({ ...editingUser, new_password: e.target.value })}
@@ -4170,6 +4176,8 @@ export default function SuperAdminPage() {
               <div>
                 <label className="block text-[11px] font-bold mb-1">Password (min 8) *</label>
                 <PasswordInput
+                  preventAutofill
+                  name="admin_add_user_pw"
                   required
                   minLength={8}
                   value={newOwnerPassword}

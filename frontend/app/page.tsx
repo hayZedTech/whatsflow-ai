@@ -6435,7 +6435,7 @@ export default function WhatsFlowDashboard() {
                         Current PIN (if already set)
                       </label>
                       <PasswordInput
-                        autoComplete="new-password"
+                        preventAutofill
                         value={currentPinInput}
                         onChange={(e) => setCurrentPinInput(e.target.value)}
                         placeholder="Current PIN..."
@@ -6447,7 +6447,7 @@ export default function WhatsFlowDashboard() {
                         New PIN (min 4 chars, or blank to clear)
                       </label>
                       <PasswordInput
-                        autoComplete="new-password"
+                        preventAutofill
                         value={newPinInput}
                         onChange={(e) => setNewPinInput(e.target.value)}
                         placeholder="New PIN..."
@@ -7268,10 +7268,10 @@ export default function WhatsFlowDashboard() {
                           : "API Key Header (X-API-Key)"}
                       </label>
                       <PasswordInput
+                        preventAutofill
                         disabled={settingsLiveAuthType === "none"}
                         value={settingsLiveApiKey}
                         onChange={(e) => setSettingsLiveApiKey(e.target.value)}
-                        autoComplete="new-password"
                         placeholder={
                           settingsLiveAuthType === "none"
                             ? "No key needed for public endpoints"
@@ -7318,9 +7318,9 @@ export default function WhatsFlowDashboard() {
                         Webhook Signing Secret (HMAC-SHA256)
                       </label>
                       <PasswordInput
+                        preventAutofill
                         value={settingsWebhookSecret}
                         onChange={(e) => setSettingsWebhookSecret(e.target.value)}
-                        autoComplete="new-password"
                         placeholder={
                           activeBiz?.has_webhook_secret
                             ? "Saved securely (leave blank to keep current secret)"
@@ -7508,8 +7508,8 @@ export default function WhatsFlowDashboard() {
                       className="sm:col-span-5 bg-white dark:bg-slate-900 border border-gray-300 dark:border-slate-700 text-gray-900 dark:text-white rounded-xl px-3 py-2 text-xs focus:outline-none focus:ring-2 focus:ring-emerald-500"
                     />
                     <PasswordInput
+                      preventAutofill
                       wrapperClassName="sm:col-span-4"
-                      autoComplete="new-password"
                       value={newMemberPassword}
                       onChange={(e) => setNewMemberPassword(e.target.value)}
                       placeholder="Initial password (if new user)"
@@ -8251,6 +8251,8 @@ export default function WhatsFlowDashboard() {
               <p className="text-xs text-gray-500 dark:text-slate-300 mt-0.5">{pinPrompt.subtitle}</p>
             </div>
             <PasswordInput
+              preventAutofill
+              name="store_pin_prompt"
               autoFocus
               required
               value={pinPromptValue}

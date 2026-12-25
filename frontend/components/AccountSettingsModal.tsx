@@ -440,7 +440,7 @@ export default function AccountSettingsModal({ open, onClose, onUpdated }: Accou
           </form>
         ) : tab === "security" ? (
           <div className="space-y-5">
-            <form onSubmit={requestEmailChange} className="space-y-2.5 rounded-2xl border border-gray-200 dark:border-slate-800 p-3.5">
+            <form onSubmit={requestEmailChange} autoComplete="off" className="space-y-2.5 rounded-2xl border border-gray-200 dark:border-slate-800 p-3.5">
               <div className="text-xs font-extrabold text-gray-900 dark:text-white">Change Email Address</div>
               {pendingEmail && (
                 <div className="text-[11px] font-semibold text-amber-700 dark:text-amber-300">
@@ -449,6 +449,8 @@ export default function AccountSettingsModal({ open, onClose, onUpdated }: Accou
               )}
               <input
                 type="email"
+                name="acct_new_email"
+                autoComplete="off"
                 required
                 value={newEmail}
                 onChange={(e) => setNewEmail(e.target.value)}
@@ -457,6 +459,8 @@ export default function AccountSettingsModal({ open, onClose, onUpdated }: Accou
               />
               <PasswordInput
                 required
+                preventAutofill
+                name="acct_email_confirm_pw"
                 value={emailCurrentPassword}
                 onChange={(e) => setEmailCurrentPassword(e.target.value)}
                 placeholder="Current password to confirm"
@@ -475,10 +479,12 @@ export default function AccountSettingsModal({ open, onClose, onUpdated }: Accou
               </button>
             </form>
 
-            <form onSubmit={savePassword} className="space-y-2.5 rounded-2xl border border-gray-200 dark:border-slate-800 p-3.5">
+            <form onSubmit={savePassword} autoComplete="off" className="space-y-2.5 rounded-2xl border border-gray-200 dark:border-slate-800 p-3.5">
               <div className="text-xs font-extrabold text-gray-900 dark:text-white">Change Password</div>
               <PasswordInput
                 required
+                preventAutofill
+                name="acct_current_pw"
                 value={currentPassword}
                 onChange={(e) => setCurrentPassword(e.target.value)}
                 placeholder="Current password"
@@ -486,6 +492,9 @@ export default function AccountSettingsModal({ open, onClose, onUpdated }: Accou
               />
               <PasswordInput
                 required
+                preventAutofill
+                name="acct_new_pw"
+                autoComplete="new-password"
                 minLength={8}
                 value={newPassword}
                 onChange={(e) => setNewPassword(e.target.value)}
@@ -494,6 +503,9 @@ export default function AccountSettingsModal({ open, onClose, onUpdated }: Accou
               />
               <PasswordInput
                 required
+                preventAutofill
+                name="acct_confirm_new_pw"
+                autoComplete="new-password"
                 minLength={8}
                 value={confirmPassword}
                 onChange={(e) => setConfirmPassword(e.target.value)}

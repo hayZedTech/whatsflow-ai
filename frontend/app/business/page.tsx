@@ -1922,7 +1922,7 @@ export default function BusinessOwnerPortalPage() {
 
                   {!activeBiz.has_vault_pin && !unlockedVaultPin ? (
                     activeBiz.is_primary_owner ? (
-                      <form onSubmit={handleSetupVaultPin} className="rounded-xl bg-amber-50/70 dark:bg-amber-950/20 border border-amber-200 dark:border-amber-500/30 p-4 space-y-3">
+                      <form onSubmit={handleSetupVaultPin} autoComplete="off" className="rounded-xl bg-amber-50/70 dark:bg-amber-950/20 border border-amber-200 dark:border-amber-500/30 p-4 space-y-3">
                         <div className="text-xs font-extrabold text-amber-950 dark:text-amber-100">
                           First-Time Primary Owner Setup: Create Your Security Vault Passcode
                         </div>
@@ -1931,6 +1931,8 @@ export default function BusinessOwnerPortalPage() {
                         </p>
                         <div className="grid sm:grid-cols-2 gap-2.5">
                           <PasswordInput
+                            preventAutofill
+                            name="vault_setup_pin"
                             required
                             minLength={4}
                             value={setupPin}
@@ -1939,6 +1941,8 @@ export default function BusinessOwnerPortalPage() {
                             className="w-full bg-white dark:bg-slate-900 border border-amber-300 dark:border-amber-500/40 rounded-xl px-3 py-2 text-xs"
                           />
                           <PasswordInput
+                            preventAutofill
+                            name="vault_setup_confirm_pin"
                             required
                             minLength={4}
                             value={setupConfirmPin}
@@ -1961,12 +1965,14 @@ export default function BusinessOwnerPortalPage() {
                       </div>
                     )
                   ) : !unlockedVaultPin ? (
-                    <form onSubmit={handleVerifyVaultPin} className="rounded-xl bg-slate-50 dark:bg-slate-800/60 border border-gray-200 dark:border-slate-700 p-4 space-y-3">
+                    <form onSubmit={handleVerifyVaultPin} autoComplete="off" className="rounded-xl bg-slate-50 dark:bg-slate-800/60 border border-gray-200 dark:border-slate-700 p-4 space-y-3">
                       <div className="text-xs font-bold">
                         Enter Security Vault Passcode to view or modify API URLs, Meta Phone ID, Webhooks, Widget, or Sync Secrets:
                       </div>
                       <div className="flex flex-wrap items-center gap-2">
                         <PasswordInput
+                          preventAutofill
+                          name="vault_unlock_passcode"
                           wrapperClassName="flex-1 min-w-[200px]"
                           required
                           value={vaultPinInput}
@@ -2072,9 +2078,10 @@ export default function BusinessOwnerPortalPage() {
                         <div>
                           <label className="block text-[11px] font-bold mb-1">Webhook Signing Secret</label>
                           <PasswordInput
+                            preventAutofill
+                            name="biz_webhook_signing_secret"
                             value={cfgWebhookSecret}
                             onChange={(e) => setCfgWebhookSecret(e.target.value)}
-                            autoComplete="new-password"
                             placeholder={activeBiz.has_webhook_secret ? "Saved (leave blank to keep)" : "Optional HMAC secret"}
                             className="w-full bg-gray-50 dark:bg-slate-800 border border-gray-300 dark:border-slate-700 rounded-xl px-3 py-2 text-xs font-mono"
                           />

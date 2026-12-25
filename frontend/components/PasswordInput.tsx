@@ -4,15 +4,22 @@ import React, { useState } from "react";
 
 interface PasswordInputProps extends Omit<React.InputHTMLAttributes<HTMLInputElement>, "type"> {
   wrapperClassName?: string;
+  preventAutofill?: boolean;
 }
 
 export default function PasswordInput({
   wrapperClassName = "",
   className = "",
   disabled,
+  preventAutofill = false,
+  autoComplete,
+  readOnly,
+  onFocus,
+  onPointerDown,
   ...props
 }: PasswordInputProps) {
   const [visible, setVisible] = useState(false);
+  const [armed, setArmed] = useState(!preventAutofill);
 
   return (
     <div className={`relative ${wrapperClassName}`}>
@@ -20,6 +27,20 @@ export default function PasswordInput({
         {...props}
         type={visible ? "text" : "password"}
         disabled={disabled}
+        readOnly={readOnly ?? (preventAutofill && !armed)}
+        autoComplete={preventAutofill ? autoComplete || "one-time-code" : autoComplete}
+        data-lpignore={preventAutofill ? "true" : undefined}
+        data-1p-ignore={preventAutofill ? "true" : undefined}
+        data-bwignore={preventAutofill ? "true" : undefined}
+        data-form-type={preventAutofill ? "other" : undefined}
+        onPointerDown={(e) => {
+          if (preventAutofill && !armed) setArmed(true);
+          onPointerDown?.(e);
+        }}
+        onFocus={(e) => {
+          if (preventAutofill && !armed) setArmed(true);
+          onFocus?.(e);
+        }}
         className={`${className} pr-10`}
       />
       <button

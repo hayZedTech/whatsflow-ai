@@ -1297,7 +1297,7 @@ def get_auth_status(authorization: Optional[str] = Header(default=None)) -> dict
 
 @app.post("/api/v1/auth/login", tags=["Auth"])
 def owner_login(payload: AuthLoginRequest, request: Request) -> dict:
-    client_ip = request.client.host if request.client else "unknown"
+    client_ip = auth.extract_client_ip(request)
     token = auth.verify_passcode_with_rate_limit(payload.passcode, client_ip)
     return {
         "token": token,
@@ -1641,7 +1641,7 @@ def login_with_email(payload: UserLoginEmailRequest, request: Request) -> dict:
 
     token = auth.create_user_token(user_id, email, user_role, full_name or "", token_version=token_ver)
     if notif_prefs.get("notify_login", False):
-        ip_addr = request.client.host if request.client else "unknown"
+        ip_addr = auth.extract_client_ip(request)
         ts_now = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M UTC")
         email_service.send_login_alert_email(
             email,
@@ -2064,7 +2064,7 @@ def _ai_error_response(log_tag: str, exc: Exception, user_message: str, status_c
 async def demo_sandbox_chat(payload: DemoChatRequest, request: Request) -> dict:
     if auth.get_app_mode() != "demo":
         raise HTTPException(status_code=403, detail="Public demo sandbox is disabled in private mode.")
-    client_ip = request.client.host if request.client else "unknown"
+    client_ip = auth.extract_client_ip(request)
     auth.check_demo_rate_limit(client_ip)
     try:
         return await asyncio.to_thread(
@@ -2228,8 +2228,8 @@ async def partner_widget_chat_reply(
 ) -> dict:
     """Handle dual-mode (Platform AI / logged-in tenant Store AI) chat widget requests for ANY Partner SaaS."""
     ensure_schema_updates()
-    client_ip = request.client.host if request.client else "unknown"
-    auth.check_demo_rate_limit(client_ip)
+    client_ip = auth.extract_client_ip(request)
+    auth.check_public_widget_rate_limit(client_ip)
     clean_slug = _normalize_partner_slug(partner_slug)
     provided_secret = (x_partner_secret or x_qidvent_sync_secret or "").strip()
 
@@ -2438,8 +2438,8 @@ async def widget_chat_reply(
             x_partner_secret=x_partner_secret,
             x_qidvent_sync_secret=x_qidvent_sync_secret,
         )
-    client_ip = request.client.host if request.client else "unknown"
-    auth.check_demo_rate_limit(client_ip)
+    client_ip = auth.extract_client_ip(request)
+    auth.check_public_widget_rate_limit(client_ip)
 
     clean_wkey = (payload.widget_key or "").strip()
     is_wkey_platform_bot = False
@@ -3027,18 +3027,30 @@ def serve_universal_widget_script(request: Request) -> Response:
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(bodyObj)
-    }).then(function(r) { return r.json(); }).then(function(res) {
+    }).then(function(r) {
+      return r.json().then(function(d) { return { ok: r.ok, status: r.status, data: d || {} }; }).catch(function() { return { ok: r.ok, status: r.status, data: {} }; });
+    }).then(function(pkg) {
+      var res = pkg.data || {};
       sending = false;
       if (res && res.debug_error && window.console) { console.error('[WhatsFlow Debug]', res.debug_error); }
       if (res && res.logo_url) cfg.logo_url = res.logo_url;
       if (res && res.brand_initials) cfg.brand_initials = res.brand_initials;
       if (res && res.chatbox_display_name) cfg.chatbox_display_name = res.chatbox_display_name;
-      var reply = (res && res.reply) || (res && res.detail) || 'Let me know how else I can help!';
+      var rawReply = (res && res.reply) || (res && res.detail) || '';
+      var lowRaw = String(rawReply).toLowerCase();
+      var leakedInternal = lowRaw.indexOf('public demo') !== -1 || lowRaw.indexOf('owner mode') !== -1 || lowRaw.indexOf('rate limit reached') !== -1;
+      var reply = leakedInternal
+        ? 'You have sent too many messages in a short time. Please wait a couple of minutes or click \u2018Chat on WhatsApp\u2019 below to continue with our team.'
+        : (rawReply || 'Let me know how else I can help!');
+      var sugs = (res && Array.isArray(res.suggestions)) ? res.suggestions.slice(0, 3) : [];
+      if ((!pkg.ok || leakedInternal) && !sugs.length && hasAnyWa()) {
+        sugs = ['Talk to Support on WhatsApp'];
+      }
       tabMsgs[activeTabKey].push({
         role: 'assistant',
         text: reply,
         ts: fmtTime(),
-        suggestions: (res && Array.isArray(res.suggestions)) ? res.suggestions.slice(0, 3) : []
+        suggestions: sugs
       });
       updateHeaderAndTabs();
       renderMessages('replyTop');
@@ -9124,8 +9136,8 @@ def create_voice_session_token(business_id: int, payload: VoiceSessionRequest) -
 
 @app.post("/api/v1/public/voice/{business_id}/token", tags=["Voice AI Public"])
 def create_public_voice_session_token(business_id: int, payload: VoiceSessionRequest, request: Request) -> dict:
-    client_ip = request.client.host if request.client else "unknown"
-    auth.check_demo_rate_limit(client_ip)
+    client_ip = auth.extract_client_ip(request)
+    auth.check_public_widget_rate_limit(client_ip)
     return _start_voice_call_session(
         business_id,
         payload.caller_phone,
@@ -9188,8 +9200,8 @@ async def public_voice_browser_turn(
     text: Optional[str] = Form(default=None),
     audio: Optional[UploadFile] = File(default=None),
 ) -> dict:
-    client_ip = request.client.host if request.client else "unknown"
-    auth.check_demo_rate_limit(client_ip)
+    client_ip = auth.extract_client_ip(request)
+    auth.check_public_widget_rate_limit(client_ip)
     return await _process_turn_request(business_id, call_id, caller_phone, text, audio)
 
 
@@ -9234,8 +9246,8 @@ async def end_public_voice_call(
     duration_seconds: int = Form(0),
     recording: Optional[UploadFile] = File(default=None),
 ) -> dict:
-    client_ip = request.client.host if request.client else "unknown"
-    auth.check_demo_rate_limit(client_ip)
+    client_ip = auth.extract_client_ip(request)
+    auth.check_public_widget_rate_limit(client_ip)
     return await _end_call_request(business_id, call_id, duration_seconds, recording)
 
 

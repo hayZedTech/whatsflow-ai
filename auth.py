@@ -13,6 +13,27 @@ TOKEN_TTL_SECONDS = TOKEN_TTL_DAYS * 24 * 3600
 
 _login_attempts: dict[str, list[float]] = defaultdict(list)
 _demo_requests: dict[str, list[float]] = defaultdict(list)
+_widget_requests: dict[str, list[float]] = defaultdict(list)
+PUBLIC_WIDGET_RATE_LIMIT_PER_HOUR = max(30, int(os.getenv("PUBLIC_WIDGET_RATE_LIMIT_PER_HOUR", "120")))
+
+
+def extract_client_ip(request) -> str:
+    """Resolve visitor IP cleanly behind reverse proxies (CF / Render X-Forwarded-For)."""
+    if request is not None and getattr(request, "headers", None):
+        cf_ip = (request.headers.get("cf-connecting-ip") or "").strip()
+        if cf_ip:
+            return cf_ip
+        xff = (request.headers.get("x-forwarded-for") or "").strip()
+        if xff:
+            first_ip = xff.split(",")[0].strip()
+            if first_ip:
+                return first_ip
+        real_ip = (request.headers.get("x-real-ip") or "").strip()
+        if real_ip:
+            return real_ip
+    if request is not None and getattr(request, "client", None) and getattr(request.client, "host", None):
+        return request.client.host
+    return "unknown"
 
 
 def get_owner_passcode() -> str:
@@ -272,3 +293,17 @@ def check_demo_rate_limit(client_ip: str) -> None:
             detail="Public demo rate limit reached (15 messages/hour per IP). Unlock Owner Mode or try again later.",
         )
     _demo_requests[client_ip].append(now)
+
+
+def check_public_widget_rate_limit(client_ip: str) -> None:
+    """Anti-spam guard for live Business embed chat widgets and public voice endpoints (default 120/hour per visitor IP)."""
+    now = time.time()
+    window = 3600.0
+    recent = [t for t in _widget_requests[client_ip] if now - t < window]
+    _widget_requests[client_ip] = recent
+    if len(recent) >= PUBLIC_WIDGET_RATE_LIMIT_PER_HOUR:
+        raise HTTPException(
+            status_code=429,
+            detail="You have sent too many messages in a short time. Please wait a couple of minutes or click 'Chat on WhatsApp' below to continue with our team.",
+        )
+    _widget_requests[client_ip].append(now)

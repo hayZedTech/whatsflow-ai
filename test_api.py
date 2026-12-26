@@ -3451,7 +3451,7 @@ def test_public_store_products_browse_sanitization_and_partner_sync_sources():
     # 3. Widget chat errors never leak raw SDK exceptions or status codes to customers
     client = TestClient(api.app)
     with patch("api.ensure_schema_updates"), \
-         patch("api.auth.check_demo_rate_limit"), \
+         patch("api.auth.check_public_widget_rate_limit"), \
          patch("api.get_conn") as mock_w_conn, \
          patch("api.handle_widget_chat", side_effect=RuntimeError("404 NOT_FOUND models/gemini-2.5-flash-lite secret stack")):
         w_cur = mock_w_conn.return_value.__enter__.return_value.cursor.return_value.__enter__.return_value
@@ -4722,6 +4722,34 @@ def test_business_portal_roles_permissions_and_ai_deflection():
     assert "WhatsApp chat is not available at the moment. Please try again later." in ejs
     assert "Set WhatsApp number in Admin" not in ejs
     assert "localStorage" not in ejs
+
+
+def test_public_widget_rate_limit_and_ip_extraction():
+    from fastapi import HTTPException
+    import auth
+
+    req_xff = type("Req", (), {"headers": {"x-forwarded-for": "197.210.55.12, 10.0.0.1"}, "client": type("C", (), {"host": "10.0.0.1"})()})()
+    assert auth.extract_client_ip(req_xff) == "197.210.55.12"
+
+    test_ip = "203.0.113.99"
+    auth._widget_requests.pop(test_ip, None)
+    try:
+        # Must comfortably allow > 15 messages (up to PUBLIC_WIDGET_RATE_LIMIT_PER_HOUR = 120)
+        for _ in range(30):
+            auth.check_public_widget_rate_limit(test_ip)
+        for _ in range(auth.PUBLIC_WIDGET_RATE_LIMIT_PER_HOUR - 30):
+            auth.check_public_widget_rate_limit(test_ip)
+        try:
+            auth.check_public_widget_rate_limit(test_ip)
+            assert False, "Expected 429 once limit exceeded"
+        except HTTPException as exc:
+            assert exc.status_code == 429
+            detail = exc.detail
+            assert "Public demo" not in detail
+            assert "Unlock Owner Mode" not in detail
+            assert "Chat on WhatsApp" in detail
+    finally:
+        auth._widget_requests.pop(test_ip, None)
 
 
 

@@ -4039,7 +4039,7 @@ export default function WhatsFlowDashboard() {
                 Register Your First Business
               </h2>
               <p className="text-xs sm:text-sm text-gray-600 dark:text-slate-200 leading-relaxed">
-                Your account is verified and approved. Register a multi-store SaaS Business (such as Qidvent or Kidaf) to connect APIs and manage store owners, or create a standalone business workspace.
+                Your account is verified and approved. Register a multi-store SaaS Business (such as your marketplace or ERP platform) to connect APIs and manage store owners, or create a standalone business workspace.
               </p>
               <div className="flex flex-wrap items-center justify-center gap-2.5">
                 <a

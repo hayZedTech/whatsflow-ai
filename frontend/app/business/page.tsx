@@ -1539,7 +1539,7 @@ export default function BusinessOwnerPortalPage() {
           <div className="bg-white dark:bg-slate-900 rounded-3xl border border-gray-200 dark:border-slate-800 p-8 text-center space-y-4">
             <h2 className="text-lg font-extrabold">Register Your First Business on WhatsFlow</h2>
             <p className="text-xs text-gray-500 dark:text-slate-400 max-w-md mx-auto">
-              A Business represents your SaaS app or platform (like Qidvent or Kidaf). Once registered and approved by Super Admin, you can connect your APIs, set one unified AI Name, and sync all your store owners automatically.
+              A Business represents your SaaS app, platform, or store network. Once registered and approved by Super Admin, you can connect your APIs, set one unified AI Name, and sync your store owners automatically.
             </p>
             <button
               type="button"
@@ -2730,7 +2730,7 @@ export default function BusinessOwnerPortalPage() {
                           <input
                             value={cfgApiBase}
                             onChange={(e) => setCfgApiBase(e.target.value)}
-                            placeholder="https://qidvent.com"
+                            placeholder="https://yourplatform.com"
                             className="w-full bg-gray-50 dark:bg-slate-800 border border-gray-300 dark:border-slate-700 rounded-xl px-3 py-2 text-xs font-mono"
                           />
                           <button

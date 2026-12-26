@@ -510,14 +510,6 @@ def _run_schema_ddl(conn) -> None:
         cur.execute("ALTER TABLE whatsflow_setup_requests ADD COLUMN IF NOT EXISTS escalated_by_user_id INTEGER DEFAULT NULL")
         cur.execute(
             """
-            UPDATE whatsflow_businesses
-            SET partner_slug = 'qidvent'
-            WHERE COALESCE(partner_slug, '') = ''
-              AND COALESCE(external_store_id, '') <> ''
-            """
-        )
-        cur.execute(
-            """
             CREATE UNIQUE INDEX IF NOT EXISTS idx_whatsflow_biz_partner_ext
             ON whatsflow_businesses (LOWER(COALESCE(partner_slug, '')), external_store_id)
             WHERE external_store_id IS NOT NULL AND external_store_id <> ''
@@ -604,65 +596,6 @@ def _run_schema_ddl(conn) -> None:
         cur.execute(
             "UPDATE whatsflow_orders SET customer_phone = '+' || customer_phone WHERE customer_phone ~ '^[0-9]{7,}$'"
         )
-        # Auto-materialize Qidvent partner row if QIDVENT_SYNC_SECRET or Qidvent stores exist,
-        # and ensure existing owners + Super Admin test access are linked cleanly.
-        qid_secret = os.getenv("QIDVENT_SYNC_SECRET", "").strip()
-        qid_base = (
-            os.getenv("QIDVENT_API_URL")
-            or os.getenv("QIDVENT_PUBLIC_URL")
-            or "https://qidvent.com"
-        ).strip().rstrip("/")
-        qid_wa = os.getenv("WHATSAPP_PUBLIC_NUMBER", "").strip()
-        cur.execute("SELECT id, platform_business_id FROM whatsflow_partner_platforms WHERE LOWER(slug) = 'qidvent' LIMIT 1")
-        qid_row = cur.fetchone()
-        if not qid_row:
-            cur.execute("SELECT 1 FROM whatsflow_businesses WHERE LOWER(COALESCE(partner_slug, '')) = 'qidvent' LIMIT 1")
-            has_qid_stores = bool(cur.fetchone())
-            if qid_secret or has_qid_stores:
-                cur.execute(
-                    """
-                    SELECT id FROM whatsflow_businesses
-                    WHERE COALESCE(is_platform_bot, FALSE) = TRUE
-                    ORDER BY (LOWER(COALESCE(partner_slug, '')) = 'qidvent') DESC, id ASC
-                    LIMIT 1
-                    """
-                )
-                bot_row = cur.fetchone()
-                bot_id = int(bot_row[0]) if bot_row else None
-                if bot_id:
-                    cur.execute(
-                        "UPDATE whatsflow_businesses SET partner_slug = COALESCE(NULLIF(partner_slug, ''), 'qidvent') WHERE id = %s",
-                        (bot_id,),
-                    )
-                cur.execute(
-                    """
-                    INSERT INTO whatsflow_partner_platforms (
-                        slug, name, api_base_url, tenants_sync_url, sync_secret,
-                        platform_business_id, whatsapp_number, status
-                    )
-                    VALUES ('qidvent', 'Qidvent', %s, %s, %s, %s, %s, 'active')
-                    ON CONFLICT (slug) DO NOTHING
-                    RETURNING id
-                    """,
-                    (
-                        qid_base,
-                        f"{qid_base}/api/v1/whatsflow-widget/internal-tenants",
-                        qid_secret or f"wf_part_{secrets.token_urlsafe(24)}",
-                        bot_id,
-                        qid_wa,
-                    ),
-                )
-        # Set Qidvent primary owner_user_id to Jimoh Abdulquadri if currently unassigned
-        cur.execute(
-            """
-            UPDATE whatsflow_partner_platforms p
-            SET owner_user_id = u.id
-            FROM whatsflow_users u
-            WHERE LOWER(p.slug) = 'qidvent'
-              AND p.owner_user_id IS NULL
-              AND LOWER(u.email) = 'jimohabdulquadri1960@gmail.com'
-            """
-        )
         # Backfill primary owner_user_id into whatsflow_partner_owners (Super Admin is NOT auto-linked)
         cur.execute(
             """
@@ -673,43 +606,6 @@ def _run_schema_ddl(conn) -> None:
             ON CONFLICT (partner_id, user_id) DO NOTHING
             """
         )
-        # Migrate legacy Qidvent knowledge chunks (if stored on non-platform 'Qidvent' slot) onto Qidvent Platform AI bot
-        cur.execute(
-            """
-            SELECT p.platform_business_id
-            FROM whatsflow_partner_platforms p
-            WHERE LOWER(p.slug) = 'qidvent' AND p.platform_business_id IS NOT NULL
-            LIMIT 1
-            """
-        )
-        qid_plat_row = cur.fetchone()
-        if qid_plat_row and qid_plat_row[0]:
-            qid_plat_id = int(qid_plat_row[0])
-            cur.execute("SELECT 1 FROM whatsflow_catalog_chunks WHERE business_id = %s LIMIT 1", (qid_plat_id,))
-            if not cur.fetchone():
-                cur.execute(
-                    """
-                    SELECT b.id
-                    FROM whatsflow_businesses b
-                    WHERE COALESCE(b.is_platform_bot, FALSE) = FALSE
-                      AND COALESCE(b.external_store_id, '') = ''
-                      AND LOWER(TRIM(b.name)) = 'qidvent'
-                      AND EXISTS (SELECT 1 FROM whatsflow_catalog_chunks c WHERE c.business_id = b.id)
-                    ORDER BY b.id ASC
-                    LIMIT 1
-                    """
-                )
-                legacy_biz = cur.fetchone()
-                if legacy_biz and legacy_biz[0] and int(legacy_biz[0]) != qid_plat_id:
-                    cur.execute(
-                        """
-                        INSERT INTO whatsflow_catalog_chunks (business_id, filename, chunk_index, content, embedding, source_url)
-                        SELECT %s, filename, chunk_index, content, embedding, source_url
-                        FROM whatsflow_catalog_chunks
-                        WHERE business_id = %s
-                        """,
-                        (qid_plat_id, int(legacy_biz[0])),
-                    )
 
 
 def ensure_schema_updates() -> None:

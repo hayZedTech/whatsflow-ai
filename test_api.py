@@ -2376,7 +2376,7 @@ def test_multi_tenant_saas_isolation_plan_gating_and_shared_routing(monkeypatch)
         assert sync_res.json()["business_id"] == 12
         assert sync_res.json()["ai_enabled"] is True
 
-        # 5. Shared-number WhatsApp router switches by #STORECODE and 'switch to qidvent'
+        # 5. Shared-number WhatsApp router switches by #STORECODE and platform slug/name
         mock_cur.fetchone.side_effect = [(3,)]
         routed_store = api_mod._resolve_shared_whatsapp_business(
             mock_cur, 1, True, "+2348099991111", "Hello #JIMMAROF I need bulb price"
@@ -2390,7 +2390,7 @@ def test_multi_tenant_saas_isolation_plan_gating_and_shared_routing(monkeypatch)
         assert routed_plat == 1
 
         # 6. Multi-store switch prompt when staff/owner phone belongs to 2+ active stores
-        mock_cur.fetchone.side_effect = [None]
+        mock_cur.fetchone.side_effect = [None, ("Qidvent", "QIDVENT")]
         mock_cur.fetchall.return_value = [(3, "Jim Marof", "JIMMAROF", "10"), (4, "Jim Fancy", "JIMFANCY", "11")]
         picker = api_mod._check_multi_store_switch_prompt(mock_cur, True, "+2348099991111", "Hello")
         assert picker is not None
@@ -2425,11 +2425,11 @@ def test_widget_chat_endpoint_and_escalation_phone_limit(monkeypatch):
     with patch("api.ensure_schema_updates"), patch("api.get_conn") as mock_conn:
         mock_cur = mock_conn.return_value.__enter__.return_value.cursor.return_value.__enter__.return_value
 
-        # 1. Public widget config returns Platform AI + registered display number
+        # 1. Public widget config returns Platform AI + registered display number cleanly (neutral PLATFORM fallback)
         mock_cur.fetchone.return_value = (1, "Lina", "Platform General AI", "+2348072178062")
         cfg_res = client.get("/api/v1/widget/config")
         assert cfg_res.status_code == 200
-        assert cfg_res.json()["store_code"] == "QIDVENT"
+        assert cfg_res.json()["store_code"] == "PLATFORM"
         assert cfg_res.json()["whatsapp_number"] == "2348072178062"
 
         # 2. Public widget chat in platform mode

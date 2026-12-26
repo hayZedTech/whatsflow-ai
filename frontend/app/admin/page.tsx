@@ -332,7 +332,7 @@ export default function SuperAdminPage() {
     openUp: boolean;
   } | null>(null);
 
-  // Direct / Non-Qidvent Business Registration form
+  // Direct Standalone Business Registration form
   const [directBizName, setDirectBizName] = useState("");
   const [directBizIndustry, setDirectBizIndustry] = useState("retail");
   const [directBizOwnerId, setDirectBizOwnerId] = useState("");
@@ -1147,27 +1147,6 @@ export default function SuperAdminPage() {
       setErrorMsg(err instanceof Error ? err.message : "Notification failed");
     } finally {
       setSavingPartnerModal(false);
-    }
-  }
-
-  async function handleSyncFromQidvent() {
-    setSyncingTenants(true);
-    setErrorMsg("");
-    setNotice("");
-    try {
-      const res = await apiFetch("/api/v1/admin/sync-qidvent", { method: "POST" });
-      const data = await res.json();
-      if (!res.ok) throw new Error(data.detail || "Failed syncing stores from Qidvent");
-      if (data.skipped) {
-        setErrorMsg(data.reason || "Qidvent sync is not configured yet.");
-      } else {
-        setNotice(`Synced ${data.synced ?? 0} store(s) directly from Qidvent.`);
-      }
-      await loadAdminData();
-    } catch (err) {
-      setErrorMsg(err instanceof Error ? err.message : "Sync failed");
-    } finally {
-      setSyncingTenants(false);
     }
   }
 
@@ -3083,7 +3062,7 @@ export default function SuperAdminPage() {
                 </div>
               ) : partners.length === 0 ? (
                 <div className="sm:col-span-2 bg-white dark:bg-slate-900 rounded-2xl border border-dashed border-gray-300 dark:border-slate-700 p-6 text-center text-xs text-gray-500">
-                  No DB Partner Connectors registered yet. Register any SaaS partner above (including Qidvent if you want to manage its key in DB instead of env).
+                  No Partner Connectors registered yet. Register any SaaS platform above to generate a signed Partner Secret and workspace.
                 </div>
               ) : (
                 partners.map((p) => (

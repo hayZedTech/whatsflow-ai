@@ -2005,7 +2005,7 @@ def _verify_partner_sso_and_login(
     clean_slug = (partner_slug or "").strip().lower()
     if ext_id:
         with get_conn() as conn, conn.cursor() as cur:
-            if clean_slug and clean_slug != "qidvent":
+            if clean_slug:
                 cur.execute(
                     """
                     SELECT id FROM whatsflow_businesses
@@ -2044,9 +2044,9 @@ def _verify_partner_sso_and_login(
     }
 
 
-@app.post("/api/v1/auth/qidvent-sso", tags=["Auth"])
+@app.post("/api/v1/auth/qidvent-sso", include_in_schema=False)
 def login_via_qidvent_sso(payload: QidventSsoRequest) -> dict:
-    """Exchange a signed short-lived SSO ticket from Qidvent for a scoped WhatsFlow session."""
+    """Deprecated alias for /api/v1/partners/{slug}/sso during client migration."""
     secret = os.getenv("QIDVENT_SYNC_SECRET", "").strip()
     if not secret:
         ensure_schema_updates()
@@ -2054,7 +2054,7 @@ def login_via_qidvent_sso(payload: QidventSsoRequest) -> dict:
             p_cfg = _resolve_partner_config(cur, "qidvent")
             secret = (p_cfg or {}).get("sync_secret", "")
     if not secret:
-        raise HTTPException(status_code=503, detail="Qidvent partner sync secret is not configured.")
+        raise HTTPException(status_code=503, detail="Partner sync secret is not configured.")
     return _verify_partner_sso_and_login(payload.token, secret, "qidvent")
 
 
@@ -2122,12 +2122,12 @@ def _resolve_widget_whatsapp_digits(cur, return_meta: bool = False) -> tuple:
     widget_enabled = bool(row[6]) if len(row) > 6 else True
     if not widget_enabled:
         raise HTTPException(status_code=403, detail="Chat widget is currently disabled by the business administrator.")
-    raw_num = (row[3] or "").strip() or os.getenv("WHATSAPP_PUBLIC_NUMBER", "").strip() or os.getenv("QIDVENT_WHATSAPP_NUMBER", "").strip()
+    raw_num = (row[3] or "").strip() or os.getenv("WHATSAPP_PUBLIC_NUMBER", "").strip()
     digits = "".join(ch for ch in raw_num if ch.isdigit())
     base = (int(row[0]), (row[1] or "Lina"), (row[2] or "Platform AI"), digits)
     if not return_meta:
         return base
-    s_code = (row[4] if len(row) > 4 else "") or ((row[5] or "").upper() if len(row) > 5 and row[5] else "QIDVENT")
+    s_code = (row[4] if len(row) > 4 else "") or ((row[5] or "").upper() if len(row) > 5 and row[5] else "PLATFORM")
     p_slug = (row[5] if len(row) > 5 else "") or ""
     return (*base, s_code, p_slug)
 
@@ -3637,7 +3637,7 @@ def bootstrap_super_admin(payload: AdminBootstrapRequest) -> dict:
 
 @app.get("/api/v1/admin/overview", tags=["Super Admin"], dependencies=[Depends(auth.require_super_admin)])
 def get_admin_overview(actor: dict = Depends(auth.get_auth_actor)) -> dict:
-    """Return the Qidvent Platform AI bot, high-level tenant counts, and any personal stores owned by this admin."""
+    """Return active Platform AI workspaces, high-level tenant counts, and any personal stores owned by this admin."""
     ensure_schema_updates()
     uid = actor.get("user_id")
     with get_conn() as conn, conn.cursor() as cur:
@@ -4077,7 +4077,7 @@ def list_admin_tenants(refresh: bool = Query(default=False)) -> list[dict]:
     ensure_schema_updates()
     if refresh:
         try:
-            _pull_all_qidvent_stores_if_configured()
+            _pull_all_active_partners()
         except Exception:
             pass
     with get_conn() as conn, conn.cursor() as cur:
@@ -4110,8 +4110,8 @@ def list_admin_tenants(refresh: bool = Query(default=False)) -> list[dict]:
             "name": r[1],
             "store_code": r[2],
             "external_store_id": r[3] or None,
-            "partner_slug": (r[17] if len(r) > 17 else "") or ("qidvent" if (r[3] or "").strip() else ""),
-            "source": ((r[17] if len(r) > 17 else "") or "qidvent") if (r[3] or "").strip() else "direct",
+            "partner_slug": (r[17] if len(r) > 17 else "") or "",
+            "source": ((r[17] if len(r) > 17 else "") or "partner") if (r[3] or "").strip() else "direct",
             "plan_tier": r[4],
             "ai_enabled": bool(r[5]),
             "status": r[6],
@@ -4467,28 +4467,16 @@ def _upsert_partner_synced_store(cur, partner_slug: str, payload: QidventSyncReq
             )
             user_id = int(cur.fetchone()[0])
 
-    if clean_slug == "qidvent":
-        cur.execute(
-            """
-            SELECT id FROM whatsflow_businesses
-            WHERE external_store_id = %s
-              AND COALESCE(is_platform_bot, FALSE) = FALSE
-              AND (LOWER(COALESCE(partner_slug, '')) = 'qidvent' OR COALESCE(partner_slug, '') = '')
-            LIMIT 1
-            """,
-            (payload.external_store_id.strip(),),
-        )
-    else:
-        cur.execute(
-            """
-            SELECT id FROM whatsflow_businesses
-            WHERE external_store_id = %s
-              AND LOWER(COALESCE(partner_slug, '')) = %s
-              AND COALESCE(is_platform_bot, FALSE) = FALSE
-            LIMIT 1
-            """,
-            (payload.external_store_id.strip(), clean_slug),
-        )
+    cur.execute(
+        """
+        SELECT id FROM whatsflow_businesses
+        WHERE external_store_id = %s
+          AND LOWER(COALESCE(partner_slug, '')) = %s
+          AND COALESCE(is_platform_bot, FALSE) = FALSE
+        LIMIT 1
+        """,
+        (payload.external_store_id.strip(), clean_slug),
+    )
     b_row = cur.fetchone()
     plan_exp_clean = (payload.plan_expires_at or "").strip() or None
     if b_row:
@@ -4620,7 +4608,7 @@ def _pull_partner_stores(partner_slug: str, secret: str, tenants_url: str, label
         return {"ok": False, "skipped": True, "synced": 0, "reason": f"{label} sync secret or tenants endpoint URL is not configured."}
     res = httpx.get(
         clean_url,
-        headers={"X-Partner-Secret": secret, "X-Qidvent-Sync-Secret": secret},
+        headers={"X-Partner-Secret": secret},
         timeout=8.0,
     )
     if res.status_code != 200:
@@ -4679,29 +4667,40 @@ def _pull_partner_stores(partner_slug: str, secret: str, tenants_url: str, label
     return {"ok": True, "partner_slug": clean_slug, "synced": synced}
 
 
-def _pull_all_qidvent_stores_if_configured() -> dict:
-    """Pull all registered Qidvent stores via env config or DB partner connector."""
-    secret = os.getenv("QIDVENT_SYNC_SECRET", "").strip()
-    if secret:
-        base_url = (
-            os.getenv("QIDVENT_API_URL")
-            or os.getenv("QIDVENT_PUBLIC_URL")
-            or "https://qidvent.com"
-        ).strip().rstrip("/")
-        return _pull_partner_stores(
-            "qidvent",
-            secret,
-            f"{base_url}/api/v1/whatsflow-widget/internal-tenants",
-            label="Qidvent",
+def _pull_all_active_partners() -> list[dict]:
+    """Pull latest registered stores across all active partner connectors."""
+    with get_conn() as conn, conn.cursor() as cur:
+        cur.execute(
+            """
+            SELECT slug, name, COALESCE(api_base_url, ''), COALESCE(tenants_sync_url, ''), COALESCE(sync_secret, '')
+            FROM whatsflow_partner_platforms
+            WHERE COALESCE(status, 'active') = 'active'
+            ORDER BY id ASC
+            """
         )
+        rows = cur.fetchall() or []
+    results = []
+    for p_slug, p_name, api_base, sync_url, secret in rows:
+        target_url = (sync_url or "").strip() or (f"{api_base.rstrip('/')}/api/v1/whatsflow-widget/internal-tenants" if api_base.strip() else "")
+        if not secret.strip() or not target_url:
+            continue
+        try:
+            results.append(_pull_partner_stores(p_slug, secret.strip(), target_url, label=p_name or p_slug))
+        except Exception:
+            pass
+    return results
+
+
+def _pull_all_qidvent_stores_if_configured() -> dict:
+    """Backward-compatible helper for deprecated /admin/sync-qidvent endpoint."""
     with get_conn() as conn, conn.cursor() as cur:
         p_cfg = _resolve_partner_config(cur, "qidvent")
     if not p_cfg or not p_cfg.get("sync_secret"):
-        return {"ok": False, "skipped": True, "synced": 0, "reason": "QIDVENT_SYNC_SECRET is not configured."}
+        return {"ok": False, "skipped": True, "synced": 0, "reason": "Partner sync secret is not configured."}
     t_url = p_cfg.get("tenants_sync_url") or (
         f"{p_cfg['api_base_url'].rstrip('/')}/api/v1/whatsflow-widget/internal-tenants" if p_cfg.get("api_base_url") else ""
     )
-    return _pull_partner_stores("qidvent", p_cfg["sync_secret"], t_url, label=p_cfg.get("name") or "Qidvent")
+    return _pull_partner_stores("qidvent", p_cfg["sync_secret"], t_url, label=p_cfg.get("name") or "Partner")
 
 
 @app.get("/api/v1/admin/partners", tags=["Partner Connectors"], dependencies=[Depends(auth.require_super_admin)])
@@ -4716,8 +4715,7 @@ def list_admin_partners() -> list[dict]:
                    COALESCE(p.whatsapp_number, ''), COALESCE(p.status, 'active'), p.created_at,
                    (SELECT COUNT(*) FROM whatsflow_businesses b
                     WHERE COALESCE(b.is_platform_bot, FALSE) = FALSE
-                      AND (LOWER(COALESCE(b.partner_slug, '')) = LOWER(p.slug)
-                           OR (LOWER(p.slug) = 'qidvent' AND COALESCE(b.partner_slug, '') = '' AND COALESCE(b.external_store_id, '') <> ''))
+                      AND LOWER(COALESCE(b.partner_slug, '')) = LOWER(p.slug)
                    ) AS tenant_count,
                    COALESCE(pb.assistant_name, 'Lina') AS unified_assistant_name,
                    p.owner_user_id,
@@ -6135,13 +6133,10 @@ def list_my_business_stores(partner_slug: str, actor: dict = Depends(auth.get_au
             FROM whatsflow_businesses b
             LEFT JOIN whatsflow_users u ON u.id = b.owner_user_id
             WHERE COALESCE(b.is_platform_bot, FALSE) = FALSE
-              AND (
-                  LOWER(COALESCE(b.partner_slug, '')) = %s
-                  OR (%s = 'qidvent' AND COALESCE(b.partner_slug, '') = '' AND COALESCE(b.external_store_id, '') <> '')
-              )
+              AND LOWER(COALESCE(b.partner_slug, '')) = %s
             ORDER BY (COALESCE(b.ai_enabled, TRUE) = TRUE) DESC, b.id ASC
             """,
-            (clean_slug, clean_slug, clean_slug),
+            (clean_slug,),
         )
         rows = cur.fetchall()
     return [
@@ -6184,9 +6179,9 @@ def toggle_my_business_store_ai(partner_slug: str, store_id: int, actor: dict = 
             SELECT COALESCE(status, 'active'), COALESCE(ai_enabled, TRUE)
             FROM whatsflow_businesses
             WHERE id = %s AND COALESCE(is_platform_bot, FALSE) = FALSE
-              AND (LOWER(COALESCE(partner_slug, '')) = %s OR (%s = 'qidvent' AND COALESCE(partner_slug, '') = '' AND COALESCE(external_store_id, '') <> ''))
+              AND LOWER(COALESCE(partner_slug, '')) = %s
             """,
-            (store_id, clean_slug, clean_slug),
+            (store_id, clean_slug),
         )
         s_row = cur.fetchone()
         if not s_row:
@@ -6216,10 +6211,10 @@ def business_owner_edit_store_owner(
             SELECT 1 FROM whatsflow_businesses b
             WHERE b.owner_user_id = %s
               AND COALESCE(b.is_platform_bot, FALSE) = FALSE
-              AND (LOWER(COALESCE(b.partner_slug, '')) = %s OR (%s = 'qidvent' AND COALESCE(b.partner_slug, '') = '' AND COALESCE(b.external_store_id, '') <> ''))
+              AND LOWER(COALESCE(b.partner_slug, '')) = %s
             LIMIT 1
             """,
-            (user_id, clean_slug, clean_slug),
+            (user_id, clean_slug),
         )
         if not cur.fetchone():
             raise HTTPException(status_code=403, detail="You can only assist Store Owners registered under your Business.")
@@ -6273,10 +6268,10 @@ def business_owner_send_store_owner_reset(
             SELECT 1 FROM whatsflow_businesses b
             WHERE b.owner_user_id = %s
               AND COALESCE(b.is_platform_bot, FALSE) = FALSE
-              AND (LOWER(COALESCE(b.partner_slug, '')) = %s OR (%s = 'qidvent' AND COALESCE(b.partner_slug, '') = '' AND COALESCE(b.external_store_id, '') <> ''))
+              AND LOWER(COALESCE(b.partner_slug, '')) = %s
             LIMIT 1
             """,
-            (user_id, clean_slug, clean_slug),
+            (user_id, clean_slug),
         )
         if not cur.fetchone():
             raise HTTPException(status_code=403, detail="You can only reset passwords for Store Owners under your Business.")
@@ -6637,22 +6632,22 @@ def create_business_owner_escalation(
     }
 
 
-@app.post("/api/v1/admin/sync-qidvent", tags=["Super Admin"], dependencies=[Depends(auth.require_super_admin)])
+@app.post("/api/v1/admin/sync-qidvent", include_in_schema=False, dependencies=[Depends(auth.require_super_admin)])
 def trigger_admin_qidvent_sync() -> dict:
-    """Super Admin manual/on-demand sync of all registered stores from Qidvent."""
+    """Deprecated alias for /api/v1/admin/partners/{slug}/sync."""
     ensure_schema_updates()
     try:
         return _pull_all_qidvent_stores_if_configured()
     except Exception as exc:
-        raise HTTPException(status_code=502, detail=f"Failed syncing from Qidvent: {exc}") from exc
+        raise HTTPException(status_code=502, detail=f"Failed syncing partner stores: {exc}") from exc
 
 
-@app.post("/api/v1/internal/qidvent-sync", tags=["Qidvent Integration"])
+@app.post("/api/v1/internal/qidvent-sync", include_in_schema=False)
 def sync_qidvent_store_entitlement(
     payload: QidventSyncRequest,
     x_qidvent_sync_secret: Optional[str] = Header(default=None),
 ) -> dict:
-    """Signed server-to-server webhook for Qidvent to provision/update store owners, plans, and AI access."""
+    """Deprecated alias for /api/v1/partners/{slug}/sync."""
     expected = os.getenv("QIDVENT_SYNC_SECRET", "").strip()
     ensure_schema_updates()
     if expected:
@@ -10250,7 +10245,7 @@ def _resolve_shared_whatsapp_business(
     if not is_shared_gateway or not sender_phone:
         return default_biz_id
 
-    # 1. Explicit #CODE or "switch to <store / qidvent>" command overrides sticky route
+    # 1. Explicit #CODE or "switch to <store / platform>" command overrides sticky route
     clean_text = (msg_text or "").strip()
     code_match = re.search(r"#([A-Za-z0-9_-]{3,24})", clean_text)
     switch_match = re.match(
@@ -10260,33 +10255,31 @@ def _resolve_shared_whatsapp_business(
     )
     token_candidate = (code_match.group(1) if code_match else (switch_match.group(1).strip() if switch_match else "")).strip()
     if token_candidate:
-        if token_candidate.lower() in ("qidvent", "platform", "admin", "qidventplatform", "qidventai"):
+        if token_candidate.lower() in ("platform", "admin"):
             cur.execute("SELECT id FROM whatsflow_businesses WHERE COALESCE(is_platform_bot, FALSE) = TRUE ORDER BY id ASC LIMIT 1")
-            p_row = cur.fetchone()
-            if p_row:
-                cur.execute(
-                    """
-                    INSERT INTO whatsflow_phone_routes (customer_phone, active_business_id, route_mode, updated_at)
-                    VALUES (%s, %s, 'store', NOW())
-                    ON CONFLICT (customer_phone) DO UPDATE SET active_business_id = EXCLUDED.active_business_id, route_mode = 'store', updated_at = NOW()
-                    """,
-                    (sender_phone, int(p_row[0])),
-                )
-                return int(p_row[0])
-        cur.execute(
-            """
-            SELECT id
-            FROM whatsflow_businesses
-            WHERE COALESCE(status, 'active') = 'active'
-              AND COALESCE(ai_enabled, TRUE) = TRUE
-              AND COALESCE(external_store_id, '') <> ''
-              AND (LOWER(COALESCE(store_code, '')) = LOWER(%s) OR LOWER(name) = LOWER(%s))
-            ORDER BY id ASC
-            LIMIT 1
-            """,
-            (token_candidate, token_candidate),
-        )
-        t_row = cur.fetchone()
+            t_row = cur.fetchone()
+        else:
+            cur.execute(
+                """
+                SELECT id
+                FROM whatsflow_businesses
+                WHERE COALESCE(status, 'active') = 'active'
+                  AND COALESCE(ai_enabled, TRUE) = TRUE
+                  AND (
+                      COALESCE(is_platform_bot, FALSE) = TRUE
+                      OR COALESCE(external_store_id, '') <> ''
+                  )
+                  AND (
+                      LOWER(COALESCE(store_code, '')) = LOWER(%s)
+                      OR LOWER(COALESCE(partner_slug, '')) = LOWER(%s)
+                      OR LOWER(name) = LOWER(%s)
+                  )
+                ORDER BY COALESCE(is_platform_bot, FALSE) DESC, id ASC
+                LIMIT 1
+                """,
+                (token_candidate, token_candidate, token_candidate),
+            )
+            t_row = cur.fetchone()
         if t_row:
             target_id = int(t_row[0])
             cur.execute(
@@ -10299,7 +10292,7 @@ def _resolve_shared_whatsapp_business(
             )
             return target_id
 
-    # 2. Sticky phone route previously bound for this sender (Qidvent shared gateway stores only)
+    # 2. Sticky phone route previously bound for this sender (shared gateway stores only)
     cur.execute(
         """
         SELECT r.active_business_id
@@ -10391,7 +10384,13 @@ def _check_multi_store_switch_prompt(cur, is_shared_gateway: bool, sender_phone:
         code_tag = f"#{bcode}" if bcode else f"#{_normalize_store_code(None, bname, _bid)}"
         lines.append(f"• {code_tag} - {bname}")
     if has_external:
-        lines.append("• #QIDVENT - Qidvent")
+        cur.execute(
+            "SELECT name, COALESCE(NULLIF(store_code, ''), UPPER(COALESCE(NULLIF(partner_slug, ''), 'PLATFORM'))) FROM whatsflow_businesses WHERE COALESCE(is_platform_bot, FALSE) = TRUE ORDER BY id ASC LIMIT 1"
+        )
+        p_info = cur.fetchone()
+        p_lbl_name = (p_info[0] if p_info else None) or "Platform Assistant"
+        p_lbl_code = (p_info[1] if p_info else None) or "PLATFORM"
+        lines.append(f"• #{p_lbl_code} - {p_lbl_name}")
     return "\n".join(lines)
 
 
@@ -10442,7 +10441,7 @@ def _resolve_inbound_whatsapp_route(
         for kw in (
             "who am i", "what is my role", "my role", "what are my roles",
             "which stores do i", "stores do i", "store that i manage", "stores i own",
-            "stores in qidvent", "stores on qidvent", "registered stores", "list all stores",
+            "stores in ", "stores on ", "registered stores", "list all stores",
             "list out the stores", "switch role", "change role",
         )
     )

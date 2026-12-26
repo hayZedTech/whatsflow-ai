@@ -170,13 +170,10 @@ def _query_public_partner_stores(partner_slug: str = "") -> dict:
                     WHERE COALESCE(is_platform_bot, FALSE) = FALSE
                       AND COALESCE(status, 'active') = 'active'
                       AND COALESCE(external_store_id, '') <> ''
-                      AND (
-                          LOWER(COALESCE(partner_slug, '')) = %s
-                          OR (%s = 'qidvent' AND COALESCE(partner_slug, '') = '')
-                      )
+                      AND LOWER(COALESCE(partner_slug, '')) = %s
                     ORDER BY id ASC
                     """,
-                    (clean_slug, clean_slug),
+                    (clean_slug,),
                 )
             else:
                 cur.execute(
@@ -235,13 +232,10 @@ def _query_public_partner_stores(partner_slug: str = "") -> dict:
                     WHERE COALESCE(is_platform_bot, FALSE) = FALSE
                       AND COALESCE(status, 'active') = 'active'
                       AND COALESCE(external_store_id, '') <> ''
-                      AND (
-                          LOWER(COALESCE(partner_slug, '')) = %s
-                          OR (%s = 'qidvent' AND COALESCE(partner_slug, '') = '')
-                      )
+                      AND LOWER(COALESCE(partner_slug, '')) = %s
                     ORDER BY id ASC
                     """,
-                    (clean_slug, clean_slug),
+                    (clean_slug,),
                 )
             else:
                 cur.execute(
@@ -334,12 +328,12 @@ def _search_public_partner_stores(
     try:
         with get_conn() as conn, conn.cursor() as cur:
             partner_clause = (
-                "AND (LOWER(COALESCE(partner_slug, '')) = %s OR (%s = 'qidvent' AND COALESCE(partner_slug, '') = ''))"
+                "AND LOWER(COALESCE(partner_slug, '')) = %s"
                 if clean_slug
                 else ""
             )
             ai_clause = "AND COALESCE(ai_enabled, TRUE) = TRUE" if require_ai_active else ""
-            params: list[object] = [clean_slug, clean_slug] if clean_slug else []
+            params: list[object] = [clean_slug] if clean_slug else []
             cur.execute(
                 f"""
                 SELECT id, name, COALESCE(store_code, ''), COALESCE(live_products_url, ''),
@@ -1005,11 +999,11 @@ def _fetch_platform_admin_overview(partner_slug: str = "", status_filter: str = 
     try:
         with get_conn() as conn, conn.cursor() as cur:
             partner_clause = (
-                "AND (LOWER(COALESCE(partner_slug, '')) = %s OR (%s = 'qidvent' AND COALESCE(partner_slug, '') = ''))"
+                "AND LOWER(COALESCE(partner_slug, '')) = %s"
                 if clean_slug
                 else ""
             )
-            params: list[object] = [clean_slug, clean_slug] if clean_slug else []
+            params: list[object] = [clean_slug] if clean_slug else []
             cur.execute(
                 f"""
                 SELECT id, name, COALESCE(store_code, ''), COALESCE(plan_tier, 'starter'),
@@ -1189,7 +1183,6 @@ def fetch_platform_public_knowledge_feed(
     }
     if (sync_secret or "").strip():
         headers["X-Partner-Secret"] = sync_secret.strip()
-        headers["X-Qidvent-Sync-Secret"] = sync_secret.strip()
 
     res = httpx.get(clean_url, headers=headers, follow_redirects=True, timeout=8.0)
     if res.status_code != 200:
@@ -4813,7 +4806,7 @@ def handle_global_whatsapp_message(
     )
     first_name = hats[0].get("first_name") or "Boss"
     biz_owner_rule = (
-        "- When asked 'who am i' or about their roles/stores: state ONLY the exact verified roles and stores listed above! NEVER claim they are a Business Owner of a partner platform (like Qidvent) unless a Partner Business Owner row is explicitly listed above, and NEVER claim they manage or work at any store that is not listed above."
+        "- When asked 'who am i' or about their roles/stores: state ONLY the exact verified roles and stores listed above! NEVER claim they are a Business Owner of a partner platform unless a Partner Business Owner row is explicitly listed above, and NEVER claim they manage or work at any store that is not listed above."
     )
     system_instruction = (
         f"You are the Global Executive & Platform Assistant speaking internally with {first_name}.\n"
@@ -4824,7 +4817,7 @@ def handle_global_whatsapp_message(
         "1) Answer direct questions smoothly in Global Mode across platform-level admin questions (ONLY when get_platform_admin_overview is available) AND any stores listed under their managed stores (via list_my_managed_stores / query_my_managed_store).\n"
         f"{biz_owner_rule}\n"
         "2) NEVER access or leak private sales, staff, or revenue data of any store that is NOT in the user's managed stores.\n"
-        "3) If the user asks about public stores or partial store names (like 'AZ store' or 'stores in Qidvent'), use list_registered_partner_stores or search_public_stores.\n"
+        "3) If the user asks about public stores or partial store names (like 'AZ store' or 'stores on the platform'), use list_registered_partner_stores or search_public_stores.\n"
         "4) Keep replies concise, crisp, and natural like ChatGPT/Gemini (no Markdown pipe tables, no em-dashes, no en-dashes).\n"
         "5) Mention they can type a #CODE (or 'menu' / 'switch') anytime to focus on one store/role or switch to general questions.\n"
         f"{first_turn_note}"

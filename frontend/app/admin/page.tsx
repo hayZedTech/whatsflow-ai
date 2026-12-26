@@ -170,6 +170,8 @@ export default function SuperAdminPage() {
 
   const [activeTab, setActiveTab] = useState<"platform" | "owners" | "tenants" | "partners" | "help">("platform");
   const [authStatus, setAuthStatus] = useState<AuthStatus | null>(null);
+  const [myAiTone, setMyAiTone] = useState<string>("developer_technical");
+  const [savingMyTone, setSavingMyTone] = useState(false);
   const [showAccountModal, setShowAccountModal] = useState(false);
   const [showPasscodeFallback, setShowPasscodeFallback] = useState(false);
   const [notice, setNotice] = useState("");
@@ -444,7 +446,11 @@ export default function SuperAdminPage() {
         apiFetch("/api/v1/admin/overview"),
       ]);
       if (statusRes.ok) {
-        setAuthStatus(await statusRes.json());
+        const stData: AuthStatus = await statusRes.json();
+        setAuthStatus(stData);
+        if (stData?.user?.preferred_ai_tone) {
+          setMyAiTone(stData.user.preferred_ai_tone);
+        }
       }
       if (ovRes.status === 401 || ovRes.status === 403) {
         setAuthenticated(false);
@@ -1289,6 +1295,29 @@ export default function SuperAdminPage() {
       setErrorMsg(err instanceof Error ? err.message : "Failed toggling notifications");
     } finally {
       setTogglingBulkNotifs(false);
+    }
+  }
+
+  async function handleSaveMyAiTone() {
+    setErrorMsg("");
+    setNotice("");
+    setSavingMyTone(true);
+    try {
+      const res = await apiFetch("/api/v1/account/ai-tone", {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ preferred_ai_tone: myAiTone }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(data.detail || "Could not update WhatsApp AI tone.");
+      setAuthStatus((prev) =>
+        prev?.user ? { ...prev, user: { ...prev.user, preferred_ai_tone: myAiTone } } : prev
+      );
+      setNotice("Saved your Super Admin WhatsApp AI tone.");
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : "Failed saving AI tone.");
+    } finally {
+      setSavingMyTone(false);
     }
   }
 
@@ -2363,6 +2392,41 @@ export default function SuperAdminPage() {
                         "Turn All Owner Alerts ON"
                       )}
                     </button>
+                  </div>
+                  {/* Super Admin / Developer Personal WhatsApp AI Tone */}
+                  <div className="flex flex-wrap items-center justify-between gap-2.5 pt-2.5 border-t border-dashed border-gray-200 dark:border-slate-800 text-xs">
+                    <div className="min-w-0">
+                      <div className="font-extrabold text-gray-800 dark:text-slate-100">
+                        My WhatsApp AI Tone (Super Admin / Developer):
+                      </div>
+                      <div className="text-[11px] text-gray-500 dark:text-slate-400">
+                        Applies when chatting on WhatsApp with your phone number. Choose Developer mode for API/schema details, or a normal tone for simple everyday English.
+                      </div>
+                    </div>
+                    <div className="flex items-center gap-2 shrink-0">
+                      <select
+                        value={myAiTone}
+                        onChange={(e) => setMyAiTone(e.target.value)}
+                        aria-label="My Super Admin WhatsApp AI Tone"
+                        className="bg-gray-50 dark:bg-slate-800 border border-gray-300 dark:border-slate-700 rounded-xl px-3 py-1.5 text-xs font-bold text-gray-900 dark:text-white"
+                      >
+                        <option value="developer_technical">Developer / Technical (APIs &amp; Schema)</option>
+                        <option value="friendly_lagos">Warm &amp; Friendly (Simple English)</option>
+                        <option value="formal">Formal / Corporate (Simple English)</option>
+                        <option value="concise">Short &amp; Concise (Simple English)</option>
+                        <option value="informal">Casual &amp; Relaxed (Simple English)</option>
+                        <option value="luxury">Luxury Concierge (Simple English)</option>
+                        <option value="playful">Funny &amp; Playful (Simple English)</option>
+                      </select>
+                      <button
+                        type="button"
+                        disabled={savingMyTone}
+                        onClick={() => void handleSaveMyAiTone()}
+                        className="px-3.5 py-1.5 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-extrabold cursor-pointer disabled:opacity-50"
+                      >
+                        <ButtonLoader busy={savingMyTone} busyText="Saving..." idleText="Save Tone" />
+                      </button>
+                    </div>
                   </div>
                 </div>
               );

@@ -40,6 +40,7 @@ export interface AuthUser {
   allowed_store_limit?: number;
   owned_store_count?: number;
   can_create_store?: boolean;
+  preferred_ai_tone?: string | null;
   notification_prefs?: NotificationPrefs;
 }
 

@@ -4791,6 +4791,28 @@ def test_public_knowledge_feed_high_cap_and_widget_rule():
     assert feed["data"]["plans"][0]["locked_features"] == ["WhatsFlow AI Assistant & Automation"]
 
 
+def test_account_ai_tone_and_plain_english_rule():
+    import auth
+    import sales_agent
+
+    assert "RBAC" in sales_agent.PLAIN_ENGLISH_NON_DEV_RULE
+    assert "custom staff roles" in sales_agent.PLAIN_ENGLISH_NON_DEV_RULE
+    assert "developer_technical" in sales_agent.TONE_INSTRUCTIONS
+
+    admin_tok = auth.create_user_token(1, "admin@test.com", "super_admin", "Dev")
+    with patch("api.ensure_schema_updates"), \
+         patch("api.get_conn") as mock_conn:
+        cur = mock_conn.return_value.__enter__.return_value.cursor.return_value.__enter__.return_value
+        res = client.patch(
+            "/api/v1/account/ai-tone",
+            json={"preferred_ai_tone": "friendly_lagos"},
+            headers={"Authorization": f"Bearer {admin_tok}"},
+        )
+    assert res.status_code == 200
+    assert res.json()["preferred_ai_tone"] == "friendly_lagos"
+    assert any("preferred_ai_tone" in str(call[0][0]) for call in cur.execute.call_args_list)
+
+
 
 
 

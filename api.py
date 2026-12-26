@@ -338,6 +338,10 @@ class NotificationPrefsUpdateRequest(BaseModel):
     notify_setup_help: Optional[bool] = None
 
 
+class AccountAiToneUpdateRequest(BaseModel):
+    preferred_ai_tone: AiTone
+
+
 class AdminBulkNotificationsRequest(BaseModel):
     enabled: bool
 
@@ -1242,12 +1246,14 @@ def get_auth_status(authorization: Optional[str] = Header(default=None)) -> dict
                     """
                     SELECT COALESCE(email_verified, TRUE), COALESCE(phone, ''),
                            COALESCE(notification_prefs, '{}'), COALESCE(status, 'active'),
-                           COALESCE(avatar_url, '')
+                           COALESCE(avatar_url, ''), COALESCE(preferred_ai_tone, '')
                     FROM whatsflow_users WHERE id = %s
                     """,
                     (uid,),
                 )
                 u_extra = cur.fetchone()
+            default_tone = "developer_technical" if auth.is_super_admin_actor(actor) else "friendly_lagos"
+            saved_tone = (u_extra[5] or "").strip() if (u_extra and len(u_extra) > 5) else ""
             store_meta = {
                 "allowed_store_limit": summary["allowed_store_limit"],
                 "owned_store_count": summary["owned_store_count"],
@@ -1265,6 +1271,7 @@ def get_auth_status(authorization: Optional[str] = Header(default=None)) -> dict
                 ),
                 "status": (u_extra[3] or "active") if u_extra else "active",
                 "avatar_url": (u_extra[4] or None) if (u_extra and len(u_extra) > 4) else None,
+                "preferred_ai_tone": saved_tone or default_tone,
             }
         except Exception:
             store_meta = None
@@ -1890,6 +1897,21 @@ def update_my_notification_prefs(payload: NotificationPrefsUpdateRequest, actor:
                 current[k] = bool(val)
         cur.execute("UPDATE whatsflow_users SET notification_prefs = %s WHERE id = %s", (json.dumps(current), uid))
     return {"ok": True, "notification_prefs": current}
+
+
+@app.patch("/api/v1/account/ai-tone", tags=["Account"], dependencies=[Depends(auth.require_owner)])
+def update_my_ai_tone(payload: AccountAiToneUpdateRequest, actor: dict = Depends(auth.get_auth_actor)) -> dict:
+    """Update the logged-in user's personal WhatsApp AI tone (Super Admin / Developer vs normal tones)."""
+    uid = actor.get("user_id")
+    if uid is None:
+        raise HTTPException(status_code=400, detail="Sign in with your email account to update your AI tone.")
+    ensure_schema_updates()
+    with get_conn() as conn, conn.cursor() as cur:
+        cur.execute(
+            "UPDATE whatsflow_users SET preferred_ai_tone = %s WHERE id = %s",
+            (payload.preferred_ai_tone, uid),
+        )
+    return {"ok": True, "preferred_ai_tone": payload.preferred_ai_tone}
 
 
 @app.post("/api/v1/account/avatar", tags=["Account"], dependencies=[Depends(auth.require_owner)])

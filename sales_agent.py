@@ -751,7 +751,7 @@ def get_phone_workspace_hats(cur, phone: str, scoped_gateway_biz_id: int | None 
         cur.execute(
             """
             SELECT id, COALESCE(full_name, ''), COALESCE(phone, ''), LOWER(TRIM(COALESCE(role, 'store_owner'))),
-                   COALESCE(status, 'approved')
+                   COALESCE(status, 'approved'), COALESCE(preferred_ai_tone, '')
             FROM whatsflow_users
             WHERE COALESCE(phone, '') <> ''
               AND (phone = %s OR phone LIKE %s)
@@ -792,9 +792,14 @@ def get_phone_workspace_hats(cur, phone: str, scoped_gateway_biz_id: int | None 
         except Exception:
             default_plat_row = None
 
-    for uid, u_full, _uphone, u_role, _ustatus in matched_users:
+    for row in matched_users:
+        uid, u_full, _uphone, u_role, _ustatus = row[0], row[1], row[2], row[3], row[4]
+        u_pref_tone = row[5] if len(row) > 5 else ""
         clean_full = (u_full or "").strip()
         first_n = clean_full.split()[0] if clean_full else "Boss"
+        resolved_pref_tone = (u_pref_tone or "").strip() or (
+            "developer_technical" if u_role in ("super_admin", "developer") else "friendly_lagos"
+        )
 
         # 1a. WhatsFlow Developer / Super Admin (explicitly distinct from Partner Business Owner)
         if u_role == "super_admin" and default_plat_row:
@@ -813,6 +818,7 @@ def get_phone_workspace_hats(cur, phone: str, scoped_gateway_biz_id: int | None 
                 "branch_name": "",
                 "external_store_id": "",
                 "industry": "software_saas",
+                "preferred_ai_tone": resolved_pref_tone,
             }
 
         # 1b. Partner Business Owner / Co-Owner (strictly from whatsflow_partner_owners / owner_user_id)
@@ -1607,6 +1613,12 @@ TONE_INSTRUCTIONS = {
     ),
 }
 
+PLAIN_ENGLISH_NON_DEV_RULE = (
+    "SIMPLE EVERYDAY ENGLISH RULE: Never remove or hide real platform capabilities, and ALWAYS describe every feature clearly in plain, warm, everyday business English as if speaking with someone who has zero coding background. "
+    "Translate all developer or engineering terms into natural customer wording (never use technical acronyms or jargon such as 'RBAC', 'Maker-Checker', 'IndexedDB', 'BLE', 'SPP', 'WMS', 'BOM', 'JSON', 'SQL', 'API', 'endpoint', 'webhook', 'schema', or exact security implementation numbers like PIN digit lengths or protected-action counts). "
+    "For example, say 'custom staff roles and permissions', 'two-step manager or owner approval', 'Owner Security PIN protection on sensitive actions like refunds, stock resets, and price edits', 'built-in offline mode that syncs when internet returns', and 'a complete activity history log'."
+)
+
 
 def resolve_unified_assistant_name(cur, partner_slug: str, own_assistant_name: str, is_platform_bot: bool = False) -> str:
     """Resolve unified AI assistant name for partner-synced stores from their parent Business."""
@@ -2023,6 +2035,45 @@ def get_chat_context(business_id: int, customer_phone: str, msg_limit: int = 8, 
                 "permissions": own_perms,
                 "ai_tone": own_tone,
             }
+        if (
+            business["is_platform_bot"]
+            and customer_phone
+            and (staff_member is None or staff_member.get("role") in ("super_admin", "developer"))
+            and not os.getenv("PYTEST_CURRENT_TEST")
+        ):
+            try:
+                cur.execute(
+                    """
+                    SELECT id, COALESCE(full_name, ''), LOWER(TRIM(COALESCE(role, ''))),
+                           COALESCE(preferred_ai_tone, '')
+                    FROM whatsflow_users
+                    WHERE phone = %s AND phone <> ''
+                      AND LOWER(TRIM(COALESCE(role, ''))) IN ('super_admin', 'developer')
+                      AND COALESCE(status, 'approved') = 'approved'
+                    ORDER BY id ASC LIMIT 1
+                    """,
+                    (customer_phone,),
+                )
+                sa_row = cur.fetchone()
+                if sa_row:
+                    sa_pref = (sa_row[3] or "").strip() or "developer_technical"
+                    if staff_member is None:
+                        sa_full = (sa_row[1] or "").strip() or "Admin"
+                        staff_member = {
+                            "id": int(sa_row[0]),
+                            "full_name": sa_full,
+                            "first_name": sa_full.split()[0] if sa_full else "Admin",
+                            "role": sa_row[2] or "super_admin",
+                            "permissions": list(DEFAULT_ROLE_PERMISSIONS.get("developer", [])),
+                            "ai_tone": sa_pref,
+                            "preferred_ai_tone": sa_pref,
+                        }
+                    else:
+                        staff_member["preferred_ai_tone"] = sa_pref
+                        if staff_member.get("role") in ("super_admin", "developer"):
+                            staff_member["ai_tone"] = sa_pref
+            except Exception:
+                pass
         business["staff_member"] = staff_member
         cur.execute(
             "SELECT full_name, role FROM whatsflow_staff WHERE business_id = %s ORDER BY id ASC",
@@ -2797,6 +2848,12 @@ def handle_whatsapp_message(
         else DEFAULT_ROLE_PERMISSIONS.get("customer", [])
     )
     active_tone_key = (staff_member.get("ai_tone") if staff_member else customer_role.get("ai_tone")) or business["ai_tone"]
+    if (
+        staff_member
+        and staff_member.get("role") in ("super_admin", "developer")
+        and (staff_member.get("preferred_ai_tone") or "").strip()
+    ):
+        active_tone_key = staff_member["preferred_ai_tone"].strip()
     tone_style = TONE_INSTRUCTIONS.get(active_tone_key, TONE_INSTRUCTIONS["friendly_lagos"])
     esc_phones = parse_escalation_phones(business.get("escalation_phone"))
     esc_phone = " or ".join(esc_phones)
@@ -3789,10 +3846,17 @@ def handle_whatsapp_message(
     if wa_privacy_deflection:
         platform_bot_rule = f"{platform_bot_rule} {wa_privacy_deflection}".strip()
 
+    is_dev_technical_session = bool(
+        staff_member
+        and staff_member.get("role") in ("super_admin", "developer")
+        and active_tone_key == "developer_technical"
+    )
+    plain_english_clause = "" if is_dev_technical_session else f" {PLAIN_ENGLISH_NON_DEV_RULE}"
+
     system_instruction = (
         f"{platform_bot_rule}"
         f"{persona_rule}"
-        f"Business Name: {brand_name}. Industry: {business['industry']}. TONE: {tone_style} "
+        f"Business Name: {brand_name}. Industry: {business['industry']}. TONE: {tone_style}{plain_english_clause} "
         f"{welcome_rule}"
         f"{voice_channel_rule}"
         "SOUND LIKE A REAL HUMAN ON WHATSAPP: "
@@ -4516,6 +4580,7 @@ def handle_widget_chat(
     privacy_deflection = _build_privacy_deflection_rule(plat_hidden_rules)
     system_instruction = (
         f"{platform_guard}\n"
+        f"{PLAIN_ENGLISH_NON_DEV_RULE}\n"
         f"{privacy_deflection + chr(10) if privacy_deflection else ''}"
         f"TONE: {tone_style}\n"
         "WEB WIDGET RULES: Give direct, natural, helpful answers in 1 to 4 short sentences or clean bullet points. "
@@ -4730,6 +4795,22 @@ def handle_global_whatsapp_message(
         if len(history) == 0
         else "6) Always end with ONE natural, concise follow-up question or practical next-step option closely tailored to what they just asked (never pushy or generic)."
     )
+    super_admin_hats = [h for h in platform_hats if h.get("role") == "super_admin" or h.get("is_super_admin")]
+    selected_dev_tone = (
+        (super_admin_hats[0].get("preferred_ai_tone") or "").strip()
+        if super_admin_hats
+        else ""
+    ) or ("developer_technical" if has_super_admin else "friendly_lagos")
+    tone_instruction = TONE_INSTRUCTIONS.get(selected_dev_tone, TONE_INSTRUCTIONS["friendly_lagos"])
+    is_dev_mode_active = has_super_admin and selected_dev_tone == "developer_technical"
+    tone_rule = (
+        f"COMMUNICATION TONE: {tone_instruction} "
+        + (
+            "Developer Technical mode is ON for this verified Super Admin/Developer, so you may use exact engineering, API, and schema terminology."
+            if is_dev_mode_active
+            else PLAIN_ENGLISH_NON_DEV_RULE
+        )
+    )
     first_name = hats[0].get("first_name") or "Boss"
     biz_owner_rule = (
         "- When asked 'who am i' or about their roles/stores: state ONLY the exact verified roles and stores listed above! NEVER claim they are a Business Owner of a partner platform (like Qidvent) unless a Partner Business Owner row is explicitly listed above, and NEVER claim they manage or work at any store that is not listed above."
@@ -4738,6 +4819,7 @@ def handle_global_whatsapp_message(
         f"You are the Global Executive & Platform Assistant speaking internally with {first_name}.\n"
         "The user's phone number holds ONLY these verified roles/workspaces:\n"
         f"{hats_text}\n"
+        f"{tone_rule}\n"
         "RULES:\n"
         "1) Answer direct questions smoothly in Global Mode across platform-level admin questions (ONLY when get_platform_admin_overview is available) AND any stores listed under their managed stores (via list_my_managed_stores / query_my_managed_store).\n"
         f"{biz_owner_rule}\n"

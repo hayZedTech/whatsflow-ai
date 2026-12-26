@@ -21,6 +21,72 @@ DEFAULT_ROLE_PERMISSIONS: dict[str, list[str]] = {
     "customer": ["table:products", "table:branches", "table:services", "table:catalog"],
 }
 
+BUSINESS_PERMISSION_CATALOG: list[dict[str, str]] = [
+    {
+        "key": "share_owner_name",
+        "label": "Business Owner / Founder Name",
+        "desc": "Allow the AI to reveal the personal name of the business owner or founder when asked.",
+    },
+    {
+        "key": "share_developer_name",
+        "label": "Platform / Software Developer Name",
+        "desc": "Allow the AI to share the developer or engineering credit when asked.",
+    },
+    {
+        "key": "share_pricing_plans",
+        "label": "Subscription Plans & Pricing",
+        "desc": "Allow the AI to share exact plan tiers, prices, and billing details.",
+    },
+    {
+        "key": "share_public_stores",
+        "label": "Public Partner Stores Directory",
+        "desc": "Allow the AI to list publicly opted-in stores, branches, and store catalogs.",
+    },
+    {
+        "key": "share_support_contact",
+        "label": "Direct Support Phone / Email",
+        "desc": "Allow the AI to share direct support phone numbers and support email addresses.",
+    },
+    {
+        "key": "share_onboarding_links",
+        "label": "Registration & Portal Links",
+        "desc": "Allow the AI to share direct website, signup, pricing page, or app download links.",
+    },
+    {
+        "key": "view_platform_stats",
+        "label": "Platform Store Counts & Admin Stats",
+        "desc": "Allow internal roles to inspect platform-wide store counts and subscription analytics.",
+    },
+]
+
+BUSINESS_DEFAULT_ROLE_PERMISSIONS: dict[str, list[str]] = {
+    "business_owner": [
+        "share_owner_name",
+        "share_developer_name",
+        "share_pricing_plans",
+        "share_public_stores",
+        "share_support_contact",
+        "share_onboarding_links",
+        "view_platform_stats",
+    ],
+    "store_owner": [
+        "share_owner_name",
+        "share_developer_name",
+        "share_pricing_plans",
+        "share_public_stores",
+        "share_support_contact",
+        "share_onboarding_links",
+    ],
+    "customer": [
+        "share_owner_name",
+        "share_developer_name",
+        "share_pricing_plans",
+        "share_public_stores",
+        "share_support_contact",
+        "share_onboarding_links",
+    ],
+}
+
 _pool: ThreadedConnectionPool | None = None
 
 

@@ -125,10 +125,24 @@ export default function BusinessOwnerPortalPage() {
   const [coOwners, setCoOwners] = useState<CoOwnerRow[]>([]);
   const [helpRequests, setHelpRequests] = useState<BusinessHelpRequest[]>([]);
 
-  const [activeTab, setActiveTab] = useState<"stores" | "config" | "support">("stores");
+  const [activeTab, setActiveTab] = useState<"stores" | "roles" | "config" | "support">("stores");
   const [loadingBusinesses, setLoadingBusinesses] = useState(false);
   const [loadingStores, setLoadingStores] = useState(false);
   const [loadingHelp, setLoadingHelp] = useState(false);
+
+  // Business Roles & AI Disclosure Permissions
+  const [bizRolesCatalog, setBizRolesCatalog] = useState<Array<{ key: string; label: string; desc: string }>>([]);
+  const [bizRolePerms, setBizRolePerms] = useState<Record<string, { permissions: string[]; ai_tone: string }>>({});
+  const [bizCustomRules, setBizCustomRules] = useState<Array<{ id: number; perm_key: string; label: string; description: string }>>([]);
+  const [loadingBizRoles, setLoadingBizRoles] = useState(false);
+  const [selectedBizRoleKey, setSelectedBizRoleKey] = useState<string>("customer");
+  const [savingBizRole, setSavingBizRole] = useState(false);
+  const [togglingPermKey, setTogglingPermKey] = useState<string | null>(null);
+  const [newBizRoleName, setNewBizRoleName] = useState("");
+  const [creatingBizRole, setCreatingBizRole] = useState(false);
+  const [newRuleLabel, setNewRuleLabel] = useState("");
+  const [newRuleDesc, setNewRuleDesc] = useState("");
+  const [creatingRule, setCreatingRule] = useState(false);
 
   const [notice, setNotice] = useState("");
   const [errorMsg, setErrorMsg] = useState("");
@@ -308,22 +322,33 @@ export default function BusinessOwnerPortalPage() {
       setStores([]);
       setCoOwners([]);
       setHelpRequests([]);
+      setBizRolePerms({});
+      setBizCustomRules([]);
       return;
     }
     setLoadingStores(true);
     setLoadingHelp(true);
+    setLoadingBizRoles(true);
     try {
-      const [sRes, hRes, cRes] = await Promise.all([
+      const [sRes, hRes, cRes, rRes] = await Promise.all([
         apiFetch(`/api/v1/business-portal/businesses/${encodeURIComponent(slug)}/stores`),
         apiFetch(`/api/v1/business-portal/businesses/${encodeURIComponent(slug)}/help-requests`),
         apiFetch(`/api/v1/business-portal/businesses/${encodeURIComponent(slug)}/co-owners`),
+        apiFetch(`/api/v1/business-portal/businesses/${encodeURIComponent(slug)}/roles`),
       ]);
       if (sRes.ok) setStores(await sRes.json());
       if (hRes.ok) setHelpRequests(await hRes.json());
       if (cRes.ok) setCoOwners(await cRes.json());
+      if (rRes.ok) {
+        const rData = await rRes.json();
+        setBizRolesCatalog(Array.isArray(rData.catalog) ? rData.catalog : []);
+        setBizRolePerms(rData.roles || {});
+        setBizCustomRules(Array.isArray(rData.custom_permissions) ? rData.custom_permissions : []);
+      }
     } finally {
       setLoadingStores(false);
       setLoadingHelp(false);
+      setLoadingBizRoles(false);
     }
   }, []);
 
@@ -612,6 +637,130 @@ export default function BusinessOwnerPortalPage() {
       setErrorMsg(err instanceof Error ? err.message : "Save failed.");
     } finally {
       setSavingFieldKey(null);
+    }
+  }
+
+  async function saveBusinessRoleConfig(roleKey: string, nextPerms: string[], nextTone: string, permKey?: string) {
+    if (!activeBiz) return;
+    if (permKey) setTogglingPermKey(permKey);
+    else setSavingBizRole(true);
+    setErrorMsg("");
+    try {
+      const res = await apiFetch(
+        `/api/v1/business-portal/businesses/${encodeURIComponent(activeBiz.slug)}/roles`,
+        {
+          method: "PUT",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            role: roleKey,
+            permissions: nextPerms,
+            ai_tone: nextTone || "formal",
+          }),
+        }
+      );
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.detail || "Could not update role permissions.");
+      setBizRolePerms((prev) => ({
+        ...prev,
+        [data.role]: { permissions: data.permissions || [], ai_tone: data.ai_tone || nextTone || "formal" },
+      }));
+      setNotice(`Updated AI disclosure permissions for "${roleKey.replace(/_/g, " ")}".`);
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : "Failed saving role.");
+    } finally {
+      setSavingBizRole(false);
+      setTogglingPermKey(null);
+    }
+  }
+
+  async function handleCreateBizCustomRole(e: React.FormEvent) {
+    e.preventDefault();
+    if (!activeBiz || !newBizRoleName.trim() || creatingBizRole) return;
+    const cleanKey = newBizRoleName.trim().toLowerCase().replace(/[^a-z0-9]+/g, "_").replace(/^_|_$/g, "");
+    if (cleanKey.length < 2) {
+      setErrorMsg("Role name must have at least 2 alphanumeric characters.");
+      return;
+    }
+    setCreatingBizRole(true);
+    setErrorMsg("");
+    try {
+      const defaultPerms = ["share_pricing_plans", "share_public_stores", "share_support_contact", "share_onboarding_links"];
+      await saveBusinessRoleConfig(cleanKey, defaultPerms, "formal");
+      setSelectedBizRoleKey(cleanKey);
+      setNewBizRoleName("");
+    } finally {
+      setCreatingBizRole(false);
+    }
+  }
+
+  async function handleDeleteBizCustomRole(roleKey: string) {
+    if (!activeBiz) return;
+    setErrorMsg("");
+    try {
+      const res = await apiFetch(
+        `/api/v1/business-portal/businesses/${encodeURIComponent(activeBiz.slug)}/roles/${encodeURIComponent(roleKey)}`,
+        { method: "DELETE" }
+      );
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(data.detail || "Could not delete role.");
+      setBizRolePerms((prev) => {
+        const next = { ...prev };
+        delete next[roleKey];
+        return next;
+      });
+      if (selectedBizRoleKey === roleKey) setSelectedBizRoleKey("customer");
+      setNotice(`Deleted custom role "${roleKey.replace(/_/g, " ")}".`);
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : "Delete failed.");
+    }
+  }
+
+  async function handleAddBizCustomRule(e: React.FormEvent) {
+    e.preventDefault();
+    if (!activeBiz || newRuleLabel.trim().length < 2 || creatingRule) return;
+    setCreatingRule(true);
+    setErrorMsg("");
+    try {
+      const res = await apiFetch(
+        `/api/v1/business-portal/businesses/${encodeURIComponent(activeBiz.slug)}/permissions`,
+        {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            label: newRuleLabel.trim(),
+            description: newRuleDesc.trim(),
+          }),
+        }
+      );
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.detail || "Could not add custom rule.");
+      setBizCustomRules((prev) => [...prev, data]);
+      setNewRuleLabel("");
+      setNewRuleDesc("");
+      setNotice(`Added custom disclosure rule "${data.label}". Toggle it ON or OFF for each role below.`);
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : "Failed creating rule.");
+    } finally {
+      setCreatingRule(false);
+    }
+  }
+
+  async function handleDeleteBizCustomRule(permKey: string, label: string) {
+    if (!activeBiz) return;
+    setErrorMsg("");
+    try {
+      const res = await apiFetch(
+        `/api/v1/business-portal/businesses/${encodeURIComponent(activeBiz.slug)}/permissions/${encodeURIComponent(permKey)}`,
+        { method: "DELETE" }
+      );
+      if (!res.ok) {
+        const err = await res.json().catch(() => ({}));
+        throw new Error(err.detail || "Could not delete custom rule.");
+      }
+      setBizCustomRules((prev) => prev.filter((r) => r.perm_key !== permKey));
+      setNotice(`Removed custom rule "${label}".`);
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : "Delete failed.");
     }
   }
 
@@ -1370,6 +1519,7 @@ export default function BusinessOwnerPortalPage() {
               <div className="flex flex-wrap gap-2">
                 {[
                   { id: "stores" as const, label: `Stores & Owners (${stores.length})`, badge: activeBiz.locked_stores },
+                  { id: "roles" as const, label: "Roles & Permissions", badge: 0 },
                   { id: "config" as const, label: "Unified AI & Business APIs", badge: 0 },
                   {
                     id: "support" as const,
@@ -1626,7 +1776,296 @@ export default function BusinessOwnerPortalPage() {
               </div>
             )}
 
-            {/* TAB 2: UNIFIED AI, CO-OWNERS & SENSITIVE VAULT */}
+            {/* TAB 2: BUSINESS ROLES & AI PERMISSIONS */}
+            {activeTab === "roles" && (() => {
+              const baseRoleOrder = ["customer", "store_owner", "business_owner"];
+              const defaultRolesSet = new Set(baseRoleOrder);
+              const roleLabelsMap: Record<string, { title: string; subtitle: string }> = {
+                customer: {
+                  title: "Public Visitors / Customers",
+                  subtitle: "Website chatbox & public WhatsApp visitors",
+                },
+                store_owner: {
+                  title: "Store Owners",
+                  subtitle: `Synced store owners under ${activeBiz.name}`,
+                },
+                business_owner: {
+                  title: "Business Owners & Co-Owners",
+                  subtitle: "Platform admins & co-owners",
+                },
+              };
+              const orderedRoles = baseRoleOrder
+                .filter((k) => k in bizRolePerms)
+                .concat(Object.keys(bizRolePerms).filter((k) => !baseRoleOrder.includes(k)));
+              const activeRoleKey = bizRolePerms[selectedBizRoleKey] ? selectedBizRoleKey : (orderedRoles[0] || "customer");
+              const currentRoleCfg = bizRolePerms[activeRoleKey] || { permissions: [], ai_tone: "formal" };
+              const activePerms = currentRoleCfg.permissions || [];
+              const allRuleItems = [
+                ...bizRolesCatalog.filter((item) => item.key !== "view_platform_stats" || activeRoleKey === "business_owner" || !defaultRolesSet.has(activeRoleKey)),
+                ...bizCustomRules.map((cr) => ({
+                  key: cr.perm_key,
+                  label: cr.label,
+                  desc: cr.description || `Allow the AI to share details about ${cr.label}.`,
+                  isCustom: true,
+                })),
+              ];
+              const hiddenItems = allRuleItems.filter((r) => !activePerms.includes(r.key));
+
+              return (
+                <div className="space-y-4">
+                  <div className="bg-white dark:bg-slate-900 rounded-2xl border border-gray-200 dark:border-slate-800 p-4 sm:p-5 space-y-4">
+                    <div className="flex flex-wrap items-center justify-between gap-3">
+                      <div>
+                        <div className="flex items-center gap-2 flex-wrap">
+                          <h2 className="text-sm font-extrabold">
+                            {activeBiz.name} Roles &amp; AI Disclosure Permissions
+                          </h2>
+                          <SectionSyncBadge busy={loadingBizRoles} label="Syncing Roles..." />
+                        </div>
+                        <p className="text-xs text-gray-500 dark:text-slate-400 mt-0.5">
+                          Control exactly what the AI is allowed to share for each audience. Anything toggled OFF stays private: the AI will generalize cleanly and offer to connect the user with Support or an Admin (for example via WhatsApp).
+                        </p>
+                      </div>
+                      <form onSubmit={handleCreateBizCustomRole} className="flex items-center gap-2">
+                        <input
+                          value={newBizRoleName}
+                          onChange={(e) => setNewBizRoleName(e.target.value)}
+                          placeholder="Custom role (e.g. Sales Partner)"
+                          className="bg-gray-50 dark:bg-slate-800 border border-gray-300 dark:border-slate-700 rounded-xl px-3 py-1.5 text-xs"
+                        />
+                        <button
+                          type="submit"
+                          disabled={creatingBizRole || !newBizRoleName.trim()}
+                          className="px-3 py-1.5 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-extrabold cursor-pointer disabled:opacity-50 shrink-0"
+                        >
+                          <ButtonLoader busy={creatingBizRole} busyText="Adding..." idleText="+ Custom Role" />
+                        </button>
+                      </form>
+                    </div>
+
+                    {loadingBizRoles && orderedRoles.length === 0 ? (
+                      <CardGridSkeleton count={3} label="Loading roles & permissions..." />
+                    ) : (
+                      <>
+                        {/* Role Selector Cards */}
+                        <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+                          {orderedRoles.map((rKey) => {
+                            const meta = roleLabelsMap[rKey];
+                            const selected = rKey === activeRoleKey;
+                            const rPermsCount = (bizRolePerms[rKey]?.permissions || []).length;
+                            return (
+                              <div
+                                key={rKey}
+                                className={`rounded-xl border p-3 transition flex items-start justify-between gap-2 ${
+                                  selected
+                                    ? "bg-sky-50/90 dark:bg-sky-950/40 border-sky-400 dark:border-sky-500 ring-1 ring-sky-400/50"
+                                    : "bg-gray-50/70 dark:bg-slate-800/50 border-gray-200 dark:border-slate-700 hover:border-sky-300"
+                                }`}
+                              >
+                                <button
+                                  type="button"
+                                  onClick={() => setSelectedBizRoleKey(rKey)}
+                                  className="text-left min-w-0 flex-1 cursor-pointer"
+                                >
+                                  <div className="text-xs font-extrabold text-gray-900 dark:text-white truncate">
+                                    {meta?.title || rKey.replace(/_/g, " ").replace(/\b\w/g, (c) => c.toUpperCase())}
+                                  </div>
+                                  <div className="text-[11px] text-gray-500 dark:text-slate-400 mt-0.5 truncate">
+                                    {meta?.subtitle || "Custom Business AI role"}
+                                  </div>
+                                  <div className="text-[10px] font-bold text-sky-700 dark:text-sky-300 mt-1">
+                                    {rPermsCount} allowed rule(s)
+                                  </div>
+                                </button>
+                                {!defaultRolesSet.has(rKey) && (
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      setConfirmNotes("");
+                                      setConfirmState({
+                                        title: `Delete Custom Role "${rKey.replace(/_/g, " ")}"?`,
+                                        message: "Delete this custom Business AI role and its permission settings?",
+                                        confirmLabel: "Yes, Delete Role",
+                                        tone: "rose",
+                                        onConfirm: async () => handleDeleteBizCustomRole(rKey),
+                                      });
+                                    }}
+                                    className="px-2 py-0.5 rounded-lg bg-rose-50 dark:bg-rose-950/40 text-rose-700 dark:text-rose-300 text-[10px] font-bold cursor-pointer shrink-0"
+                                  >
+                                    Delete
+                                  </button>
+                                )}
+                              </div>
+                            );
+                          })}
+                        </div>
+
+                        {/* Role AI Tone + Behavior Preview */}
+                        <div className="grid grid-cols-1 lg:grid-cols-12 gap-3 items-center rounded-xl border border-gray-200 dark:border-slate-700 bg-slate-50/70 dark:bg-slate-800/40 p-3.5">
+                          <div className="lg:col-span-5 space-y-1">
+                            <label className="block text-[11px] font-extrabold uppercase tracking-wide">
+                              AI Tone for {roleLabelsMap[activeRoleKey]?.title || activeRoleKey.replace(/_/g, " ")}
+                            </label>
+                            <div className="flex items-center gap-2">
+                              <select
+                                value={currentRoleCfg.ai_tone || "formal"}
+                                onChange={(e) => {
+                                  const nextTone = e.target.value;
+                                  void saveBusinessRoleConfig(activeRoleKey, activePerms, nextTone);
+                                }}
+                                disabled={savingBizRole}
+                                className="flex-1 bg-white dark:bg-slate-900 border border-gray-300 dark:border-slate-700 rounded-xl px-3 py-2 text-xs font-semibold"
+                              >
+                                <option value="formal">Formal / Corporate</option>
+                                <option value="friendly_lagos">Warm &amp; Friendly</option>
+                                <option value="concise">Short &amp; Concise</option>
+                                <option value="luxury">Luxury Concierge</option>
+                                <option value="informal">Casual &amp; Relaxed</option>
+                                <option value="playful">Funny &amp; Playful</option>
+                              </select>
+                              {savingBizRole && <SectionSyncBadge busy label="Saving..." />}
+                            </div>
+                          </div>
+                          <div className="lg:col-span-7 rounded-xl bg-white dark:bg-slate-900 border border-amber-200 dark:border-amber-500/30 p-3 text-[11px]">
+                            {hiddenItems.length === 0 ? (
+                              <div className="text-emerald-700 dark:text-emerald-300 font-semibold">
+                                All listed categories are currently <strong>Allowed</strong> for this role. Flip any toggle below to hide sensitive info from the AI.
+                              </div>
+                            ) : (
+                              <div className="space-y-1">
+                                <div className="font-extrabold text-amber-800 dark:text-amber-300">
+                                  Hidden from {roleLabelsMap[activeRoleKey]?.title || activeRoleKey} ({hiddenItems.length}):
+                                </div>
+                                <div className="text-gray-600 dark:text-slate-300">
+                                  {hiddenItems.map((h) => h.label).join(", ")} &rarr; AI generalizes politely and invites the user to contact Support or an Admin via WhatsApp.
+                                </div>
+                              </div>
+                            )}
+                          </div>
+                        </div>
+
+                        {/* Disclosure Toggle Switches Grid */}
+                        <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+                          {allRuleItems.map((rule) => {
+                            const allowed = activePerms.includes(rule.key);
+                            const busy = togglingPermKey === rule.key;
+                            const isCustomRule = Boolean("isCustom" in rule && rule.isCustom);
+                            return (
+                              <div
+                                key={rule.key}
+                                className={`rounded-2xl border p-3.5 flex items-start justify-between gap-3 transition ${
+                                  allowed
+                                    ? "bg-white dark:bg-slate-900 border-emerald-200 dark:border-emerald-500/30"
+                                    : "bg-amber-50/40 dark:bg-slate-800/60 border-amber-200 dark:border-amber-500/30"
+                                }`}
+                              >
+                                <div className="min-w-0 space-y-1">
+                                  <div className="flex items-center gap-2 flex-wrap">
+                                    <span className="text-xs font-extrabold text-gray-900 dark:text-white">
+                                      {rule.label}
+                                    </span>
+                                    <span
+                                      className={`px-2 py-0.5 rounded-full text-[10px] font-bold uppercase ${
+                                        allowed
+                                          ? "bg-emerald-100 text-emerald-800 dark:bg-emerald-950/60 dark:text-emerald-200"
+                                          : "bg-amber-100 text-amber-800 dark:bg-amber-950/60 dark:text-amber-200"
+                                      }`}
+                                    >
+                                      {allowed ? "Allowed" : "Hidden -> Support"}
+                                    </span>
+                                  </div>
+                                  <p className="text-[11px] text-gray-500 dark:text-slate-300 leading-relaxed">
+                                    {rule.desc}
+                                  </p>
+                                  {isCustomRule && (
+                                    <button
+                                      type="button"
+                                      onClick={() => {
+                                        setConfirmNotes("");
+                                        setConfirmState({
+                                          title: `Remove Custom Rule "${rule.label}"?`,
+                                          message: `Delete "${rule.label}" from ${activeBiz.name} disclosure controls?`,
+                                          confirmLabel: "Yes, Remove Rule",
+                                          tone: "rose",
+                                          onConfirm: async () => handleDeleteBizCustomRule(rule.key, rule.label),
+                                        });
+                                      }}
+                                      className="text-[10px] font-bold text-rose-600 dark:text-rose-400 hover:underline cursor-pointer"
+                                    >
+                                      Remove Custom Rule
+                                    </button>
+                                  )}
+                                </div>
+
+                                <button
+                                  type="button"
+                                  role="switch"
+                                  aria-checked={allowed}
+                                  disabled={busy || savingBizRole}
+                                  onClick={() => {
+                                    const nextPerms = allowed
+                                      ? activePerms.filter((p) => p !== rule.key)
+                                      : [...activePerms, rule.key];
+                                    void saveBusinessRoleConfig(
+                                      activeRoleKey,
+                                      nextPerms,
+                                      currentRoleCfg.ai_tone || "formal",
+                                      rule.key
+                                    );
+                                  }}
+                                  className={`relative inline-flex h-6 w-11 shrink-0 cursor-pointer rounded-full border-2 border-transparent transition-colors duration-200 ease-in-out disabled:opacity-50 ${
+                                    allowed ? "bg-emerald-600" : "bg-slate-300 dark:bg-slate-700"
+                                  }`}
+                                >
+                                  <span
+                                    className={`pointer-events-none inline-block h-5 w-5 transform rounded-full bg-white shadow-sm ring-0 transition duration-200 ease-in-out ${
+                                      allowed ? "translate-x-5" : "translate-x-0"
+                                    }`}
+                                  />
+                                </button>
+                              </div>
+                            );
+                          })}
+                        </div>
+
+                        {/* Add Custom AI Disclosure Rule */}
+                        <form
+                          onSubmit={handleAddBizCustomRule}
+                          className="rounded-xl border border-dashed border-indigo-300 dark:border-indigo-500/40 bg-indigo-50/30 dark:bg-slate-800/40 p-3.5 space-y-2.5"
+                        >
+                          <div className="text-xs font-extrabold text-indigo-950 dark:text-indigo-100">
+                            + Add Custom Business Privacy / Disclosure Rule
+                          </div>
+                          <div className="grid grid-cols-1 sm:grid-cols-12 gap-2">
+                            <input
+                              value={newRuleLabel}
+                              onChange={(e) => setNewRuleLabel(e.target.value)}
+                              placeholder="Rule topic (e.g. Head Office Address, Wholesale Margin)"
+                              className="sm:col-span-4 bg-white dark:bg-slate-900 border border-gray-300 dark:border-slate-700 rounded-xl px-3 py-2 text-xs"
+                            />
+                            <input
+                              value={newRuleDesc}
+                              onChange={(e) => setNewRuleDesc(e.target.value)}
+                              placeholder="Optional description of what this controls..."
+                              className="sm:col-span-6 bg-white dark:bg-slate-900 border border-gray-300 dark:border-slate-700 rounded-xl px-3 py-2 text-xs"
+                            />
+                            <button
+                              type="submit"
+                              disabled={creatingRule || newRuleLabel.trim().length < 2}
+                              className="sm:col-span-2 px-3 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-extrabold cursor-pointer disabled:opacity-50"
+                            >
+                              <ButtonLoader busy={creatingRule} busyText="Adding..." idleText="Add Rule" />
+                            </button>
+                          </div>
+                        </form>
+                      </>
+                    )}
+                  </div>
+                </div>
+              );
+            })()}
+
+            {/* TAB 3: UNIFIED AI, CO-OWNERS & SENSITIVE VAULT */}
             {activeTab === "config" && (
               <div className="space-y-4">
                 {/* Card 1: Unified AI Identity & Greetings (Open to Primary Owner + Co-Owners) */}

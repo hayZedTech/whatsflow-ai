@@ -4608,6 +4608,124 @@ def test_role_separation_numbered_picker_topic_suggestions_and_wa_cta():
     assert "Set WhatsApp number in Admin" not in body
 
 
+def test_business_portal_roles_permissions_and_ai_deflection():
+    """Verify Business Owner Roles & Permissions endpoints, JSON hook scrubbing, and confident Support deflection."""
+    from unittest.mock import MagicMock
+    import auth as auth_mod
+    import sales_agent as sa
+
+    owner_tok = auth_mod.create_user_token(33, "jimohabdulquadri1960@gmail.com", "business_owner", "Jimoh")
+
+    # 1. GET & PUT Business Portal Roles & Custom Rules
+    mock_conn = MagicMock()
+    mock_cur = MagicMock()
+    mock_conn.__enter__.return_value = mock_conn
+    mock_conn.__exit__.return_value = False
+    mock_conn.cursor.return_value.__enter__.return_value = mock_cur
+    mock_conn.cursor.return_value.__exit__.return_value = False
+
+    # First call: _require_partner_owner_access -> platform row + primary check, then roles + custom rules
+    mock_cur.fetchone.side_effect = [
+        (1, "kedaf", "Kedaf", "https://kedaf.com", "", "", "sec", 40, "", "active", 33, True, True, "", False, ""),
+        (1, "kedaf", "Kedaf", "https://kedaf.com", "", "", "sec", 40, "", "active", 33, True, True, "", False, ""),
+        (1, "kedaf", "Kedaf", "https://kedaf.com", "", "", "sec", 40, "", "active", 33, True, True, "", False, ""),
+    ]
+    mock_cur.fetchall.side_effect = [
+        [("customer", "share_public_stores,share_support_contact", "formal")],  # whatsflow_role_permissions
+        [(7, "custom_office_address", "Head Office Address", "Control HQ address visibility", None)],  # custom_permissions
+    ]
+    with patch("api.get_conn", return_value=mock_conn), patch("api.ensure_schema_updates"):
+        get_res = client.get(
+            "/api/v1/business-portal/businesses/kedaf/roles",
+            headers={"Authorization": f"Bearer {owner_tok}"},
+        )
+        assert get_res.status_code == 200
+        g_json = get_res.json()
+        assert any(c["key"] == "share_owner_name" for c in g_json["catalog"])
+        assert g_json["roles"]["customer"]["permissions"] == ["share_public_stores", "share_support_contact"]
+        assert g_json["custom_permissions"][0]["perm_key"] == "custom_office_address"
+
+        put_res = client.put(
+            "/api/v1/business-portal/businesses/kedaf/roles",
+            headers={"Authorization": f"Bearer {owner_tok}"},
+            json={"role": "customer", "permissions": ["share_public_stores"], "ai_tone": "concise"},
+        )
+        assert put_res.status_code == 200
+        assert put_res.json()["permissions"] == ["share_public_stores"]
+
+        # Default role deletion must fail cleanly with 400
+        del_def = client.delete(
+            "/api/v1/business-portal/businesses/kedaf/roles/customer",
+            headers={"Authorization": f"Bearer {owner_tok}"},
+        )
+        assert del_def.status_code == 400
+
+    # 2. _filter_public_hook_data_by_perms strips disabled owner/pricing/link sections cleanly
+    sample_hook = {
+        "founder": {"name": "Hidden Founder Name"},
+        "plans": [{"name": "Enterprise", "monthly": 50000}],
+        "public_links": {"register": "https://kedaf.com/register"},
+        "features": ["POS", "Inventory"],
+    }
+    scrubbed = sa._filter_public_hook_data_by_perms(sample_hook, {"share_public_stores"})
+    assert "founder" not in scrubbed and "plans" not in scrubbed and "public_links" not in scrubbed
+    assert scrubbed["features"] == ["POS", "Inventory"]
+
+    # 3. handle_widget_chat with restricted Business policy omits hidden owner name & adds Support deflection rule
+    restricted_policy = {
+        "role": "customer",
+        "allowed_perms": {"share_pricing_plans"},  # owner, developer, public stores, contact, links all OFF
+        "hidden_rules": [
+            {"key": "share_owner_name", "label": "Business Owner / Founder Name", "desc": ""},
+            {"key": "share_public_stores", "label": "Public Partner Stores Directory", "desc": ""},
+        ],
+        "ai_tone": "formal",
+    }
+    plat_row = (
+        40, "Kedaf Platform AI", "software_saas", "Hello!", "formal", "+2348012345678",
+        "Lina", "Enterprise Commerce Suite.", "", "", "", "", "Hidden Boss Name", True,
+        "KEDAF", "x_api_key", "", "", "", "kedaf", "Hidden Dev Name", "priv@kedaf.com", True, "", "Kedaf Desk",
+    )
+    captured = {}
+
+    def _fake_gen(*, model, contents, config):
+        captured["contents"] = str(contents or "")
+        captured["sys"] = str(config.system_instruction or "")
+        captured["tools"] = [t.__name__ for t in (config.tools or [])]
+        return type("Resp", (), {"text": "Those founder details are private per company policy. Would you like to contact Support on WhatsApp for more information?\n[SUGGESTIONS: Talk to Support on WhatsApp | What does Kedaf offer?]"})()
+
+    fake_client = type("FakeClient", (), {"models": type("FakeModels", (), {"generate_content": staticmethod(_fake_gen)})()})()
+    with patch("sales_agent.get_conn") as mock_sa_conn, \
+         patch("sales_agent.search_business_catalog", return_value=[]), \
+         patch("sales_agent._load_platform_bot_policy", return_value=restricted_policy), \
+         patch("sales_agent.client", fake_client):
+        mock_sa_cur = mock_sa_conn.return_value.__enter__.return_value.cursor.return_value.__enter__.return_value
+        mock_sa_cur.fetchone.return_value = plat_row
+        res = sa.handle_widget_chat(40, "Who is your owner?", [], "customer")
+
+    assert "Hidden Boss Name" not in captured["contents"]
+    assert "Hidden Dev Name" not in captured["contents"]
+    assert "priv@kedaf.com" not in captured["contents"]
+    assert "list_registered_partner_stores" not in captured["tools"]
+    assert "OWNER PRIVACY & DISCLOSURE POLICY" in captured["sys"]
+    assert "contact Support or the Admin" in captured["sys"]
+    assert "WhatsApp" in res["reply"]
+
+    # 4. Standalone central /embed/widget.js includes dismissible launcher, 2-tab explorer, store picker & no admin text
+    embed_resp = client.get("/embed/widget.js")
+    assert embed_resp.status_code == 200
+    ejs = embed_resp.text
+    assert "Hide chat button" in ejs
+    assert "Hide until page refresh" in ejs
+    assert "Ask About a Store" in ejs
+    assert "Search store name or #CODE..." in ejs
+    assert "WhatsApp chat is not available at the moment. Please try again later." in ejs
+    assert "Set WhatsApp number in Admin" not in ejs
+    assert "localStorage" not in ejs
+
+
+
+
 
 
 

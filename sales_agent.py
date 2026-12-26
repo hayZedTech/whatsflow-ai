@@ -21,7 +21,15 @@ import httpx
 import psycopg2
 from pypdf import PdfReader
 from catalog_rag import _validate_public_http_url, search_business_catalog
-from db import DEFAULT_ROLE_PERMISSIONS, ensure_schema_updates, get_conn, normalize_phone, parse_escalation_phones
+from db import (
+    BUSINESS_DEFAULT_ROLE_PERMISSIONS,
+    BUSINESS_PERMISSION_CATALOG,
+    DEFAULT_ROLE_PERMISSIONS,
+    ensure_schema_updates,
+    get_conn,
+    normalize_phone,
+    parse_escalation_phones,
+)
 from payment_providers import build_payment_options
 
 load_dotenv()
@@ -1201,11 +1209,114 @@ def fetch_platform_public_knowledge_feed(
     return {"ok": True, "url": clean_url, "content_type": ctype or "application/json", "data": parsed_data, "cached": False}
 
 
-def _build_platform_store_tools(bot_partner_slug: str, include_public_store_lookup: bool = True) -> list:
+def _load_platform_bot_policy(business_id: int, caller_role: str = "customer") -> dict:
+    """Resolve Business-level AI disclosure permissions, hidden rules, and custom tone for a role."""
+    clean_role = (caller_role or "customer").strip().lower()
+    if clean_role == "owner":
+        clean_role = "business_owner"
+    default_list = BUSINESS_DEFAULT_ROLE_PERMISSIONS.get(
+        clean_role,
+        BUSINESS_DEFAULT_ROLE_PERMISSIONS.get("customer", []),
+    )
+    allowed_set = set(default_list)
+    custom_rules: list[dict[str, str]] = []
+    role_tone: str | None = None
+
+    if not os.getenv("PYTEST_CURRENT_TEST"):
+        try:
+            with get_conn() as conn, conn.cursor() as cur:
+                cur.execute(
+                    "SELECT permissions, COALESCE(ai_tone, '') FROM whatsflow_role_permissions WHERE business_id = %s AND role = %s LIMIT 1",
+                    (int(business_id), clean_role),
+                )
+                r_row = cur.fetchone()
+                if r_row:
+                    allowed_set = {p.strip() for p in (r_row[0] or "").split(",") if p.strip()}
+                    role_tone = (r_row[1] or "").strip() or None
+                cur.execute(
+                    "SELECT perm_key, label, COALESCE(description, '') FROM whatsflow_custom_permissions WHERE business_id = %s ORDER BY id ASC",
+                    (int(business_id),),
+                )
+                for p_key, p_lbl, p_desc in cur.fetchall() or []:
+                    custom_rules.append({"key": p_key, "label": p_lbl, "desc": p_desc or p_lbl})
+        except Exception:
+            pass
+
+    hidden_rules: list[dict[str, str]] = []
+    for item in BUSINESS_PERMISSION_CATALOG:
+        if item["key"] == "view_platform_stats" and clean_role in ("customer", "store_owner"):
+            continue
+        if item["key"] not in allowed_set:
+            hidden_rules.append({"key": item["key"], "label": item["label"], "desc": item["desc"]})
+    for c_item in custom_rules:
+        if c_item["key"] not in allowed_set:
+            hidden_rules.append(c_item)
+
+    return {
+        "role": clean_role,
+        "allowed_perms": allowed_set,
+        "hidden_rules": hidden_rules,
+        "ai_tone": role_tone,
+    }
+
+
+def _filter_public_hook_data_by_perms(data: object, allowed_perms: set[str] | None) -> object:
+    """Strip sensitive sections from Live Public Knowledge Hook JSON when disabled by Business policy."""
+    if allowed_perms is None:
+        return data
+    hide_owner = "share_owner_name" not in allowed_perms
+    hide_plans = "share_pricing_plans" not in allowed_perms
+    hide_links = "share_onboarding_links" not in allowed_perms
+    hide_contact = "share_support_contact" not in allowed_perms
+    if not (hide_owner or hide_plans or hide_links or hide_contact):
+        return data
+
+    def _scrub(obj: object) -> object:
+        if isinstance(obj, dict):
+            out = {}
+            for k, v in obj.items():
+                kl = str(k).lower()
+                if hide_owner and re.search(r"(owner|founder|ceo|leadership)", kl):
+                    continue
+                if hide_plans and re.search(r"(plan|plans|pricing|price|tier|tiers|fee|fees|billing|subscription)", kl):
+                    continue
+                if hide_links and re.search(r"(link|links|public_links|register|signup|portal_url|download|urls?)", kl):
+                    continue
+                if hide_contact and re.search(r"(support_email|support_phone|whatsapp|email|contact|phone)", kl):
+                    continue
+                out[k] = _scrub(v)
+            return out
+        if isinstance(obj, list):
+            return [_scrub(item) for item in obj]
+        return obj
+
+    return _scrub(data)
+
+
+def _build_privacy_deflection_rule(hidden_rules: list[dict[str, str]]) -> str:
+    """Instruct the AI to generalize cleanly and escalate to Support/Admin when a Business toggles off info."""
+    if not hidden_rules:
+        return ""
+    labels = ", ".join(r["label"] for r in hidden_rules)
+    return (
+        f"OWNER PRIVACY & DISCLOSURE POLICY: The Business Owner has intentionally hidden or restricted: [{labels}]. "
+        "Whenever the visitor asks about ANY hidden topic above (such as the owner's personal name, restricted pricing, private links, direct contact info, public store lists, or any custom restricted topic): "
+        "1) STRICTLY withhold those private values and NEVER expose hidden names, prices, links, or contacts. "
+        "2) NEVER say 'I don't know' or sound unaware; explain briefly in a confident, polite way that those specific details are handled privately per company policy (giving a brief general overview of the service if helpful). "
+        "3) Always ask warmly if they would like to contact Support or the Admin (for instance via Chat on WhatsApp) so the team can share more details with them directly."
+    )
+
+
+def _build_platform_store_tools(
+    bot_partner_slug: str,
+    include_public_store_lookup: bool = True,
+    allowed_perms: set[str] | None = None,
+) -> list:
     """Shared directory, public knowledge hook, partial-name disambiguation, and public store tools."""
     partner_profile = _load_partner_public_profile(bot_partner_slug)
     pub_hook_url = partner_profile.get("public_knowledge_api_url", "")
     pub_secret = partner_profile.get("sync_secret", "")
+    can_show_stores = allowed_perms is None or "share_public_stores" in allowed_perms
 
     def list_registered_partner_stores() -> dict:
         """List ONLY stores whose owners opted into public directory visibility, plus a general privacy note if private stores exist."""
@@ -1221,7 +1332,7 @@ def _build_platform_store_tools(bot_partner_slug: str, include_public_store_look
             ),
         }
 
-    tools = [list_registered_partner_stores]
+    tools: list = [list_registered_partner_stores] if can_show_stores else []
     if pub_hook_url:
         def fetch_platform_public_knowledge(topic: str = "") -> dict:
             """Fetch live non-sensitive public business knowledge (plans, pricing, hardware, onboarding, FAQs, public links) from the plugged Live Public Knowledge API."""
@@ -1229,7 +1340,7 @@ def _build_platform_store_tools(bot_partner_slug: str, include_public_store_look
                 res = fetch_platform_public_knowledge_feed(pub_hook_url, pub_secret)
                 if not res.get("ok"):
                     return {"ok": False, "error": res.get("error") or "Live public knowledge hook unavailable."}
-                data = res.get("data")
+                data = _filter_public_hook_data_by_perms(res.get("data"), allowed_perms)
                 clean_topic = (topic or "").strip().lower()
                 if clean_topic and isinstance(data, dict):
                     payload_inner = data.get("data") if isinstance(data.get("data"), dict) else data
@@ -1239,13 +1350,16 @@ def _build_platform_store_tools(bot_partner_slug: str, include_public_store_look
                             if clean_topic in k.lower() or clean_topic in json.dumps(v, ensure_ascii=False).lower()
                         }
                         if matched:
-                            return {"ok": True, "topic": topic, "matched_sections": matched, "links": payload_inner.get("public_links") or payload_inner.get("links")}
+                            links_val = payload_inner.get("public_links") or payload_inner.get("links")
+                            if allowed_perms is not None and "share_onboarding_links" not in allowed_perms:
+                                links_val = None
+                            return {"ok": True, "topic": topic, "matched_sections": matched, "links": links_val}
                 return {"ok": True, "knowledge": data}
             except Exception as exc:
                 return {"ok": False, "error": str(exc)}
 
         tools.append(fetch_platform_public_knowledge)
-    if not include_public_store_lookup:
+    if not include_public_store_lookup or not can_show_stores:
         return tools
 
     def search_public_stores(store_query: str) -> dict:
@@ -2710,10 +2824,27 @@ def handle_whatsapp_message(
         "2) Also call escalate_to_owner(stage, summary, customer_question) for other enabled stages ('serious_buyer' when ready to pay/bulk buy, 'urgent_or_complaint' for urgent issues/complaints)."
     )
 
+    wa_plat_policy = (
+        _load_platform_bot_policy(
+            business_id,
+            staff_member["role"] if staff_member else "customer",
+        )
+        if business.get("is_platform_bot")
+        else None
+    )
+    wa_plat_allowed = wa_plat_policy["allowed_perms"] if wa_plat_policy else None
+    wa_plat_hidden = wa_plat_policy["hidden_rules"] if wa_plat_policy else []
+    if wa_plat_policy and wa_plat_policy.get("ai_tone") and not staff_member:
+        tone_style = TONE_INSTRUCTIONS.get(wa_plat_policy["ai_tone"], tone_style)
+
     owner_name_clean = (business.get("owner_name") or "").strip()
     can_share_owner = (
-        (staff_member is not None and (staff_member.get("role") in ("owner", "super_admin", "admin", "developer") or "share_owner_name" in staff_perms))
-        or (staff_member is None and "share_owner_name" in customer_perms)
+        ("share_owner_name" in wa_plat_allowed)
+        if (business.get("is_platform_bot") and wa_plat_allowed is not None)
+        else (
+            (staff_member is not None and (staff_member.get("role") in ("owner", "super_admin", "admin", "developer") or "share_owner_name" in staff_perms))
+            or (staff_member is None and "share_owner_name" in customer_perms)
+        )
     )
     if can_share_owner and owner_name_clean:
         all_owners = business.get("registered_owners") or [owner_name_clean]
@@ -2722,12 +2853,13 @@ def handle_whatsapp_message(
         else:
             owner_context = f"The business owner's name is {owner_name_clean}. "
     elif not can_share_owner:
-        owner_context = "NEVER reveal the business owner's personal name; if asked who owns or manages the business, refer to the management team without giving a personal name. "
+        owner_context = "NEVER reveal the business owner's personal name; if asked who owns or manages the business, explain politely that this personal detail is private and ask if they would like to contact support or an admin for more details. "
     else:
         owner_context = ""
-    if business.get("share_developer_in_ai", True) and (business.get("developer_name") or "").strip():
+    can_share_dev_wa = bool(business.get("share_developer_in_ai", True)) and (wa_plat_allowed is None or "share_developer_name" in wa_plat_allowed)
+    if can_share_dev_wa and (business.get("developer_name") or "").strip():
         dev_n = business["developer_name"].strip()
-        supp_e = (business.get("support_email") or "").strip()
+        supp_e = (business.get("support_email") or "").strip() if (wa_plat_allowed is None or "share_support_contact" in wa_plat_allowed) else ""
         owner_context += (
             f"Software / Platform Developer: {dev_n}"
             + (f" (Support Email: {supp_e})" if supp_e else "")
@@ -3566,7 +3698,11 @@ def handle_whatsapp_message(
     )
     if business.get("is_platform_bot"):
         bot_partner_slug = (business.get("partner_slug") or "").strip()
-        platform_tools = _build_platform_store_tools(bot_partner_slug, include_public_store_lookup=True)
+        platform_tools = _build_platform_store_tools(
+            bot_partner_slug,
+            include_public_store_lookup=True,
+            allowed_perms=wa_plat_allowed,
+        )
         if is_platform_admin_staff:
             def get_platform_admin_overview(status_filter: str = "all") -> dict:
                 """Fetch platform-wide registered store counts, registrations this month, plan breakdown, expiring/expired plans, and renewal steps (Platform Super Admin & Developer only)."""
@@ -3647,6 +3783,10 @@ def handle_whatsapp_message(
         )
     else:
         platform_bot_rule = ""
+
+    wa_privacy_deflection = _build_privacy_deflection_rule(wa_plat_hidden)
+    if wa_privacy_deflection:
+        platform_bot_rule = f"{platform_bot_rule} {wa_privacy_deflection}".strip()
 
     system_instruction = (
         f"{platform_bot_rule}"
@@ -4199,10 +4339,18 @@ def handle_widget_chat(
         or "None yet."
     )
 
+    plat_policy = _load_platform_bot_policy(business_id, caller_role) if business["is_platform_bot"] else None
+    plat_allowed = plat_policy["allowed_perms"] if plat_policy else None
+    plat_hidden_rules = plat_policy["hidden_rules"] if plat_policy else []
+
     tools = []
     if business["is_platform_bot"]:
         bot_partner_slug = (business.get("partner_slug") or "").strip()
-        tools = _build_platform_store_tools(bot_partner_slug, include_public_store_lookup=True)
+        tools = _build_platform_store_tools(
+            bot_partner_slug,
+            include_public_store_lookup=True,
+            allowed_perms=plat_allowed,
+        )
     else:
         allowed_widget_sources = (
             live_sources
@@ -4255,7 +4403,12 @@ def handle_widget_chat(
             tools.append(submit_website_request)
 
     brand_name = _clean_platform_brand_name(business["name"], bool(business["is_platform_bot"]))
-    tone_style = TONE_INSTRUCTIONS.get(business["ai_tone"], TONE_INSTRUCTIONS["friendly_lagos"])
+    effective_tone_key = (
+        plat_policy["ai_tone"]
+        if (plat_policy and plat_policy.get("ai_tone"))
+        else business["ai_tone"]
+    )
+    tone_style = TONE_INSTRUCTIONS.get(effective_tone_key, TONE_INSTRUCTIONS["friendly_lagos"])
     if business["is_platform_bot"] and explorer_mode:
         platform_guard = (
             f"You are {business['assistant_name']}, the Store Finder assistant for {brand_name}. "
@@ -4289,10 +4442,19 @@ def handle_widget_chat(
             "Answer based strictly on BUSINESS PROFILE & OVERVIEW, KNOWLEDGE BASE, and live store tools if available."
         )
     can_share_owner = (
-        business["is_platform_bot"]
-        or caller_role == "owner"
-        or "share_owner_name" in widget_cust_perms
+        ("share_owner_name" in plat_allowed)
+        if (business["is_platform_bot"] and plat_allowed is not None)
+        else (
+            caller_role == "owner"
+            or "share_owner_name" in widget_cust_perms
+        )
     )
+    can_share_dev = bool(business.get("share_developer_in_ai", True)) and (
+        plat_allowed is None or "share_developer_name" in plat_allowed
+    )
+    can_share_contact = plat_allowed is None or "share_support_contact" in plat_allowed
+    can_share_links = plat_allowed is None or "share_onboarding_links" in plat_allowed
+
     profile_lines = [
         f"Company / Platform Name: {brand_name}",
         f"Assistant Name: {business['assistant_name']}",
@@ -4306,22 +4468,22 @@ def handle_widget_chat(
             )
         else:
             profile_lines.append(f"Owner / Founder: {owner_clean}")
-    if business.get("share_developer_in_ai", True) and (business.get("developer_name") or "").strip():
+    if can_share_dev and (business.get("developer_name") or "").strip():
         profile_lines.append(
             f"AI / Software Developer: {business['developer_name'].strip()} (built the AI software/assistant, separate from the business owner)"
         )
-    if (business.get("support_email") or "").strip():
+    if can_share_contact and (business.get("support_email") or "").strip():
         profile_lines.append(f"Support Email: {business['support_email'].strip()}")
-    if (business.get("escalation_phone") or "").strip():
+    if can_share_contact and (business.get("escalation_phone") or "").strip():
         profile_lines.append(f"Support Contact: {business['escalation_phone'].strip()}")
     partner_public_profile = (
         _load_partner_public_profile(business.get("partner_slug") or "")
         if business["is_platform_bot"] and (business.get("partner_slug") or "").strip()
         else {}
     )
-    if (partner_public_profile.get("api_base_url") or "").strip():
+    if can_share_links and (partner_public_profile.get("api_base_url") or "").strip():
         profile_lines.append(f"Official Website / Portal URL: {partner_public_profile['api_base_url']}")
-    if (partner_public_profile.get("public_directory_url") or "").strip():
+    if can_share_links and (partner_public_profile.get("public_directory_url") or "").strip():
         profile_lines.append(f"Public Directory / Catalog URL: {partner_public_profile['public_directory_url']}")
     resolved_widget_welcome = _resolve_welcome_message(business["welcome_message"], brand_name)
     if (business.get("business_summary") or "").strip():
@@ -4338,7 +4500,7 @@ def handle_widget_chat(
                 partner_public_profile.get("sync_secret", ""),
             )
             if hook_res.get("ok"):
-                hook_data = hook_res.get("data")
+                hook_data = _filter_public_hook_data_by_perms(hook_res.get("data"), plat_allowed)
                 hook_str = (
                     json.dumps(hook_data, ensure_ascii=False)
                     if not isinstance(hook_data, str)
@@ -4348,8 +4510,10 @@ def handle_widget_chat(
         except Exception:
             live_hook_block = ""
 
+    privacy_deflection = _build_privacy_deflection_rule(plat_hidden_rules)
     system_instruction = (
         f"{platform_guard}\n"
+        f"{privacy_deflection + chr(10) if privacy_deflection else ''}"
         f"TONE: {tone_style}\n"
         "WEB WIDGET RULES: Give direct, natural, helpful answers in 1 to 4 short sentences or clean bullet points. "
         "Avoid robotic filler ('Great question!', 'Certainly!', 'Explore our features') and never use Markdown pipe tables, em-dashes, or en-dashes. "

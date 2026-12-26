@@ -24,6 +24,8 @@ from catalog_rag import _validate_public_http_url, ingest_catalog_pdf, ingest_ca
 from cloudinary_storage import upload_to_cloudinary
 import email_service
 from db import (
+    BUSINESS_DEFAULT_ROLE_PERMISSIONS,
+    BUSINESS_PERMISSION_CATALOG,
     DEFAULT_ROLE_PERMISSIONS,
     MAX_ESCALATION_PHONES,
     ensure_schema_updates,
@@ -2147,14 +2149,15 @@ def _resolve_partner_widget_bot(cur, partner_slug: str) -> tuple[int, str, str, 
 
 
 def _load_widget_branding(cur, bot_id: int | None, fallback_name: str) -> dict:
-    """Resolve logo_url, brand_initials, and '<FirstWord> Desk' chatbox display name safely."""
+    """Resolve logo_url, brand_initials, widget_key, and '<FirstWord> Desk' chatbox display name safely."""
     logo_url = ""
     custom_chatbox_name = ""
+    widget_key = ""
     raw_name = fallback_name
     if bot_id and not os.getenv("PYTEST_CURRENT_TEST"):
         try:
             cur.execute(
-                "SELECT COALESCE(logo_url, ''), COALESCE(chatbox_display_name, ''), COALESCE(name, '') FROM whatsflow_businesses WHERE id = %s LIMIT 1",
+                "SELECT COALESCE(logo_url, ''), COALESCE(chatbox_display_name, ''), COALESCE(name, ''), COALESCE(widget_key, '') FROM whatsflow_businesses WHERE id = %s LIMIT 1",
                 (int(bot_id),),
             )
             br = cur.fetchone()
@@ -2163,6 +2166,7 @@ def _load_widget_branding(cur, bot_id: int | None, fallback_name: str) -> dict:
                 custom_chatbox_name = (br[1] or "").strip()
                 if (br[2] or "").strip():
                     raw_name = br[2].strip()
+                widget_key = (br[3] or "").strip() if len(br) > 3 else ""
         except Exception:
             pass
     clean_brand = _clean_brand_display_name(raw_name, True)
@@ -2171,6 +2175,7 @@ def _load_widget_branding(cur, bot_id: int | None, fallback_name: str) -> dict:
         "logo_url": logo_url or None,
         "brand_initials": build_brand_initials(chatbox_display or clean_brand, True),
         "chatbox_display_name": chatbox_display,
+        "widget_key": widget_key or None,
     }
 
 
@@ -2205,6 +2210,7 @@ def get_partner_widget_config(partner_slug: str) -> dict:
         "chatbox_display_name": branding["chatbox_display_name"],
         "logo_url": branding["logo_url"],
         "brand_initials": branding["brand_initials"],
+        "widget_key": branding.get("widget_key"),
         "store_code": clean_slug.upper()[:16],
         "whatsapp_number": wa_digits or None,
         "widget_enabled": True,
@@ -2309,7 +2315,8 @@ def get_public_widget_config(
                 SELECT id, name, COALESCE(assistant_name, 'Lina'), COALESCE(store_code, ''),
                        COALESCE(welcome_message, ''), COALESCE(whatsapp_display_number, ''),
                        COALESCE(external_store_id, ''), COALESCE(logo_url, ''),
-                       COALESCE(chatbox_display_name, ''), COALESCE(partner_slug, '')
+                       COALESCE(chatbox_display_name, ''), COALESCE(partner_slug, ''),
+                       COALESCE(is_platform_bot, FALSE)
                 FROM whatsflow_businesses
                 WHERE widget_key = %s
                   AND COALESCE(status, 'active') = 'active'
@@ -2336,27 +2343,48 @@ def get_public_widget_config(
         if not b_row:
             raise HTTPException(status_code=404, detail="Widget embed key not found or business is inactive.")
         is_shared_tenant = len(b_row) > 6 and bool((b_row[6] or "").strip())
+        is_plat_bot = len(b_row) > 10 and bool(b_row[10])
+        p_slug_val = (b_row[9] or "").strip() if len(b_row) > 9 else ""
         own_wa = "".join(ch for ch in (b_row[5] or "") if ch.isdigit())
-        biz_wa = (own_wa or shared_wa) if is_shared_tenant else own_wa
+        biz_wa = (own_wa or shared_wa) if (is_shared_tenant or is_plat_bot) else own_wa
         resolved_logo = (p_brand[0] if p_brand and (p_brand[0] or "").strip() else (b_row[7] if len(b_row) > 7 else "")) or None
         resolved_chatbox = build_chatbox_display_name(
             (p_brand[2] if p_brand and (p_brand[2] or "").strip() else b_row[1]),
             (p_brand[1] if p_brand and (p_brand[1] or "").strip() else (b_row[8] if len(b_row) > 8 else "")),
-            bool(p_brand),
+            bool(p_brand) or is_plat_bot,
         )
+        pub_stores_list = []
+        if is_plat_bot and p_slug_val and not os.getenv("PYTEST_CURRENT_TEST"):
+            dir_res = _query_public_partner_stores(p_slug_val)
+            pub_stores_list = [
+                {
+                    "store_name": st["store_name"],
+                    "store_code": st.get("raw_store_code") or (st["store_code"].lstrip("#") if st.get("store_code") else ""),
+                    "industry": st.get("industry") or "retail",
+                    "what_they_do": st.get("what_they_do") or "",
+                    "whatsapp_number": st.get("whatsapp_number") or biz_wa or None,
+                    "uses_shared_gateway": not bool(st.get("whatsapp_number")),
+                }
+                for st in (dir_res.get("public_stores") or [])
+                if st.get("whatsapp_ai_active")
+            ]
         return {
             "business_id": b_row[0],
             "business_name": b_row[1],
             "assistant_name": b_row[2] or "Lina",
-            "bot_name": b_row[1],
+            "bot_name": _clean_brand_display_name((p_brand[2] if p_brand and (p_brand[2] or "").strip() else b_row[1]), is_plat_bot),
+            "partner_slug": p_slug_val or None,
+            "is_platform_bot": is_plat_bot,
             "chatbox_display_name": resolved_chatbox,
             "logo_url": resolved_logo,
-            "brand_initials": build_brand_initials(resolved_chatbox or b_row[1], bool(p_brand)),
+            "brand_initials": build_brand_initials(resolved_chatbox or b_row[1], bool(p_brand) or is_plat_bot),
             "store_code": b_row[3] or f"BIZ{b_row[0]}",
             "welcome_message": b_row[4] or f"Hi! Welcome to {b_row[1]}. How can I help you today?",
             "whatsapp_number": biz_wa or None,
-            "use_code_prefix": is_shared_tenant,
+            "use_code_prefix": is_shared_tenant or is_plat_bot,
+            "widget_enabled": True,
             "widget_key": clean_key,
+            "public_stores": pub_stores_list,
         }
     if (partner_slug or "").strip():
         return get_partner_widget_config(partner_slug.strip())
@@ -2385,6 +2413,7 @@ def get_public_widget_config(
         "chatbox_display_name": branding["chatbox_display_name"],
         "logo_url": branding["logo_url"],
         "brand_initials": branding["brand_initials"],
+        "widget_key": branding.get("widget_key"),
         "store_code": bot_code,
         "whatsapp_number": wa_digits or None,
         "widget_enabled": True,
@@ -2413,13 +2442,15 @@ async def widget_chat_reply(
     auth.check_demo_rate_limit(client_ip)
 
     clean_wkey = (payload.widget_key or "").strip()
+    is_wkey_platform_bot = False
     if clean_wkey:
         shared_wa = "".join(ch for ch in os.getenv("WHATSAPP_PUBLIC_NUMBER", "").strip() if ch.isdigit())
         with get_conn() as conn, conn.cursor() as cur:
             cur.execute(
                 """
                 SELECT id, COALESCE(status, 'active'), COALESCE(ai_enabled, TRUE),
-                       COALESCE(whatsapp_display_number, ''), COALESCE(external_store_id, '')
+                       COALESCE(whatsapp_display_number, ''), COALESCE(external_store_id, ''),
+                       COALESCE(is_platform_bot, FALSE)
                 FROM whatsflow_businesses
                 WHERE widget_key = %s
                 LIMIT 1
@@ -2434,8 +2465,9 @@ async def widget_chat_reply(
         target_biz_id = int(w_row[0])
         caller_role = "customer"
         is_shared_tenant = len(w_row) > 4 and bool((w_row[4] or "").strip())
+        is_wkey_platform_bot = len(w_row) > 5 and bool(w_row[5])
         own_wa = "".join(ch for ch in (w_row[3] or "") if ch.isdigit())
-        resolved_wa_digits = (own_wa or shared_wa) if is_shared_tenant else own_wa
+        resolved_wa_digits = (own_wa or shared_wa) if (is_shared_tenant or is_wkey_platform_bot) else own_wa
     else:
         with get_conn() as conn, conn.cursor() as cur:
             plat_id, _asst, _bname, wa_digits = _resolve_widget_whatsapp_digits(cur)
@@ -2469,7 +2501,7 @@ async def widget_chat_reply(
 
     try:
         is_dir = (
-            not clean_wkey
+            (not clean_wkey or is_wkey_platform_bot)
             and (
                 payload.mode == "directory"
                 or (payload.mode == "store" and not (payload.external_store_id or "").strip())
@@ -2507,33 +2539,113 @@ async def widget_chat_reply(
 
 @app.get("/embed/widget.js", tags=["Web Chat Widget"])
 def serve_universal_widget_script(request: Request) -> Response:
-    """Serve a zero-dependency floating AI & Chat-on-WhatsApp widget script any company can embed on its site."""
+    """Serve a zero-dependency standalone floating AI, Store Finder & WhatsApp widget script any business can embed."""
     api_origin = str(request.base_url).rstrip("/")
-    js = f"""(function(){{
-  var s = document.currentScript || document.querySelector('script[data-key]');
+    js_tpl = r"""(function(){
+  var s = document.currentScript || document.querySelector('script[data-key],script[data-partner]');
   if (!s || window.__wfWidgetLoaded) return;
-  window.__wfWidgetLoaded = true;
   var key = (s.getAttribute('data-key') || '').trim();
-  if (!key) return;
-  var base = (s.getAttribute('data-api') || {json.dumps(api_origin)}).replace(/\\/$/, '');
-  var hist = [], open = false, cfg = {{ business_name: 'Support', assistant_name: 'AI Rep', chatbox_display_name: 'Support Desk', logo_url: '', brand_initials: 'WF', store_code: '', whatsapp_number: '' }};
+  var partner = (s.getAttribute('data-partner') || '').trim();
+  var fallbackWaAttr = (s.getAttribute('data-wa') || '').replace(/\D/g, '');
+  if (!key && !partner) return;
+  window.__wfWidgetLoaded = true;
+  var base = (s.getAttribute('data-api') || __API_ORIGIN__).replace(/\/$/, '');
+  var open = false, expanded = false, sending = false, mode = 'platform', showWaPicker = false, waSearch = '';
+  var cfg = { business_name: 'Support', bot_name: 'Support', assistant_name: 'Lina', chatbox_display_name: 'Support Desk', logo_url: '', brand_initials: 'WF', store_code: '', whatsapp_number: fallbackWaAttr, public_stores: [] };
+  var tabMsgs = { platform: [], directory: [] };
+
   var wrap = document.createElement('div');
-  wrap.style.cssText = 'position:fixed;bottom:20px;right:20px;z-index:2147483000;font-family:system-ui,-apple-system,sans-serif;';
+  wrap.style.cssText = 'position:fixed;bottom:18px;right:18px;z-index:2147483000;font-family:system-ui,-apple-system,sans-serif;display:none;flex-direction:column;align-items:flex-end;';
+
   var box = document.createElement('div');
-  box.style.cssText = 'display:none;flex-direction:column;width:350px;max-width:calc(100vw - 32px);height:480px;max-height:calc(100vh - 100px);background:#fff;border:1px solid #cbd5e1;border-radius:18px;box-shadow:0 28px 70px -10px rgba(15,23,42,.52),0 12px 30px -8px rgba(15,23,42,.34),0 0 0 1px rgba(15,23,42,.12);overflow:hidden;margin-bottom:10px;';
-  box.innerHTML = '<div style="background:#0f172a;color:#fff;padding:12px 14px;display:flex;justify-content:space-between;align-items:center;"><div style="display:flex;align-items:center;gap:8px;min-width:0;"><div id="wf-hdr-avatar" style="width:32px;height:32px;border-radius:9px;background:#1e293b;color:#fff;font-size:12px;line-height:1;font-weight:800;display:flex;align-items:center;justify-content:center;padding:2px;box-sizing:border-box;overflow:hidden;flex-shrink:0;border:1px solid rgba(255,255,255,.18);">WF</div><div style="min-width:0;"><div id="wf-title" style="font-weight:700;font-size:13px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">Support Desk</div><div style="font-size:11px;color:#34d399;">Online</div></div></div><button id="wf-close" style="background:none;border:none;color:#fff;font-size:18px;cursor:pointer;">&times;</button></div>'
-    + '<div id="wf-msgs" style="position:relative;flex:1;overflow-y:auto;padding:12px;background:#f8fafc;display:flex;flex-direction:column;gap:8px;font-size:13px;"></div>'
-    + '<div style="padding:12px 10px;border-top:1px solid #e2e8f0;background:#fff;display:flex;flex-direction:column;gap:10px;">'
-    + '<form id="wf-form" style="display:flex;gap:6px;margin:0;"><input id="wf-in" placeholder="Enter message here..." style="flex:1;padding:8px 10px;border:1px solid #cbd5e1;border-radius:10px;font-size:13px;outline:none;"/><button type="submit" style="background:#0f172a;color:#fff;border:none;border-radius:10px;padding:8px 12px;font-weight:700;font-size:12px;cursor:pointer;">Send</button></form>'
-    + '<a id="wf-wa" target="_blank" rel="noopener noreferrer" style="display:block;margin-top:2px;text-align:center;background:#25D366;color:#fff;text-decoration:none;font-weight:700;font-size:12px;padding:9px;border-radius:10px;cursor:pointer;">Chat on WhatsApp</a></div>';
+  box.style.cssText = 'display:none;flex-direction:column;width:370px;max-width:calc(100vw - 24px);height:480px;max-height:calc(100vh - 96px);background:#fff;border:1px solid #cbd5e1;border-radius:20px;box-shadow:0 28px 70px -10px rgba(15,23,42,.52),0 12px 30px -8px rgba(15,23,42,.34),0 0 0 1px rgba(15,23,42,.12);overflow:hidden;margin-bottom:10px;position:relative;';
+  box.innerHTML = ''
+    + '<div style="background:linear-gradient(90deg,#0f172a,#1e293b);color:#fff;padding:12px 14px;display:flex;justify-content:space-between;align-items:center;gap:8px;flex-shrink:0;">'
+    +   '<div style="display:flex;align-items:center;gap:10px;min-width:0;">'
+    +     '<div id="wf-hdr-avatar" style="width:34px;height:34px;border-radius:10px;background:#1e293b;color:#fff;font-size:12px;line-height:1;font-weight:800;display:flex;align-items:center;justify-content:center;padding:2px;box-sizing:border-box;overflow:hidden;flex-shrink:0;border:1px solid rgba(255,255,255,.22);">WF</div>'
+    +     '<div style="min-width:0;">'
+    +       '<div id="wf-title" style="font-weight:800;font-size:13px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">Support Desk</div>'
+    +       '<div id="wf-sub" style="font-size:11px;color:#34d399;font-weight:600;">Online</div>'
+    +     '</div>'
+    +   '</div>'
+    +   '<div style="display:flex;align-items:center;gap:4px;flex-shrink:0;">'
+    +     '<button id="wf-exp" type="button" title="Expand chat" aria-label="Expand chat" style="background:rgba(255,255,255,.1);border:1px solid rgba(255,255,255,.15);color:#fff;border-radius:8px;width:26px;height:26px;font-size:12px;font-weight:700;cursor:pointer;display:flex;align-items:center;justify-content:center;">&#x2922;</button>'
+    +     '<button id="wf-close" type="button" title="Minimize chat" aria-label="Minimize chat" style="background:rgba(255,255,255,.1);border:1px solid rgba(255,255,255,.15);color:#fff;border-radius:8px;width:26px;height:26px;font-size:16px;line-height:1;cursor:pointer;display:flex;align-items:center;justify-content:center;">&times;</button>'
+    +   '</div>'
+    + '</div>'
+    + '<div id="wf-tabs" style="display:none;padding:6px 8px;gap:6px;background:#f1f5f9;border-bottom:1px solid #e2e8f0;flex-shrink:0;">'
+    +   '<button id="wf-tab-plat" type="button" style="flex:1;padding:6px 8px;border-radius:10px;border:none;font-size:11px;font-weight:800;cursor:pointer;background:#0f172a;color:#fff;">About</button>'
+    +   '<button id="wf-tab-dir" type="button" style="flex:1;padding:6px 8px;border-radius:10px;border:none;font-size:11px;font-weight:800;cursor:pointer;background:transparent;color:#475569;">Ask About a Store</button>'
+    + '</div>'
+    + '<div id="wf-msgs" style="position:relative;flex:1;min-height:0;overflow-y:auto;padding:12px;background:#f8fafc;display:flex;flex-direction:column;gap:10px;font-size:12.5px;"></div>'
+    + '<div style="padding:10px;border-top:1px solid #e2e8f0;background:#fff;display:flex;flex-direction:column;gap:8px;flex-shrink:0;">'
+    +   '<div id="wf-wa-picker" style="display:none;border:1px solid #a7f3d0;background:#ecfdf5;border-radius:14px;padding:8px;">'
+    +     '<div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:6px;padding:0 2px;">'
+    +       '<span style="font-size:11px;font-weight:800;color:#064e3b;">Who do you want to chat with on WhatsApp?</span>'
+    +       '<button id="wf-wa-picker-close" type="button" style="background:none;border:none;color:#065f46;font-size:11px;font-weight:700;cursor:pointer;">Close</button>'
+    +     '</div>'
+    +     '<input id="wf-wa-search" type="text" placeholder="Search store name or #CODE..." style="width:100%;box-sizing:border-box;background:#fff;border:1px solid #a7f3d0;border-radius:10px;padding:6px 8px;font-size:11px;margin-bottom:6px;outline:none;color:#0f172a;" />'
+    +     '<div id="wf-wa-list" style="max-height:150px;overflow-y:auto;display:flex;flex-direction:column;gap:4px;"></div>'
+    +   '</div>'
+    +   '<form id="wf-form" style="display:flex;gap:6px;margin:0;"><input id="wf-in" placeholder="Enter message here..." style="flex:1;padding:8px 10px;border:1px solid #cbd5e1;border-radius:12px;font-size:12.5px;outline:none;color:#0f172a;"/><button id="wf-send" type="submit" style="background:#0f172a;color:#fff;border:none;border-radius:12px;padding:8px 12px;font-weight:700;font-size:12px;cursor:pointer;">Send</button></form>'
+    +   '<a id="wf-wa" target="_blank" rel="noopener noreferrer" style="display:block;text-align:center;background:#25D366;color:#fff;text-decoration:none;font-weight:800;font-size:12px;padding:9px 10px;border-radius:12px;cursor:pointer;">Chat on WhatsApp</a>'
+    + '</div>';
+
+  var btnWrap = document.createElement('div');
+  btnWrap.style.cssText = 'position:relative;display:inline-flex;align-items:center;';
   var btn = document.createElement('button');
+  btn.type = 'button';
   btn.textContent = 'Chat with Us';
-  btn.style.cssText = 'background:#0f172a;color:#fff;border:1px solid rgba(255,255,255,.2);border-radius:999px;padding:12px 18px;font-weight:700;font-size:13px;cursor:pointer;box-shadow:0 18px 40px -6px rgba(15,23,42,.55),0 8px 18px -4px rgba(15,23,42,.35);';
-  wrap.style.display = 'none';
-  wrap.appendChild(box); wrap.appendChild(btn); document.body.appendChild(wrap);
-  var msgsEl = box.querySelector('#wf-msgs'), inEl = box.querySelector('#wf-in'), waEl = box.querySelector('#wf-wa'), titleEl = box.querySelector('#wf-title'), hdrAvEl = box.querySelector('#wf-hdr-avatar');
+  btn.style.cssText = 'background:#0f172a;color:#fff;border:1px solid rgba(255,255,255,.22);border-radius:999px;padding:11px 18px;font-weight:800;font-size:12.5px;cursor:pointer;box-shadow:0 18px 40px -6px rgba(15,23,42,.55),0 8px 18px -4px rgba(15,23,42,.35);';
+  var dismissBtn = document.createElement('button');
+  dismissBtn.type = 'button';
+  dismissBtn.title = 'Hide until page refresh';
+  dismissBtn.setAttribute('aria-label', 'Hide chat button');
+  dismissBtn.innerHTML = '&times;';
+  dismissBtn.style.cssText = 'position:absolute;top:-6px;right:-6px;width:20px;height:20px;border-radius:999px;background:#fff;color:#334155;border:1px solid #cbd5e1;font-size:13px;line-height:1;font-weight:800;display:flex;align-items:center;justify-content:center;cursor:pointer;box-shadow:0 4px 10px rgba(15,23,42,.22);z-index:2;padding:0;';
+  dismissBtn.onclick = function(ev) {
+    ev.stopPropagation();
+    wrap.style.display = 'none';
+  };
+  btnWrap.appendChild(btn);
+  btnWrap.appendChild(dismissBtn);
+  wrap.appendChild(box);
+  wrap.appendChild(btnWrap);
+  document.body.appendChild(wrap);
+
+  var msgsEl = box.querySelector('#wf-msgs');
+  var inEl = box.querySelector('#wf-in');
+  var waEl = box.querySelector('#wf-wa');
+  var titleEl = box.querySelector('#wf-title');
+  var subEl = box.querySelector('#wf-sub');
+  var hdrAvEl = box.querySelector('#wf-hdr-avatar');
+  var tabsEl = box.querySelector('#wf-tabs');
+  var tabPlatBtn = box.querySelector('#wf-tab-plat');
+  var tabDirBtn = box.querySelector('#wf-tab-dir');
+  var expBtn = box.querySelector('#wf-exp');
+  var waPickerEl = box.querySelector('#wf-wa-picker');
+  var waSearchEl = box.querySelector('#wf-wa-search');
+  var waListEl = box.querySelector('#wf-wa-list');
+  var waPickerCloseBtn = box.querySelector('#wf-wa-picker-close');
   var waNoticeTimer = null;
-  function showWaUnavailableModal() {{
+
+  function fmtTime() {
+    try { return new Date().toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' }); } catch (e) { return ''; }
+  }
+  function hasStores() {
+    return Array.isArray(cfg.public_stores) && cfg.public_stores.length > 0;
+  }
+  function getBrandWord() {
+    return String(cfg.bot_name || cfg.business_name || 'Support').trim().split(/\s+/)[0] || 'Support';
+  }
+  function getMainDigits() {
+    return String(cfg.whatsapp_number || fallbackWaAttr || '').replace(/\D/g, '');
+  }
+  function hasAnyWa() {
+    if (getMainDigits()) return true;
+    return hasStores() && cfg.public_stores.some(function(st) { return Boolean(String(st.whatsapp_number || '').replace(/\D/g, '')); });
+  }
+  function showWaUnavailableModal() {
     var existing = box.querySelector('#wf-wa-notice');
     if (existing) existing.remove();
     var ov = document.createElement('div');
@@ -2551,228 +2663,444 @@ def serve_universal_widget_script(request: Request) -> Response:
     ok.type = 'button';
     ok.textContent = 'OK';
     ok.style.cssText = 'background:#0f172a;color:#fff;border:none;border-radius:10px;padding:7px 18px;font-size:12px;font-weight:700;cursor:pointer;';
-    ok.onclick = function() {{ ov.remove(); }};
+    ok.onclick = function() { ov.remove(); };
     card.appendChild(ttl); card.appendChild(msg); card.appendChild(ok);
     ov.appendChild(card);
-    ov.onclick = function(ev) {{ if (ev.target === ov) ov.remove(); }};
-    box.style.position = 'relative';
+    ov.onclick = function(ev) { if (ev.target === ov) ov.remove(); };
     box.appendChild(ov);
     if (waNoticeTimer) clearTimeout(waNoticeTimer);
-    waNoticeTimer = setTimeout(function() {{ if (ov.parentNode) ov.remove(); }}, 6000);
-  }}
-  function fmtTime() {{
-    try {{ return new Date().toLocaleTimeString([], {{ hour: 'numeric', minute: '2-digit' }}); }} catch (e) {{ return ''; }}
-  }}
-  function makeBrandAvatar(sizePx, isHeader) {{
+    waNoticeTimer = setTimeout(function() { if (ov.parentNode) ov.remove(); }, 6000);
+  }
+  function makeBrandAvatar(sizePx, isHeader) {
     var av = document.createElement('div');
     var rad = Math.max(7, Math.round(sizePx * 0.3));
     var fsz = Math.max(10, Math.round(sizePx * 0.42));
     var bg = isHeader ? '#1e293b' : '#0f172a';
     var brd = isHeader ? '1px solid rgba(255,255,255,.2)' : '1px solid rgba(15,23,42,.15)';
     av.style.cssText = 'width:' + sizePx + 'px;height:' + sizePx + 'px;border-radius:' + rad + 'px;background:' + bg + ';border:' + brd + ';color:#fff;font-size:' + fsz + 'px;line-height:1;letter-spacing:0.02em;font-weight:800;display:inline-flex;align-items:center;justify-content:center;padding:2px;box-sizing:border-box;overflow:hidden;flex-shrink:0;';
-    if (cfg.logo_url) {{
+    if (cfg.logo_url) {
       var im = document.createElement('img');
       im.src = cfg.logo_url;
       im.alt = cfg.chatbox_display_name || cfg.business_name || 'Logo';
       im.style.cssText = 'width:100%;height:100%;object-fit:contain;border-radius:' + Math.max(4, rad - 2) + 'px;display:block;';
-      im.onerror = function() {{ im.remove(); av.textContent = cfg.brand_initials || 'WF'; }};
+      im.onerror = function() { im.remove(); av.textContent = cfg.brand_initials || 'WF'; };
       av.appendChild(im);
-    }} else {{
+    } else {
       av.textContent = cfg.brand_initials || 'WF';
-    }}
+    }
     return av;
-  }}
-  function appendFormattedText(parent, segment) {{
-    var parts = String(segment || '').split(/(\\*\\*[^*\\n]+\\*\\*)/g);
-    for (var i = 0; i < parts.length; i++) {{
+  }
+  function appendFormattedText(parent, segment) {
+    var parts = String(segment || '').split(/(\*\*[^*\n]+\*\*)/g);
+    for (var i = 0; i < parts.length; i++) {
       var p = parts[i];
       if (!p) continue;
-      if (p.length > 4 && p.slice(0, 2) === '**' && p.slice(-2) === '**') {{
+      if (p.length > 4 && p.slice(0, 2) === '**' && p.slice(-2) === '**') {
         var b = document.createElement('strong');
         b.textContent = p.slice(2, -2);
         parent.appendChild(b);
-      }} else {{
+      } else {
         parent.appendChild(document.createTextNode(p));
-      }}
-    }}
-  }}
-  function makeCopyBtn(textToCopy, isUser, idleLabel) {{
+      }
+    }
+  }
+  function makeCopyBtn(textToCopy, isUser, idleLabel) {
     var cb = document.createElement('button');
     cb.type = 'button';
     cb.textContent = idleLabel || 'Copy';
     cb.style.cssText = 'margin-left:4px;padding:1px 6px;border-radius:6px;font-size:10px;font-weight:700;cursor:pointer;border:1px solid ' + (isUser ? 'rgba(255,255,255,.3);background:rgba(255,255,255,.15);color:#fff;' : '#cbd5e1;background:#f1f5f9;color:#334155;');
-    cb.onclick = function(ev) {{
+    cb.onclick = function(ev) {
       ev.stopPropagation();
-      if (navigator.clipboard && navigator.clipboard.writeText) {{ navigator.clipboard.writeText(textToCopy); }}
+      if (navigator.clipboard && navigator.clipboard.writeText) { navigator.clipboard.writeText(textToCopy); }
       var old = cb.textContent;
       cb.textContent = 'Copied!';
-      setTimeout(function(){{ cb.textContent = old; }}, 1500);
-    }};
+      setTimeout(function() { cb.textContent = old; }, 1500);
+    };
     return cb;
-  }}
-  var suggEl = null;
-  function renderSuggestions(list) {{
-    if (suggEl && suggEl.parentNode) {{ suggEl.parentNode.removeChild(suggEl); suggEl = null; }}
-    if (!Array.isArray(list) || !list.length) return;
-    var row = document.createElement('div');
-    row.style.cssText = 'display:flex;flex-direction:column;align-items:flex-end;gap:6px;margin-top:2px;';
-    list.slice(0, 3).forEach(function(label) {{
-      var b = document.createElement('button');
-      b.type = 'button';
-      b.textContent = label;
-      b.style.cssText = 'max-width:85%;text-align:right;background:#fff;color:#0369a1;border:1.5px solid #0284c7;border-radius:14px;padding:6px 12px;font-size:12px;font-weight:700;cursor:pointer;';
-      b.onclick = function() {{
-        var low = String(label || '').toLowerCase();
-        if (low.indexOf('whatsapp') !== -1 || low.indexOf('talk to agent') !== -1 || low.indexOf('human') !== -1) {{
-          if (waEl && waEl.getAttribute('href')) {{
-            window.open(waEl.getAttribute('href'), '_blank', 'noopener,noreferrer');
-          }} else {{
-            showWaUnavailableModal();
-          }}
-          return;
-        }}
-        sendUserText(label);
-      }};
-      row.appendChild(b);
-    }});
-    suggEl = row;
-    msgsEl.appendChild(row);
-  }}
-  function addMsg(role, text, suggestions) {{
-    if (suggEl && suggEl.parentNode) {{ suggEl.parentNode.removeChild(suggEl); suggEl = null; }}
-    var isUser = role === 'user';
-    var itemWrap = document.createElement('div');
-    itemWrap.style.cssText = 'display:flex;flex-direction:column;' + (isUser ? 'align-items:flex-end;' : 'align-items:flex-start;');
-    if (!isUser) {{
-      var senderRow = document.createElement('div');
-      senderRow.style.cssText = 'display:flex;align-items:center;gap:6px;margin-bottom:4px;';
-      senderRow.appendChild(makeBrandAvatar(26, false));
-      var nameSpan = document.createElement('span');
-      nameSpan.textContent = cfg.chatbox_display_name || ((cfg.business_name || 'Support').split(/\\s+/)[0] + ' Desk');
-      nameSpan.style.cssText = 'font-size:11px;font-weight:800;color:#0f172a;';
-      senderRow.appendChild(nameSpan);
-      itemWrap.appendChild(senderRow);
-    }}
-    var d = document.createElement('div');
-    d.style.cssText = 'padding:9px 12px;border-radius:14px;max-width:85%;white-space:pre-wrap;line-height:1.4;' + (isUser ? 'background:#0284c7;color:#fff;border-bottom-right-radius:4px;' : 'background:#fff;border:1px solid #e2e8f0;color:#0f172a;border-bottom-left-radius:4px;');
-    var raw = String(text || '');
-    var rx = /\\[([^\\]]+)\\]\\((https?:\\/\\/[^\\s)]+)\\)|(https?:\\/\\/[^\\s<>"')\\]]+)/g;
-    var last = 0, m;
-    while ((m = rx.exec(raw)) !== null) {{
-      if (m.index > last) appendFormattedText(d, raw.slice(last, m.index));
-      var url = m[2] || m[3] || '';
-      var trail = '';
-      if (!m[1]) {{
-        var cm = url.match(/^(.*?)([.,!?;:]+)$/);
-        if (cm) {{ url = cm[1]; trail = cm[2]; }}
-      }}
-      var a = document.createElement('a');
-      a.href = url; a.target = '_blank'; a.rel = 'noopener noreferrer';
-      a.textContent = m[1] || url;
-      a.style.cssText = 'font-weight:700;text-decoration:underline;word-break:break-all;color:' + (isUser ? '#e0f2fe;' : '#0369a1;');
-      d.appendChild(a);
-      d.appendChild(makeCopyBtn(url, isUser, 'Copy'));
-      if (trail) d.appendChild(document.createTextNode(trail));
-      last = rx.lastIndex;
-    }}
-    if (last < raw.length) appendFormattedText(d, raw.slice(last));
-    if (!isUser && raw) {{
-      var row = document.createElement('div');
-      row.style.cssText = 'margin-top:6px;padding-top:4px;border-top:1px solid #f1f5f9;display:flex;justify-content:flex-end;';
-      row.appendChild(makeCopyBtn(raw, false, 'Copy reply'));
-      d.appendChild(row);
-    }}
-    itemWrap.appendChild(d);
-    var ts = fmtTime();
-    if (ts || (isUser && raw)) {{
-      var metaRow = document.createElement('div');
-      metaRow.style.cssText = 'display:flex;align-items:center;gap:6px;margin-top:3px;padding:0 2px;font-size:10px;color:#64748b;';
-      if (isUser && raw) {{
-        var uCopy = document.createElement('button');
-        uCopy.type = 'button';
-        uCopy.textContent = 'Copy';
-        uCopy.style.cssText = 'background:none;border:none;padding:0;font-size:10px;font-weight:700;color:#64748b;cursor:pointer;';
-        uCopy.onclick = function() {{
-          if (navigator.clipboard && navigator.clipboard.writeText) {{ navigator.clipboard.writeText(raw); }}
-          uCopy.textContent = 'Copied!';
-          setTimeout(function(){{ uCopy.textContent = 'Copy'; }}, 1500);
-        }};
-        metaRow.appendChild(uCopy);
-      }}
-      if (ts) {{
-        var tEl = document.createElement('span');
-        tEl.textContent = ts;
-        metaRow.appendChild(tEl);
-      }}
-      itemWrap.appendChild(metaRow);
-    }}
-    msgsEl.appendChild(itemWrap);
-    if (!isUser && Array.isArray(suggestions) && suggestions.length) {{
-      renderSuggestions(suggestions);
-    }}
-    if (isUser) {{
-      msgsEl.scrollTop = msgsEl.scrollHeight;
-    }} else {{
-      requestAnimationFrame(function() {{
-        var targetTop = Math.max(0, itemWrap.offsetTop - 8);
-        if (typeof msgsEl.scrollTo === 'function') {{
-          msgsEl.scrollTo({{ top: targetTop, behavior: 'smooth' }});
-        }} else {{
-          msgsEl.scrollTop = targetTop;
-        }}
-      }});
-    }}
-  }}
-  function refreshWa(lastText) {{
-    var d = (cfg.whatsapp_number || '').replace(/\\D/g, '');
-    waEl.textContent = 'Chat on WhatsApp';
-    waEl.style.display = 'block';
-    if (!d) {{
+  }
+  function getActiveLastUserText() {
+    var list = tabMsgs[mode] || [];
+    for (var i = list.length - 1; i >= 0; i--) {
+      if (list[i].role === 'user' && list[i].text) return list[i].text;
+    }
+    return 'Hello!';
+  }
+  function buildWaHref(targetStore) {
+    var d = String((targetStore && targetStore.whatsapp_number) || getMainDigits() || '').replace(/\D/g, '');
+    if (!d) return '';
+    var code = targetStore
+      ? (targetStore.uses_shared_gateway !== false && targetStore.store_code ? '#' + targetStore.store_code + ' ' : '')
+      : ((cfg.use_code_prefix || cfg.is_platform_bot) && cfg.store_code ? '#' + cfg.store_code + ' ' : '');
+    var msg = code + getActiveLastUserText();
+    return 'https://wa.me/' + d + '?text=' + encodeURIComponent(msg.slice(0, 350));
+  }
+  function renderWaPickerList() {
+    if (!waListEl) return;
+    waListEl.innerHTML = '';
+    var q = (waSearch || '').trim().toLowerCase();
+    var recentTxt = (tabMsgs[mode] || []).slice(-4).map(function(m) { return m.text || ''; }).join(' ').toLowerCase();
+    var mainHref = buildWaHref(null);
+    var brandWord = getBrandWord();
+    var mainHay = (brandWord + ' rep #' + (cfg.store_code || '') + ' plans hardware setup').toLowerCase();
+    if (mainHref && (!q || mainHay.indexOf(q) !== -1)) {
+      var aMain = document.createElement('a');
+      aMain.href = mainHref; aMain.target = '_blank'; aMain.rel = 'noopener noreferrer';
+      aMain.style.cssText = 'display:flex;align-items:center;justify-content:space-between;gap:8px;background:#fff;border:1px solid #a7f3d0;border-radius:10px;padding:7px 9px;text-decoration:none;color:#0f172a;font-size:11.5px;';
+      aMain.innerHTML = '<div style="min-width:0;"><div style="font-weight:800;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">' + brandWord + ' Rep' + (cfg.store_code ? ' (#' + cfg.store_code + ')' : '') + '</div><div style="font-size:10px;color:#64748b;">General plans, setup &amp; support</div></div><span style="font-size:10px;font-weight:800;color:#047857;flex-shrink:0;">Open</span>';
+      aMain.onclick = function() { showWaPicker = false; waPickerEl.style.display = 'none'; };
+      waListEl.appendChild(aMain);
+    }
+    var stores = (cfg.public_stores || []).slice().sort(function(a, b) {
+      var ah = recentTxt.indexOf(String(a.store_name || '').toLowerCase()) !== -1 || (a.store_code && recentTxt.indexOf(String(a.store_code).toLowerCase()) !== -1);
+      var bh = recentTxt.indexOf(String(b.store_name || '').toLowerCase()) !== -1 || (b.store_code && recentTxt.indexOf(String(b.store_code).toLowerCase()) !== -1);
+      return (bh ? 1 : 0) - (ah ? 1 : 0);
+    });
+    var shown = 0;
+    stores.forEach(function(st) {
+      var href = buildWaHref(st);
+      if (!href) return;
+      var hay = (String(st.store_name || '') + ' ' + String(st.store_code || '') + ' ' + String(st.industry || '') + ' ' + String(st.what_they_do || '')).toLowerCase();
+      if (q && hay.indexOf(q) === -1) return;
+      shown++;
+      var isMentioned = recentTxt.indexOf(String(st.store_name || '').toLowerCase()) !== -1 || (st.store_code && recentTxt.indexOf(String(st.store_code).toLowerCase()) !== -1);
+      var row = document.createElement('a');
+      row.href = href; row.target = '_blank'; row.rel = 'noopener noreferrer';
+      row.style.cssText = 'display:flex;align-items:center;justify-content:space-between;gap:8px;border:1px solid ' + (isMentioned ? '#34d399' : '#a7f3d0') + ';background:' + (isMentioned ? '#d1fae5' : '#fff') + ';border-radius:10px;padding:7px 9px;text-decoration:none;color:#0f172a;font-size:11.5px;';
+      var left = document.createElement('div');
+      left.style.cssText = 'min-width:0;';
+      var tDiv = document.createElement('div');
+      tDiv.style.cssText = 'font-weight:800;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;';
+      tDiv.textContent = st.store_name + (st.store_code ? ' #' + st.store_code : '');
+      var sDiv = document.createElement('div');
+      sDiv.style.cssText = 'font-size:10px;color:#475569;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;';
+      sDiv.textContent = isMentioned ? 'Discussed in this chat' : (st.what_they_do || st.industry || 'Partner store');
+      left.appendChild(tDiv); left.appendChild(sDiv);
+      var op = document.createElement('span');
+      op.textContent = 'Open';
+      op.style.cssText = 'font-size:10px;font-weight:800;color:#047857;flex-shrink:0;';
+      row.appendChild(left); row.appendChild(op);
+      row.onclick = function() { showWaPicker = false; waPickerEl.style.display = 'none'; };
+      waListEl.appendChild(row);
+    });
+    if (!mainHref && shown === 0) {
+      var empty = document.createElement('div');
+      empty.textContent = 'No matching stores found.';
+      empty.style.cssText = 'text-align:center;font-size:11px;color:#065f46;padding:8px;';
+      waListEl.appendChild(empty);
+    }
+  }
+  function refreshWaUi() {
+    waEl.textContent = (hasStores() && hasAnyWa() && showWaPicker) ? 'Hide WhatsApp Options' : 'Chat on WhatsApp';
+    if (hasStores() && hasAnyWa()) {
       waEl.removeAttribute('href');
-      waEl.onclick = function(ev) {{
+      waEl.onclick = function(ev) {
+        ev.preventDefault();
+        showWaPicker = !showWaPicker;
+        if (!showWaPicker) { waSearch = ''; if (waSearchEl) waSearchEl.value = ''; }
+        waPickerEl.style.display = showWaPicker ? 'block' : 'none';
+        if (showWaPicker) renderWaPickerList();
+        waEl.textContent = showWaPicker ? 'Hide WhatsApp Options' : 'Chat on WhatsApp';
+      };
+      return;
+    }
+    var href = buildWaHref(null);
+    if (href) {
+      waEl.href = href;
+      waEl.onclick = null;
+    } else {
+      waEl.removeAttribute('href');
+      waEl.onclick = function(ev) {
         ev.preventDefault();
         showWaUnavailableModal();
-      }};
+      };
+    }
+  }
+  function updateHeaderAndTabs() {
+    var brandWord = getBrandWord();
+    var deskName = cfg.chatbox_display_name || (brandWord + ' Desk');
+    if (mode === 'directory' && hasStores()) {
+      titleEl.textContent = (cfg.assistant_name || 'Lina') + ' \u2022 Store Finder';
+      subEl.textContent = 'Public Store Finder';
+    } else {
+      titleEl.textContent = deskName;
+      subEl.textContent = hasStores() ? 'Platform Guide & Support' : 'Online';
+    }
+    btn.textContent = deskName || ('Chat with ' + brandWord);
+    if (hdrAvEl) { hdrAvEl.innerHTML = ''; hdrAvEl.appendChild(makeBrandAvatar(34, true)); }
+    if (hasStores()) {
+      tabsEl.style.display = 'flex';
+      tabPlatBtn.textContent = 'About ' + brandWord;
+      tabPlatBtn.style.background = mode === 'platform' ? '#0f172a' : 'transparent';
+      tabPlatBtn.style.color = mode === 'platform' ? '#fff' : '#475569';
+      tabDirBtn.style.background = mode === 'directory' ? '#059669' : 'transparent';
+      tabDirBtn.style.color = mode === 'directory' ? '#fff' : '#475569';
+      inEl.placeholder = mode === 'directory' ? 'Ask about stores, branches, or products...' : ('Ask anything about ' + brandWord + '...');
+    } else {
+      tabsEl.style.display = 'none';
+      inEl.placeholder = 'Enter message here...';
+    }
+  }
+  function renderMessages(scrollLastMode) {
+    msgsEl.innerHTML = '';
+    var list = tabMsgs[mode] || [];
+    var lastNode = null;
+    list.forEach(function(item, idx) {
+      var isUser = item.role === 'user';
+      var isLast = idx === list.length - 1;
+      var itemWrap = document.createElement('div');
+      itemWrap.style.cssText = 'display:flex;flex-direction:column;' + (isUser ? 'align-items:flex-end;' : 'align-items:flex-start;');
+      if (!isUser) {
+        var senderRow = document.createElement('div');
+        senderRow.style.cssText = 'display:flex;align-items:center;gap:6px;margin-bottom:4px;';
+        senderRow.appendChild(makeBrandAvatar(26, false));
+        var nameSpan = document.createElement('span');
+        nameSpan.textContent = cfg.chatbox_display_name || (getBrandWord() + ' Desk');
+        nameSpan.style.cssText = 'font-size:11px;font-weight:800;color:#0f172a;';
+        senderRow.appendChild(nameSpan);
+        itemWrap.appendChild(senderRow);
+      }
+      var d = document.createElement('div');
+      d.style.cssText = 'padding:9px 12px;border-radius:14px;max-width:85%;white-space:pre-wrap;line-height:1.4;' + (isUser ? 'background:#0284c7;color:#fff;border-bottom-right-radius:4px;' : 'background:#fff;border:1px solid #e2e8f0;color:#0f172a;border-bottom-left-radius:4px;');
+      var raw = String(item.text || '');
+      var rx = /\[([^\]]+)\]\((https?:\/\/[^\s)]+)\)|(https?:\/\/[^\s<>"')\]]+)/g;
+      var last = 0, m;
+      while ((m = rx.exec(raw)) !== null) {
+        if (m.index > last) appendFormattedText(d, raw.slice(last, m.index));
+        var url = m[2] || m[3] || '';
+        var trail = '';
+        if (!m[1]) {
+          var cm = url.match(/^(.*?)([.,!?;:]+)$/);
+          if (cm) { url = cm[1]; trail = cm[2]; }
+        }
+        var a = document.createElement('a');
+        a.href = url; a.target = '_blank'; a.rel = 'noopener noreferrer';
+        a.textContent = m[1] || url;
+        a.style.cssText = 'font-weight:700;text-decoration:underline;word-break:break-all;color:' + (isUser ? '#e0f2fe;' : '#0369a1;');
+        d.appendChild(a);
+        d.appendChild(makeCopyBtn(url, isUser, 'Copy'));
+        if (trail) d.appendChild(document.createTextNode(trail));
+        last = rx.lastIndex;
+      }
+      if (last < raw.length) appendFormattedText(d, raw.slice(last));
+      if (!isUser && raw) {
+        var row = document.createElement('div');
+        row.style.cssText = 'margin-top:6px;padding-top:4px;border-top:1px solid #f1f5f9;display:flex;justify-content:flex-end;';
+        row.appendChild(makeCopyBtn(raw, false, 'Copy reply'));
+        d.appendChild(row);
+      }
+      itemWrap.appendChild(d);
+      if (item.ts || (isUser && raw)) {
+        var metaRow = document.createElement('div');
+        metaRow.style.cssText = 'display:flex;align-items:center;gap:6px;margin-top:3px;padding:0 2px;font-size:10px;color:#64748b;';
+        if (isUser && raw) {
+          var uCopy = document.createElement('button');
+          uCopy.type = 'button';
+          uCopy.textContent = 'Copy';
+          uCopy.style.cssText = 'background:none;border:none;padding:0;font-size:10px;font-weight:700;color:#64748b;cursor:pointer;';
+          uCopy.onclick = function() {
+            if (navigator.clipboard && navigator.clipboard.writeText) { navigator.clipboard.writeText(raw); }
+            uCopy.textContent = 'Copied!';
+            setTimeout(function() { uCopy.textContent = 'Copy'; }, 1500);
+          };
+          metaRow.appendChild(uCopy);
+        }
+        if (item.ts) {
+          var tEl = document.createElement('span');
+          tEl.textContent = item.ts;
+          metaRow.appendChild(tEl);
+        }
+        itemWrap.appendChild(metaRow);
+      }
+      msgsEl.appendChild(itemWrap);
+      if (isLast) lastNode = itemWrap;
+
+      if (!sending && isLast && !isUser && Array.isArray(item.suggestions) && item.suggestions.length) {
+        var sRow = document.createElement('div');
+        sRow.style.cssText = 'display:flex;flex-direction:column;align-items:flex-end;gap:6px;margin-top:2px;';
+        item.suggestions.slice(0, 3).forEach(function(label) {
+          var sb = document.createElement('button');
+          sb.type = 'button';
+          sb.textContent = label;
+          sb.style.cssText = 'max-width:85%;text-align:right;background:#fff;color:#0369a1;border:1.5px solid #0284c7;border-radius:14px;padding:6px 12px;font-size:12px;font-weight:700;cursor:pointer;';
+          sb.onclick = function() {
+            var low = String(label || '').toLowerCase();
+            if (low.indexOf('whatsapp') !== -1 || low.indexOf('talk to agent') !== -1 || low.indexOf('human') !== -1) {
+              if (!hasAnyWa()) { showWaUnavailableModal(); return; }
+              if (mode === 'directory' && hasStores()) {
+                showWaPicker = true; waPickerEl.style.display = 'block'; renderWaPickerList(); refreshWaUi(); return;
+              }
+              var href = buildWaHref(null);
+              if (href) { window.open(href, '_blank', 'noopener,noreferrer'); }
+              else { showWaPicker = true; waPickerEl.style.display = 'block'; renderWaPickerList(); refreshWaUi(); }
+              return;
+            }
+            sendUserText(label);
+          };
+          sRow.appendChild(sb);
+        });
+        msgsEl.appendChild(sRow);
+      }
+    });
+
+    if (!sending && list.length === 1 && hasStores()) {
+      var brandWord = getBrandWord();
+      var starters = mode === 'directory'
+        ? ['What stores are on ' + brandWord + '?', 'Does a store have branches?', 'Check if a store sells a product']
+        : ['Which ' + brandWord + ' plan fits my store?', 'Tell me about your pricing plans', 'How do I get started?'];
+      var pWrap = document.createElement('div');
+      pWrap.style.cssText = 'display:flex;flex-wrap:wrap;gap:6px;padding-top:2px;';
+      starters.forEach(function(qTxt) {
+        var pb = document.createElement('button');
+        pb.type = 'button';
+        pb.textContent = qTxt;
+        pb.style.cssText = 'font-size:11px;font-weight:700;background:#fff;color:#334155;border:1px solid #cbd5e1;border-radius:999px;padding:6px 11px;cursor:pointer;';
+        pb.onclick = function() { sendUserText(qTxt); };
+        pWrap.appendChild(pb);
+      });
+      msgsEl.appendChild(pWrap);
+    }
+
+    if (sending) {
+      var dots = document.createElement('div');
+      dots.style.cssText = 'align-self:flex-start;background:#fff;border:1px solid #e2e8f0;border-radius:14px;padding:8px 12px;font-size:11.5px;color:#64748b;font-weight:700;';
+      dots.textContent = 'Typing...';
+      msgsEl.appendChild(dots);
+      msgsEl.scrollTop = msgsEl.scrollHeight;
       return;
-    }}
-    waEl.onclick = null;
-    var msg = (cfg.use_code_prefix && cfg.store_code ? '#' + cfg.store_code + ' ' : '') + (lastText || 'Hello!');
-    waEl.href = 'https://wa.me/' + d + '?text=' + encodeURIComponent(msg.slice(0, 350));
-  }}
-  function sendUserText(text) {{
-    var clean = String(text || '').trim(); if (!clean) return;
-    addMsg('user', clean); hist.push({{role:'user', content:clean}}); refreshWa(clean);
-    fetch(base + '/api/v1/widget/chat', {{
-      method: 'POST', headers: {{'Content-Type':'application/json'}},
-      body: JSON.stringify({{ message: clean, history: hist.slice(-8), widget_key: key }})
-    }}).then(function(r){{ return r.json(); }}).then(function(res){{
-      if (res && res.debug_error && window.console) {{ console.error('[WhatsFlow Debug]', res.debug_error); }}
+    }
+
+    if (scrollLastMode === 'bottom' || list.length <= 1) {
+      if (list.length <= 1) msgsEl.scrollTop = 0;
+      else msgsEl.scrollTop = msgsEl.scrollHeight;
+    } else if (scrollLastMode === 'replyTop' && lastNode) {
+      requestAnimationFrame(function() {
+        var targetTop = Math.max(0, lastNode.offsetTop - 8);
+        if (typeof msgsEl.scrollTo === 'function') {
+          msgsEl.scrollTo({ top: targetTop, behavior: 'smooth' });
+        } else {
+          msgsEl.scrollTop = targetTop;
+        }
+      });
+    }
+  }
+
+  function sendUserText(text) {
+    var clean = String(text || '').trim();
+    if (!clean || sending) return;
+    var activeTabKey = mode;
+    tabMsgs[activeTabKey].push({ role: 'user', text: clean, ts: fmtTime(), suggestions: [] });
+    sending = true;
+    renderMessages('bottom');
+    refreshWaUi();
+
+    var histPayload = tabMsgs[activeTabKey].slice(-8).map(function(m) {
+      return { role: m.role, content: m.text };
+    });
+    var bodyObj = { message: clean, history: histPayload, mode: hasStores() ? activeTabKey : 'platform' };
+    if (key) bodyObj.widget_key = key;
+    if (partner) bodyObj.partner_slug = partner;
+
+    fetch(base + '/api/v1/widget/chat', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(bodyObj)
+    }).then(function(r) { return r.json(); }).then(function(res) {
+      sending = false;
+      if (res && res.debug_error && window.console) { console.error('[WhatsFlow Debug]', res.debug_error); }
       if (res && res.logo_url) cfg.logo_url = res.logo_url;
       if (res && res.brand_initials) cfg.brand_initials = res.brand_initials;
       if (res && res.chatbox_display_name) cfg.chatbox_display_name = res.chatbox_display_name;
       var reply = (res && res.reply) || (res && res.detail) || 'Let me know how else I can help!';
-      addMsg('assistant', reply, res && res.suggestions);
-      hist.push({{role:'assistant', content:reply}});
-    }}).catch(function(){{ addMsg('assistant', 'Connection is busy right now. Try Chat on WhatsApp below.', ['Talk to Support on WhatsApp']); }});
-  }}
-  fetch(base + '/api/v1/widget/config?widget_key=' + encodeURIComponent(key)).then(function(r){{ if (!r.ok) return null; return r.json(); }}).then(function(data){{
-    if (!data || data.widget_enabled === false) {{ wrap.remove(); return; }}
+      tabMsgs[activeTabKey].push({
+        role: 'assistant',
+        text: reply,
+        ts: fmtTime(),
+        suggestions: (res && Array.isArray(res.suggestions)) ? res.suggestions.slice(0, 3) : []
+      });
+      updateHeaderAndTabs();
+      renderMessages('replyTop');
+      refreshWaUi();
+    }).catch(function() {
+      sending = false;
+      tabMsgs[activeTabKey].push({
+        role: 'assistant',
+        text: 'Connection is briefly busy. Please try again or reach us on WhatsApp below.',
+        ts: fmtTime(),
+        suggestions: ['Talk to Support on WhatsApp']
+      });
+      renderMessages('replyTop');
+      refreshWaUi();
+    });
+  }
+
+  var cfgUrl = key
+    ? (base + '/api/v1/widget/config?widget_key=' + encodeURIComponent(key))
+    : (base + '/api/v1/widget/config?partner_slug=' + encodeURIComponent(partner));
+
+  fetch(cfgUrl).then(function(r) { if (!r.ok) return null; return r.json(); }).then(function(data) {
+    if (!data || data.widget_enabled === false) { wrap.remove(); return; }
     cfg = data;
-    wrap.style.display = 'block';
-    titleEl.textContent = cfg.chatbox_display_name || ((cfg.business_name || 'Support').split(/\\s+/)[0] + ' Desk');
-    if (hdrAvEl) {{ hdrAvEl.innerHTML = ''; hdrAvEl.appendChild(makeBrandAvatar(32, true)); }}
-    btn.textContent = cfg.chatbox_display_name || ('Chat with ' + (cfg.business_name || 'Us'));
-    addMsg('assistant', cfg.welcome_message || 'Hello! How can I help you today?');
-    refreshWa('');
-  }}).catch(function(){{ wrap.remove(); }});
-  btn.onclick = function(){{ open = !open; box.style.display = open ? 'flex' : 'none'; }};
-  box.querySelector('#wf-close').onclick = function(){{ open = false; box.style.display = 'none'; }};
-  box.querySelector('#wf-form').onsubmit = function(e){{
+    if (!cfg.whatsapp_number && fallbackWaAttr) cfg.whatsapp_number = fallbackWaAttr;
+    wrap.style.display = 'flex';
+    var brandWord = getBrandWord();
+    tabMsgs.platform = [{
+      role: 'assistant',
+      text: cfg.welcome_message || ('Hi! Ask anything about ' + brandWord + ' or switch to WhatsApp anytime.'),
+      ts: fmtTime(),
+      suggestions: []
+    }];
+    tabMsgs.directory = [{
+      role: 'assistant',
+      text: 'Hi! Ask me about stores on ' + brandWord + ', whether a store has branches, or if they carry a product you are looking for.',
+      ts: fmtTime(),
+      suggestions: []
+    }];
+    updateHeaderAndTabs();
+    renderMessages('top');
+    refreshWaUi();
+  }).catch(function() { wrap.remove(); });
+
+  btn.onclick = function() {
+    open = !open;
+    box.style.display = open ? 'flex' : 'none';
+    dismissBtn.style.display = open ? 'none' : 'flex';
+  };
+  box.querySelector('#wf-close').onclick = function() {
+    open = false;
+    box.style.display = 'none';
+    dismissBtn.style.display = 'flex';
+  };
+  expBtn.onclick = function() {
+    expanded = !expanded;
+    box.style.width = expanded ? '490px' : '370px';
+    box.style.height = expanded ? '580px' : '480px';
+  };
+  tabPlatBtn.onclick = function() {
+    if (mode === 'platform') return;
+    mode = 'platform'; showWaPicker = false; waPickerEl.style.display = 'none';
+    updateHeaderAndTabs(); renderMessages('top'); refreshWaUi();
+  };
+  tabDirBtn.onclick = function() {
+    if (mode === 'directory') return;
+    mode = 'directory'; showWaPicker = false; waPickerEl.style.display = 'none';
+    updateHeaderAndTabs(); renderMessages('top'); refreshWaUi();
+  };
+  waPickerCloseBtn.onclick = function() {
+    showWaPicker = false; waSearch = ''; if (waSearchEl) waSearchEl.value = '';
+    waPickerEl.style.display = 'none'; refreshWaUi();
+  };
+  if (waSearchEl) {
+    waSearchEl.oninput = function(e) { waSearch = (e.target && e.target.value) || ''; renderWaPickerList(); };
+  }
+  box.querySelector('#wf-form').onsubmit = function(e) {
     e.preventDefault();
-    var text = (inEl.value || '').trim(); if (!text) return;
-    inEl.value = ''; sendUserText(text);
-  }};
-}})();"""
+    var text = (inEl.value || '').trim();
+    if (!text) return;
+    inEl.value = '';
+    sendUserText(text);
+  };
+})();"""
+    js = js_tpl.replace("__API_ORIGIN__", json.dumps(api_origin))
     return Response(content=js, media_type="application/javascript")
 
 
@@ -5952,6 +6280,178 @@ def list_my_business_help_requests(partner_slug: str, actor: dict = Depends(auth
         }
         for r in rows
     ]
+
+
+@app.get("/api/v1/business-portal/businesses/{partner_slug}/roles", tags=["Business Owner Portal"], dependencies=[Depends(auth.require_owner)])
+def get_my_business_roles(
+    partner_slug: str,
+    actor: dict = Depends(auth.get_auth_actor),
+) -> dict:
+    """List Business-level AI disclosure roles, toggles, and custom privacy rules for this Business."""
+    ensure_schema_updates()
+    p_info = _require_partner_owner_access(partner_slug, actor)
+    plat_biz_id = p_info.get("platform_business_id")
+    roles_map: dict[str, dict] = {
+        k: {
+            "permissions": list(v),
+            "ai_tone": "formal" if k in ("business_owner", "customer") else "friendly_lagos",
+        }
+        for k, v in BUSINESS_DEFAULT_ROLE_PERMISSIONS.items()
+    }
+    custom_perms: list[dict] = []
+    if plat_biz_id:
+        with get_conn() as conn, conn.cursor() as cur:
+            cur.execute(
+                "SELECT role, permissions, COALESCE(ai_tone, 'formal') FROM whatsflow_role_permissions WHERE business_id = %s",
+                (plat_biz_id,),
+            )
+            for role, raw_perms, tone in cur.fetchall() or []:
+                roles_map[role] = {
+                    "permissions": [p.strip() for p in (raw_perms or "").split(",") if p.strip()],
+                    "ai_tone": tone or "formal",
+                }
+            cur.execute(
+                "SELECT id, perm_key, label, COALESCE(description, ''), created_at FROM whatsflow_custom_permissions WHERE business_id = %s ORDER BY id ASC",
+                (plat_biz_id,),
+            )
+            for r in cur.fetchall() or []:
+                custom_perms.append(
+                    {
+                        "id": r[0],
+                        "perm_key": r[1],
+                        "label": r[2],
+                        "description": r[3],
+                        "created_at": r[4].isoformat() if r[4] else None,
+                    }
+                )
+    return {
+        "catalog": BUSINESS_PERMISSION_CATALOG,
+        "roles": roles_map,
+        "custom_permissions": custom_perms,
+    }
+
+
+@app.put("/api/v1/business-portal/businesses/{partner_slug}/roles", tags=["Business Owner Portal"], dependencies=[Depends(auth.require_owner)])
+def save_my_business_role(
+    partner_slug: str,
+    payload: RolePermissionsUpdateRequest,
+    actor: dict = Depends(auth.get_auth_actor),
+) -> dict:
+    """Save AI disclosure permissions and tone for a specific Business role."""
+    ensure_schema_updates()
+    p_info = _require_partner_owner_access(partner_slug, actor)
+    plat_biz_id = p_info.get("platform_business_id")
+    if not plat_biz_id:
+        raise HTTPException(status_code=400, detail="Business AI profile is not initialized yet.")
+    clean_role = payload.role.strip().lower()
+    if len(clean_role) < 2:
+        raise HTTPException(status_code=422, detail="Role name must be at least 2 characters.")
+    clean_perms = ",".join(p.strip() for p in payload.permissions if p.strip())
+    with get_conn() as conn, conn.cursor() as cur:
+        cur.execute(
+            """
+            INSERT INTO whatsflow_role_permissions (business_id, role, permissions, ai_tone)
+            VALUES (%s, %s, %s, %s)
+            ON CONFLICT (business_id, role) DO UPDATE
+            SET permissions = EXCLUDED.permissions, ai_tone = EXCLUDED.ai_tone
+            """,
+            (plat_biz_id, clean_role, clean_perms, payload.ai_tone),
+        )
+    return {
+        "role": clean_role,
+        "permissions": [p for p in clean_perms.split(",") if p],
+        "ai_tone": payload.ai_tone,
+    }
+
+
+@app.delete("/api/v1/business-portal/businesses/{partner_slug}/roles/{role}", tags=["Business Owner Portal"], dependencies=[Depends(auth.require_owner)])
+def delete_my_business_custom_role(
+    partner_slug: str,
+    role: str,
+    actor: dict = Depends(auth.get_auth_actor),
+) -> dict:
+    """Delete a custom Business-level role (default roles cannot be deleted)."""
+    ensure_schema_updates()
+    p_info = _require_partner_owner_access(partner_slug, actor)
+    plat_biz_id = p_info.get("platform_business_id")
+    clean_role = role.strip().lower()
+    if clean_role in BUSINESS_DEFAULT_ROLE_PERMISSIONS:
+        raise HTTPException(status_code=400, detail="Default Business roles cannot be deleted.")
+    if not plat_biz_id:
+        raise HTTPException(status_code=404, detail="Business AI profile not found.")
+    with get_conn() as conn, conn.cursor() as cur:
+        cur.execute(
+            "DELETE FROM whatsflow_role_permissions WHERE business_id = %s AND role = %s RETURNING role",
+            (plat_biz_id, clean_role),
+        )
+        row = cur.fetchone()
+    if not row:
+        raise HTTPException(status_code=404, detail="Custom role not found.")
+    return {"deleted_role": row[0]}
+
+
+@app.post("/api/v1/business-portal/businesses/{partner_slug}/permissions", tags=["Business Owner Portal"], dependencies=[Depends(auth.require_owner)])
+def create_my_business_custom_permission(
+    partner_slug: str,
+    payload: CustomPermissionCreateRequest,
+    actor: dict = Depends(auth.get_auth_actor),
+) -> dict:
+    """Create a custom AI disclosure toggle for a Business (e.g. 'Share Office Address')."""
+    ensure_schema_updates()
+    p_info = _require_partner_owner_access(partner_slug, actor)
+    plat_biz_id = p_info.get("platform_business_id")
+    if not plat_biz_id:
+        raise HTTPException(status_code=400, detail="Business AI profile is not initialized yet.")
+    clean_label = payload.label.strip()
+    if len(clean_label) < 2:
+        raise HTTPException(status_code=422, detail="Rule label must be at least 2 characters.")
+    slug = re.sub(r"[^a-z0-9]+", "_", clean_label.lower()).strip("_") or "rule"
+    perm_key = f"custom_{slug}"
+    clean_desc = (payload.description or "").strip() or f"Allow the AI to share details about '{clean_label}'."
+    try:
+        with get_conn() as conn, conn.cursor() as cur:
+            cur.execute(
+                """
+                INSERT INTO whatsflow_custom_permissions (business_id, perm_key, label, description)
+                VALUES (%s, %s, %s, %s)
+                RETURNING id, perm_key, label, description, created_at
+                """,
+                (plat_biz_id, perm_key, clean_label, clean_desc),
+            )
+            r = cur.fetchone()
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail="A rule with this name already exists.") from exc
+    return {
+        "id": r[0],
+        "perm_key": r[1],
+        "label": r[2],
+        "description": r[3],
+        "created_at": r[4].isoformat() if r[4] else None,
+    }
+
+
+@app.delete("/api/v1/business-portal/businesses/{partner_slug}/permissions/{perm_key}", tags=["Business Owner Portal"], dependencies=[Depends(auth.require_owner)])
+def delete_my_business_custom_permission(
+    partner_slug: str,
+    perm_key: str,
+    actor: dict = Depends(auth.get_auth_actor),
+) -> dict:
+    """Remove a custom AI disclosure toggle from this Business."""
+    ensure_schema_updates()
+    p_info = _require_partner_owner_access(partner_slug, actor)
+    plat_biz_id = p_info.get("platform_business_id")
+    if not plat_biz_id:
+        raise HTTPException(status_code=404, detail="Business AI profile not found.")
+    clean_key = perm_key.strip().lower()
+    with get_conn() as conn, conn.cursor() as cur:
+        cur.execute(
+            "DELETE FROM whatsflow_custom_permissions WHERE business_id = %s AND perm_key = %s RETURNING perm_key",
+            (plat_biz_id, clean_key),
+        )
+        row = cur.fetchone()
+    if not row:
+        raise HTTPException(status_code=404, detail="Custom permission not found.")
+    return {"deleted_perm_key": row[0]}
 
 
 @app.post("/api/v1/business-portal/businesses/{partner_slug}/help-requests/{req_id}/escalate", tags=["Business Owner Portal"], dependencies=[Depends(auth.require_owner)])

@@ -4752,6 +4752,45 @@ def test_public_widget_rate_limit_and_ip_extraction():
         auth._widget_requests.pop(test_ip, None)
 
 
+def test_public_knowledge_feed_high_cap_and_widget_rule():
+    import sales_agent
+
+    large_payload = {
+        "plans": [
+            {
+                "tier": "starter",
+                "name": "Core Plan",
+                "includes_whatsflow_ai": False,
+                "features": ["POS Checkout"],
+                "locked_features": ["WhatsFlow AI Assistant & Automation"],
+            }
+        ],
+        "faqs": [{"question": f"Q{i}", "answer": "X" * 200} for i in range(90)],
+    }
+    raw_len = len(json.dumps(large_payload))
+    assert raw_len > 15000
+
+    fake_resp = type(
+        "FakeResp",
+        (),
+        {
+            "status_code": 200,
+            "headers": {"content-type": "application/json"},
+            "json": staticmethod(lambda: large_payload),
+            "text": json.dumps(large_payload),
+        },
+    )()
+    with patch("sales_agent._validate_public_http_url", return_value="https://partner.example.com/public-knowledge"), \
+         patch("sales_agent.httpx.get", return_value=fake_resp):
+        feed = sales_agent.fetch_platform_public_knowledge_feed(
+            "https://partner.example.com/public-knowledge",
+            force_refresh=True,
+        )
+    assert feed["ok"] is True
+    assert "summary_truncated" not in feed["data"]
+    assert feed["data"]["plans"][0]["locked_features"] == ["WhatsFlow AI Assistant & Automation"]
+
+
 
 
 

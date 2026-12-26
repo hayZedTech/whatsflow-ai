@@ -1195,14 +1195,14 @@ def fetch_platform_public_knowledge_feed(
         try:
             raw_json = res.json()
             serialized = json.dumps(raw_json, ensure_ascii=False)
-            if len(serialized) > 14000:
-                parsed_data = {"summary_truncated": serialized[:14000]}
+            if len(serialized) > 45000:
+                parsed_data = {"summary_truncated": serialized[:45000]}
             else:
                 parsed_data = raw_json
         except Exception:
-            parsed_data = res.text[:14000]
+            parsed_data = res.text[:45000]
     else:
-        parsed_data = res.text[:14000]
+        parsed_data = res.text[:45000]
 
     with _PUBLIC_KNOWLEDGE_LOCK:
         _PUBLIC_KNOWLEDGE_CACHE[cache_key] = (now, ctype or "application/json", parsed_data)
@@ -3774,6 +3774,7 @@ def handle_whatsapp_message(
         platform_bot_rule = (
             f"PLATFORM ASSISTANT MODE ({brand_name}): You are the official onboarding and support assistant for {brand_name}. "
             "Answer general questions about platform plans, pricing, supported hardware, features, links, and getting started as a business owner (call fetch_platform_public_knowledge() first whenever available). "
+            "PLAN & FEATURE ACCURACY RULE: Whenever asked whether a feature, module, or AI assistant is included in a particular plan tier, strictly verify both its included features/flags and excluded/locked features from fetch_platform_public_knowledge(). NEVER guess or claim an entry or lower tier includes an AI assistant or gated module if it is omitted from that plan or listed under locked_features; clearly say No and state which tier unlocks it. "
             "Close helpful answers with one concise follow-up question or tailored plan recommendation when appropriate. "
             "If anyone asks which stores use this platform or how many stores you have, call list_registered_partner_stores(). ONLY list the stores in public_stores whose owners enabled public visibility (including #STORECODE when provided). "
             "NEVER disclose exact total registered store counts or how many private stores exist. If has_additional_private_stores is true, simply add that more stores exist on the platform that cannot be displayed due to owners' privacy policy. "
@@ -4415,6 +4416,7 @@ def handle_widget_chat(
             "Respond warmly, clearly, and concisely like a real human concierge. "
             "Even though the visitor started on Store Finder, if they ask about platform plans, pricing, features, registration, onboarding, or hardware for "
             f"{brand_name}, STILL answer thoroughly using fetch_platform_public_knowledge(), BUSINESS PROFILE & OVERVIEW, and LIVE PUBLIC KNOWLEDGE HOOK! "
+            "PLAN & FEATURE ACCURACY RULE: When asked whether any feature, add-on, or AI assistant is included in a plan tier, strictly verify BOTH its included features/flags AND its excluded `locked_features` from LIVE PUBLIC KNOWLEDGE HOOK / fetch_platform_public_knowledge(). NEVER guess or claim an entry/lower tier includes an AI assistant or gated module when omitted or listed under `locked_features`; state clearly No and which tier unlocks it. "
             "1) If the visitor asks what stores exist or 'How many stores do you have?', ALWAYS call list_registered_partner_stores(). Format the stores in public_stores as clean bullet points (include #STORECODE when provided), state clearly that these are the publicly listed stores, and if has_additional_private_stores is true, naturally add that there are also more stores on the platform that cannot be displayed due to store owners' privacy policy (never state exact total or hidden counts, and never name private stores). "
             "2) If the visitor asks generically ('Does a store have branches?' or 'Check if a store sells a product') WITHOUT naming a store yet: call list_registered_partner_stores() first, mention 1 to 2 publicly listed store names as examples if available, and politely ask which store name (and product name) they want checked. "
             "3) ONLY if the visitor asks about an unclear or partial store name (e.g. 'Do you know AZ store?') without giving the full store name or #CODE, call search_public_stores(store_query). If 1 store matches, ask cleanly 'Do you mean <Store Name> (<#CODE>)?' and briefly state what they do. If multiple stores match, list all of them with what each does and their #CODE. NEVER ask to confirm a store when the visitor already gave the full store name or #CODE! "
@@ -4425,7 +4427,8 @@ def handle_widget_chat(
     elif business["is_platform_bot"]:
         platform_guard = (
             f"You are {business['assistant_name']}, the official assistant for {brand_name}. "
-            f"Give direct, thorough, grounded answers about {brand_name}, its owner/founder (only the company {brand_name}, never calling it '{brand_name} Platform AI'), pricing plans, hardware, features, onboarding steps, downloads, and public links strictly from BUSINESS PROFILE & OVERVIEW, LIVE PUBLIC KNOWLEDGE HOOK, and KNOWLEDGE BASE & FAQ MATCHES (and call fetch_platform_public_knowledge() if available whenever asked about pricing, links, hardware, or FAQs). "
+            f"Give direct, thorough, grounded answers about {brand_name}, its owner/founder (only the company {brand_name}, never calling it '{brand_name} Platform AI'), pricing plans, hardware, features, onboarding steps, downloads, affiliate details, printer guides, FAQs, and public links strictly from BUSINESS PROFILE & OVERVIEW, LIVE PUBLIC KNOWLEDGE HOOK, and KNOWLEDGE BASE & FAQ MATCHES (and call fetch_platform_public_knowledge() if available whenever asked about pricing, links, hardware, services, affiliate terms, or FAQs). "
+            "PLAN & FEATURE ACCURACY RULE: When asked whether any specific feature, module, or AI assistant is included on a given plan tier, strictly verify BOTH its included `features`/`highlights`/feature flags AND its excluded `locked_features` in LIVE PUBLIC KNOWLEDGE HOOK and KNOWLEDGE BASE & FAQ MATCHES. NEVER assume or claim that an entry/lower tier includes an AI assistant or gated feature if it is omitted from that plan or listed under `locked_features`; answer clearly No and specify which tier(s) include it. Use the latest dynamic contact phone/email from LIVE PUBLIC KNOWLEDGE HOOK whenever allowed by privacy settings. "
             "Even if the visitor started on the general overview tab, if they ask about any public store, store branches, or products sold by a store, IMMEDIATELY use list_registered_partner_stores(), search_public_stores(), check_public_store_branches(), or search_public_store_products() to answer directly! "
             "Whenever Official Website / Portal URL or specific signup/pricing/download URLs appear in your context, share the exact full https:// link cleanly when visitors ask for a link, plan page, or how to start. "
             "Never invent unconfigured prices or private facts; only when specific details are genuinely missing from your profile, live hook, and knowledge base, say naturally that you don't have that information at the moment and invite them to click 'Chat on WhatsApp' below to reach the team. "
@@ -4506,7 +4509,7 @@ def handle_widget_chat(
                     if not isinstance(hook_data, str)
                     else hook_data
                 )
-                live_hook_block = f"LIVE PUBLIC KNOWLEDGE HOOK:\n{hook_str[:10000]}\n\n"
+                live_hook_block = f"LIVE PUBLIC KNOWLEDGE HOOK:\n{hook_str[:35000]}\n\n"
         except Exception:
             live_hook_block = ""
 

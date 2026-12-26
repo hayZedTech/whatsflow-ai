@@ -133,11 +133,11 @@ export default function BusinessOwnerPortalPage() {
   // Business Roles & AI Disclosure Permissions
   const [bizRolesCatalog, setBizRolesCatalog] = useState<Array<{ key: string; label: string; desc: string }>>([]);
   const [bizRolePerms, setBizRolePerms] = useState<Record<string, { permissions: string[]; ai_tone: string }>>({});
+  const [savedBizRolePerms, setSavedBizRolePerms] = useState<Record<string, { permissions: string[]; ai_tone: string }>>({});
   const [bizCustomRules, setBizCustomRules] = useState<Array<{ id: number; perm_key: string; label: string; description: string }>>([]);
   const [loadingBizRoles, setLoadingBizRoles] = useState(false);
   const [selectedBizRoleKey, setSelectedBizRoleKey] = useState<string>("customer");
   const [savingBizRole, setSavingBizRole] = useState(false);
-  const [togglingPermKey, setTogglingPermKey] = useState<string | null>(null);
   const [newBizRoleName, setNewBizRoleName] = useState("");
   const [creatingBizRole, setCreatingBizRole] = useState(false);
   const [newRuleLabel, setNewRuleLabel] = useState("");
@@ -317,12 +317,47 @@ export default function BusinessOwnerPortalPage() {
     setCfgWebhookSecret("");
   }, []);
 
+  function cloneRolesMap(src: Record<string, { permissions: string[]; ai_tone: string }>) {
+    const out: Record<string, { permissions: string[]; ai_tone: string }> = {};
+    for (const [k, v] of Object.entries(src || {})) {
+      out[k] = {
+        permissions: Array.isArray(v?.permissions) ? [...v.permissions] : [],
+        ai_tone: v?.ai_tone || "formal",
+      };
+    }
+    return out;
+  }
+
+  const dirtyBizRoleKeys = useMemo(() => {
+    const keys = new Set([...Object.keys(bizRolePerms), ...Object.keys(savedBizRolePerms)]);
+    const changed: string[] = [];
+    keys.forEach((k) => {
+      const cur = bizRolePerms[k];
+      const sav = savedBizRolePerms[k];
+      if (!cur || !sav) {
+        changed.push(k);
+        return;
+      }
+      if ((cur.ai_tone || "formal") !== (sav.ai_tone || "formal")) {
+        changed.push(k);
+        return;
+      }
+      const curSorted = [...(cur.permissions || [])].sort();
+      const savSorted = [...(sav.permissions || [])].sort();
+      if (curSorted.length !== savSorted.length || curSorted.some((p, i) => p !== savSorted[i])) {
+        changed.push(k);
+      }
+    });
+    return changed;
+  }, [bizRolePerms, savedBizRolePerms]);
+
   const loadBizChildren = useCallback(async (slug: string) => {
     if (!slug) {
       setStores([]);
       setCoOwners([]);
       setHelpRequests([]);
       setBizRolePerms({});
+      setSavedBizRolePerms({});
       setBizCustomRules([]);
       return;
     }
@@ -342,7 +377,9 @@ export default function BusinessOwnerPortalPage() {
       if (rRes.ok) {
         const rData = await rRes.json();
         setBizRolesCatalog(Array.isArray(rData.catalog) ? rData.catalog : []);
-        setBizRolePerms(rData.roles || {});
+        const cloned = cloneRolesMap(rData.roles || {});
+        setBizRolePerms(cloned);
+        setSavedBizRolePerms(cloneRolesMap(cloned));
         setBizCustomRules(Array.isArray(rData.custom_permissions) ? rData.custom_permissions : []);
       }
     } finally {
@@ -640,36 +677,65 @@ export default function BusinessOwnerPortalPage() {
     }
   }
 
-  async function saveBusinessRoleConfig(roleKey: string, nextPerms: string[], nextTone: string, permKey?: string) {
-    if (!activeBiz) return;
-    if (permKey) setTogglingPermKey(permKey);
-    else setSavingBizRole(true);
+  async function putBusinessRoleConfig(roleKey: string, nextPerms: string[], nextTone: string) {
+    if (!activeBiz) return null;
+    const res = await apiFetch(
+      `/api/v1/business-portal/businesses/${encodeURIComponent(activeBiz.slug)}/roles`,
+      {
+        method: "PUT",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          role: roleKey,
+          permissions: nextPerms,
+          ai_tone: nextTone || "formal",
+        }),
+      }
+    );
+    const data = await res.json();
+    if (!res.ok) throw new Error(data.detail || "Could not update role permissions.");
+    return {
+      role: String(data.role || roleKey),
+      config: {
+        permissions: Array.isArray(data.permissions) ? data.permissions : [],
+        ai_tone: data.ai_tone || nextTone || "formal",
+      },
+    };
+  }
+
+  async function handleSaveBizRolesChanges() {
+    if (!activeBiz || savingBizRole) return;
+    const keysToSave = dirtyBizRoleKeys.filter((k) => k in bizRolePerms);
+    if (keysToSave.length === 0) return;
+    setSavingBizRole(true);
     setErrorMsg("");
     try {
-      const res = await apiFetch(
-        `/api/v1/business-portal/businesses/${encodeURIComponent(activeBiz.slug)}/roles`,
-        {
-          method: "PUT",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({
-            role: roleKey,
-            permissions: nextPerms,
-            ai_tone: nextTone || "formal",
-          }),
-        }
+      const results = await Promise.all(
+        keysToSave.map((rKey) => {
+          const cfg = bizRolePerms[rKey] || { permissions: [], ai_tone: "formal" };
+          return putBusinessRoleConfig(rKey, cfg.permissions || [], cfg.ai_tone || "formal");
+        })
       );
-      const data = await res.json();
-      if (!res.ok) throw new Error(data.detail || "Could not update role permissions.");
-      setBizRolePerms((prev) => ({
-        ...prev,
-        [data.role]: { permissions: data.permissions || [], ai_tone: data.ai_tone || nextTone || "formal" },
-      }));
-      setNotice(`Updated AI disclosure permissions for "${roleKey.replace(/_/g, " ")}".`);
+      setBizRolePerms((prev) => {
+        const next = { ...prev };
+        results.forEach((res) => {
+          if (res) next[res.role] = { permissions: [...res.config.permissions], ai_tone: res.config.ai_tone };
+        });
+        return next;
+      });
+      setSavedBizRolePerms((prev) => {
+        const next = { ...prev };
+        results.forEach((res) => {
+          if (res) next[res.role] = { permissions: [...res.config.permissions], ai_tone: res.config.ai_tone };
+        });
+        return next;
+      });
+      const msg = `Saved AI disclosure permissions (${keysToSave.length} role${keysToSave.length > 1 ? "s" : ""}).`;
+      setNotice(msg);
+      emitToastAlert({ variant: "success", title: "Permissions Saved", message: msg });
     } catch (err) {
-      setErrorMsg(err instanceof Error ? err.message : "Failed saving role.");
+      setErrorMsg(err instanceof Error ? err.message : "Failed saving role changes.");
     } finally {
       setSavingBizRole(false);
-      setTogglingPermKey(null);
     }
   }
 
@@ -685,9 +751,22 @@ export default function BusinessOwnerPortalPage() {
     setErrorMsg("");
     try {
       const defaultPerms = ["share_pricing_plans", "share_public_stores", "share_support_contact", "share_onboarding_links"];
-      await saveBusinessRoleConfig(cleanKey, defaultPerms, "formal");
+      const saved = await putBusinessRoleConfig(cleanKey, defaultPerms, "formal");
+      if (saved) {
+        setBizRolePerms((prev) => ({
+          ...prev,
+          [saved.role]: { permissions: [...saved.config.permissions], ai_tone: saved.config.ai_tone },
+        }));
+        setSavedBizRolePerms((prev) => ({
+          ...prev,
+          [saved.role]: { permissions: [...saved.config.permissions], ai_tone: saved.config.ai_tone },
+        }));
+      }
       setSelectedBizRoleKey(cleanKey);
       setNewBizRoleName("");
+      setNotice(`Created custom role "${cleanKey.replace(/_/g, " ")}".`);
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : "Could not create role.");
     } finally {
       setCreatingBizRole(false);
     }
@@ -704,6 +783,11 @@ export default function BusinessOwnerPortalPage() {
       const data = await res.json().catch(() => ({}));
       if (!res.ok) throw new Error(data.detail || "Could not delete role.");
       setBizRolePerms((prev) => {
+        const next = { ...prev };
+        delete next[roleKey];
+        return next;
+      });
+      setSavedBizRolePerms((prev) => {
         const next = { ...prev };
         delete next[roleKey];
         return next;
@@ -1911,7 +1995,13 @@ export default function BusinessOwnerPortalPage() {
                                 value={currentRoleCfg.ai_tone || "formal"}
                                 onChange={(e) => {
                                   const nextTone = e.target.value;
-                                  void saveBusinessRoleConfig(activeRoleKey, activePerms, nextTone);
+                                  setBizRolePerms((prev) => ({
+                                    ...prev,
+                                    [activeRoleKey]: {
+                                      permissions: prev[activeRoleKey]?.permissions || activePerms,
+                                      ai_tone: nextTone,
+                                    },
+                                  }));
                                 }}
                                 disabled={savingBizRole}
                                 className="flex-1 bg-white dark:bg-slate-900 border border-gray-300 dark:border-slate-700 rounded-xl px-3 py-2 text-xs font-semibold"
@@ -1923,7 +2013,6 @@ export default function BusinessOwnerPortalPage() {
                                 <option value="informal">Casual &amp; Relaxed</option>
                                 <option value="playful">Funny &amp; Playful</option>
                               </select>
-                              {savingBizRole && <SectionSyncBadge busy label="Saving..." />}
                             </div>
                           </div>
                           <div className="lg:col-span-7 rounded-xl bg-white dark:bg-slate-900 border border-amber-200 dark:border-amber-500/30 p-3 text-[11px]">
@@ -1948,7 +2037,6 @@ export default function BusinessOwnerPortalPage() {
                         <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
                           {allRuleItems.map((rule) => {
                             const allowed = activePerms.includes(rule.key);
-                            const busy = togglingPermKey === rule.key;
                             const isCustomRule = Boolean("isCustom" in rule && rule.isCustom);
                             return (
                               <div
@@ -2001,24 +2089,30 @@ export default function BusinessOwnerPortalPage() {
                                   type="button"
                                   role="switch"
                                   aria-checked={allowed}
-                                  disabled={busy || savingBizRole}
+                                  disabled={savingBizRole}
                                   onClick={() => {
-                                    const nextPerms = allowed
-                                      ? activePerms.filter((p) => p !== rule.key)
-                                      : [...activePerms, rule.key];
-                                    void saveBusinessRoleConfig(
-                                      activeRoleKey,
-                                      nextPerms,
-                                      currentRoleCfg.ai_tone || "formal",
-                                      rule.key
-                                    );
+                                    setBizRolePerms((prev) => {
+                                      const curCfg = prev[activeRoleKey] || { permissions: activePerms, ai_tone: "formal" };
+                                      const curList = curCfg.permissions || [];
+                                      const isOn = curList.includes(rule.key);
+                                      const nextPerms = isOn
+                                        ? curList.filter((p) => p !== rule.key)
+                                        : [...curList, rule.key];
+                                      return {
+                                        ...prev,
+                                        [activeRoleKey]: {
+                                          permissions: nextPerms,
+                                          ai_tone: curCfg.ai_tone || "formal",
+                                        },
+                                      };
+                                    });
                                   }}
-                                  className={`relative inline-flex h-6 w-11 shrink-0 cursor-pointer rounded-full border-2 border-transparent transition-colors duration-200 ease-in-out disabled:opacity-50 ${
+                                  className={`relative inline-flex h-6 w-11 shrink-0 cursor-pointer rounded-full border-2 border-transparent transition-colors duration-100 ease-in-out disabled:opacity-50 ${
                                     allowed ? "bg-emerald-600" : "bg-slate-300 dark:bg-slate-700"
                                   }`}
                                 >
                                   <span
-                                    className={`pointer-events-none inline-block h-5 w-5 transform rounded-full bg-white shadow-sm ring-0 transition duration-200 ease-in-out ${
+                                    className={`pointer-events-none inline-block h-5 w-5 transform rounded-full bg-white shadow-sm ring-0 transition duration-100 ease-in-out ${
                                       allowed ? "translate-x-5" : "translate-x-0"
                                     }`}
                                   />
@@ -2026,6 +2120,49 @@ export default function BusinessOwnerPortalPage() {
                               </div>
                             );
                           })}
+                        </div>
+
+                        {/* Batch Save Changes Bar */}
+                        <div
+                          className={`rounded-xl border px-4 py-3 flex flex-wrap items-center justify-between gap-3 ${
+                            dirtyBizRoleKeys.length > 0
+                              ? "bg-amber-50/70 dark:bg-amber-950/20 border-amber-300 dark:border-amber-500/40"
+                              : "bg-slate-50/70 dark:bg-slate-800/40 border-gray-200 dark:border-slate-700"
+                          }`}
+                        >
+                          <div className="text-xs font-semibold text-gray-700 dark:text-slate-200">
+                            {dirtyBizRoleKeys.length > 0 ? (
+                              <span className="text-amber-800 dark:text-amber-300 font-bold">
+                                Unsaved changes across {dirtyBizRoleKeys.length} role{dirtyBizRoleKeys.length > 1 ? "s" : ""}. Click Save Changes when ready.
+                              </span>
+                            ) : (
+                              <span className="text-gray-500 dark:text-slate-400">
+                                Flip toggles above as needed, then save all changes together.
+                              </span>
+                            )}
+                          </div>
+                          <div className="flex items-center gap-2">
+                            {dirtyBizRoleKeys.length > 0 && (
+                              <button
+                                type="button"
+                                disabled={savingBizRole}
+                                onClick={() => setBizRolePerms(cloneRolesMap(savedBizRolePerms))}
+                                className="px-3 py-2 rounded-xl border border-gray-300 dark:border-slate-600 bg-white dark:bg-slate-900 text-xs font-bold text-gray-700 dark:text-slate-200 hover:bg-gray-50 cursor-pointer disabled:opacity-50"
+                              >
+                                Discard
+                              </button>
+                            )}
+                            <button
+                              type="button"
+                              disabled={savingBizRole || dirtyBizRoleKeys.length === 0}
+                              onClick={() => {
+                                void handleSaveBizRolesChanges();
+                              }}
+                              className="px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-extrabold cursor-pointer disabled:opacity-50 shadow-sm"
+                            >
+                              <ButtonLoader busy={savingBizRole} busyText="Saving..." idleText="Save Changes" />
+                            </button>
+                          </div>
                         </div>
 
                         {/* Add Custom AI Disclosure Rule */}

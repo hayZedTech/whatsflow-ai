@@ -2555,54 +2555,54 @@ def serve_universal_widget_script(request: Request) -> Response:
   var tabMsgs = { platform: [], directory: [] };
 
   var wrap = document.createElement('div');
-  wrap.style.cssText = 'position:fixed;bottom:18px;right:18px;z-index:2147483000;font-family:system-ui,-apple-system,sans-serif;display:none;flex-direction:column;align-items:flex-end;';
+  wrap.style.cssText = "position:fixed;bottom:20px;right:20px;z-index:2147483000;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,'Helvetica Neue',Arial,sans-serif;-webkit-font-smoothing:antialiased;display:none;flex-direction:column;align-items:flex-end;";
 
   var box = document.createElement('div');
-  box.style.cssText = 'display:none;flex-direction:column;width:370px;max-width:calc(100vw - 24px);height:480px;max-height:calc(100vh - 96px);background:#fff;border:1px solid #cbd5e1;border-radius:20px;box-shadow:0 28px 70px -10px rgba(15,23,42,.52),0 12px 30px -8px rgba(15,23,42,.34),0 0 0 1px rgba(15,23,42,.12);overflow:hidden;margin-bottom:10px;position:relative;';
+  box.style.cssText = 'display:none;flex-direction:column;width:378px;max-width:calc(100vw - 24px);height:496px;max-height:calc(100vh - 96px);background:#fff;border:1px solid #cbd5e1;border-radius:20px;box-shadow:0 28px 70px -12px rgba(6,78,59,.28),0 14px 32px -8px rgba(55,48,163,.22),0 0 0 1px rgba(15,23,42,.08);overflow:hidden;margin-bottom:12px;position:relative;';
   box.innerHTML = ''
-    + '<div style="background:linear-gradient(90deg,#0f172a,#1e293b);color:#fff;padding:12px 14px;display:flex;justify-content:space-between;align-items:center;gap:8px;flex-shrink:0;">'
+    + '<div style="background:linear-gradient(135deg,#064e3b 0%,#0d4b4a 45%,#3730a3 100%);color:#fff;padding:13px 15px;display:flex;justify-content:space-between;align-items:center;gap:10px;flex-shrink:0;border-bottom:1px solid rgba(255,255,255,.12);">'
     +   '<div style="display:flex;align-items:center;gap:10px;min-width:0;">'
-    +     '<div id="wf-hdr-avatar" style="width:34px;height:34px;border-radius:10px;background:#1e293b;color:#fff;font-size:12px;line-height:1;font-weight:800;display:flex;align-items:center;justify-content:center;padding:2px;box-sizing:border-box;overflow:hidden;flex-shrink:0;border:1px solid rgba(255,255,255,.22);">WF</div>'
-    +     '<div style="min-width:0;">'
-    +       '<div id="wf-title" style="font-weight:800;font-size:13px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">Support Desk</div>'
-    +       '<div id="wf-sub" style="font-size:11px;color:#34d399;font-weight:600;">Online</div>'
+    +     '<div id="wf-hdr-avatar" style="width:36px;height:36px;border-radius:10px;background:rgba(255,255,255,.14);color:#fff;font-size:12px;line-height:1;font-weight:700;display:flex;align-items:center;justify-content:center;padding:2px;box-sizing:border-box;overflow:hidden;flex-shrink:0;border:1px solid rgba(255,255,255,.26);">WF</div>'
+    +     '<div style="min-width:0;display:flex;flex-direction:column;gap:2px;">'
+    +       '<div id="wf-title" style="font-weight:700;font-size:13.5px;line-height:1.25;letter-spacing:-0.01em;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">Support Desk</div>'
+    +       '<div id="wf-sub" style="display:inline-flex;align-items:center;gap:5px;font-size:11px;line-height:1.2;color:#a7f3d0;font-weight:600;"><span style="width:6px;height:6px;border-radius:999px;background:#34d399;display:inline-block;flex-shrink:0;"></span><span id="wf-sub-txt">Online</span></div>'
     +     '</div>'
     +   '</div>'
-    +   '<div style="display:flex;align-items:center;gap:4px;flex-shrink:0;">'
-    +     '<button id="wf-exp" type="button" title="Expand chat" aria-label="Expand chat" style="background:rgba(255,255,255,.1);border:1px solid rgba(255,255,255,.15);color:#fff;border-radius:8px;width:26px;height:26px;font-size:12px;font-weight:700;cursor:pointer;display:flex;align-items:center;justify-content:center;">&#x2922;</button>'
-    +     '<button id="wf-close" type="button" title="Minimize chat" aria-label="Minimize chat" style="background:rgba(255,255,255,.1);border:1px solid rgba(255,255,255,.15);color:#fff;border-radius:8px;width:26px;height:26px;font-size:16px;line-height:1;cursor:pointer;display:flex;align-items:center;justify-content:center;">&times;</button>'
+    +   '<div style="display:flex;align-items:center;gap:6px;flex-shrink:0;">'
+    +     '<button id="wf-exp" type="button" title="Expand chat" aria-label="Expand chat" style="background:rgba(255,255,255,.12);border:1px solid rgba(255,255,255,.2);color:#fff;border-radius:8px;width:28px;height:28px;padding:0;cursor:pointer;display:inline-flex;align-items:center;justify-content:center;"><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><polyline points="15 3 21 3 21 9"/><polyline points="9 21 3 21 3 15"/><line x1="21" y1="3" x2="14" y2="10"/><line x1="3" y1="21" x2="10" y2="14"/></svg></button>'
+    +     '<button id="wf-close" type="button" title="Minimize chat" aria-label="Minimize chat" style="background:rgba(255,255,255,.12);border:1px solid rgba(255,255,255,.2);color:#fff;border-radius:8px;width:28px;height:28px;padding:0;cursor:pointer;display:inline-flex;align-items:center;justify-content:center;"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg></button>'
     +   '</div>'
     + '</div>'
-    + '<div id="wf-tabs" style="display:none;padding:6px 8px;gap:6px;background:#f1f5f9;border-bottom:1px solid #e2e8f0;flex-shrink:0;">'
-    +   '<button id="wf-tab-plat" type="button" style="flex:1;padding:6px 8px;border-radius:10px;border:none;font-size:11px;font-weight:800;cursor:pointer;background:#0f172a;color:#fff;">About</button>'
-    +   '<button id="wf-tab-dir" type="button" style="flex:1;padding:6px 8px;border-radius:10px;border:none;font-size:11px;font-weight:800;cursor:pointer;background:transparent;color:#475569;">Ask About a Store</button>'
+    + '<div id="wf-tabs" style="display:none;padding:6px 10px;gap:6px;background:#f1f5f9;border-bottom:1px solid #e2e8f0;flex-shrink:0;align-items:center;">'
+    +   '<button id="wf-tab-plat" type="button" style="flex:1;padding:7px 10px;border-radius:9px;border:1px solid #e2e8f0;font-size:11.5px;font-weight:700;cursor:pointer;background:#fff;color:#3730a3;box-shadow:0 1px 2px rgba(15,23,42,.06);text-align:center;line-height:1.25;">About</button>'
+    +   '<button id="wf-tab-dir" type="button" style="flex:1;padding:7px 10px;border-radius:9px;border:1px solid transparent;font-size:11.5px;font-weight:700;cursor:pointer;background:transparent;color:#64748b;text-align:center;line-height:1.25;">Ask About a Store</button>'
     + '</div>'
-    + '<div id="wf-msgs" style="position:relative;flex:1;min-height:0;overflow-y:auto;padding:12px;background:#f8fafc;display:flex;flex-direction:column;gap:10px;font-size:12.5px;"></div>'
-    + '<div style="padding:10px;border-top:1px solid #e2e8f0;background:#fff;display:flex;flex-direction:column;gap:8px;flex-shrink:0;">'
-    +   '<div id="wf-wa-picker" style="display:none;border:1px solid #a7f3d0;background:#ecfdf5;border-radius:14px;padding:8px;">'
+    + '<div id="wf-msgs" style="position:relative;flex:1;min-height:0;overflow-y:auto;padding:14px;background:#f8fafc;display:flex;flex-direction:column;gap:12px;font-size:13px;line-height:1.5;"></div>'
+    + '<div style="padding:11px 12px;border-top:1px solid #e2e8f0;background:#fff;display:flex;flex-direction:column;gap:8px;flex-shrink:0;">'
+    +   '<div id="wf-wa-picker" style="display:none;border:1px solid #bbf7d0;background:#f0fdf4;border-radius:14px;padding:9px;">'
     +     '<div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:6px;padding:0 2px;">'
-    +       '<span style="font-size:11px;font-weight:800;color:#064e3b;">Who do you want to chat with on WhatsApp?</span>'
-    +       '<button id="wf-wa-picker-close" type="button" style="background:none;border:none;color:#065f46;font-size:11px;font-weight:700;cursor:pointer;">Close</button>'
+    +       '<span style="font-size:11px;font-weight:700;color:#064e3b;">Who do you want to chat with on WhatsApp?</span>'
+    +       '<button id="wf-wa-picker-close" type="button" style="background:none;border:none;color:#065f46;font-size:11px;font-weight:700;cursor:pointer;padding:2px 4px;">Close</button>'
     +     '</div>'
-    +     '<input id="wf-wa-search" type="text" placeholder="Search store name or #CODE..." style="width:100%;box-sizing:border-box;background:#fff;border:1px solid #a7f3d0;border-radius:10px;padding:6px 8px;font-size:11px;margin-bottom:6px;outline:none;color:#0f172a;" />'
-    +     '<div id="wf-wa-list" style="max-height:150px;overflow-y:auto;display:flex;flex-direction:column;gap:4px;"></div>'
+    +     '<input id="wf-wa-search" type="text" placeholder="Search store name or #CODE..." style="width:100%;box-sizing:border-box;background:#fff;border:1px solid #bbf7d0;border-radius:10px;padding:7px 10px;font-size:11.5px;margin-bottom:6px;outline:none;color:#0f172a;" />'
+    +     '<div id="wf-wa-list" style="max-height:150px;overflow-y:auto;display:flex;flex-direction:column;gap:5px;"></div>'
     +   '</div>'
-    +   '<form id="wf-form" style="display:flex;gap:6px;margin:0;"><input id="wf-in" placeholder="Enter message here..." style="flex:1;padding:8px 10px;border:1px solid #cbd5e1;border-radius:12px;font-size:12.5px;outline:none;color:#0f172a;"/><button id="wf-send" type="submit" style="background:#0f172a;color:#fff;border:none;border-radius:12px;padding:8px 12px;font-weight:700;font-size:12px;cursor:pointer;">Send</button></form>'
-    +   '<a id="wf-wa" target="_blank" rel="noopener noreferrer" style="display:block;text-align:center;background:#25D366;color:#fff;text-decoration:none;font-weight:800;font-size:12px;padding:9px 10px;border-radius:12px;cursor:pointer;">Chat on WhatsApp</a>'
+    +   '<form id="wf-form" style="display:flex;align-items:center;gap:8px;margin:0;"><input id="wf-in" placeholder="Enter message here..." style="flex:1;min-width:0;height:38px;box-sizing:border-box;padding:0 12px;background:#f8fafc;border:1px solid #cbd5e1;border-radius:11px;font-size:12.5px;outline:none;color:#0f172a;"/><button id="wf-send" type="submit" style="height:38px;box-sizing:border-box;background:linear-gradient(180deg,#4338ca 0%,#3730a3 100%);color:#fff;border:none;border-radius:11px;padding:0 14px;font-weight:600;font-size:12.5px;cursor:pointer;display:inline-flex;align-items:center;justify-content:center;gap:6px;flex-shrink:0;box-shadow:0 2px 6px rgba(55,48,163,.22);"><span>Send</span><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><line x1="22" y1="2" x2="11" y2="13"/><polygon points="22 2 15 22 11 13 2 9 22 2"/></svg></button></form>'
+    +   '<a id="wf-wa" target="_blank" rel="noopener noreferrer" style="display:flex;align-items:center;justify-content:center;gap:7px;height:38px;box-sizing:border-box;background:linear-gradient(180deg,#15803d 0%,#166534 100%);border:1px solid #14532d;color:#fff;text-decoration:none;font-weight:700;font-size:12.5px;padding:0 12px;border-radius:11px;cursor:pointer;box-shadow:0 2px 6px rgba(20,83,45,.22);"><svg width="15" height="15" viewBox="0 0 24 24" fill="currentColor" style="flex-shrink:0;"><path d="M12.04 2c-5.46 0-9.91 4.45-9.91 9.91 0 1.75.46 3.45 1.32 4.95L2.05 22l5.25-1.38c1.45.79 3.08 1.21 4.74 1.21 5.46 0 9.91-4.45 9.91-9.91 0-2.65-1.03-5.14-2.9-7.01A9.82 9.82 0 0 0 12.04 2zm5.8 14.11c-.25.7-1.44 1.34-2 1.42-.52.08-1.18.11-1.9-.12-.44-.14-1-.33-1.72-.64-3.03-1.31-5-4.38-5.15-4.58-.15-.2-1.23-1.64-1.23-3.13 0-1.49.78-2.22 1.06-2.52.28-.3.6-.38.8-.38h.58c.18 0 .43-.07.67.52.25.6.85 2.07.92 2.22.08.15.13.33.03.53-.1.2-.15.33-.3.5-.15.18-.32.4-.45.53-.15.15-.31.32-.13.63.18.3.78 1.29 1.68 2.09 1.15 1.02 2.12 1.34 2.43 1.49.3.15.48.13.66-.08.18-.2.75-.88.95-1.18.2-.3.4-.25.68-.15.28.1 1.77.83 2.07.98.3.15.5.23.58.35.08.13.08.73-.17 1.43z"/></svg><span id="wf-wa-label">Chat on WhatsApp</span></a>'
     + '</div>';
 
   var btnWrap = document.createElement('div');
   btnWrap.style.cssText = 'position:relative;display:inline-flex;align-items:center;';
   var btn = document.createElement('button');
   btn.type = 'button';
-  btn.textContent = 'Chat with Us';
-  btn.style.cssText = 'background:#0f172a;color:#fff;border:1px solid rgba(255,255,255,.22);border-radius:999px;padding:11px 18px;font-weight:800;font-size:12.5px;cursor:pointer;box-shadow:0 18px 40px -6px rgba(15,23,42,.55),0 8px 18px -4px rgba(15,23,42,.35);';
+  btn.style.cssText = 'background:linear-gradient(135deg,#064e3b 0%,#0d4b4a 45%,#3730a3 100%);color:#fff;border:1px solid rgba(255,255,255,.22);border-radius:999px;padding:11px 18px;font-weight:700;font-size:13px;letter-spacing:-0.01em;cursor:pointer;display:inline-flex;align-items:center;gap:8px;box-shadow:0 16px 36px -6px rgba(6,78,59,.45),0 8px 18px -4px rgba(55,48,163,.3);';
+  btn.innerHTML = '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" style="flex-shrink:0;"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/></svg><span id="wf-btn-label">Chat with Us</span>';
   var dismissBtn = document.createElement('button');
   dismissBtn.type = 'button';
   dismissBtn.title = 'Hide until page refresh';
   dismissBtn.setAttribute('aria-label', 'Hide chat button');
-  dismissBtn.innerHTML = '&times;';
-  dismissBtn.style.cssText = 'position:absolute;top:-6px;right:-6px;width:20px;height:20px;border-radius:999px;background:#fff;color:#334155;border:1px solid #cbd5e1;font-size:13px;line-height:1;font-weight:800;display:flex;align-items:center;justify-content:center;cursor:pointer;box-shadow:0 4px 10px rgba(15,23,42,.22);z-index:2;padding:0;';
+  dismissBtn.innerHTML = '<svg width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.8" stroke-linecap="round" stroke-linejoin="round"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>';
+  dismissBtn.style.cssText = 'position:absolute;top:-5px;right:-5px;width:20px;height:20px;border-radius:999px;background:#fff;color:#475569;border:1px solid #cbd5e1;display:flex;align-items:center;justify-content:center;cursor:pointer;box-shadow:0 4px 10px rgba(15,23,42,.2);z-index:2;padding:0;';
   dismissBtn.onclick = function(ev) {
     ev.stopPropagation();
     wrap.style.display = 'none';
@@ -2616,9 +2616,11 @@ def serve_universal_widget_script(request: Request) -> Response:
   var msgsEl = box.querySelector('#wf-msgs');
   var inEl = box.querySelector('#wf-in');
   var waEl = box.querySelector('#wf-wa');
+  var waLabelEl = box.querySelector('#wf-wa-label');
   var titleEl = box.querySelector('#wf-title');
-  var subEl = box.querySelector('#wf-sub');
+  var subEl = box.querySelector('#wf-sub-txt');
   var hdrAvEl = box.querySelector('#wf-hdr-avatar');
+  var btnLabelEl = btn.querySelector('#wf-btn-label');
   var tabsEl = box.querySelector('#wf-tabs');
   var tabPlatBtn = box.querySelector('#wf-tab-plat');
   var tabDirBtn = box.querySelector('#wf-tab-dir');
@@ -2662,7 +2664,7 @@ def serve_universal_widget_script(request: Request) -> Response:
     var ok = document.createElement('button');
     ok.type = 'button';
     ok.textContent = 'OK';
-    ok.style.cssText = 'background:#0f172a;color:#fff;border:none;border-radius:10px;padding:7px 18px;font-size:12px;font-weight:700;cursor:pointer;';
+    ok.style.cssText = 'background:linear-gradient(180deg,#065f46 0%,#064e3b 100%);color:#fff;border:none;border-radius:10px;padding:8px 20px;font-size:12px;font-weight:700;cursor:pointer;';
     ok.onclick = function() { ov.remove(); };
     card.appendChild(ttl); card.appendChild(msg); card.appendChild(ok);
     ov.appendChild(card);
@@ -2674,10 +2676,12 @@ def serve_universal_widget_script(request: Request) -> Response:
   function makeBrandAvatar(sizePx, isHeader) {
     var av = document.createElement('div');
     var rad = Math.max(7, Math.round(sizePx * 0.3));
-    var fsz = Math.max(10, Math.round(sizePx * 0.42));
-    var bg = isHeader ? '#1e293b' : '#0f172a';
-    var brd = isHeader ? '1px solid rgba(255,255,255,.2)' : '1px solid rgba(15,23,42,.15)';
-    av.style.cssText = 'width:' + sizePx + 'px;height:' + sizePx + 'px;border-radius:' + rad + 'px;background:' + bg + ';border:' + brd + ';color:#fff;font-size:' + fsz + 'px;line-height:1;letter-spacing:0.02em;font-weight:800;display:inline-flex;align-items:center;justify-content:center;padding:2px;box-sizing:border-box;overflow:hidden;flex-shrink:0;';
+    var fsz = Math.max(10, Math.round(sizePx * 0.4));
+    var bg = cfg.logo_url
+      ? '#ffffff'
+      : (isHeader ? 'linear-gradient(135deg,#065f46 0%,#4338ca 100%)' : 'linear-gradient(135deg,#064e3b 0%,#3730a3 100%)');
+    var brd = isHeader ? '1px solid rgba(255,255,255,.28)' : '1px solid rgba(6,78,59,.18)';
+    av.style.cssText = 'width:' + sizePx + 'px;height:' + sizePx + 'px;border-radius:' + rad + 'px;background:' + bg + ';border:' + brd + ';color:#fff;font-size:' + fsz + 'px;line-height:1;letter-spacing:0.03em;font-weight:700;display:inline-flex;align-items:center;justify-content:center;padding:2px;box-sizing:border-box;overflow:hidden;flex-shrink:0;';
     if (cfg.logo_url) {
       var im = document.createElement('img');
       im.src = cfg.logo_url;
@@ -2707,14 +2711,15 @@ def serve_universal_widget_script(request: Request) -> Response:
   function makeCopyBtn(textToCopy, isUser, idleLabel) {
     var cb = document.createElement('button');
     cb.type = 'button';
-    cb.textContent = idleLabel || 'Copy';
-    cb.style.cssText = 'margin-left:4px;padding:1px 6px;border-radius:6px;font-size:10px;font-weight:700;cursor:pointer;border:1px solid ' + (isUser ? 'rgba(255,255,255,.3);background:rgba(255,255,255,.15);color:#fff;' : '#cbd5e1;background:#f1f5f9;color:#334155;');
+    var lbl = idleLabel || 'Copy';
+    var copyIcon = '<svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="flex-shrink:0;"><rect x="9" y="9" width="13" height="13" rx="2" ry="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>';
+    cb.innerHTML = copyIcon + '<span>' + lbl + '</span>';
+    cb.style.cssText = 'margin-left:5px;padding:2px 7px;border-radius:6px;font-size:10.5px;font-weight:600;cursor:pointer;display:inline-flex;align-items:center;gap:4px;vertical-align:middle;border:1px solid ' + (isUser ? 'rgba(255,255,255,.32);background:rgba(255,255,255,.16);color:#fff;' : '#e2e8f0;background:#f8fafc;color:#475569;');
     cb.onclick = function(ev) {
       ev.stopPropagation();
       if (navigator.clipboard && navigator.clipboard.writeText) { navigator.clipboard.writeText(textToCopy); }
-      var old = cb.textContent;
-      cb.textContent = 'Copied!';
-      setTimeout(function() { cb.textContent = old; }, 1500);
+      cb.innerHTML = copyIcon + '<span>Copied!</span>';
+      setTimeout(function() { cb.innerHTML = copyIcon + '<span>' + lbl + '</span>'; }, 1500);
     };
     return cb;
   }
@@ -2790,7 +2795,8 @@ def serve_universal_widget_script(request: Request) -> Response:
     }
   }
   function refreshWaUi() {
-    waEl.textContent = (hasStores() && hasAnyWa() && showWaPicker) ? 'Hide WhatsApp Options' : 'Chat on WhatsApp';
+    var pickerOpen = hasStores() && hasAnyWa() && showWaPicker;
+    if (waLabelEl) waLabelEl.textContent = pickerOpen ? 'Hide WhatsApp Options' : 'Chat on WhatsApp';
     if (hasStores() && hasAnyWa()) {
       waEl.removeAttribute('href');
       waEl.onclick = function(ev) {
@@ -2799,7 +2805,7 @@ def serve_universal_widget_script(request: Request) -> Response:
         if (!showWaPicker) { waSearch = ''; if (waSearchEl) waSearchEl.value = ''; }
         waPickerEl.style.display = showWaPicker ? 'block' : 'none';
         if (showWaPicker) renderWaPickerList();
-        waEl.textContent = showWaPicker ? 'Hide WhatsApp Options' : 'Chat on WhatsApp';
+        if (waLabelEl) waLabelEl.textContent = showWaPicker ? 'Hide WhatsApp Options' : 'Chat on WhatsApp';
       };
       return;
     }
@@ -2820,20 +2826,24 @@ def serve_universal_widget_script(request: Request) -> Response:
     var deskName = cfg.chatbox_display_name || (brandWord + ' Desk');
     if (mode === 'directory' && hasStores()) {
       titleEl.textContent = (cfg.assistant_name || 'Lina') + ' \u2022 Store Finder';
-      subEl.textContent = 'Public Store Finder';
+      if (subEl) subEl.textContent = 'Public Store Finder';
     } else {
       titleEl.textContent = deskName;
-      subEl.textContent = hasStores() ? 'Platform Guide & Support' : 'Online';
+      if (subEl) subEl.textContent = hasStores() ? 'Platform Guide & Support' : 'Online';
     }
-    btn.textContent = deskName || ('Chat with ' + brandWord);
-    if (hdrAvEl) { hdrAvEl.innerHTML = ''; hdrAvEl.appendChild(makeBrandAvatar(34, true)); }
+    if (btnLabelEl) btnLabelEl.textContent = deskName || ('Chat with ' + brandWord);
+    if (hdrAvEl) { hdrAvEl.innerHTML = ''; hdrAvEl.appendChild(makeBrandAvatar(36, true)); }
     if (hasStores()) {
       tabsEl.style.display = 'flex';
       tabPlatBtn.textContent = 'About ' + brandWord;
-      tabPlatBtn.style.background = mode === 'platform' ? '#0f172a' : 'transparent';
-      tabPlatBtn.style.color = mode === 'platform' ? '#fff' : '#475569';
-      tabDirBtn.style.background = mode === 'directory' ? '#059669' : 'transparent';
-      tabDirBtn.style.color = mode === 'directory' ? '#fff' : '#475569';
+      tabPlatBtn.style.background = mode === 'platform' ? '#fff' : 'transparent';
+      tabPlatBtn.style.color = mode === 'platform' ? '#3730a3' : '#64748b';
+      tabPlatBtn.style.borderColor = mode === 'platform' ? '#e2e8f0' : 'transparent';
+      tabPlatBtn.style.boxShadow = mode === 'platform' ? '0 1px 2px rgba(15,23,42,.06)' : 'none';
+      tabDirBtn.style.background = mode === 'directory' ? '#fff' : 'transparent';
+      tabDirBtn.style.color = mode === 'directory' ? '#065f46' : '#64748b';
+      tabDirBtn.style.borderColor = mode === 'directory' ? '#e2e8f0' : 'transparent';
+      tabDirBtn.style.boxShadow = mode === 'directory' ? '0 1px 2px rgba(15,23,42,.06)' : 'none';
       inEl.placeholder = mode === 'directory' ? 'Ask about stores, branches, or products...' : ('Ask anything about ' + brandWord + '...');
     } else {
       tabsEl.style.display = 'none';
@@ -2851,16 +2861,16 @@ def serve_universal_widget_script(request: Request) -> Response:
       itemWrap.style.cssText = 'display:flex;flex-direction:column;' + (isUser ? 'align-items:flex-end;' : 'align-items:flex-start;');
       if (!isUser) {
         var senderRow = document.createElement('div');
-        senderRow.style.cssText = 'display:flex;align-items:center;gap:6px;margin-bottom:4px;';
-        senderRow.appendChild(makeBrandAvatar(26, false));
+        senderRow.style.cssText = 'display:flex;align-items:center;gap:7px;margin-bottom:5px;';
+        senderRow.appendChild(makeBrandAvatar(24, false));
         var nameSpan = document.createElement('span');
         nameSpan.textContent = cfg.chatbox_display_name || (getBrandWord() + ' Desk');
-        nameSpan.style.cssText = 'font-size:11px;font-weight:800;color:#0f172a;';
+        nameSpan.style.cssText = 'font-size:11.5px;font-weight:700;color:#0f172a;letter-spacing:-0.01em;';
         senderRow.appendChild(nameSpan);
         itemWrap.appendChild(senderRow);
       }
       var d = document.createElement('div');
-      d.style.cssText = 'padding:9px 12px;border-radius:14px;max-width:85%;white-space:pre-wrap;line-height:1.4;' + (isUser ? 'background:#0284c7;color:#fff;border-bottom-right-radius:4px;' : 'background:#fff;border:1px solid #e2e8f0;color:#0f172a;border-bottom-left-radius:4px;');
+      d.style.cssText = 'padding:10px 13px;border-radius:16px;max-width:86%;white-space:pre-wrap;line-height:1.5;font-size:13px;' + (isUser ? 'background:linear-gradient(180deg,#4338ca 0%,#3730a3 100%);color:#fff;border-bottom-right-radius:4px;box-shadow:0 2px 6px rgba(55,48,163,.22);' : 'background:#fff;border:1px solid #e2e8f0;color:#1e293b;border-top-left-radius:4px;box-shadow:0 1px 3px rgba(15,23,42,.04);');
       var raw = String(item.text || '');
       var rx = /\[([^\]]+)\]\((https?:\/\/[^\s)]+)\)|(https?:\/\/[^\s<>"')\]]+)/g;
       var last = 0, m;
@@ -2875,7 +2885,7 @@ def serve_universal_widget_script(request: Request) -> Response:
         var a = document.createElement('a');
         a.href = url; a.target = '_blank'; a.rel = 'noopener noreferrer';
         a.textContent = m[1] || url;
-        a.style.cssText = 'font-weight:700;text-decoration:underline;word-break:break-all;color:' + (isUser ? '#e0f2fe;' : '#0369a1;');
+        a.style.cssText = 'font-weight:600;text-decoration:underline;word-break:break-all;color:' + (isUser ? '#e0e7ff;' : '#4338ca;');
         d.appendChild(a);
         d.appendChild(makeCopyBtn(url, isUser, 'Copy'));
         if (trail) d.appendChild(document.createTextNode(trail));
@@ -2884,19 +2894,19 @@ def serve_universal_widget_script(request: Request) -> Response:
       if (last < raw.length) appendFormattedText(d, raw.slice(last));
       if (!isUser && raw) {
         var row = document.createElement('div');
-        row.style.cssText = 'margin-top:6px;padding-top:4px;border-top:1px solid #f1f5f9;display:flex;justify-content:flex-end;';
+        row.style.cssText = 'margin-top:8px;padding-top:6px;border-top:1px solid #f1f5f9;display:flex;justify-content:flex-end;';
         row.appendChild(makeCopyBtn(raw, false, 'Copy reply'));
         d.appendChild(row);
       }
       itemWrap.appendChild(d);
       if (item.ts || (isUser && raw)) {
         var metaRow = document.createElement('div');
-        metaRow.style.cssText = 'display:flex;align-items:center;gap:6px;margin-top:3px;padding:0 2px;font-size:10px;color:#64748b;';
+        metaRow.style.cssText = 'display:flex;align-items:center;gap:8px;margin-top:4px;padding:0 2px;font-size:10.5px;color:#64748b;';
         if (isUser && raw) {
           var uCopy = document.createElement('button');
           uCopy.type = 'button';
           uCopy.textContent = 'Copy';
-          uCopy.style.cssText = 'background:none;border:none;padding:0;font-size:10px;font-weight:700;color:#64748b;cursor:pointer;';
+          uCopy.style.cssText = 'background:none;border:none;padding:0;font-size:10.5px;font-weight:600;color:#64748b;cursor:pointer;';
           uCopy.onclick = function() {
             if (navigator.clipboard && navigator.clipboard.writeText) { navigator.clipboard.writeText(raw); }
             uCopy.textContent = 'Copied!';
@@ -2916,12 +2926,12 @@ def serve_universal_widget_script(request: Request) -> Response:
 
       if (!sending && isLast && !isUser && Array.isArray(item.suggestions) && item.suggestions.length) {
         var sRow = document.createElement('div');
-        sRow.style.cssText = 'display:flex;flex-direction:column;align-items:flex-end;gap:6px;margin-top:2px;';
+        sRow.style.cssText = 'display:flex;flex-direction:column;align-items:flex-end;gap:6px;margin-top:4px;';
         item.suggestions.slice(0, 3).forEach(function(label) {
           var sb = document.createElement('button');
           sb.type = 'button';
           sb.textContent = label;
-          sb.style.cssText = 'max-width:85%;text-align:right;background:#fff;color:#0369a1;border:1.5px solid #0284c7;border-radius:14px;padding:6px 12px;font-size:12px;font-weight:700;cursor:pointer;';
+          sb.style.cssText = 'max-width:86%;text-align:left;background:#fff;color:#3730a3;border:1px solid #c7d2fe;border-radius:12px;padding:7px 12px;font-size:12px;font-weight:600;line-height:1.35;cursor:pointer;box-shadow:0 1px 2px rgba(55,48,163,.06);';
           sb.onclick = function() {
             var low = String(label || '').toLowerCase();
             if (low.indexOf('whatsapp') !== -1 || low.indexOf('talk to agent') !== -1 || low.indexOf('human') !== -1) {
@@ -2953,7 +2963,7 @@ def serve_universal_widget_script(request: Request) -> Response:
         var pb = document.createElement('button');
         pb.type = 'button';
         pb.textContent = qTxt;
-        pb.style.cssText = 'font-size:11px;font-weight:700;background:#fff;color:#334155;border:1px solid #cbd5e1;border-radius:999px;padding:6px 11px;cursor:pointer;';
+        pb.style.cssText = 'font-size:11.5px;font-weight:600;background:#fff;color:#1e293b;border:1px solid #cbd5e1;border-radius:999px;padding:6px 12px;cursor:pointer;box-shadow:0 1px 2px rgba(15,23,42,.04);';
         pb.onclick = function() { sendUserText(qTxt); };
         pWrap.appendChild(pb);
       });
@@ -3072,8 +3082,8 @@ def serve_universal_widget_script(request: Request) -> Response:
   };
   expBtn.onclick = function() {
     expanded = !expanded;
-    box.style.width = expanded ? '490px' : '370px';
-    box.style.height = expanded ? '580px' : '480px';
+    box.style.width = expanded ? '490px' : '378px';
+    box.style.height = expanded ? '580px' : '496px';
   };
   tabPlatBtn.onclick = function() {
     if (mode === 'platform') return;

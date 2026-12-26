@@ -2554,6 +2554,13 @@ def serve_universal_widget_script(request: Request) -> Response:
   var cfg = { business_name: 'Support', bot_name: 'Support', assistant_name: 'Lina', chatbox_display_name: 'Support Desk', logo_url: '', brand_initials: 'WF', store_code: '', whatsapp_number: fallbackWaAttr, public_stores: [] };
   var tabMsgs = { platform: [], directory: [] };
 
+  if (!document.getElementById('wf-widget-styles')) {
+    var st = document.createElement('style');
+    st.id = 'wf-widget-styles';
+    st.textContent = '@keyframes wfDotWave{0%,60%,100%{transform:translateY(0);opacity:.4;}30%{transform:translateY(-4px);opacity:1;}}@keyframes wfLivePulse{0%,100%{transform:scale(1);opacity:1;}50%{transform:scale(1.28);opacity:.6;}}';
+    (document.head || document.documentElement).appendChild(st);
+  }
+
   var wrap = document.createElement('div');
   wrap.style.cssText = "position:fixed;bottom:20px;right:20px;z-index:2147483000;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,'Helvetica Neue',Arial,sans-serif;-webkit-font-smoothing:antialiased;display:none;flex-direction:column;align-items:flex-end;";
 
@@ -2565,7 +2572,7 @@ def serve_universal_widget_script(request: Request) -> Response:
     +     '<div id="wf-hdr-avatar" style="width:36px;height:36px;border-radius:10px;background:rgba(255,255,255,.14);color:#fff;font-size:12px;line-height:1;font-weight:700;display:flex;align-items:center;justify-content:center;padding:2px;box-sizing:border-box;overflow:hidden;flex-shrink:0;border:1px solid rgba(255,255,255,.26);">WF</div>'
     +     '<div style="min-width:0;display:flex;flex-direction:column;gap:2px;">'
     +       '<div id="wf-title" style="font-weight:700;font-size:13.5px;line-height:1.25;letter-spacing:-0.01em;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">Support Desk</div>'
-    +       '<div id="wf-sub" style="display:inline-flex;align-items:center;gap:5px;font-size:11px;line-height:1.2;color:#a7f3d0;font-weight:600;"><span style="width:6px;height:6px;border-radius:999px;background:#34d399;display:inline-block;flex-shrink:0;"></span><span id="wf-sub-txt">Online</span></div>'
+    +       '<div id="wf-sub" style="display:inline-flex;align-items:center;gap:5px;font-size:11px;line-height:1.2;color:#a7f3d0;font-weight:600;"><span style="width:6px;height:6px;border-radius:999px;background:#34d399;display:inline-block;flex-shrink:0;animation:wfLivePulse 2s infinite ease-in-out;"></span><span id="wf-sub-txt">Online</span></div>'
     +     '</div>'
     +   '</div>'
     +   '<div style="display:flex;align-items:center;gap:6px;flex-shrink:0;">'
@@ -2596,7 +2603,7 @@ def serve_universal_widget_script(request: Request) -> Response:
   var btn = document.createElement('button');
   btn.type = 'button';
   btn.style.cssText = 'background:linear-gradient(135deg,#064e3b 0%,#0d4b4a 45%,#3730a3 100%);color:#fff;border:1px solid rgba(255,255,255,.22);border-radius:999px;padding:11px 18px;font-weight:700;font-size:13px;letter-spacing:-0.01em;cursor:pointer;display:inline-flex;align-items:center;gap:8px;box-shadow:0 16px 36px -6px rgba(6,78,59,.45),0 8px 18px -4px rgba(55,48,163,.3);';
-  btn.innerHTML = '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" style="flex-shrink:0;"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/></svg><span id="wf-btn-label">Chat with Us</span>';
+  btn.innerHTML = '<span style="position:relative;display:inline-flex;align-items:center;justify-content:center;flex-shrink:0;"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/></svg><span style="position:absolute;top:-3px;right:-3px;width:8px;height:8px;border-radius:999px;background:#34d399;border:1.5px solid #064e3b;animation:wfLivePulse 2s infinite ease-in-out;"></span></span><span id="wf-btn-label">Chat with Us</span>';
   var dismissBtn = document.createElement('button');
   dismissBtn.type = 'button';
   dismissBtn.title = 'Hide until page refresh';
@@ -2972,8 +2979,14 @@ def serve_universal_widget_script(request: Request) -> Response:
 
     if (sending) {
       var dots = document.createElement('div');
-      dots.style.cssText = 'align-self:flex-start;background:#fff;border:1px solid #e2e8f0;border-radius:14px;padding:8px 12px;font-size:11.5px;color:#64748b;font-weight:700;';
-      dots.textContent = 'Typing...';
+      dots.style.cssText = 'align-self:flex-start;background:#fff;border:1px solid #e2e8f0;border-radius:16px;border-top-left-radius:4px;padding:12px 15px;display:inline-flex;align-items:center;gap:5px;box-shadow:0 1px 3px rgba(15,23,42,.04);';
+      dots.setAttribute('aria-label', 'Assistant is replying');
+      ['0ms', '160ms', '320ms'].forEach(function(delay, idx) {
+        var dot = document.createElement('span');
+        var dotColor = idx === 2 ? '#4338ca' : (idx === 1 ? '#0d9488' : '#065f46');
+        dot.style.cssText = 'width:7px;height:7px;border-radius:999px;background:' + dotColor + ';display:inline-block;animation:wfDotWave 1.1s infinite ease-in-out;animation-delay:' + delay + ';';
+        dots.appendChild(dot);
+      });
       msgsEl.appendChild(dots);
       msgsEl.scrollTop = msgsEl.scrollHeight;
       return;

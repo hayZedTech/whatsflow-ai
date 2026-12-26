@@ -1292,6 +1292,30 @@ def _filter_public_hook_data_by_perms(data: object, allowed_perms: set[str] | No
     return _scrub(data)
 
 
+def _extract_live_hook_contact(hook_data: object) -> tuple[str, str]:
+    """Extract live public support phone and email from a Business's Live Public Knowledge Hook payload."""
+    if not isinstance(hook_data, dict):
+        return "", ""
+    inner = hook_data.get("data") if isinstance(hook_data.get("data"), dict) else hook_data
+    contact = inner.get("contact") if isinstance(inner.get("contact"), dict) else inner
+    if not isinstance(contact, dict):
+        return "", ""
+    raw_phone = str(
+        contact.get("whatsapp_phone")
+        or contact.get("support_phone")
+        or contact.get("phone")
+        or contact.get("whatsapp_number")
+        or ""
+    ).strip()
+    raw_email = str(
+        contact.get("sales_email")
+        or contact.get("support_email")
+        or contact.get("email")
+        or ""
+    ).strip()
+    return raw_phone, raw_email
+
+
 def _build_privacy_deflection_rule(hidden_rules: list[dict[str, str]]) -> str:
     """Instruct the AI to generalize cleanly and escalate to Support/Admin when a Business toggles off info."""
     if not hidden_rules:
@@ -2848,32 +2872,6 @@ def handle_whatsapp_message(
     ):
         active_tone_key = staff_member["preferred_ai_tone"].strip()
     tone_style = TONE_INSTRUCTIONS.get(active_tone_key, TONE_INSTRUCTIONS["friendly_lagos"])
-    esc_phones = parse_escalation_phones(business.get("escalation_phone"))
-    esc_phone = " or ".join(esc_phones)
-    missing_info_rule = (
-        "ALWAYS check BUSINESS OVERVIEW and BUSINESS CATALOG fresh for the latest information on EVERY new question. "
-        "Even if RECENT CHAT HISTORY shows you previously said you didn't have an answer or already alerted your manager/superior earlier, if the answer is NOW present in BUSINESS OVERVIEW or BUSINESS CATALOG (for example a 'Customer FAQ' entry), you MUST answer directly from BUSINESS CATALOG and NOT repeat the old escalation message. "
-        "Only if the answer, product, price, or service is STILL NOT in BUSINESS OVERVIEW or BUSINESS CATALOG (or if no catalog is uploaded yet), NEVER guess or invent details: "
-        "tell the customer plainly that you do not have that information right now, and ask if they would like to speak with your superior or manager. "
-        "NEVER say 'human representative', 'human agent', or volunteer/hint that you are an AI/bot on normal messages. "
-        "ONLY if the customer directly and explicitly asks whether you are an AI, bot, or automated assistant (for example 'Are you an AI?' or 'Yes or no, are you AI?'), "
-        f"answer honestly and briefly with a direct 'Yes' (e.g. 'Yes, I am an AI assistant for {business['name']}! I can help you right away or connect you with a manager if you prefer.') and never dodge the question. "
-        "Do NOT share the escalation phone number or call escalate_to_owner yet until they confirm yes."
-    )
-    enabled_stage_text = ", ".join(stage_labels[s] for s in enabled_stages if s in stage_labels) or "None"
-    handoff_contact_note = (
-        f"share {esc_phone} directly and confirm your superior has been notified with their question and phone number to follow up."
-        if esc_phone
-        else "confirm your superior has been notified with their question and phone number so they can follow up shortly."
-    )
-    escalation_rule = (
-        f"ESCALATION & TWO-STEP SUPERIOR HANDOFF: Direct escalation contact is {esc_phone or 'not set'}. "
-        f"Enabled escalation trigger stages: [{enabled_stage_text}]. "
-        "1) If you previously asked whether they want to talk to your superior or manager and the customer replies 'Yes', 'Sure', 'Okay', 'Please', etc. (or if the customer directly asks to speak with a manager, owner, or superior), IMMEDIATELY call escalate_to_owner(stage='human_requested', summary=..., customer_question=...) using their original unanswered question from RECENT CHAT HISTORY as customer_question, and then "
-        f"{handoff_contact_note} "
-        "2) Also call escalate_to_owner(stage, summary, customer_question) for other enabled stages ('serious_buyer' when ready to pay/bulk buy, 'urgent_or_complaint' for urgent issues/complaints)."
-    )
-
     wa_plat_policy = (
         _load_platform_bot_policy(
             business_id,
@@ -2886,6 +2884,55 @@ def handle_whatsapp_message(
     wa_plat_hidden = wa_plat_policy["hidden_rules"] if wa_plat_policy else []
     if wa_plat_policy and wa_plat_policy.get("ai_tone") and not staff_member:
         tone_style = TONE_INSTRUCTIONS.get(wa_plat_policy["ai_tone"], tone_style)
+
+    wa_live_phone, wa_live_email = "", ""
+    if business.get("is_platform_bot") and (business.get("partner_slug") or "").strip():
+        try:
+            _wa_partner_prof = _load_partner_public_profile(business.get("partner_slug") or "")
+            if (_wa_partner_prof.get("public_knowledge_api_url") or "").strip():
+                _wa_hook = fetch_platform_public_knowledge_feed(
+                    _wa_partner_prof["public_knowledge_api_url"],
+                    _wa_partner_prof.get("sync_secret", ""),
+                )
+                if _wa_hook.get("ok"):
+                    _filtered_wa_hook = _filter_public_hook_data_by_perms(_wa_hook.get("data"), wa_plat_allowed)
+                    wa_live_phone, wa_live_email = _extract_live_hook_contact(_filtered_wa_hook)
+        except Exception:
+            wa_live_phone, wa_live_email = "", ""
+
+    esc_phones = parse_escalation_phones(business.get("escalation_phone"))
+    esc_phone = " or ".join(esc_phones)
+    public_contact_phone = wa_live_phone or esc_phone
+    missing_info_rule = (
+        "ALWAYS check BUSINESS OVERVIEW and BUSINESS CATALOG fresh for the latest information on EVERY new question. "
+        "Even if RECENT CHAT HISTORY shows you previously said you didn't have an answer or already alerted your manager/superior earlier, if the answer is NOW present in BUSINESS OVERVIEW or BUSINESS CATALOG (for example a 'Customer FAQ' entry), you MUST answer directly from BUSINESS CATALOG and NOT repeat the old escalation message. "
+        "Only if the answer, product, price, or service is STILL NOT in BUSINESS OVERVIEW or BUSINESS CATALOG (or if no catalog is uploaded yet), NEVER guess or invent details: "
+        "tell the customer plainly that you do not have that information right now, and ask if they would like to speak with your superior or manager. "
+        "NEVER say 'human representative', 'human agent', or volunteer/hint that you are an AI/bot on normal messages. "
+        "ONLY if the customer directly and explicitly asks whether you are an AI, bot, or automated assistant (for example 'Are you an AI?' or 'Yes or no, are you AI?'), "
+        f"answer honestly and briefly with a direct 'Yes' (e.g. 'Yes, I am an AI assistant for {business['name']}! I can help you right away or connect you with a manager if you prefer.') and never dodge the question. "
+        "Do NOT share the escalation phone number or call escalate_to_owner yet until they confirm yes."
+    )
+    enabled_stage_text = ", ".join(stage_labels[s] for s in enabled_stages if s in stage_labels) or "None"
+    handoff_contact_note = (
+        f"share {public_contact_phone} directly and confirm your superior has been notified with their question and phone number to follow up."
+        if public_contact_phone
+        else "confirm your superior has been notified with their question and phone number so they can follow up shortly."
+    )
+    live_contact_summary = (
+        f"Public Support Phone: {wa_live_phone}" + (f" | Support Email: {wa_live_email}" if wa_live_email else "")
+        if wa_live_phone
+        else (f"Support Email: {wa_live_email}" if wa_live_email else "")
+    )
+    escalation_rule = (
+        f"ESCALATION & TWO-STEP SUPERIOR HANDOFF: Direct support contact is {public_contact_phone or 'not set'}"
+        + (f" ({live_contact_summary})" if live_contact_summary else "")
+        + ". "
+        f"Enabled escalation trigger stages: [{enabled_stage_text}]. "
+        "1) If you previously asked whether they want to talk to your superior or manager and the customer replies 'Yes', 'Sure', 'Okay', 'Please', etc. (or if the customer directly asks to speak with a manager, owner, or superior), IMMEDIATELY call escalate_to_owner(stage='human_requested', summary=..., customer_question=...) using their original unanswered question from RECENT CHAT HISTORY as customer_question, and then "
+        f"{handoff_contact_note} "
+        "2) Also call escalate_to_owner(stage, summary, customer_question) for other enabled stages ('serious_buyer' when ready to pay/bulk buy, 'urgent_or_complaint' for urgent issues/complaints)."
+    )
 
     owner_name_clean = (business.get("owner_name") or "").strip()
     can_share_owner = (
@@ -4532,15 +4579,38 @@ def handle_widget_chat(
         profile_lines.append(
             f"AI / Software Developer: {business['developer_name'].strip()} (built the AI software/assistant, separate from the business owner)"
         )
-    if can_share_contact and (business.get("support_email") or "").strip():
-        profile_lines.append(f"Support Email: {business['support_email'].strip()}")
-    if can_share_contact and (business.get("escalation_phone") or "").strip():
-        profile_lines.append(f"Support Contact: {business['escalation_phone'].strip()}")
     partner_public_profile = (
         _load_partner_public_profile(business.get("partner_slug") or "")
         if business["is_platform_bot"] and (business.get("partner_slug") or "").strip()
         else {}
     )
+    live_hook_block = ""
+    live_hook_phone, live_hook_email = "", ""
+    if business["is_platform_bot"] and (partner_public_profile.get("public_knowledge_api_url") or "").strip():
+        try:
+            hook_res = fetch_platform_public_knowledge_feed(
+                partner_public_profile["public_knowledge_api_url"],
+                partner_public_profile.get("sync_secret", ""),
+            )
+            if hook_res.get("ok"):
+                hook_data = _filter_public_hook_data_by_perms(hook_res.get("data"), plat_allowed)
+                live_hook_phone, live_hook_email = _extract_live_hook_contact(hook_data)
+                hook_str = (
+                    json.dumps(hook_data, ensure_ascii=False)
+                    if not isinstance(hook_data, str)
+                    else hook_data
+                )
+                live_hook_block = f"LIVE PUBLIC KNOWLEDGE HOOK:\n{hook_str[:35000]}\n\n"
+        except Exception:
+            live_hook_block = ""
+            live_hook_phone, live_hook_email = "", ""
+
+    resolved_contact_email = live_hook_email or (business.get("support_email") or "").strip()
+    resolved_contact_phone = live_hook_phone or (business.get("escalation_phone") or "").strip()
+    if can_share_contact and resolved_contact_email:
+        profile_lines.append(f"Support Email: {resolved_contact_email}")
+    if can_share_contact and resolved_contact_phone:
+        profile_lines.append(f"Support Contact: {resolved_contact_phone}")
     if can_share_links and (partner_public_profile.get("api_base_url") or "").strip():
         profile_lines.append(f"Official Website / Portal URL: {partner_public_profile['api_base_url']}")
     if can_share_links and (partner_public_profile.get("public_directory_url") or "").strip():
@@ -4551,24 +4621,6 @@ def handle_widget_chat(
     else:
         profile_lines.append(f"Welcome Message: {resolved_widget_welcome}")
     overview_block = "\n".join(profile_lines)
-
-    live_hook_block = ""
-    if business["is_platform_bot"] and (partner_public_profile.get("public_knowledge_api_url") or "").strip():
-        try:
-            hook_res = fetch_platform_public_knowledge_feed(
-                partner_public_profile["public_knowledge_api_url"],
-                partner_public_profile.get("sync_secret", ""),
-            )
-            if hook_res.get("ok"):
-                hook_data = _filter_public_hook_data_by_perms(hook_res.get("data"), plat_allowed)
-                hook_str = (
-                    json.dumps(hook_data, ensure_ascii=False)
-                    if not isinstance(hook_data, str)
-                    else hook_data
-                )
-                live_hook_block = f"LIVE PUBLIC KNOWLEDGE HOOK:\n{hook_str[:35000]}\n\n"
-        except Exception:
-            live_hook_block = ""
 
     privacy_deflection = _build_privacy_deflection_rule(plat_hidden_rules)
     system_instruction = (

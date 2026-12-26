@@ -4813,6 +4813,46 @@ def test_account_ai_tone_and_plain_english_rule():
     assert any("preferred_ai_tone" in str(call[0][0]) for call in cur.execute.call_args_list)
 
 
+def test_widget_chat_prioritizes_live_hook_contact_over_escalation_phone():
+    import sales_agent
+
+    plat_row = (
+        26, "Partner Platform AI", "software_saas", "Welcome!", "formal", "+2349031610338",
+        "Lina", "Cloud SaaS overview.", "", "", "", "[]",
+        "Owner Name", True, "PLAT26", "x_api_key", "", "", "", "partnerx",
+        "Dev Name", "old@fallback.example", True, "", "",
+    )
+    captured = {}
+
+    def _fake_gen(*, model, contents, config):
+        captured["contents"] = contents
+        captured["system"] = config.system_instruction
+        return type("Resp", (), {"text": "Reach support at 08107341203 or support@partnerx.com."})()
+
+    fake_client = type("FakeClient", (), {"models": type("FakeModels", (), {"generate_content": staticmethod(_fake_gen)})()})()
+    hook_payload = {
+        "ok": True,
+        "data": {
+            "contact": {"whatsapp_phone": "08107341203", "sales_email": "support@partnerx.com"},
+            "plans": [],
+        },
+    }
+    with patch("sales_agent.get_conn") as mock_conn, \
+         patch("sales_agent.search_business_catalog", return_value=[]), \
+         patch("sales_agent._load_partner_public_profile", return_value={"public_knowledge_api_url": "https://partnerx.example/hook", "sync_secret": "sec"}), \
+         patch("sales_agent.fetch_platform_public_knowledge_feed", return_value=hook_payload), \
+         patch("sales_agent.client", fake_client):
+        cur = mock_conn.return_value.__enter__.return_value.cursor.return_value.__enter__.return_value
+        cur.fetchone.return_value = plat_row
+        out = sales_agent.handle_widget_chat(26, "What is your support number and email?", [], "customer")
+
+    assert "08107341203" in out["reply"]
+    assert "08107341203" in captured["contents"]
+    assert "support@partnerx.com" in captured["contents"]
+    assert "+2349031610338" not in captured["contents"]
+    assert "old@fallback.example" not in captured["contents"]
+
+
 
 
 

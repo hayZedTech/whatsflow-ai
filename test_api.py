@@ -4853,6 +4853,51 @@ def test_widget_chat_prioritizes_live_hook_contact_over_escalation_phone():
     assert "old@fallback.example" not in captured["contents"]
 
 
+def test_business_portal_stores_sql_params_and_cors_500_safeguard():
+    import re
+    import auth
+
+    tok = auth.create_user_token(1, "owner@acme.example", "store_owner", "Acme Owner")
+    executed: list[tuple[str, tuple]] = []
+
+    def _fake_exec(sql, params=()):
+        s = str(sql)
+        executed.append((s, tuple(params) if isinstance(params, (list, tuple)) else (params,)))
+
+    with patch("api.ensure_schema_updates"), \
+         patch("api.get_conn") as mock_conn:
+        cur = mock_conn.return_value.__enter__.return_value.cursor.return_value.__enter__.return_value
+        cur.execute.side_effect = _fake_exec
+        cur.fetchone.return_value = (
+            1, "acme", "Acme", "https://acme.example", "", "", "sec", 26,
+            "+2349031610338", "active", 1, True, True, "", False, "",
+        )
+        cur.fetchall.return_value = []
+        res = client.get(
+            "/api/v1/business-portal/businesses/acme/stores",
+            headers={"Authorization": f"Bearer {tok}", "Origin": "https://whatsflow-ai-auto.vercel.app"},
+        )
+
+    assert res.status_code == 200
+    assert res.json() == []
+    stores_queries = [(sql, params) for sql, params in executed if "FROM whatsflow_businesses b" in sql]
+    assert len(stores_queries) == 1
+    sql_text, sql_params = stores_queries[0]
+    assert len(re.findall(r"(?<!%)%s", sql_text)) == len(sql_params) == 2
+
+    # Unhandled backend errors must still pass through CORSMiddleware with JSON detail (no opaque NetworkError).
+    with patch("api.ensure_schema_updates"), \
+         patch("api.get_conn", side_effect=RuntimeError("db hiccup")):
+        err_res = client.get(
+            "/api/v1/business-portal/businesses/acme/stores",
+            headers={"Authorization": f"Bearer {tok}", "Origin": "https://whatsflow-ai-auto.vercel.app"},
+        )
+    assert err_res.status_code == 500
+    assert err_res.headers.get("access-control-allow-origin") == "*"
+    assert "Something went wrong" in err_res.json().get("detail", "")
+    assert "RuntimeError" not in err_res.text
+
+
 
 
 

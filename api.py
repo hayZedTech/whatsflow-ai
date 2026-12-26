@@ -109,6 +109,39 @@ app = FastAPI(
     openapi_url="/openapi.json" if _show_api_docs else None,
 )
 
+class _SafeJsonErrorMiddleware:
+    """Catch unhandled HTTP exceptions inside CORSMiddleware so browsers receive JSON 500 with CORS headers instead of opaque NetworkError."""
+
+    def __init__(self, app_inner) -> None:
+        self.app = app_inner
+
+    async def __call__(self, scope, receive, send) -> None:
+        if scope.get("type") != "http":
+            await self.app(scope, receive, send)
+            return
+        response_started = False
+
+        async def _send_wrapper(message):
+            nonlocal response_started
+            if message.get("type") == "http.response.start":
+                response_started = True
+            await send(message)
+
+        try:
+            await self.app(scope, receive, _send_wrapper)
+        except Exception as exc:
+            if response_started:
+                raise
+            print(f"[Unhandled Server Error] {scope.get('method', '')} {scope.get('path', '')}: {type(exc).__name__}: {exc}")
+            res = JSONResponse(
+                status_code=500,
+                content={"detail": "Something went wrong on our side while loading this request. Please try again."},
+            )
+            await res(scope, receive, send)
+
+
+# Registered first so CORSMiddleware wraps outside it (Starlette insert(0, ...) stacks last-added outermost).
+app.add_middleware(_SafeJsonErrorMiddleware)
 app.add_middleware(
     CORSMiddleware,
     allow_origins=["http://localhost:3000", "http://127.0.0.1:3000", "*"],
@@ -6136,7 +6169,7 @@ def list_my_business_stores(partner_slug: str, actor: dict = Depends(auth.get_au
               AND LOWER(COALESCE(b.partner_slug, '')) = %s
             ORDER BY (COALESCE(b.ai_enabled, TRUE) = TRUE) DESC, b.id ASC
             """,
-            (clean_slug,),
+            (clean_slug, clean_slug),
         )
         rows = cur.fetchall()
     return [

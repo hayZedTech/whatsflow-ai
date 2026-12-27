@@ -4,8 +4,13 @@ import React, { useEffect, useState } from "react";
 import { apiFetch, NotificationPrefs, setOwnerToken } from "../lib/auth";
 import PasswordInput from "./PasswordInput";
 import PhoneInput from "./PhoneInput";
-import { emitPopupAlert, emitToastAlert } from "./AlertSystem";
-import { ButtonLoader, FormSkeleton, Spinner } from "./Loaders";
+import {
+  ConfirmAlertModal,
+  ConfirmDialogOptions,
+  emitPopupAlert,
+  emitToastAlert,
+} from "./AlertSystem";
+import { ButtonLoader, FormSkeleton } from "./Loaders";
 
 interface AccountSettingsModalProps {
   open: boolean;
@@ -37,7 +42,8 @@ export default function AccountSettingsModal({ open, onClose, onUpdated }: Accou
   const [tab, setTab] = useState<"profile" | "security" | "notifications">("profile");
   const [loading, setLoading] = useState(false);
   const [savingSection, setSavingSection] = useState<"profile" | "email" | "password" | null>(null);
-  const [savingPrefKeys, setSavingPrefKeys] = useState<Set<string>>(() => new Set());
+  const [savingPrefs, setSavingPrefs] = useState(false);
+  const [confirmDialog, setConfirmDialog] = useState<ConfirmDialogOptions | null>(null);
   const [avatarFailed, setAvatarFailed] = useState(false);
   const [notice, setNotice] = useState("");
   const [error, setError] = useState("");
@@ -112,7 +118,11 @@ export default function AccountSettingsModal({ open, onClose, onUpdated }: Accou
         setAvatarFailed(false);
         setEmailVerified(Boolean(d.email_verified));
         setIsMaster(Boolean(d.is_master));
-        if (d.notification_prefs) setPrefs({ ...DEFAULT_PREFS, ...d.notification_prefs });
+        if (d.notification_prefs) {
+          const loaded = { ...DEFAULT_PREFS, ...d.notification_prefs };
+          setPrefs(loaded);
+          setSavedPrefs(loaded);
+        }
       })
       .catch((err) => {
         if (active) setError(err instanceof Error ? err.message : "Could not load account.");
@@ -251,34 +261,56 @@ export default function AccountSettingsModal({ open, onClose, onUpdated }: Accou
     }
   }
 
-  async function togglePref(key: keyof NotificationPrefs) {
-    if (savingPrefKeys.has(key)) return;
-    const nextVal = !prefs[key];
-    setPrefs((prev) => ({ ...prev, [key]: nextVal }));
-    setSavingPrefKeys((prev) => new Set(prev).add(key));
+  const [savedPrefs, setSavedPrefs] = useState<NotificationPrefs>(DEFAULT_PREFS);
+  const prefsDirty = PREF_ITEMS.some((item) => Boolean(prefs[item.key]) !== Boolean(savedPrefs[item.key]));
+
+  function togglePref(key: keyof NotificationPrefs) {
+    setPrefs((prev) => ({ ...prev, [key]: !prev[key] }));
+  }
+
+  async function savePrefsPayload(targetPrefs: NotificationPrefs, successMsg = "Notification preferences saved.") {
+    setSavingPrefs(true);
     setNotice("");
     setError("");
     try {
       const res = await apiFetch("/api/v1/account/notifications", {
         method: "PATCH",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ [key]: nextVal }),
+        body: JSON.stringify(targetPrefs),
       });
       const data = await res.json().catch(() => ({}));
-      if (!res.ok) throw new Error(data.detail || "Could not update preference.");
-      if (data.notification_prefs) setPrefs({ ...DEFAULT_PREFS, ...data.notification_prefs });
-      setNotice("Notification preference saved.");
+      if (!res.ok) throw new Error(data.detail || "Could not update preferences.");
+      const updated = data.notification_prefs ? { ...DEFAULT_PREFS, ...data.notification_prefs } : targetPrefs;
+      setPrefs(updated);
+      setSavedPrefs(updated);
+      setNotice(successMsg);
       if (onUpdated) await onUpdated();
     } catch (err) {
-      setPrefs((prev) => ({ ...prev, [key]: !nextVal }));
       setError(err instanceof Error ? err.message : "Update failed");
     } finally {
-      setSavingPrefKeys((prev) => {
-        const next = new Set(prev);
-        next.delete(key);
-        return next;
-      });
+      setSavingPrefs(false);
     }
+  }
+
+  function requestBulkPrefs(enableAll: boolean) {
+    setConfirmDialog({
+      title: enableAll ? "Enable All Email Alerts?" : "Disable All Email Alerts?",
+      message: enableAll
+        ? "Turn ON all optional platform email notifications for your account?"
+        : "Turn OFF all optional platform email notifications for your account? Verification and password reset emails will still be sent for security.",
+      confirmLabel: enableAll ? "Yes, Enable All" : "Yes, Disable All",
+      variant: enableAll ? "emerald" : "warning",
+      onConfirm: async () => {
+        const nextPrefs = { ...prefs };
+        for (const item of PREF_ITEMS) {
+          nextPrefs[item.key] = enableAll;
+        }
+        await savePrefsPayload(
+          nextPrefs,
+          enableAll ? "All email alerts enabled." : "All email alerts disabled."
+        );
+      },
+    });
   }
 
   return (
@@ -553,48 +585,89 @@ export default function AccountSettingsModal({ open, onClose, onUpdated }: Accou
             </form>
           </div>
         ) : (
-          <div className="space-y-2.5">
-            <p className="text-[11px] text-gray-500 dark:text-slate-400">
-              Choose which platform email notifications you receive. Verification and password reset emails stay active for account security.
-            </p>
-            {PREF_ITEMS.map((item) => {
-              const on = prefs[item.key];
-              const prefBusy = savingPrefKeys.has(item.key);
-              return (
-                <div
-                  key={item.key}
-                  className="flex items-center justify-between gap-3 rounded-2xl border border-gray-200 dark:border-slate-800 bg-gray-50/70 dark:bg-slate-800/50 p-3"
+          <div className="space-y-3">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <p className="text-[11px] text-gray-500 dark:text-slate-400">
+                Toggle alerts below and click Save Changes when done. Verification and password reset emails stay active for security.
+              </p>
+              <div className="flex flex-wrap items-center gap-2">
+                {prefsDirty && (
+                  <span className="px-2 py-0.5 rounded-full bg-amber-100 text-amber-900 border border-amber-300 text-[10px] font-extrabold">
+                    Unsaved Changes
+                  </span>
+                )}
+                <button
+                  type="button"
+                  disabled={savingPrefs}
+                  onClick={() => requestBulkPrefs(true)}
+                  className="px-2.5 py-1 rounded-lg bg-emerald-50 dark:bg-emerald-950/40 text-emerald-700 dark:text-emerald-200 border border-emerald-200 dark:border-emerald-700/60 text-[11px] font-bold cursor-pointer disabled:opacity-50"
                 >
-                  <div className="min-w-0">
-                    <div className="text-xs font-bold text-gray-900 dark:text-white">{item.label}</div>
-                    <div className="text-[11px] text-gray-500 dark:text-slate-400">{item.desc}</div>
-                  </div>
-                  <div className="flex items-center gap-2 shrink-0">
-                    {prefBusy && (
-                      <Spinner size="xs" className="text-emerald-600 dark:text-emerald-400" />
-                    )}
+                  Enable All
+                </button>
+                <button
+                  type="button"
+                  disabled={savingPrefs}
+                  onClick={() => requestBulkPrefs(false)}
+                  className="px-2.5 py-1 rounded-lg bg-amber-50 dark:bg-amber-950/40 text-amber-800 dark:text-amber-200 border border-amber-200 dark:border-amber-700/60 text-[11px] font-bold cursor-pointer disabled:opacity-50"
+                >
+                  Disable All
+                </button>
+              </div>
+            </div>
+            <div className="space-y-2.5">
+              {PREF_ITEMS.map((item) => {
+                const on = prefs[item.key];
+                return (
+                  <div
+                    key={item.key}
+                    className="flex items-center justify-between gap-3 rounded-2xl border border-gray-200 dark:border-slate-800 bg-gray-50/70 dark:bg-slate-800/50 p-3"
+                  >
+                    <div className="min-w-0">
+                      <div className="text-xs font-bold text-gray-900 dark:text-white">{item.label}</div>
+                      <div className="text-[11px] text-gray-500 dark:text-slate-400">{item.desc}</div>
+                    </div>
                     <button
                       type="button"
-                      disabled={prefBusy}
-                      onClick={() => void togglePref(item.key)}
-                      aria-pressed={on}
-                      className={`relative inline-flex h-6 w-11 shrink-0 items-center rounded-full transition-colors duration-200 cursor-pointer disabled:opacity-60 ${
+                      role="switch"
+                      aria-checked={on}
+                      onClick={() => togglePref(item.key)}
+                      className={`relative inline-flex h-6 w-11 shrink-0 items-center rounded-full transition-colors duration-150 cursor-pointer ${
                         on ? "bg-emerald-600" : "bg-gray-300 dark:bg-slate-700"
                       }`}
                     >
                       <span
-                        className={`inline-block h-4 w-4 transform rounded-full bg-white shadow transition-transform duration-200 ${
+                        className={`inline-block h-4 w-4 transform rounded-full bg-white shadow transition-transform duration-150 ${
                           on ? "translate-x-6" : "translate-x-1"
                         }`}
                       />
                     </button>
                   </div>
-                </div>
-              );
-            })}
+                );
+              })}
+            </div>
+            <div className="flex justify-end pt-2 border-t border-gray-100 dark:border-slate-800">
+              <button
+                type="button"
+                disabled={savingPrefs || !prefsDirty}
+                onClick={() => void savePrefsPayload(prefs)}
+                className="px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-extrabold cursor-pointer disabled:opacity-50"
+              >
+                <ButtonLoader busy={savingPrefs} busyText="Saving..." idleText="Save Changes" />
+              </button>
+            </div>
           </div>
         )}
       </div>
+      <ConfirmAlertModal
+        dialog={confirmDialog}
+        busy={savingPrefs}
+        onClose={() => setConfirmDialog(null)}
+        onConfirm={async () => {
+          if (!confirmDialog) return;
+          await confirmDialog.onConfirm();
+          setConfirmDialog(null);
+        }}
+      />
     </div>
   );
 }

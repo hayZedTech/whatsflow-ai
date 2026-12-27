@@ -16,6 +16,7 @@ import PasswordInput from "../../components/PasswordInput";
 import PhoneInput from "../../components/PhoneInput";
 import ResponsiveMobileCard from "../../components/ResponsiveMobileCard";
 import UserProfileMenu from "../../components/UserProfileMenu";
+import { StorePasskeyModal } from "../../components/StorePasskeyModal";
 import { API_BASE, AuthStatus, apiFetch, clearOwnerToken } from "../../lib/auth";
 
 interface BusinessPortalPlatform {
@@ -96,6 +97,7 @@ interface BusinessStoreRow {
   messages_this_month: number;
   owner_store_count: number;
   created_at: string | null;
+  is_claimed_by_me?: boolean;
 }
 
 interface BusinessHelpRequest {
@@ -222,6 +224,10 @@ export default function BusinessOwnerPortalPage() {
   const [coOwnerEmail, setCoOwnerEmail] = useState("");
   const [coOwnerName, setCoOwnerName] = useState("");
   const [addingCoOwner, setAddingCoOwner] = useState(false);
+  const [passkeyModal, setPasskeyModal] = useState<{
+    store: BusinessStoreRow;
+    mode: "claim" | "verify_open";
+  } | null>(null);
 
   // Vault-locked AI Brain & Public Knowledge state
   const [cfgKnowledgeHookUrl, setCfgKnowledgeHookUrl] = useState("");
@@ -1881,12 +1887,25 @@ export default function BusinessOwnerPortalPage() {
                                       },
                                     },
                                     {
-                                      label: "Open Store",
+                                      label: s.is_claimed_by_me ? "Open Store" : "Open Store (Passkey)",
                                       variant: "primary" as const,
                                       onClick: () => {
-                                        window.location.href = `/?biz=${s.id}`;
+                                        if (s.is_claimed_by_me) {
+                                          window.location.href = `/?biz=${s.id}`;
+                                        } else {
+                                          setPasskeyModal({ store: s, mode: "verify_open" });
+                                        }
                                       },
                                     },
+                                    ...(!s.is_claimed_by_me
+                                      ? [
+                                          {
+                                            label: "Mark as My Store",
+                                            variant: "secondary" as const,
+                                            onClick: () => setPasskeyModal({ store: s, mode: "claim" }),
+                                          },
+                                        ]
+                                      : []),
                                   ]),
                               ...(s.owner_user_id
                                 ? [
@@ -3732,12 +3751,29 @@ export default function BusinessOwnerPortalPage() {
                   onClick={() => {
                     const s = openStoreMenu.store;
                     setOpenStoreMenu(null);
-                    window.location.href = `/?biz=${s.id}`;
+                    if (s.is_claimed_by_me) {
+                      window.location.href = `/?biz=${s.id}`;
+                    } else {
+                      setPasskeyModal({ store: s, mode: "verify_open" });
+                    }
                   }}
                   className="w-full text-left px-3 py-2 rounded-xl hover:bg-emerald-50 dark:hover:bg-emerald-950/40 text-emerald-700 dark:text-emerald-200 cursor-pointer"
                 >
-                  Open Store Workspace
+                  {openStoreMenu.store.is_claimed_by_me ? "Open Store Workspace" : "Open Store (Verify Passkey)"}
                 </button>
+                {!openStoreMenu.store.is_claimed_by_me && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const s = openStoreMenu.store;
+                      setOpenStoreMenu(null);
+                      setPasskeyModal({ store: s, mode: "claim" });
+                    }}
+                    className="w-full text-left px-3 py-2 rounded-xl hover:bg-indigo-50 dark:hover:bg-indigo-950/40 text-indigo-700 dark:text-indigo-200 cursor-pointer"
+                  >
+                    Mark as My Store (Passkey)
+                  </button>
+                )}
               </>
             )}
           </div>
@@ -4060,6 +4096,38 @@ export default function BusinessOwnerPortalPage() {
         open={showAccountModal}
         onClose={() => setShowAccountModal(false)}
         onUpdated={() => loadPortalData(activeBiz?.slug)}
+      />
+
+      <StorePasskeyModal
+        open={Boolean(passkeyModal)}
+        title={
+          passkeyModal?.mode === "verify_open"
+            ? `Verify Passkey to Open ${passkeyModal.store.name}`
+            : `Mark ${passkeyModal?.store.name || "Store"} as My Store`
+        }
+        subtitle={
+          passkeyModal?.mode === "verify_open"
+            ? "Because you have not marked this store as yours yet, enter its Store Passkey to verify ownership and open it."
+            : "Enter the Store Passkey so the AI brain recognizes this store as yours."
+        }
+        storeId={passkeyModal?.store.id}
+        storeLabel={
+          passkeyModal
+            ? `${passkeyModal.store.name}${passkeyModal.store.store_code ? ` (#${passkeyModal.store.store_code})` : ""}`
+            : undefined
+        }
+        mode={passkeyModal?.mode || "claim"}
+        confirmLabel={passkeyModal?.mode === "verify_open" ? "Verify & Open Store" : "Verify & Mark as Mine"}
+        onClose={() => setPasskeyModal(null)}
+        onSuccess={() => {
+          const target = passkeyModal;
+          setPasskeyModal(null);
+          if (target?.mode === "verify_open") {
+            window.location.href = `/?biz=${target.store.id}`;
+          } else if (activeBiz?.slug) {
+            void loadBizChildren(activeBiz.slug);
+          }
+        }}
       />
     </div>
   );

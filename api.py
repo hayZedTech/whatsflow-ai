@@ -3451,6 +3451,244 @@ def list_businesses(
     return out
 
 
+@app.get("/api/v1/businesses/{business_id}/passkey", tags=["Businesses"], dependencies=[Depends(auth.require_owner)])
+def get_store_passkey(business_id: int, actor: dict = Depends(auth.get_auth_actor)) -> dict:
+    """Return the Store Passkey for the rightful store owner (or Super Admin)."""
+    ensure_schema_updates()
+    _require_business_access(business_id, actor)
+    with get_conn() as conn, conn.cursor() as cur:
+        cur.execute(
+            "SELECT COALESCE(claim_passkey, ''), claim_passkey_updated_at FROM whatsflow_businesses WHERE id = %s",
+            (business_id,),
+        )
+        row = cur.fetchone()
+    if not row:
+        raise HTTPException(status_code=404, detail="Store not found.")
+    pk = (row[0] or "").strip()
+    return {
+        "has_passkey": bool(pk),
+        "passkey": pk,
+        "updated_at": row[1].isoformat() if row[1] else None,
+    }
+
+
+@app.post("/api/v1/businesses/{business_id}/passkey/generate", tags=["Businesses"], dependencies=[Depends(auth.require_owner)])
+def generate_store_passkey(business_id: int, actor: dict = Depends(auth.get_auth_actor)) -> dict:
+    """Generate or rotate the Store Passkey for this store."""
+    ensure_schema_updates()
+    _require_business_access(business_id, actor)
+    new_pk = secrets.token_hex(5).upper()
+    with get_conn() as conn, conn.cursor() as cur:
+        cur.execute(
+            """
+            UPDATE whatsflow_businesses
+            SET claim_passkey = %s, claim_passkey_updated_at = NOW()
+            WHERE id = %s
+            RETURNING claim_passkey_updated_at
+            """,
+            (new_pk, business_id),
+        )
+        row = cur.fetchone()
+        conn.commit()
+    if not row:
+        raise HTTPException(status_code=404, detail="Store not found.")
+    return {
+        "has_passkey": True,
+        "passkey": new_pk,
+        "updated_at": row[0].isoformat() if row[0] else None,
+    }
+
+
+class StorePasskeyEmailRequest(BaseModel):
+    store_id: Optional[int] = None
+    store_identifier: Optional[str] = None
+
+
+class StoreClaimRequest(BaseModel):
+    store_id: Optional[int] = None
+    store_identifier: Optional[str] = None
+    passkey: str = Field(..., min_length=4, max_length=64)
+
+
+class StoreVerifyPasskeyRequest(BaseModel):
+    passkey: str = Field(..., min_length=4, max_length=64)
+
+
+def _lookup_target_store_for_claim(cur, store_id: Optional[int], store_identifier: Optional[str]):
+    if store_id and store_id > 0:
+        cur.execute(
+            """
+            SELECT b.id, b.name, COALESCE(b.store_code, ''), COALESCE(b.claim_passkey, ''),
+                   b.owner_user_id, COALESCE(u.email, ''), COALESCE(u.full_name, COALESCE(b.owner_name, ''))
+            FROM whatsflow_businesses b
+            LEFT JOIN whatsflow_users u ON u.id = b.owner_user_id
+            WHERE b.id = %s AND COALESCE(b.is_platform_bot, FALSE) = FALSE
+            LIMIT 1
+            """,
+            (int(store_id),),
+        )
+        return cur.fetchone()
+    ident = (store_identifier or "").strip()
+    if not ident:
+        return None
+    clean_code = re.sub(r"^[#]+", "", ident).strip()
+    cur.execute(
+        """
+        SELECT b.id, b.name, COALESCE(b.store_code, ''), COALESCE(b.claim_passkey, ''),
+               b.owner_user_id, COALESCE(u.email, ''), COALESCE(u.full_name, COALESCE(b.owner_name, ''))
+        FROM whatsflow_businesses b
+        LEFT JOIN whatsflow_users u ON u.id = b.owner_user_id
+        WHERE COALESCE(b.is_platform_bot, FALSE) = FALSE
+          AND (
+              LOWER(COALESCE(b.store_code, '')) = LOWER(%s)
+              OR LOWER(b.name) = LOWER(%s)
+          )
+        ORDER BY b.id ASC
+        LIMIT 1
+        """,
+        (clean_code, ident),
+    )
+    return cur.fetchone()
+
+
+def _mask_email(email: str) -> str:
+    if "@" not in (email or ""):
+        return ""
+    local, dom = email.split("@", 1)
+    if len(local) <= 2:
+        return f"{local[0]}***@{dom}"
+    return f"{local[:2]}***{local[-1]}@{dom}"
+
+
+@app.post("/api/v1/stores/passkey/email", tags=["Businesses"], dependencies=[Depends(auth.require_owner)])
+def email_store_passkey_to_owner(
+    payload: StorePasskeyEmailRequest,
+    actor: dict = Depends(auth.get_auth_actor),
+) -> dict:
+    """Send the store's current Passkey (or generate one if empty) to the rightful store owner's email."""
+    ensure_schema_updates()
+    with get_conn() as conn, conn.cursor() as cur:
+        row = _lookup_target_store_for_claim(cur, payload.store_id, payload.store_identifier)
+        if not row:
+            raise HTTPException(status_code=404, detail="Store not found. Check the Store #Code or name.")
+        bid, s_name, s_code, existing_pk, _owner_uid, owner_email, owner_name = row
+        owner_email = (owner_email or "").strip()
+        if not owner_email:
+            raise HTTPException(
+                status_code=400,
+                detail="This store has no linked owner email yet. Assign an owner email first.",
+            )
+        pk = (existing_pk or "").strip()
+        generated = False
+        if not pk:
+            pk = secrets.token_hex(5).upper()
+            cur.execute(
+                "UPDATE whatsflow_businesses SET claim_passkey = %s, claim_passkey_updated_at = NOW() WHERE id = %s",
+                (pk, bid),
+            )
+            conn.commit()
+            generated = True
+    try:
+        send_store_passkey_email(owner_email, owner_name or "Store Owner", s_name, s_code, pk)
+    except Exception:
+        pass
+    return {
+        "ok": True,
+        "generated": generated,
+        "masked_email": _mask_email(owner_email),
+        "message": f"Store Passkey sent to {_mask_email(owner_email)}.",
+    }
+
+
+@app.post("/api/v1/stores/claim", tags=["Businesses"], dependencies=[Depends(auth.require_owner)])
+def claim_store_with_passkey(
+    payload: StoreClaimRequest,
+    actor: dict = Depends(auth.get_auth_actor),
+) -> dict:
+    """Verify a Store Passkey and link the store to the current user's account for AI & dashboard recognition."""
+    ensure_schema_updates()
+    uid = actor.get("user_id")
+    if uid is None:
+        raise HTTPException(status_code=403, detail="Please sign in with your user account to link stores.")
+    entered = (payload.passkey or "").strip().upper()
+    with get_conn() as conn, conn.cursor() as cur:
+        row = _lookup_target_store_for_claim(cur, payload.store_id, payload.store_identifier)
+        if not row:
+            raise HTTPException(status_code=404, detail="Store not found. Check the Store #Code or name.")
+        bid, s_name, s_code, saved_pk, _owner_uid, owner_email, owner_name = row
+        saved_clean = (saved_pk or "").strip().upper()
+        if not saved_clean:
+            raise HTTPException(
+                status_code=400,
+                detail="This store does not have a Store Passkey yet. Click 'Send Passkey to Store Owner Email' first.",
+            )
+        if not hmac.compare_digest(entered, saved_clean):
+            raise HTTPException(status_code=403, detail="Incorrect Store Passkey.")
+        cur.execute(
+            """
+            INSERT INTO whatsflow_business_members (business_id, user_id, role)
+            VALUES (%s, %s, 'owner')
+            ON CONFLICT (business_id, user_id) DO UPDATE SET role = 'owner'
+            """,
+            (bid, int(uid)),
+        )
+        cur.execute("SELECT COALESCE(email, ''), COALESCE(full_name, '') FROM whatsflow_users WHERE id = %s", (int(uid),))
+        actor_row = cur.fetchone()
+        conn.commit()
+    actor_email = (actor_row[0] or "") if actor_row else ""
+    actor_name = (actor_row[1] or "") if actor_row else ""
+    if owner_email and owner_email.lower() != actor_email.lower():
+        try:
+            send_store_claimed_security_email(
+                owner_email,
+                owner_name or "Store Owner",
+                s_name,
+                s_code,
+                actor_email,
+                actor_name,
+                action_label="linked to another WhatsFlow account",
+            )
+        except Exception:
+            pass
+    return {
+        "ok": True,
+        "store": {"id": bid, "name": s_name, "store_code": s_code},
+        "message": f"{s_name} is now linked to your account.",
+    }
+
+
+@app.post("/api/v1/stores/{business_id}/unclaim", tags=["Businesses"], dependencies=[Depends(auth.require_owner)])
+def unclaim_linked_store(
+    business_id: int,
+    actor: dict = Depends(auth.get_auth_actor),
+) -> dict:
+    """Remove a linked store membership from the current user's account (does not remove primary owner_user_id)."""
+    ensure_schema_updates()
+    uid = actor.get("user_id")
+    if uid is None:
+        raise HTTPException(status_code=403, detail="Sign in required.")
+    with get_conn() as conn, conn.cursor() as cur:
+        cur.execute(
+            "DELETE FROM whatsflow_business_members WHERE business_id = %s AND user_id = %s",
+            (business_id, int(uid)),
+        )
+        conn.commit()
+    return {"ok": True}
+
+
+@app.post("/api/v1/businesses/{business_id}/verify-passkey", tags=["Businesses"], dependencies=[Depends(auth.require_owner)])
+def verify_store_passkey_and_link(
+    business_id: int,
+    payload: StoreVerifyPasskeyRequest,
+    actor: dict = Depends(auth.get_auth_actor),
+) -> dict:
+    """Verify Store Passkey before opening an unclaimed child store and link it to the user's account."""
+    return claim_store_with_passkey(
+        StoreClaimRequest(store_id=business_id, passkey=payload.passkey),
+        actor=actor,
+    )
+
+
 @app.post("/api/v1/businesses", tags=["Businesses"], dependencies=[Depends(auth.require_owner)])
 def create_business(payload: BusinessCreate, actor: dict = Depends(auth.get_auth_actor)) -> dict:
     ensure_schema_updates()
@@ -4443,9 +4681,13 @@ def admin_send_password_reset(
 
 
 @app.get("/api/v1/admin/tenants", tags=["Super Admin"], dependencies=[Depends(auth.require_super_admin)])
-def list_admin_tenants(refresh: bool = Query(default=False)) -> list[dict]:
+def list_admin_tenants(
+    refresh: bool = Query(default=False),
+    actor: dict = Depends(auth.get_auth_actor),
+) -> list[dict]:
     """List tenant stores with high-level metadata only (no private chats or sales details)."""
     ensure_schema_updates()
+    uid = actor.get("user_id") or 0
     if refresh:
         try:
             _pull_all_active_partners()
@@ -4467,12 +4709,14 @@ def list_admin_tenants(refresh: bool = Query(default=False)) -> list[dict]:
                    COALESCE(b.partner_slug, '') AS partner_slug,
                    COALESCE(b.approval_escalated, FALSE) AS approval_escalated,
                    b.approval_escalated_at,
-                   (SELECT COUNT(*) FROM whatsflow_setup_requests sr WHERE sr.business_id = b.id AND sr.status <> 'resolved') AS open_help_requests
+                   (SELECT COUNT(*) FROM whatsflow_setup_requests sr WHERE sr.business_id = b.id AND sr.status <> 'resolved') AS open_help_requests,
+                   (%s > 0 AND (b.owner_user_id = %s OR EXISTS(SELECT 1 FROM whatsflow_business_members m WHERE m.business_id = b.id AND m.user_id = %s))) AS is_claimed_by_me
             FROM whatsflow_businesses b
             LEFT JOIN whatsflow_users u ON u.id = b.owner_user_id
             WHERE COALESCE(b.is_platform_bot, FALSE) = FALSE
             ORDER BY b.id ASC
-            """
+            """,
+            (uid, uid, uid),
         )
         rows = cur.fetchall()
     return [
@@ -4499,6 +4743,7 @@ def list_admin_tenants(refresh: bool = Query(default=False)) -> list[dict]:
             "approval_escalated": bool(r[18]) if len(r) > 18 else False,
             "approval_escalated_at": r[19].isoformat() if (len(r) > 19 and r[19]) else None,
             "open_help_requests": int(r[20] or 0) if len(r) > 20 else 0,
+            "is_claimed_by_me": bool(r[21]) if len(r) > 21 else False,
         }
         for r in rows
     ]
@@ -6515,6 +6760,7 @@ def list_my_business_stores(partner_slug: str, actor: dict = Depends(auth.get_au
     ensure_schema_updates()
     p_info = _require_partner_owner_access(partner_slug, actor)
     clean_slug = p_info["slug"]
+    uid = actor.get("user_id") or 0
     with get_conn() as conn, conn.cursor() as cur:
         cur.execute(
             """
@@ -6528,14 +6774,15 @@ def list_my_business_stores(partner_slug: str, actor: dict = Depends(auth.get_au
                    (SELECT COUNT(*) FROM whatsflow_staff s WHERE s.business_id = b.id),
                    (SELECT COUNT(*) FROM whatsflow_messages m WHERE m.business_id = b.id AND m.deleted_at IS NULL AND m.created_at >= date_trunc('month', NOW())),
                    (SELECT COUNT(*) FROM whatsflow_businesses ob WHERE ob.owner_user_id = b.owner_user_id AND COALESCE(ob.is_platform_bot, FALSE) = FALSE AND LOWER(COALESCE(ob.partner_slug, '')) = %s),
-                   b.created_at
+                   b.created_at,
+                   (%s > 0 AND (b.owner_user_id = %s OR EXISTS(SELECT 1 FROM whatsflow_business_members m WHERE m.business_id = b.id AND m.user_id = %s))) AS is_claimed_by_me
             FROM whatsflow_businesses b
             LEFT JOIN whatsflow_users u ON u.id = b.owner_user_id
             WHERE COALESCE(b.is_platform_bot, FALSE) = FALSE
               AND LOWER(COALESCE(b.partner_slug, '')) = %s
             ORDER BY (COALESCE(b.ai_enabled, TRUE) = TRUE) DESC, b.id ASC
             """,
-            (clean_slug, clean_slug),
+            (clean_slug, uid, uid, uid, clean_slug),
         )
         rows = cur.fetchall()
     return [
@@ -6561,6 +6808,7 @@ def list_my_business_stores(partner_slug: str, actor: dict = Depends(auth.get_au
             "messages_this_month": int(r[18] or 0),
             "owner_store_count": int(r[19] or 1),
             "created_at": r[20].isoformat() if r[20] else None,
+            "is_claimed_by_me": bool(r[21]) if len(r) > 21 else False,
         }
         for r in rows
     ]
@@ -10755,19 +11003,6 @@ def _process_meta_webhook_message(
             publish_business_event(business_id, "inbox_update", {"customer_phone": from_phone})
             return
 
-        done_event = threading.Event()
-
-        def _send_wait_notice() -> None:
-            if not done_event.is_set():
-                send_whatsapp_cloud_reply(
-                    phone_number_id,
-                    from_phone,
-                    "One moment...",
-                )
-
-        wait_timer = threading.Timer(7.0, _send_wait_notice)
-        wait_timer.daemon = True
-        wait_timer.start()
         extra_kw: dict = {"force_public_customer": True} if force_public_customer else {}
         if visual_bytes is not None:
             extra_kw["visual_bytes"] = visual_bytes
@@ -10823,8 +11058,7 @@ def _process_meta_webhook_message(
                         **extra_kw,
                     )
         finally:
-            done_event.set()
-            wait_timer.cancel()
+            pass
         send_whatsapp_cloud_reply(phone_number_id, from_phone, result["reply"])
         _dispatch_escalation_whatsapp(result, phone_number_id)
         publish_business_event(

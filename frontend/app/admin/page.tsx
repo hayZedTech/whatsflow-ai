@@ -10,6 +10,7 @@ import FileUploadDropzone from "../../components/FileUploadDropzone";
 import PasswordInput from "../../components/PasswordInput";
 import PhoneInput from "../../components/PhoneInput";
 import UserProfileMenu from "../../components/UserProfileMenu";
+import { StorePasskeyModal } from "../../components/StorePasskeyModal";
 import {
   ButtonLoader,
   CardGridSkeleton,
@@ -66,6 +67,7 @@ interface TenantStore {
   has_dedicated_phone: boolean;
   staff_count: number;
   messages_this_month: number;
+  is_claimed_by_me?: boolean;
 }
 
 interface SetupHelpRequest {
@@ -220,6 +222,7 @@ export default function SuperAdminPage() {
   const [expandedBusinessSlugs, setExpandedBusinessSlugs] = useState<Record<string, boolean>>({});
   const [expandedStoreGroups, setExpandedStoreGroups] = useState<Record<string, boolean>>({});
   const [myBusinesses, setMyBusinesses] = useState<{ slug: string; name: string; status: string }[]>([]);
+  const [claimStoreTarget, setClaimStoreTarget] = useState<TenantStore | null>(null);
   const [authStatus, setAuthStatus] = useState<AuthStatus | null>(null);
   const [myAiTone, setMyAiTone] = useState<string>("developer_technical");
   const [savingMyTone, setSavingMyTone] = useState(false);
@@ -2358,8 +2361,13 @@ export default function SuperAdminPage() {
                                   return (
                                     <tr key={t.id} className={t.status === "pending_approval" ? "bg-amber-50/40 dark:bg-amber-950/15" : ""}>
                                       <td className="p-3">
-                                        <div className="font-bold text-gray-900 dark:text-white flex items-center gap-1.5">
+                                        <div className="font-bold text-gray-900 dark:text-white flex items-center gap-1.5 flex-wrap">
                                           <span>#{t.id} {t.name}</span>
+                                          {t.is_claimed_by_me && (
+                                            <span className="px-1.5 py-0.5 rounded-full text-[10px] font-black bg-emerald-100 text-emerald-800 dark:bg-emerald-950/60 dark:text-emerald-200 border border-emerald-200 dark:border-emerald-700/50">
+                                              My Store
+                                            </span>
+                                          )}
                                           {t.approval_escalated && t.status === "pending_approval" && (
                                             <span className="px-1.5 py-0.5 rounded-full text-[10px] font-black bg-rose-100 text-rose-800 border border-rose-200">
                                               Escalated
@@ -2490,6 +2498,15 @@ export default function SuperAdminPage() {
                                           >
                                             Edit
                                           </button>
+                                          {!t.is_claimed_by_me && (
+                                            <button
+                                              type="button"
+                                              onClick={() => setClaimStoreTarget(t)}
+                                              className="px-2.5 py-1 rounded-lg bg-teal-50 dark:bg-teal-950/50 text-teal-800 dark:text-teal-200 border border-teal-200 dark:border-teal-700/50 font-bold cursor-pointer"
+                                            >
+                                              Mark as My Store
+                                            </button>
+                                          )}
                                           {!isSyncedPartner && t.status === "active" && (
                                             <button
                                               type="button"
@@ -5064,6 +5081,25 @@ export default function SuperAdminPage() {
           </form>
         </div>
       )}
+
+      <StorePasskeyModal
+        open={Boolean(claimStoreTarget)}
+        title={`Mark "${claimStoreTarget?.name || "Store"}" as My Store`}
+        subtitle="Verify the Store Passkey so WhatsFlow AI recognizes this store as yours across WhatsApp and your Store Dashboard."
+        storeId={claimStoreTarget?.id}
+        storeLabel={
+          claimStoreTarget
+            ? `${claimStoreTarget.name}${claimStoreTarget.store_code ? ` (#${claimStoreTarget.store_code})` : ""}`
+            : undefined
+        }
+        mode="claim"
+        confirmLabel="Verify & Mark as Mine"
+        onClose={() => setClaimStoreTarget(null)}
+        onSuccess={() => {
+          setClaimStoreTarget(null);
+          void refreshSection(["tenants"]);
+        }}
+      />
     </div>
   );
 }

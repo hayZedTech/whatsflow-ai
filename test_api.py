@@ -4919,7 +4919,7 @@ def test_business_portal_stores_sql_params_and_cors_500_safeguard():
     stores_queries = [(sql, params) for sql, params in executed if "FROM whatsflow_businesses b" in sql]
     assert len(stores_queries) == 1
     sql_text, sql_params = stores_queries[0]
-    assert len(re.findall(r"(?<!%)%s", sql_text)) == len(sql_params) == 2
+    assert len(re.findall(r"(?<!%)%s", sql_text)) == len(sql_params) == 5
 
     # Unhandled backend errors must still pass through CORSMiddleware with JSON detail (no opaque NetworkError).
     with patch("api.ensure_schema_updates"), \

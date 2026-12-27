@@ -337,3 +337,59 @@ def send_co_owner_invite_email(
         cta_url=cta_url,
     )
     return send_brevo_email(to_email, f"Co-Owner Access: {business_name}", html, to_name=full_name)
+
+
+def send_store_passkey_email(
+    to_email: str,
+    full_name: str,
+    store_name: str,
+    store_code: str,
+    passkey: str,
+) -> dict:
+    cfg = _brevo_config()
+    safe_store = html_escape(store_name or "your store")
+    safe_code = html_escape(store_code or "")
+    safe_pass = html_escape(passkey or "")
+    code_lbl = f" (#{safe_code})" if safe_code else ""
+    html = _build_html_shell(
+        f"Store Passkey for {store_name}",
+        f"Hi {full_name or 'there'},",
+        [
+            f"A Store Passkey was requested for <strong>{safe_store}{code_lbl}</strong> on WhatsFlow AI.",
+            f"Your Store Passkey is: <strong style='font-size:16px;letter-spacing:1px'>{safe_pass}</strong>",
+            "Only share this passkey if you are linking this store to another account or Business Owner workspace you control. If you did not request this, please review your Store Dashboard security settings.",
+        ],
+        cta_label="Open Store Dashboard",
+        cta_url=cfg["app_url"],
+    )
+    return send_brevo_email(to_email, f"Store Passkey for {store_name}", html, to_name=full_name)
+
+
+def send_store_claimed_security_email(
+    to_email: str,
+    full_name: str,
+    store_name: str,
+    store_code: str,
+    actor_email: str,
+    actor_name: str,
+    action_label: str = "linked to another account",
+) -> dict:
+    cfg = _brevo_config()
+    safe_store = html_escape(store_name or "your store")
+    safe_code = html_escape(store_code or "")
+    safe_actor = html_escape(actor_name or actor_email or "an authenticated user")
+    safe_actor_email = html_escape(actor_email or "")
+    safe_action = html_escape(action_label or "accessed")
+    code_lbl = f" (#{safe_code})" if safe_code else ""
+    actor_desc = f"<strong>{safe_actor}</strong> ({safe_actor_email})" if safe_actor_email else f"<strong>{safe_actor}</strong>"
+    html = _build_html_shell(
+        f"Security Alert: {store_name}",
+        f"Hi {full_name or 'there'},",
+        [
+            f"Your store <strong>{safe_store}{code_lbl}</strong> was {safe_action} using its Store Passkey by {actor_desc}.",
+            "If this was you or an authorized co-owner, no further action is needed. If you do not recognize this activity, open your Store Dashboard and regenerate your Store Passkey immediately.",
+        ],
+        cta_label="Review Store Security",
+        cta_url=cfg["app_url"],
+    )
+    return send_brevo_email(to_email, f"Security Alert: {store_name} {action_label}", html, to_name=full_name)

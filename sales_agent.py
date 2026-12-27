@@ -840,9 +840,6 @@ def get_phone_workspace_hats(cur, phone: str, scoped_gateway_biz_id: int | None 
                 (uid, uid),
             )
             for s_bid, s_name, s_code, s_pslug, s_role, s_ext, s_ind in cur.fetchall() or []:
-                if scoped_gateway_biz_id is not None and not (s_ext or "").strip():
-                    if int(s_bid) != int(scoped_gateway_biz_id):
-                        continue
                 hats_by_key[("store", int(s_bid))] = {
                     "business_id": int(s_bid),
                     "name": s_name,

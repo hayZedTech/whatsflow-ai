@@ -9,6 +9,7 @@ import PasswordInput from "../components/PasswordInput";
 import FileUploadDropzone from "../components/FileUploadDropzone";
 import UserProfileMenu from "../components/UserProfileMenu";
 import VoiceCallsTab from "../components/VoiceCallsTab";
+import { StorePasskeyModal } from "../components/StorePasskeyModal";
 import {
   ButtonLoader,
   CardGridSkeleton,
@@ -763,6 +764,46 @@ export default function WhatsFlowDashboard() {
   const [liveSseConnected, setLiveSseConnected] = useState(false);
   const liveSseConnectedRef = useRef(false);
   liveSseConnectedRef.current = liveSseConnected;
+  const [showLinkStoreModal, setShowLinkStoreModal] = useState(false);
+  const [storePasskey, setStorePasskey] = useState("");
+  const [loadingPasskey, setLoadingPasskey] = useState(false);
+  const [generatingPasskey, setGeneratingPasskey] = useState(false);
+  const [revealPasskey, setRevealPasskey] = useState(false);
+
+  async function loadStorePasskey(bizId: number) {
+    if (!bizId) return;
+    setLoadingPasskey(true);
+    try {
+      const res = await apiFetch(`/api/v1/businesses/${bizId}/passkey`);
+      if (res.ok) {
+        const d = await res.json();
+        setStorePasskey(d.passkey || "");
+      }
+    } catch {
+      // non-fatal
+    } finally {
+      setLoadingPasskey(false);
+    }
+  }
+
+  async function handleGenerateStorePasskey() {
+    if (!selectedBizId) return;
+    setGeneratingPasskey(true);
+    try {
+      const res = await apiFetch(`/api/v1/businesses/${selectedBizId}/passkey/generate`, {
+        method: "POST",
+      });
+      const d = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(d.detail || `HTTP ${res.status}`);
+      setStorePasskey(d.passkey || "");
+      setRevealPasskey(true);
+      notify("Store Passkey generated and saved.", "Store Passkey");
+    } catch (err) {
+      notifyError(err instanceof Error ? err.message : "Could not generate Store Passkey.");
+    } finally {
+      setGeneratingPasskey(false);
+    }
+  }
   const [chatAttachment, setChatAttachment] = useState<File | null>(null);
   const [recordingVoice, setRecordingVoice] = useState(false);
   const [recordingSeconds, setRecordingSeconds] = useState(0);
@@ -3816,6 +3857,16 @@ export default function WhatsFlowDashboard() {
                 )}
               </select>
             )}
+            {!isDemoSandbox && (
+              <button
+                type="button"
+                onClick={() => setShowLinkStoreModal(true)}
+                title="Link another store you own (even under a different Gmail) using its Store Passkey"
+                className="px-3 py-2 rounded-xl bg-indigo-50 dark:bg-indigo-950/50 hover:bg-indigo-100 dark:hover:bg-indigo-900/60 text-indigo-700 dark:text-indigo-200 border border-indigo-200 dark:border-indigo-700/60 text-xs font-extrabold cursor-pointer whitespace-nowrap shrink-0"
+              >
+                + Link Store
+              </button>
+            )}
             <button
               type="button"
               onClick={toggleTheme}
@@ -6789,6 +6840,69 @@ export default function WhatsFlowDashboard() {
                 </form>
               )}
 
+              {!isDemoSandbox && selectedBizId > 0 && (
+                <div className="rounded-2xl border border-indigo-200 dark:border-indigo-500/40 bg-indigo-50/50 dark:bg-indigo-950/20 p-4 space-y-3">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div>
+                      <h3 className="text-xs font-extrabold uppercase tracking-wide text-indigo-900 dark:text-indigo-200">
+                        Store Passkey (Link Across Accounts &amp; Businesses)
+                      </h3>
+                      <p className="text-[11px] text-gray-600 dark:text-slate-300 mt-0.5">
+                        Use this passkey when linking this store to another WhatsFlow account, a Business Owner portal, or Super Admin so the AI recognizes all stores you own.
+                      </p>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => void loadStorePasskey(selectedBizId)}
+                      disabled={loadingPasskey}
+                      className="px-3 py-1.5 rounded-lg bg-white dark:bg-slate-900 border border-indigo-200 dark:border-indigo-700/60 text-indigo-700 dark:text-indigo-200 text-[11px] font-bold cursor-pointer"
+                    >
+                      {loadingPasskey ? "Loading..." : storePasskey ? "Refresh Passkey" : "View Passkey"}
+                    </button>
+                  </div>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <div className="px-3 py-2 rounded-xl bg-white dark:bg-slate-900 border border-gray-200 dark:border-slate-700 font-mono text-xs font-bold text-gray-900 dark:text-white min-w-[170px]">
+                      {storePasskey ? (revealPasskey ? storePasskey : "••••••••••") : "Not generated yet"}
+                    </div>
+                    {storePasskey && (
+                      <>
+                        <button
+                          type="button"
+                          onClick={() => setRevealPasskey((v) => !v)}
+                          className="px-3 py-2 rounded-xl bg-white dark:bg-slate-800 border border-gray-200 dark:border-slate-700 text-xs font-bold cursor-pointer"
+                        >
+                          {revealPasskey ? "Hide" : "Reveal"}
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            if (typeof navigator !== "undefined" && navigator.clipboard) {
+                              void navigator.clipboard.writeText(storePasskey);
+                              notify("Store Passkey copied.", "Copied");
+                            }
+                          }}
+                          className="px-3 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold cursor-pointer"
+                        >
+                          Copy Passkey
+                        </button>
+                      </>
+                    )}
+                    <button
+                      type="button"
+                      disabled={generatingPasskey}
+                      onClick={() => void handleGenerateStorePasskey()}
+                      className="px-3.5 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-extrabold cursor-pointer disabled:opacity-60"
+                    >
+                      <ButtonLoader
+                        busy={generatingPasskey}
+                        busyText="Generating..."
+                        idleText={storePasskey ? "Rotate Passkey" : "Generate Passkey"}
+                      />
+                    </button>
+                  </div>
+                </div>
+              )}
+
               {(liveFacilities.length > 0 || staffList.some((s) => (s.branch_name || "").trim() !== "")) && (() => {
                 const facilityMap = new Map<string, { meta?: LiveFacility; staff: StaffMember[] }>();
                 for (const fac of liveFacilities) {
@@ -8809,6 +8923,20 @@ export default function WhatsFlowDashboard() {
           </form>
         </div>
       )}
+      <StorePasskeyModal
+        open={showLinkStoreModal}
+        title="Link Another Store to Your Account"
+        subtitle="Enter the Store #Code (or name) and its Store Passkey so your dashboard and WhatsApp AI recognize all stores you own."
+        mode="claim"
+        onClose={() => setShowLinkStoreModal(false)}
+        onSuccess={(res) => {
+          setShowLinkStoreModal(false);
+          void loadBusinesses();
+          if (res.store?.id) {
+            setSelectedBizId(res.store.id);
+          }
+        }}
+      />
     </div>
   );
 }

@@ -1932,7 +1932,7 @@ export default function BusinessOwnerPortalPage() {
                                       },
                                     },
                                     {
-                                      label: s.is_claimed_by_me ? "Open Store" : "Open Store (Passkey)",
+                                      label: s.is_claimed_by_me ? "Open Store" : "Open Store (OTP)",
                                       variant: "primary" as const,
                                       onClick: () => {
                                         if (s.is_claimed_by_me) {
@@ -3804,7 +3804,7 @@ export default function BusinessOwnerPortalPage() {
                   }}
                   className="w-full text-left px-3 py-2 rounded-xl hover:bg-emerald-50 dark:hover:bg-emerald-950/40 text-emerald-700 dark:text-emerald-200 cursor-pointer"
                 >
-                  {openStoreMenu.store.is_claimed_by_me ? "Open Store Workspace" : "Open Store (Verify Passkey)"}
+                  {openStoreMenu.store.is_claimed_by_me ? "Open Store Workspace" : "Open Store (Verify OTP)"}
                 </button>
                 {!openStoreMenu.store.is_claimed_by_me && (
                   <button
@@ -3816,7 +3816,7 @@ export default function BusinessOwnerPortalPage() {
                     }}
                     className="w-full text-left px-3 py-2 rounded-xl hover:bg-indigo-50 dark:hover:bg-indigo-950/40 text-indigo-700 dark:text-indigo-200 cursor-pointer"
                   >
-                    Mark as My Store (Passkey)
+                    Mark as My Store (OTP)
                   </button>
                 )}
               </>
@@ -4147,13 +4147,13 @@ export default function BusinessOwnerPortalPage() {
         open={Boolean(passkeyModal)}
         title={
           passkeyModal?.mode === "verify_open"
-            ? `Verify Passkey to Open ${passkeyModal.store.name}`
+            ? `Verify Store OTP to Open ${passkeyModal.store.name}`
             : `Mark ${passkeyModal?.store.name || "Store"} as My Store`
         }
         subtitle={
           passkeyModal?.mode === "verify_open"
-            ? "Because you have not marked this store as yours yet, enter its Store Passkey to verify ownership and open it."
-            : "Enter the Store Passkey so the AI brain recognizes this store as yours."
+            ? "Because you have not marked this store as yours yet, enter its 6-digit Store OTP to verify ownership and open it."
+            : "Enter the 6-digit Store OTP so the AI brain recognizes this store as yours."
         }
         storeId={passkeyModal?.store.id}
         storeLabel={

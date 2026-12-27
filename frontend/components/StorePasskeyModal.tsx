@@ -41,6 +41,8 @@ export function StorePasskeyModal({
   const [submitting, setSubmitting] = useState(false);
   const [sendingEmail, setSendingEmail] = useState(false);
   const [emailInfo, setEmailInfo] = useState("");
+  const [otpExpiresAt, setOtpExpiresAt] = useState<string | null>(null);
+  const [remainingSec, setRemainingSec] = useState<number>(0);
   const [confirmUnlink, setConfirmUnlink] = useState<ConfirmDialogOptions | null>(null);
 
   useEffect(() => {
@@ -48,6 +50,8 @@ export function StorePasskeyModal({
       setStoreIdentifier("");
       setPasskey("");
       setEmailInfo("");
+      setOtpExpiresAt(null);
+      setRemainingSec(0);
       return;
     }
     const onKey = (e: KeyboardEvent) => {
@@ -56,6 +60,31 @@ export function StorePasskeyModal({
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
   }, [open, onClose]);
+
+  useEffect(() => {
+    if (!open || !otpExpiresAt) {
+      setRemainingSec(0);
+      return;
+    }
+    const targetMs = new Date(otpExpiresAt).getTime();
+    if (!Number.isFinite(targetMs)) return;
+    const tick = () => {
+      const diff = Math.max(0, Math.floor((targetMs - Date.now()) / 1000));
+      setRemainingSec(diff);
+    };
+    tick();
+    const timer = window.setInterval(tick, 1000);
+    return () => window.clearInterval(timer);
+  }, [open, otpExpiresAt]);
+
+  function formatCountdown(secs: number): string {
+    const h = Math.floor(secs / 3600);
+    const m = Math.floor((secs % 3600) / 60);
+    const s = secs % 60;
+    const mm = String(m).padStart(2, "0");
+    const ss = String(s).padStart(2, "0");
+    return h > 0 ? `${h}:${mm}:${ss}` : `${mm}:${ss}`;
+  }
 
   if (!open) return null;
 
@@ -88,14 +117,15 @@ export function StorePasskeyModal({
       });
       const data = await res.json().catch(() => ({}));
       if (!res.ok) throw new Error(data.detail || `HTTP ${res.status}`);
-      const msg = data.message || "Store Passkey sent to the rightful owner's email.";
+      const msg = data.message || "6-digit Store OTP sent to the rightful owner's email.";
       setEmailInfo(msg);
-      emitToastAlert({ variant: "success", title: "Passkey Sent", message: msg });
+      if (data.expires_at) setOtpExpiresAt(String(data.expires_at));
+      emitToastAlert({ variant: "success", title: "OTP Sent", message: msg });
     } catch (err) {
       emitPopupAlert({
         variant: "error",
-        title: "Could Not Send Passkey",
-        message: err instanceof Error ? err.message : "Failed to email Store Passkey.",
+        title: "Could Not Send OTP",
+        message: err instanceof Error ? err.message : "Failed to email Store OTP.",
       });
     } finally {
       setSendingEmail(false);
@@ -142,7 +172,7 @@ export function StorePasskeyModal({
       emitPopupAlert({
         variant: "error",
         title: mode === "unlink" ? "Unlink Failed" : "Verification Failed",
-        message: err instanceof Error ? err.message : "Could not verify Store Passkey.",
+        message: err instanceof Error ? err.message : "Could not verify Store OTP.",
       });
     } finally {
       setSubmitting(false);
@@ -258,8 +288,15 @@ export function StorePasskeyModal({
               />
             </button>
             {emailInfo && (
-              <div className="text-[11px] font-bold text-emerald-700 dark:text-emerald-300">
-                {emailInfo}
+              <div className="text-[11px] font-bold text-emerald-700 dark:text-emerald-300 space-y-1">
+                <div>{emailInfo}</div>
+                {otpExpiresAt && (
+                  <div className={remainingSec > 0 ? "font-mono text-indigo-700 dark:text-indigo-300" : "text-rose-600 dark:text-rose-400"}>
+                    {remainingSec > 0
+                      ? `Expires in ${formatCountdown(remainingSec)} remaining`
+                      : "OTP expired — click Send OTP to request a fresh code."}
+                  </div>
+                )}
               </div>
             )}
           </div>

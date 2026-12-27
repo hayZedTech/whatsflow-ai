@@ -775,6 +775,27 @@ export default function WhatsFlowDashboard() {
     expiresAt: null,
     isExpired: false,
   });
+  const [otpRemainingSec, setOtpRemainingSec] = useState<number>(0);
+
+  useEffect(() => {
+    if (!passkeyMeta.expiresAt || !storePasskey) {
+      setOtpRemainingSec(0);
+      return;
+    }
+    const targetMs = new Date(passkeyMeta.expiresAt).getTime();
+    if (!Number.isFinite(targetMs)) return;
+    const tick = () => {
+      const diff = Math.max(0, Math.floor((targetMs - Date.now()) / 1000));
+      setOtpRemainingSec(diff);
+      if (diff === 0) {
+        setStorePasskey("");
+        setPasskeyMeta((prev) => ({ ...prev, isExpired: true }));
+      }
+    };
+    tick();
+    const timer = window.setInterval(tick, 1000);
+    return () => window.clearInterval(timer);
+  }, [passkeyMeta.expiresAt, storePasskey]);
 
   async function loadStorePasskey(bizId: number) {
     if (!bizId) return;
@@ -3869,7 +3890,7 @@ export default function WhatsFlowDashboard() {
               <button
                 type="button"
                 onClick={() => setShowLinkStoreModal(true)}
-                title="Link another store you own (even under a different Gmail) using its Store Passkey"
+                title="Link another store you own (even under a different Gmail) using its 6-digit Store OTP"
                 className="px-3 py-2 rounded-xl bg-indigo-50 dark:bg-indigo-950/50 hover:bg-indigo-100 dark:hover:bg-indigo-900/60 text-indigo-700 dark:text-indigo-200 border border-indigo-200 dark:border-indigo-700/60 text-xs font-extrabold cursor-pointer whitespace-nowrap shrink-0"
               >
                 + Link Store
@@ -6846,8 +6867,11 @@ export default function WhatsFlowDashboard() {
                         One-time 6-digit code valid for {passkeyMeta.ttlMinutes} min. Use it to link or unlink this store across different emails or Business Owner accounts.
                       </p>
                       {passkeyMeta.expiresAt && storePasskey && (
-                        <p className="text-[11px] font-bold text-emerald-700 dark:text-emerald-300 mt-0.5">
-                          Expires: {new Date(passkeyMeta.expiresAt).toLocaleString()}
+                        <p className="text-[11px] font-bold text-emerald-700 dark:text-emerald-300 mt-0.5 font-mono">
+                          Expires in{" "}
+                          {otpRemainingSec >= 3600
+                            ? `${Math.floor(otpRemainingSec / 3600)}:${String(Math.floor((otpRemainingSec % 3600) / 60)).padStart(2, "0")}:${String(otpRemainingSec % 60).padStart(2, "0")}`
+                            : `${String(Math.floor(otpRemainingSec / 60)).padStart(2, "0")}:${String(otpRemainingSec % 60).padStart(2, "0")}`}
                         </p>
                       )}
                       {passkeyMeta.isExpired && !storePasskey && (
@@ -7180,7 +7204,7 @@ export default function WhatsFlowDashboard() {
                       type="button"
                       onClick={() => setShowUnlinkStoreModal(true)}
                       className="px-3 py-2 rounded-xl bg-rose-50 dark:bg-rose-950/40 hover:bg-rose-100 dark:hover:bg-rose-900/50 text-rose-700 dark:text-rose-200 border border-rose-200 dark:border-rose-700/60 text-xs font-bold cursor-pointer whitespace-nowrap"
-                      title="Unlink a linked store using its Store Passkey"
+                      title="Unlink a linked store using its 6-digit Store OTP"
                     >
                       Unlink Store
                     </button>

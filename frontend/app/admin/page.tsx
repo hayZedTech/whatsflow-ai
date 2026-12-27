@@ -5515,7 +5515,7 @@ export default function SuperAdminPage() {
       <StorePasskeyModal
         open={Boolean(claimStoreTarget)}
         title={`Mark "${claimStoreTarget?.name || "Store"}" as My Store`}
-        subtitle="Verify the Store Passkey so WhatsFlow AI recognizes this store as yours across WhatsApp and your Store Dashboard."
+        subtitle="Verify the 6-digit Store OTP so WhatsFlow AI recognizes this store as yours across WhatsApp and your Store Dashboard."
         storeId={claimStoreTarget?.id}
         storeLabel={
           claimStoreTarget

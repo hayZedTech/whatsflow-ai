@@ -432,27 +432,36 @@ def send_store_claimed_security_email(
     store_code: str,
     actor_email: str,
     actor_name: str,
-    action_label: str = "linked to another account",
+    action_label: str = "linked to",
     support_email: str = "",
     whatsapp_number: str = "",
+    is_peer_notice: bool = False,
 ) -> dict:
     cfg = _brevo_config()
     safe_store = html_escape(store_name or "your store")
     safe_code = html_escape(store_code or "")
     safe_actor = html_escape(actor_name or actor_email or "an authenticated user")
     safe_actor_email = html_escape(actor_email or "")
-    safe_action = html_escape(action_label or "accessed")
+    safe_action = html_escape(action_label or "linked to")
     code_lbl = f" (#{safe_code})" if safe_code else ""
     actor_desc = f"<strong>{safe_actor}</strong> ({safe_actor_email})" if safe_actor_email else f"<strong>{safe_actor}</strong>"
+    if is_peer_notice:
+        main_sentence = (
+            f"Your WhatsFlow account was {safe_action} <strong>{safe_store}{code_lbl}</strong> (Owner: {actor_desc})."
+        )
+    else:
+        main_sentence = (
+            f"Your store <strong>{safe_store}{code_lbl}</strong> was {safe_action} the WhatsFlow account of {actor_desc}."
+        )
     html = _build_html_shell(
         f"Security Alert: {store_name}",
         f"Hi {full_name or 'there'},",
         [
-            f"Your store <strong>{safe_store}{code_lbl}</strong> was {safe_action} using its Store Passkey by {actor_desc}.",
+            main_sentence,
             "If this was you or an authorized co-owner, no further action is needed.",
             _security_support_note(support_email, whatsapp_number),
         ],
         cta_label="Review Store Security",
         cta_url=cfg["app_url"],
     )
-    return send_brevo_email(to_email, f"Security Alert: {store_name} {action_label}", html, to_name=full_name)
+    return send_brevo_email(to_email, f"Security Alert: {store_name}", html, to_name=full_name)

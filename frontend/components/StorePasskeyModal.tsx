@@ -75,7 +75,15 @@ export function StorePasskeyModal({
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify(
-          storeId ? { store_id: storeId } : { store_identifier: storeIdentifier.trim() }
+          storeId
+            ? {
+                store_id: storeId,
+                ...(sourceStoreId ? { source_store_id: sourceStoreId } : {}),
+              }
+            : {
+                store_identifier: storeIdentifier.trim(),
+                ...(sourceStoreId ? { source_store_id: sourceStoreId } : {}),
+              }
         ),
       });
       const data = await res.json().catch(() => ({}));

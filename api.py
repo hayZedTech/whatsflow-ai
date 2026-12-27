@@ -3540,6 +3540,7 @@ def generate_store_passkey(business_id: int, actor: dict = Depends(auth.get_auth
 class StorePasskeyEmailRequest(BaseModel):
     store_id: Optional[int] = None
     store_identifier: Optional[str] = None
+    source_store_id: Optional[int] = None
 
 
 class StoreClaimRequest(BaseModel):
@@ -3614,6 +3615,11 @@ def email_store_passkey_to_owner(
         if not row:
             raise HTTPException(status_code=404, detail="Store not found. Check the Store #Code or name.")
         bid, s_name, s_code, existing_pk, _owner_uid, owner_email, owner_name, expires_at = row
+        if payload.source_store_id and int(payload.source_store_id) > 0 and int(payload.source_store_id) == int(bid):
+            raise HTTPException(
+                status_code=400,
+                detail=f"You entered your current active store ({s_name}). Please enter the #Code or name of the OTHER store you want to link or unlink so the OTP is sent to that store's owner.",
+            )
         owner_email = (owner_email or "").strip()
         if not owner_email:
             raise HTTPException(
@@ -3640,7 +3646,7 @@ def email_store_passkey_to_owner(
             conn.commit()
             generated = True
         admin_wa = _get_admin_whatsapp_contact(cur)
-        plat_info = _load_platform_developer_info(cur, admin_wa)
+        supp_email = _load_platform_support_email(cur)
     expires_str = expires_at.astimezone(timezone.utc).strftime("%Y-%m-%d %H:%M UTC") if expires_at else ""
     mail_res = email_service.send_store_passkey_email(
         owner_email,
@@ -3648,7 +3654,7 @@ def email_store_passkey_to_owner(
         s_name,
         s_code,
         pk,
-        support_email=plat_info.get("support_email") or "",
+        support_email=supp_email,
         whatsapp_number=admin_wa or "",
         ttl_minutes=ttl_mins,
         expires_at_str=expires_str,
@@ -3763,7 +3769,7 @@ def claim_store_with_passkey(
         cur.execute("SELECT COALESCE(email, ''), COALESCE(full_name, '') FROM whatsflow_users WHERE id = %s", (int(uid),))
         actor_row = cur.fetchone()
         admin_wa = _get_admin_whatsapp_contact(cur)
-        plat_info = _load_platform_developer_info(cur, admin_wa)
+        supp_email = _load_platform_support_email(cur)
         conn.commit()
     actor_email = (actor_row[0] or "") if actor_row else ""
     actor_name = (actor_row[1] or "") if actor_row else ""
@@ -3776,9 +3782,10 @@ def claim_store_with_passkey(
                 s_code,
                 actor_email,
                 actor_name,
-                action_label="linked to another WhatsFlow account",
-                support_email=plat_info.get("support_email") or "",
+                action_label="linked to",
+                support_email=supp_email,
                 whatsapp_number=admin_wa or "",
+                is_peer_notice=False,
             )
         except Exception:
             pass
@@ -3791,9 +3798,10 @@ def claim_store_with_passkey(
                 s_code,
                 owner_email,
                 owner_name or "Store Owner",
-                action_label="linked with your WhatsFlow account",
-                support_email=plat_info.get("support_email") or "",
+                action_label="linked to",
+                support_email=supp_email,
                 whatsapp_number=admin_wa or "",
+                is_peer_notice=True,
             )
         except Exception:
             pass
@@ -3861,7 +3869,7 @@ def unlink_store_with_passkey(
         cur.execute("SELECT COALESCE(email, ''), COALESCE(full_name, '') FROM whatsflow_users WHERE id = %s", (int(uid),))
         actor_row = cur.fetchone()
         admin_wa = _get_admin_whatsapp_contact(cur)
-        plat_info = _load_platform_developer_info(cur, admin_wa)
+        supp_email = _load_platform_support_email(cur)
         conn.commit()
     actor_email = (actor_row[0] or "") if actor_row else ""
     actor_name = (actor_row[1] or "") if actor_row else ""
@@ -3874,9 +3882,10 @@ def unlink_store_with_passkey(
                 s_code,
                 actor_email,
                 actor_name,
-                action_label="unlinked from another WhatsFlow account",
-                support_email=plat_info.get("support_email") or "",
+                action_label="unlinked from",
+                support_email=supp_email,
                 whatsapp_number=admin_wa or "",
+                is_peer_notice=False,
             )
         except Exception:
             pass
@@ -3889,9 +3898,10 @@ def unlink_store_with_passkey(
                 s_code,
                 owner_email,
                 owner_name or "Store Owner",
-                action_label="unlinked from your WhatsFlow account",
-                support_email=plat_info.get("support_email") or "",
+                action_label="unlinked from",
+                support_email=supp_email,
                 whatsapp_number=admin_wa or "",
+                is_peer_notice=True,
             )
         except Exception:
             pass
@@ -4433,6 +4443,7 @@ def get_admin_overview(actor: dict = Depends(auth.get_auth_actor)) -> dict:
     with get_conn() as conn, conn.cursor() as cur:
         sa_perms = _load_super_admin_permissions(cur, uid)
         otp_ttl_minutes = _load_store_otp_ttl_minutes(cur)
+        plat_support_email = _load_platform_support_email(cur)
         my_businesses: list[dict] = []
         if uid is not None:
             cur.execute(
@@ -4457,6 +4468,7 @@ def get_admin_overview(actor: dict = Depends(auth.get_auth_actor)) -> dict:
         "super_admin_permissions": sa_perms,
         "super_admin_permission_catalog": SUPER_ADMIN_PERMISSION_CATALOG,
         "store_otp_ttl_minutes": otp_ttl_minutes,
+        "platform_support_email": plat_support_email,
         "stats": {
             "total_stores": int(stats_row[0] or 0) if stats_row else 0,
             "active_ai_stores": int(stats_row[1] or 0) if stats_row else 0,
@@ -4588,6 +4600,59 @@ def patch_admin_otp_settings(payload: StoreOtpSettingsPatch) -> dict:
         )
         conn.commit()
     return {"ttl_minutes": ttl}
+
+
+def _load_platform_support_email(cur) -> str:
+    try:
+        cur.execute(
+            "SELECT setting_value FROM whatsflow_admin_settings WHERE setting_key = 'platform_support_email' LIMIT 1"
+        )
+        row = cur.fetchone()
+        if row and isinstance(row[0], dict):
+            em = (row[0].get("email") or "").strip()
+            if em:
+                return em
+    except Exception:
+        pass
+    try:
+        info = _load_platform_developer_info(cur)
+        if (info.get("support_email") or "").strip():
+            return (info.get("support_email") or "").strip()
+    except Exception:
+        pass
+    return (os.getenv("WHATSFLOW_SUPPORT_EMAIL") or os.getenv("BREVO_SENDER_EMAIL") or "").strip()
+
+
+class AdminSupportSettingsPatch(BaseModel):
+    support_email: str = Field(default="", max_length=160)
+
+
+@app.get("/api/v1/admin/support-settings", tags=["Super Admin"], dependencies=[Depends(auth.require_super_admin)])
+def get_admin_support_settings() -> dict:
+    ensure_schema_updates()
+    with get_conn() as conn, conn.cursor() as cur:
+        email = _load_platform_support_email(cur)
+    return {"support_email": email}
+
+
+@app.patch("/api/v1/admin/support-settings", tags=["Super Admin"], dependencies=[Depends(auth.require_super_admin)])
+def patch_admin_support_settings(payload: AdminSupportSettingsPatch) -> dict:
+    ensure_schema_updates()
+    clean_em = (payload.support_email or "").strip().lower()
+    if clean_em and ("@" not in clean_em or "." not in clean_em.split("@", 1)[-1]):
+        raise HTTPException(status_code=400, detail="Please enter a valid support email address.")
+    with get_conn() as conn, conn.cursor() as cur:
+        cur.execute(
+            """
+            INSERT INTO whatsflow_admin_settings (setting_key, setting_value, updated_at)
+            VALUES ('platform_support_email', %s::jsonb, NOW())
+            ON CONFLICT (setting_key)
+            DO UPDATE SET setting_value = EXCLUDED.setting_value, updated_at = NOW()
+            """,
+            (json.dumps({"email": clean_em}),),
+        )
+        conn.commit()
+    return {"support_email": clean_em}
 
 
 @app.get("/api/v1/admin/users", tags=["Super Admin"], dependencies=[Depends(auth.require_super_admin)])

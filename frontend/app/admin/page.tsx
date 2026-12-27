@@ -229,6 +229,9 @@ export default function SuperAdminPage() {
   const [storeOtpTtl, setStoreOtpTtl] = useState<number>(15);
   const [savedStoreOtpTtl, setSavedStoreOtpTtl] = useState<number>(15);
   const [savingOtpTtl, setSavingOtpTtl] = useState(false);
+  const [platformSupportEmail, setPlatformSupportEmail] = useState("");
+  const [savedPlatformSupportEmail, setSavedPlatformSupportEmail] = useState("");
+  const [savingSupportEmail, setSavingSupportEmail] = useState(false);
   const [authStatus, setAuthStatus] = useState<AuthStatus | null>(null);
   const [myAiTone, setMyAiTone] = useState<string>("developer_technical");
   const [savingMyTone, setSavingMyTone] = useState(false);
@@ -570,6 +573,10 @@ export default function SuperAdminPage() {
         setStoreOtpTtl(ovData.store_otp_ttl_minutes);
         setSavedStoreOtpTtl(ovData.store_otp_ttl_minutes);
       }
+      if (typeof ovData.platform_support_email === "string") {
+        setPlatformSupportEmail(ovData.platform_support_email);
+        setSavedPlatformSupportEmail(ovData.platform_support_email);
+      }
       const allBots: PlatformBot[] = Array.isArray(ovData.platform_bots)
         ? ovData.platform_bots
         : ovData.platform_bot
@@ -771,6 +778,27 @@ export default function SuperAdminPage() {
       setErrorMsg(err instanceof Error ? err.message : "Failed to save Store OTP timer");
     } finally {
       setSavingOtpTtl(false);
+    }
+  }
+
+  async function handleSavePlatformSupportEmail() {
+    setSavingSupportEmail(true);
+    try {
+      const res = await apiFetch("/api/v1/admin/support-settings", {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ support_email: platformSupportEmail.trim() }),
+      });
+      const d = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(d.detail || `HTTP ${res.status}`);
+      const updated = String(d.support_email || "");
+      setPlatformSupportEmail(updated);
+      setSavedPlatformSupportEmail(updated);
+      setNotice("WhatsFlow Support Email updated.");
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : "Failed to save WhatsFlow Support Email");
+    } finally {
+      setSavingSupportEmail(false);
     }
   }
 
@@ -4193,6 +4221,41 @@ export default function SuperAdminPage() {
                   className="px-4 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-extrabold cursor-pointer disabled:opacity-50"
                 >
                   <ButtonLoader busy={savingOtpTtl} busyText="Saving..." idleText="Save Timer" />
+                </button>
+              </div>
+            </div>
+
+            <div className="pt-4 border-t border-gray-200 dark:border-slate-800 space-y-2.5">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div>
+                  <h3 className="text-xs font-extrabold uppercase tracking-wide text-gray-900 dark:text-white">
+                    WhatsFlow Support Email (Security &amp; Escalation Contact)
+                  </h3>
+                  <p className="text-[11px] text-gray-500 dark:text-slate-400">
+                    Shown in all security, OTP, login, and password-reset emails so users contact WhatsFlow Support directly if something looks unauthorized.
+                  </p>
+                </div>
+                {platformSupportEmail.trim() !== savedPlatformSupportEmail.trim() && (
+                  <span className="px-2.5 py-0.5 rounded-full bg-amber-100 text-amber-900 border border-amber-300 text-[10px] font-extrabold">
+                    Unsaved Email
+                  </span>
+                )}
+              </div>
+              <div className="flex flex-wrap items-center gap-2">
+                <input
+                  type="email"
+                  value={platformSupportEmail}
+                  onChange={(e) => setPlatformSupportEmail(e.target.value)}
+                  placeholder="support@whatsflow.ai"
+                  className="flex-1 min-w-[220px] bg-gray-50 dark:bg-slate-800 border border-gray-300 dark:border-slate-700 rounded-xl px-3 py-1.5 text-xs font-semibold"
+                />
+                <button
+                  type="button"
+                  disabled={savingSupportEmail || platformSupportEmail.trim() === savedPlatformSupportEmail.trim()}
+                  onClick={() => void handleSavePlatformSupportEmail()}
+                  className="px-4 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-extrabold cursor-pointer disabled:opacity-50"
+                >
+                  <ButtonLoader busy={savingSupportEmail} busyText="Saving..." idleText="Save Support Email" />
                 </button>
               </div>
             </div>

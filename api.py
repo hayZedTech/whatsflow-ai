@@ -3588,10 +3588,14 @@ def email_store_passkey_to_owner(
             )
             conn.commit()
             generated = True
-    try:
-        send_store_passkey_email(owner_email, owner_name or "Store Owner", s_name, s_code, pk)
-    except Exception:
-        pass
+    mail_res = email_service.send_store_passkey_email(
+        owner_email, owner_name or "Store Owner", s_name, s_code, pk
+    )
+    if not mail_res.get("sent"):
+        raise HTTPException(
+            status_code=502,
+            detail=mail_res.get("error") or "Email provider could not send the Store Passkey.",
+        )
     return {
         "ok": True,
         "generated": generated,
@@ -3639,7 +3643,7 @@ def claim_store_with_passkey(
     actor_name = (actor_row[1] or "") if actor_row else ""
     if owner_email and owner_email.lower() != actor_email.lower():
         try:
-            send_store_claimed_security_email(
+            email_service.send_store_claimed_security_email(
                 owner_email,
                 owner_name or "Store Owner",
                 s_name,

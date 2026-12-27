@@ -4968,8 +4968,25 @@ export default function SuperAdminPage() {
                     Business Owners ({(p.owners || []).length})
                   </span>
                   {p.primary_owner_email && (
-                    <span className="text-[11px] font-semibold text-indigo-700 dark:text-indigo-300">
-                      Primary Email: {p.primary_owner_email}
+                    <span className="inline-flex items-center gap-1.5 text-[11px] font-semibold text-indigo-700 dark:text-indigo-300">
+                      <span>Primary Email: {p.primary_owner_email}</span>
+                      <button
+                        type="button"
+                        title="Copy Primary Email"
+                        aria-label="Copy Primary Email"
+                        onClick={() => {
+                          if (typeof navigator !== "undefined" && navigator.clipboard) {
+                            void navigator.clipboard.writeText(p.primary_owner_email || "");
+                            setNotice("Primary email copied.");
+                          }
+                        }}
+                        className="p-0.5 rounded hover:bg-indigo-100 dark:hover:bg-indigo-900/50 text-indigo-600 dark:text-indigo-300 cursor-pointer"
+                      >
+                        <svg className="w-3.5 h-3.5" fill="none" stroke="currentColor" strokeWidth={2} viewBox="0 0 24 24">
+                          <rect x="9" y="9" width="13" height="13" rx="2" ry="2" />
+                          <path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1" />
+                        </svg>
+                      </button>
                     </span>
                   )}
                 </div>
@@ -5211,11 +5228,53 @@ export default function SuperAdminPage() {
                                     </span>
                                   )}
                                 </div>
-                                <div className="text-[10px] text-gray-500 font-mono">#{st.store_code}</div>
+                                <div className="text-[10px] text-gray-500 font-mono inline-flex items-center gap-1 mt-0.5">
+                                  <span>#{st.store_code}</span>
+                                  {st.store_code && (
+                                    <button
+                                      type="button"
+                                      title="Copy Store Code"
+                                      aria-label={`Copy Store Code ${st.store_code}`}
+                                      onClick={() => {
+                                        if (typeof navigator !== "undefined" && navigator.clipboard) {
+                                          void navigator.clipboard.writeText(`#${st.store_code}`);
+                                          setNotice(`Copied #${st.store_code}`);
+                                        }
+                                      }}
+                                      className="p-0.5 rounded hover:bg-slate-200 dark:hover:bg-slate-700 text-gray-500 hover:text-indigo-600 dark:text-slate-400 dark:hover:text-indigo-300 cursor-pointer"
+                                    >
+                                      <svg className="w-3 h-3" fill="none" stroke="currentColor" strokeWidth={2} viewBox="0 0 24 24">
+                                        <rect x="9" y="9" width="13" height="13" rx="2" ry="2" />
+                                        <path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1" />
+                                      </svg>
+                                    </button>
+                                  )}
+                                </div>
                               </td>
                               <td className="p-2.5">
                                 <div>{st.owner_name || "Unclaimed"}</div>
-                                <div className="text-[10px] text-gray-500">{st.owner_email || "Not linked"}</div>
+                                <div className="text-[10px] text-gray-500 inline-flex items-center gap-1">
+                                  <span>{st.owner_email || "Not linked"}</span>
+                                  {st.owner_email && (
+                                    <button
+                                      type="button"
+                                      title="Copy Owner Email"
+                                      aria-label={`Copy ${st.owner_email}`}
+                                      onClick={() => {
+                                        if (typeof navigator !== "undefined" && navigator.clipboard) {
+                                          void navigator.clipboard.writeText(st.owner_email || "");
+                                          setNotice(`Copied ${st.owner_email}`);
+                                        }
+                                      }}
+                                      className="p-0.5 rounded hover:bg-slate-200 dark:hover:bg-slate-700 text-gray-500 hover:text-indigo-600 dark:text-slate-400 dark:hover:text-indigo-300 cursor-pointer"
+                                    >
+                                      <svg className="w-3 h-3" fill="none" stroke="currentColor" strokeWidth={2} viewBox="0 0 24 24">
+                                        <rect x="9" y="9" width="13" height="13" rx="2" ry="2" />
+                                        <path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1" />
+                                      </svg>
+                                    </button>
+                                  )}
+                                </div>
                               </td>
                               <td className="p-2.5">
                                 <span className="uppercase font-bold">{st.plan_tier}</span> ·{" "}

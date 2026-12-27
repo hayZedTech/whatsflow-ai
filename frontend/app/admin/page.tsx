@@ -226,6 +226,9 @@ export default function SuperAdminPage() {
   const [viewingBusinessSlug, setViewingBusinessSlug] = useState<string | null>(null);
   const [partnerPage, setPartnerPage] = useState(1);
   const [partnerPageSize, setPartnerPageSize] = useState(10);
+  const [storeOtpTtl, setStoreOtpTtl] = useState<number>(15);
+  const [savedStoreOtpTtl, setSavedStoreOtpTtl] = useState<number>(15);
+  const [savingOtpTtl, setSavingOtpTtl] = useState(false);
   const [authStatus, setAuthStatus] = useState<AuthStatus | null>(null);
   const [myAiTone, setMyAiTone] = useState<string>("developer_technical");
   const [savingMyTone, setSavingMyTone] = useState(false);
@@ -563,6 +566,10 @@ export default function SuperAdminPage() {
       if (Array.isArray(ovData.super_admin_permission_catalog) && ovData.super_admin_permission_catalog.length > 0) {
         setSuperAdminPermCatalog(ovData.super_admin_permission_catalog);
       }
+      if (typeof ovData.store_otp_ttl_minutes === "number") {
+        setStoreOtpTtl(ovData.store_otp_ttl_minutes);
+        setSavedStoreOtpTtl(ovData.store_otp_ttl_minutes);
+      }
       const allBots: PlatformBot[] = Array.isArray(ovData.platform_bots)
         ? ovData.platform_bots
         : ovData.platform_bot
@@ -742,6 +749,28 @@ export default function SuperAdminPage() {
       setErrorMsg(err instanceof Error ? err.message : "Failed to save Super Admin permissions");
     } finally {
       setSavingAdminPerms(false);
+    }
+  }
+
+  async function handleSaveStoreOtpTtl() {
+    const clean = Math.max(1, Math.min(Math.round(Number(storeOtpTtl) || 15), 10080));
+    setSavingOtpTtl(true);
+    try {
+      const res = await apiFetch("/api/v1/admin/otp-settings", {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ ttl_minutes: clean }),
+      });
+      const d = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(d.detail || `HTTP ${res.status}`);
+      const updated = Number(d.ttl_minutes || clean);
+      setStoreOtpTtl(updated);
+      setSavedStoreOtpTtl(updated);
+      setNotice(`Store OTP expiration timer set to ${updated} minute(s).`);
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : "Failed to save Store OTP timer");
+    } finally {
+      setSavingOtpTtl(false);
     }
   }
 
@@ -4107,6 +4136,65 @@ export default function SuperAdminPage() {
               >
                 <ButtonLoader busy={savingAdminPerms} busyText="Saving Changes..." idleText="Save Changes" />
               </button>
+            </div>
+
+            <div className="pt-4 border-t border-gray-200 dark:border-slate-800 space-y-3">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div>
+                  <h3 className="text-xs font-extrabold uppercase tracking-wide text-gray-900 dark:text-white">
+                    Store Verification OTP Expiration Timer
+                  </h3>
+                  <p className="text-[11px] text-gray-500 dark:text-slate-400">
+                    Controls how long 6-digit Store OTP codes stay valid before expiring (default: 15 minutes).
+                  </p>
+                </div>
+                {storeOtpTtl !== savedStoreOtpTtl && (
+                  <span className="px-2.5 py-0.5 rounded-full bg-amber-100 text-amber-900 border border-amber-300 text-[10px] font-extrabold">
+                    Unsaved Timer
+                  </span>
+                )}
+              </div>
+              <div className="flex flex-wrap items-center gap-2">
+                {[
+                  { label: "2 min", val: 2 },
+                  { label: "5 min", val: 5 },
+                  { label: "15 min (Default)", val: 15 },
+                  { label: "1 hour", val: 60 },
+                  { label: "24 hours", val: 1440 },
+                ].map((preset) => (
+                  <button
+                    key={preset.val}
+                    type="button"
+                    onClick={() => setStoreOtpTtl(preset.val)}
+                    className={`px-3 py-1.5 rounded-xl text-xs font-bold cursor-pointer border transition ${
+                      storeOtpTtl === preset.val
+                        ? "bg-indigo-600 text-white border-indigo-600"
+                        : "bg-gray-50 dark:bg-slate-800 text-gray-700 dark:text-slate-200 border-gray-200 dark:border-slate-700"
+                    }`}
+                  >
+                    {preset.label}
+                  </button>
+                ))}
+                <div className="flex items-center gap-1.5">
+                  <input
+                    type="number"
+                    min={1}
+                    max={10080}
+                    value={storeOtpTtl}
+                    onChange={(e) => setStoreOtpTtl(Math.max(1, Number(e.target.value) || 1))}
+                    className="w-24 bg-gray-50 dark:bg-slate-800 border border-gray-300 dark:border-slate-700 rounded-xl px-3 py-1.5 text-xs font-bold"
+                  />
+                  <span className="text-xs text-gray-500">minutes</span>
+                </div>
+                <button
+                  type="button"
+                  disabled={savingOtpTtl || storeOtpTtl === savedStoreOtpTtl}
+                  onClick={() => void handleSaveStoreOtpTtl()}
+                  className="px-4 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-extrabold cursor-pointer disabled:opacity-50"
+                >
+                  <ButtonLoader busy={savingOtpTtl} busyText="Saving..." idleText="Save Timer" />
+                </button>
+              </div>
             </div>
           </div>
         )}

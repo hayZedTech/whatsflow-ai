@@ -535,6 +535,7 @@ def _run_schema_ddl(conn) -> None:
         cur.execute("ALTER TABLE whatsflow_businesses ADD COLUMN IF NOT EXISTS chatbox_display_name TEXT DEFAULT ''")
         cur.execute("ALTER TABLE whatsflow_businesses ADD COLUMN IF NOT EXISTS claim_passkey TEXT DEFAULT ''")
         cur.execute("ALTER TABLE whatsflow_businesses ADD COLUMN IF NOT EXISTS claim_passkey_updated_at TIMESTAMPTZ DEFAULT NULL")
+        cur.execute("ALTER TABLE whatsflow_businesses ADD COLUMN IF NOT EXISTS claim_passkey_expires_at TIMESTAMPTZ DEFAULT NULL")
         cur.execute(
             """
             CREATE UNIQUE INDEX IF NOT EXISTS idx_whatsflow_biz_widget_key
@@ -661,6 +662,14 @@ def _run_schema_ddl(conn) -> None:
                 created_at TIMESTAMPTZ DEFAULT NOW(),
                 PRIMARY KEY (store_a_id, store_b_id)
             )
+            """
+        )
+        # Expire any legacy static passkeys that have no expiration timestamp
+        cur.execute(
+            """
+            UPDATE whatsflow_businesses
+            SET claim_passkey = '', claim_passkey_updated_at = NULL
+            WHERE COALESCE(claim_passkey, '') <> '' AND claim_passkey_expires_at IS NULL
             """
         )
 

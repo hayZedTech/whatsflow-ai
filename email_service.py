@@ -400,25 +400,29 @@ def send_store_passkey_email(
     passkey: str,
     support_email: str = "",
     whatsapp_number: str = "",
+    ttl_minutes: int = 15,
+    expires_at_str: str = "",
 ) -> dict:
     cfg = _brevo_config()
     safe_store = html_escape(store_name or "your store")
     safe_code = html_escape(store_code or "")
     safe_pass = html_escape(passkey or "")
     code_lbl = f" (#{safe_code})" if safe_code else ""
+    ttl_lbl = f"{ttl_minutes} minute(s)" if ttl_minutes < 60 else (f"{ttl_minutes // 60} hour(s)" if ttl_minutes % 60 == 0 else f"{ttl_minutes} minute(s)")
+    exp_detail = f" (expires at {html_escape(expires_at_str)})" if expires_at_str else ""
     html = _build_html_shell(
-        f"Store Passkey for {store_name}",
+        f"Store Verification OTP for {store_name}",
         f"Hi {full_name or 'there'},",
         [
-            f"A Store Passkey was requested for <strong>{safe_store}{code_lbl}</strong> on WhatsFlow AI.",
-            f"Your Store Passkey is: <strong style='font-size:16px;letter-spacing:1px'>{safe_pass}</strong>",
-            "Only share this passkey if you are linking this store to another account or Business Owner workspace you control.",
+            f"A one-time Store Verification OTP was requested for <strong>{safe_store}{code_lbl}</strong> on WhatsFlow AI.",
+            f"Your 6-digit Store OTP is: <strong style='font-size:20px;letter-spacing:3px'>{safe_pass}</strong>",
+            f"<strong>Valid for:</strong> {ttl_lbl}{exp_detail}. Once used or expired, this code will no longer work.",
             _security_support_note(support_email, whatsapp_number),
         ],
         cta_label="Open Store Dashboard",
         cta_url=cfg["app_url"],
     )
-    return send_brevo_email(to_email, f"Store Passkey for {store_name}", html, to_name=full_name)
+    return send_brevo_email(to_email, f"Store OTP for {store_name}", html, to_name=full_name)
 
 
 def send_store_claimed_security_email(

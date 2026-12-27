@@ -154,8 +154,8 @@ export function StorePasskeyModal({
     if (!passkey.trim()) {
       emitPopupAlert({
         variant: "warning",
-        title: "Passkey Required",
-        message: "Enter the Store Passkey to verify ownership.",
+        title: "OTP Required",
+        message: "Enter the 6-digit Store OTP to verify ownership.",
       });
       return;
     }
@@ -222,20 +222,20 @@ export function StorePasskeyModal({
 
           <div>
             <label className="block text-[11px] font-extrabold uppercase text-gray-600 dark:text-slate-300 mb-1">
-              Store Passkey
+              6-Digit Store OTP
             </label>
             <PasswordInput
               preventAutofill
               value={passkey}
               onChange={(e) => setPasskey(e.target.value)}
-              placeholder="Enter 10-character Store Passkey"
+              placeholder="Enter 6-digit Store OTP"
               className="w-full bg-gray-50 dark:bg-slate-800 border border-gray-300 dark:border-slate-700 rounded-xl px-3 py-2 text-xs font-mono uppercase text-gray-900 dark:text-white"
             />
           </div>
 
           <div className="rounded-xl bg-slate-50 dark:bg-slate-800/60 border border-gray-200 dark:border-slate-700 p-3 space-y-2">
             <p className="text-[11px] text-gray-600 dark:text-slate-300">
-              Don&apos;t have the passkey handy? Send the store&apos;s current Passkey (or auto-generate one if empty) directly to the rightful owner&apos;s email.
+              Don&apos;t have the OTP handy? Send a fresh expiring 6-digit Store OTP directly to the rightful owner&apos;s email.
             </p>
             <button
               type="button"
@@ -245,8 +245,8 @@ export function StorePasskeyModal({
             >
               <ButtonLoader
                 busy={sendingEmail}
-                busyText="Sending Passkey..."
-                idleText="Send Passkey to Store Owner Email"
+                busyText="Sending OTP..."
+                idleText="Send OTP to Store Owner Email"
               />
             </button>
             {emailInfo && (

@@ -770,6 +770,11 @@ export default function WhatsFlowDashboard() {
   const [loadingPasskey, setLoadingPasskey] = useState(false);
   const [generatingPasskey, setGeneratingPasskey] = useState(false);
   const [revealPasskey, setRevealPasskey] = useState(false);
+  const [passkeyMeta, setPasskeyMeta] = useState<{ ttlMinutes: number; expiresAt: string | null; isExpired: boolean }>({
+    ttlMinutes: 15,
+    expiresAt: null,
+    isExpired: false,
+  });
 
   async function loadStorePasskey(bizId: number) {
     if (!bizId) return;
@@ -779,6 +784,11 @@ export default function WhatsFlowDashboard() {
       if (res.ok) {
         const d = await res.json();
         setStorePasskey(d.passkey || "");
+        setPasskeyMeta({
+          ttlMinutes: Number(d.ttl_minutes || 15),
+          expiresAt: d.expires_at || null,
+          isExpired: Boolean(d.is_expired),
+        });
       }
     } catch {
       // non-fatal
@@ -797,10 +807,15 @@ export default function WhatsFlowDashboard() {
       const d = await res.json().catch(() => ({}));
       if (!res.ok) throw new Error(d.detail || `HTTP ${res.status}`);
       setStorePasskey(d.passkey || "");
+      setPasskeyMeta({
+        ttlMinutes: Number(d.ttl_minutes || 15),
+        expiresAt: d.expires_at || null,
+        isExpired: false,
+      });
       setRevealPasskey(true);
-      notify("Store Passkey generated and saved.", "Store Passkey");
+      notify(`6-digit Store OTP generated (valid for ${d.ttl_minutes || 15} min).`, "Store OTP");
     } catch (err) {
-      notifyError(err instanceof Error ? err.message : "Could not generate Store Passkey.");
+      notifyError(err instanceof Error ? err.message : "Could not generate Store OTP.");
     } finally {
       setGeneratingPasskey(false);
     }
@@ -6825,11 +6840,21 @@ export default function WhatsFlowDashboard() {
                   <div className="flex flex-wrap items-center justify-between gap-2">
                     <div>
                       <h3 className="text-xs font-extrabold uppercase tracking-wide text-indigo-900 dark:text-indigo-200">
-                        Store Passkey (Link Across Accounts &amp; Businesses)
+                        Store Verification OTP (Link &amp; Unlink Across Accounts)
                       </h3>
                       <p className="text-[11px] text-gray-600 dark:text-slate-300 mt-0.5">
-                        Use this passkey when linking this store to another WhatsFlow account, a Business Owner portal, or Super Admin so the AI recognizes all stores you own.
+                        One-time 6-digit code valid for {passkeyMeta.ttlMinutes} min. Use it to link or unlink this store across different emails or Business Owner accounts.
                       </p>
+                      {passkeyMeta.expiresAt && storePasskey && (
+                        <p className="text-[11px] font-bold text-emerald-700 dark:text-emerald-300 mt-0.5">
+                          Expires: {new Date(passkeyMeta.expiresAt).toLocaleString()}
+                        </p>
+                      )}
+                      {passkeyMeta.isExpired && !storePasskey && (
+                        <p className="text-[11px] font-bold text-amber-700 dark:text-amber-300 mt-0.5">
+                          Previous OTP expired. Generate a fresh 6-digit OTP when needed.
+                        </p>
+                      )}
                     </div>
                     <button
                       type="button"
@@ -6837,12 +6862,12 @@ export default function WhatsFlowDashboard() {
                       disabled={loadingPasskey}
                       className="px-3 py-1.5 rounded-lg bg-white dark:bg-slate-900 border border-indigo-200 dark:border-indigo-700/60 text-indigo-700 dark:text-indigo-200 text-[11px] font-bold cursor-pointer"
                     >
-                      {loadingPasskey ? "Loading..." : storePasskey ? "Refresh Passkey" : "View Passkey"}
+                      {loadingPasskey ? "Loading..." : storePasskey ? "Refresh OTP" : "Check OTP"}
                     </button>
                   </div>
                   <div className="flex flex-wrap items-center gap-2">
                     <div className="px-3 py-2 rounded-xl bg-white dark:bg-slate-900 border border-gray-200 dark:border-slate-700 font-mono text-xs font-bold text-gray-900 dark:text-white min-w-[170px]">
-                      {storePasskey ? (revealPasskey ? storePasskey : "••••••••••") : "Not generated yet"}
+                      {storePasskey ? (revealPasskey ? storePasskey : "••••••") : "No active OTP"}
                     </div>
                     {storePasskey && (
                       <>
@@ -6858,12 +6883,12 @@ export default function WhatsFlowDashboard() {
                           onClick={() => {
                             if (typeof navigator !== "undefined" && navigator.clipboard) {
                               void navigator.clipboard.writeText(storePasskey);
-                              notify("Store Passkey copied.", "Copied");
+                              notify("Store OTP copied.", "Copied");
                             }
                           }}
                           className="px-3 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold cursor-pointer"
                         >
-                          Copy Passkey
+                          Copy OTP
                         </button>
                       </>
                     )}
@@ -6876,7 +6901,7 @@ export default function WhatsFlowDashboard() {
                       <ButtonLoader
                         busy={generatingPasskey}
                         busyText="Generating..."
-                        idleText={storePasskey ? "Rotate Passkey" : "Generate Passkey"}
+                        idleText={storePasskey ? "New 6-Digit OTP" : "Generate 6-Digit OTP"}
                       />
                     </button>
                   </div>
@@ -8931,7 +8956,7 @@ export default function WhatsFlowDashboard() {
       <StorePasskeyModal
         open={showLinkStoreModal}
         title="Link Another Store to Your Account"
-        subtitle="Enter the Store #Code (or name) and its Store Passkey so your dashboard and WhatsApp AI recognize all stores you own."
+        subtitle="Enter the Store #Code (or name) and its 6-digit Store OTP so your dashboard and WhatsApp AI recognize all stores you own."
         sourceStoreId={selectedBizId > 0 ? selectedBizId : null}
         mode="claim"
         onClose={() => setShowLinkStoreModal(false)}
@@ -8946,7 +8971,7 @@ export default function WhatsFlowDashboard() {
       <StorePasskeyModal
         open={showUnlinkStoreModal}
         title="Unlink a Store"
-        subtitle="Enter the Store #Code (or name) and its Store Passkey to cleanly separate two linked stores."
+        subtitle="Enter the Store #Code (or name) and its 6-digit Store OTP to cleanly separate two linked stores."
         sourceStoreId={selectedBizId > 0 ? selectedBizId : null}
         mode="unlink"
         confirmLabel="Verify & Unlink Store"

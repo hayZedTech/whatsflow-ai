@@ -3451,42 +3451,77 @@ def list_businesses(
     return out
 
 
+def _load_store_otp_ttl_minutes(cur) -> int:
+    try:
+        cur.execute(
+            "SELECT setting_value FROM whatsflow_admin_settings WHERE setting_key = 'store_otp_ttl_minutes' LIMIT 1"
+        )
+        row = cur.fetchone()
+        if row and isinstance(row[0], dict) and "minutes" in row[0]:
+            val = int(row[0]["minutes"])
+            return max(1, min(val, 10080))
+    except Exception:
+        pass
+    return 15
+
+
+def _generate_six_digit_otp() -> str:
+    return f"{secrets.randbelow(900000) + 100000}"
+
+
+def _is_otp_active(expires_at) -> bool:
+    if expires_at is None:
+        return False
+    now_utc = datetime.now(timezone.utc)
+    exp_aware = expires_at if getattr(expires_at, "tzinfo", None) else expires_at.replace(tzinfo=timezone.utc)
+    return exp_aware > now_utc
+
+
 @app.get("/api/v1/businesses/{business_id}/passkey", tags=["Businesses"], dependencies=[Depends(auth.require_owner)])
 def get_store_passkey(business_id: int, actor: dict = Depends(auth.get_auth_actor)) -> dict:
-    """Return the Store Passkey for the rightful store owner (or Super Admin)."""
+    """Return the active Store OTP for the rightful store owner (or Super Admin)."""
     ensure_schema_updates()
     _require_business_access(business_id, actor)
     with get_conn() as conn, conn.cursor() as cur:
+        ttl_mins = _load_store_otp_ttl_minutes(cur)
         cur.execute(
-            "SELECT COALESCE(claim_passkey, ''), claim_passkey_updated_at FROM whatsflow_businesses WHERE id = %s",
+            "SELECT COALESCE(claim_passkey, ''), claim_passkey_updated_at, claim_passkey_expires_at FROM whatsflow_businesses WHERE id = %s",
             (business_id,),
         )
         row = cur.fetchone()
     if not row:
         raise HTTPException(status_code=404, detail="Store not found.")
-    pk = (row[0] or "").strip()
+    raw_pk = (row[0] or "").strip()
+    expires_at = row[2]
+    active = bool(raw_pk) and _is_otp_active(expires_at)
     return {
-        "has_passkey": bool(pk),
-        "passkey": pk,
+        "has_passkey": active,
+        "passkey": raw_pk if active else "",
+        "is_expired": bool(raw_pk) and not active,
+        "ttl_minutes": ttl_mins,
         "updated_at": row[1].isoformat() if row[1] else None,
+        "expires_at": expires_at.isoformat() if (active and expires_at) else None,
     }
 
 
 @app.post("/api/v1/businesses/{business_id}/passkey/generate", tags=["Businesses"], dependencies=[Depends(auth.require_owner)])
 def generate_store_passkey(business_id: int, actor: dict = Depends(auth.get_auth_actor)) -> dict:
-    """Generate or rotate the Store Passkey for this store."""
+    """Generate a fresh expiring 6-digit Store OTP for this store."""
     ensure_schema_updates()
     _require_business_access(business_id, actor)
-    new_pk = secrets.token_hex(5).upper()
+    new_otp = _generate_six_digit_otp()
     with get_conn() as conn, conn.cursor() as cur:
+        ttl_mins = _load_store_otp_ttl_minutes(cur)
         cur.execute(
             """
             UPDATE whatsflow_businesses
-            SET claim_passkey = %s, claim_passkey_updated_at = NOW()
+            SET claim_passkey = %s,
+                claim_passkey_updated_at = NOW(),
+                claim_passkey_expires_at = NOW() + make_interval(mins => %s)
             WHERE id = %s
-            RETURNING claim_passkey_updated_at
+            RETURNING claim_passkey_updated_at, claim_passkey_expires_at
             """,
-            (new_pk, business_id),
+            (new_otp, ttl_mins, business_id),
         )
         row = cur.fetchone()
         conn.commit()
@@ -3494,8 +3529,11 @@ def generate_store_passkey(business_id: int, actor: dict = Depends(auth.get_auth
         raise HTTPException(status_code=404, detail="Store not found.")
     return {
         "has_passkey": True,
-        "passkey": new_pk,
+        "passkey": new_otp,
+        "is_expired": False,
+        "ttl_minutes": ttl_mins,
         "updated_at": row[0].isoformat() if row[0] else None,
+        "expires_at": row[1].isoformat() if row[1] else None,
     }
 
 
@@ -3520,7 +3558,8 @@ def _lookup_target_store_for_claim(cur, store_id: Optional[int], store_identifie
         cur.execute(
             """
             SELECT b.id, b.name, COALESCE(b.store_code, ''), COALESCE(b.claim_passkey, ''),
-                   b.owner_user_id, COALESCE(u.email, ''), COALESCE(u.full_name, COALESCE(b.owner_name, ''))
+                   b.owner_user_id, COALESCE(u.email, ''), COALESCE(u.full_name, COALESCE(b.owner_name, '')),
+                   b.claim_passkey_expires_at
             FROM whatsflow_businesses b
             LEFT JOIN whatsflow_users u ON u.id = b.owner_user_id
             WHERE b.id = %s AND COALESCE(b.is_platform_bot, FALSE) = FALSE
@@ -3536,7 +3575,8 @@ def _lookup_target_store_for_claim(cur, store_id: Optional[int], store_identifie
     cur.execute(
         """
         SELECT b.id, b.name, COALESCE(b.store_code, ''), COALESCE(b.claim_passkey, ''),
-               b.owner_user_id, COALESCE(u.email, ''), COALESCE(u.full_name, COALESCE(b.owner_name, ''))
+               b.owner_user_id, COALESCE(u.email, ''), COALESCE(u.full_name, COALESCE(b.owner_name, '')),
+               b.claim_passkey_expires_at
         FROM whatsflow_businesses b
         LEFT JOIN whatsflow_users u ON u.id = b.owner_user_id
         WHERE COALESCE(b.is_platform_bot, FALSE) = FALSE
@@ -3569,10 +3609,11 @@ def email_store_passkey_to_owner(
     """Send the store's current Passkey (or generate one if empty) to the rightful store owner's email."""
     ensure_schema_updates()
     with get_conn() as conn, conn.cursor() as cur:
+        ttl_mins = _load_store_otp_ttl_minutes(cur)
         row = _lookup_target_store_for_claim(cur, payload.store_id, payload.store_identifier)
         if not row:
             raise HTTPException(status_code=404, detail="Store not found. Check the Store #Code or name.")
-        bid, s_name, s_code, existing_pk, _owner_uid, owner_email, owner_name = row
+        bid, s_name, s_code, existing_pk, _owner_uid, owner_email, owner_name, expires_at = row
         owner_email = (owner_email or "").strip()
         if not owner_email:
             raise HTTPException(
@@ -3581,16 +3622,26 @@ def email_store_passkey_to_owner(
             )
         pk = (existing_pk or "").strip()
         generated = False
-        if not pk:
-            pk = secrets.token_hex(5).upper()
+        if not pk or not _is_otp_active(expires_at):
+            pk = _generate_six_digit_otp()
             cur.execute(
-                "UPDATE whatsflow_businesses SET claim_passkey = %s, claim_passkey_updated_at = NOW() WHERE id = %s",
-                (pk, bid),
+                """
+                UPDATE whatsflow_businesses
+                SET claim_passkey = %s,
+                    claim_passkey_updated_at = NOW(),
+                    claim_passkey_expires_at = NOW() + make_interval(mins => %s)
+                WHERE id = %s
+                RETURNING claim_passkey_expires_at
+                """,
+                (pk, ttl_mins, bid),
             )
+            exp_row = cur.fetchone()
+            expires_at = exp_row[0] if exp_row else None
             conn.commit()
             generated = True
         admin_wa = _get_admin_whatsapp_contact(cur)
         plat_info = _load_platform_developer_info(cur, admin_wa)
+    expires_str = expires_at.astimezone(timezone.utc).strftime("%Y-%m-%d %H:%M UTC") if expires_at else ""
     mail_res = email_service.send_store_passkey_email(
         owner_email,
         owner_name or "Store Owner",
@@ -3599,18 +3650,22 @@ def email_store_passkey_to_owner(
         pk,
         support_email=plat_info.get("support_email") or "",
         whatsapp_number=admin_wa or "",
+        ttl_minutes=ttl_mins,
+        expires_at_str=expires_str,
     )
     if not (isinstance(mail_res, dict) and (mail_res.get("ok") or mail_res.get("sent"))):
         raise HTTPException(
             status_code=502,
             detail=(mail_res.get("reason") or mail_res.get("error") if isinstance(mail_res, dict) else None)
-            or "Email provider could not send the Store Passkey.",
+            or "Email provider could not send the Store OTP.",
         )
     return {
         "ok": True,
         "generated": generated,
+        "ttl_minutes": ttl_mins,
+        "expires_at": expires_at.isoformat() if expires_at else None,
         "masked_email": _mask_email(owner_email),
-        "message": f"Store Passkey sent to {_mask_email(owner_email)}.",
+        "message": f"6-digit Store OTP sent to {_mask_email(owner_email)} (expires in {ttl_mins} min).",
     }
 
 
@@ -3629,7 +3684,7 @@ def claim_store_with_passkey(
         row = _lookup_target_store_for_claim(cur, payload.store_id, payload.store_identifier)
         if not row:
             raise HTTPException(status_code=404, detail="Store not found. Check the Store #Code or name.")
-        bid, s_name, s_code, saved_pk, owner_uid, owner_email, owner_name = row
+        bid, s_name, s_code, saved_pk, owner_uid, owner_email, owner_name, expires_at = row
         cur.execute(
             """
             SELECT 1 FROM whatsflow_businesses
@@ -3655,13 +3710,18 @@ def claim_store_with_passkey(
                 detail=f"{s_name} is already linked with your stores. You can switch between them from either account.",
             )
         saved_clean = (saved_pk or "").strip().upper()
-        if not saved_clean:
+        if not saved_clean or not _is_otp_active(expires_at):
             raise HTTPException(
                 status_code=400,
-                detail="This store does not have a Store Passkey yet. Click 'Send Passkey to Store Owner Email' first.",
+                detail="This Store OTP is missing or has expired. Click 'Send OTP to Store Owner Email' to get a fresh 6-digit code.",
             )
         if not hmac.compare_digest(entered, saved_clean):
-            raise HTTPException(status_code=403, detail="Incorrect Store Passkey.")
+            raise HTTPException(status_code=403, detail="Incorrect Store OTP.")
+        # Single-use OTP: invalidate immediately upon verification
+        cur.execute(
+            "UPDATE whatsflow_businesses SET claim_passkey = '', claim_passkey_expires_at = NULL WHERE id = %s",
+            (bid,),
+        )
         cur.execute(
             """
             INSERT INTO whatsflow_business_members (business_id, user_id, role)
@@ -3759,15 +3819,20 @@ def unlink_store_with_passkey(
         row = _lookup_target_store_for_claim(cur, payload.store_id, payload.store_identifier)
         if not row:
             raise HTTPException(status_code=404, detail="Store not found. Check the Store #Code or name.")
-        bid, s_name, s_code, saved_pk, owner_uid, owner_email, owner_name = row
+        bid, s_name, s_code, saved_pk, owner_uid, owner_email, owner_name, expires_at = row
         saved_clean = (saved_pk or "").strip().upper()
-        if not saved_clean:
+        if not saved_clean or not _is_otp_active(expires_at):
             raise HTTPException(
                 status_code=400,
-                detail="This store does not have a Store Passkey yet. Click 'Send Passkey to Store Owner Email' first.",
+                detail="This Store OTP is missing or has expired. Click 'Send OTP to Store Owner Email' to get a fresh 6-digit code.",
             )
         if not hmac.compare_digest(entered, saved_clean):
-            raise HTTPException(status_code=403, detail="Incorrect Store Passkey.")
+            raise HTTPException(status_code=403, detail="Incorrect Store OTP.")
+        # Single-use OTP: invalidate immediately upon verification
+        cur.execute(
+            "UPDATE whatsflow_businesses SET claim_passkey = '', claim_passkey_expires_at = NULL WHERE id = %s",
+            (bid,),
+        )
 
         cur.execute(
             """
@@ -4367,6 +4432,7 @@ def get_admin_overview(actor: dict = Depends(auth.get_auth_actor)) -> dict:
     ]
     with get_conn() as conn, conn.cursor() as cur:
         sa_perms = _load_super_admin_permissions(cur, uid)
+        otp_ttl_minutes = _load_store_otp_ttl_minutes(cur)
         my_businesses: list[dict] = []
         if uid is not None:
             cur.execute(
@@ -4390,6 +4456,7 @@ def get_admin_overview(actor: dict = Depends(auth.get_auth_actor)) -> dict:
         "my_businesses": my_businesses,
         "super_admin_permissions": sa_perms,
         "super_admin_permission_catalog": SUPER_ADMIN_PERMISSION_CATALOG,
+        "store_otp_ttl_minutes": otp_ttl_minutes,
         "stats": {
             "total_stores": int(stats_row[0] or 0) if stats_row else 0,
             "active_ai_stores": int(stats_row[1] or 0) if stats_row else 0,
@@ -4491,6 +4558,36 @@ def patch_super_admin_roles_permissions(
         "permissions": current,
         "catalog": SUPER_ADMIN_PERMISSION_CATALOG,
     }
+
+
+class StoreOtpSettingsPatch(BaseModel):
+    ttl_minutes: int = Field(..., ge=1, le=10080)
+
+
+@app.get("/api/v1/admin/otp-settings", tags=["Super Admin"], dependencies=[Depends(auth.require_super_admin)])
+def get_admin_otp_settings() -> dict:
+    ensure_schema_updates()
+    with get_conn() as conn, conn.cursor() as cur:
+        ttl = _load_store_otp_ttl_minutes(cur)
+    return {"ttl_minutes": ttl}
+
+
+@app.patch("/api/v1/admin/otp-settings", tags=["Super Admin"], dependencies=[Depends(auth.require_super_admin)])
+def patch_admin_otp_settings(payload: StoreOtpSettingsPatch) -> dict:
+    ensure_schema_updates()
+    ttl = max(1, min(int(payload.ttl_minutes), 10080))
+    with get_conn() as conn, conn.cursor() as cur:
+        cur.execute(
+            """
+            INSERT INTO whatsflow_admin_settings (setting_key, setting_value, updated_at)
+            VALUES ('store_otp_ttl_minutes', %s::jsonb, NOW())
+            ON CONFLICT (setting_key)
+            DO UPDATE SET setting_value = EXCLUDED.setting_value, updated_at = NOW()
+            """,
+            (json.dumps({"minutes": ttl}),),
+        )
+        conn.commit()
+    return {"ttl_minutes": ttl}
 
 
 @app.get("/api/v1/admin/users", tags=["Super Admin"], dependencies=[Depends(auth.require_super_admin)])

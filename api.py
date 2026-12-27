@@ -3591,10 +3591,11 @@ def email_store_passkey_to_owner(
     mail_res = email_service.send_store_passkey_email(
         owner_email, owner_name or "Store Owner", s_name, s_code, pk
     )
-    if not mail_res.get("sent"):
+    if not (isinstance(mail_res, dict) and (mail_res.get("ok") or mail_res.get("sent"))):
         raise HTTPException(
             status_code=502,
-            detail=mail_res.get("error") or "Email provider could not send the Store Passkey.",
+            detail=(mail_res.get("reason") or mail_res.get("error") if isinstance(mail_res, dict) else None)
+            or "Email provider could not send the Store Passkey.",
         )
     return {
         "ok": True,

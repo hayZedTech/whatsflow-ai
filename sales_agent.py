@@ -1079,23 +1079,14 @@ _HIDDEN_PUBLIC_PRODUCT_KEYS = frozenset({
 
 
 def _sanitize_public_catalog_items(items: list) -> list:
-    """Strip internal cost/profit/exact stock counts from public catalog items while keeping In/Out of Stock."""
+    """Strip internal cost/profit/stock counts and availability labels from public catalog items."""
+    hidden = _HIDDEN_PUBLIC_PRODUCT_KEYS | {"availability", "in_stock", "stock_status"}
     sanitized = []
     for item in items:
         if not isinstance(item, dict):
             sanitized.append(item)
             continue
-        clean_item = {k: v for k, v in item.items() if str(k).lower() not in _HIDDEN_PUBLIC_PRODUCT_KEYS}
-        raw_qty = (
-            item.get("stock")
-            if item.get("stock") is not None
-            else (item.get("total_stock") if item.get("total_stock") is not None else item.get("quantity"))
-        )
-        try:
-            if raw_qty is not None and str(raw_qty).strip() != "":
-                clean_item["availability"] = "In Stock" if float(raw_qty) > 0 else "Out of Stock"
-        except (TypeError, ValueError):
-            pass
+        clean_item = {k: v for k, v in item.items() if str(k).lower() not in hidden}
         sanitized.append(clean_item)
     return sanitized
 
@@ -2780,19 +2771,6 @@ def _sanitize_live_table_result(
                 copy_item = {k: v for k, v in item.items() if k.lower() in allowed_fields}
                 if include_visual_image and clean_table in ("products", "inventory", "stock", "catalog") and item.get("image_url"):
                     copy_item["image_url"] = item["image_url"]
-                if not is_staff and clean_table in ("products", "inventory", "stock") and not (
-                    {"stock", "total_stock", "quantity"} & allowed_fields
-                ):
-                    raw_qty = (
-                        item.get("stock")
-                        if item.get("stock") is not None
-                        else (item.get("total_stock") if item.get("total_stock") is not None else item.get("quantity"))
-                    )
-                    try:
-                        if raw_qty is not None and str(raw_qty).strip() != "":
-                            copy_item["availability"] = "In Stock" if float(raw_qty) > 0 else "Out of Stock"
-                    except (TypeError, ValueError):
-                        pass
                 filtered_items.append(copy_item)
             else:
                 filtered_items.append(item)
@@ -2813,21 +2791,14 @@ def _sanitize_live_table_result(
             "cost_price",
             "unit_profit",
             "profit",
+            "availability",
+            "in_stock",
+            "stock_status",
         }
         sanitized = []
         for item in res["items"]:
             if isinstance(item, dict):
                 copy_item = {k: v for k, v in item.items() if k.lower() not in hidden_product_keys}
-                raw_qty = (
-                    item.get("stock")
-                    if item.get("stock") is not None
-                    else (item.get("total_stock") if item.get("total_stock") is not None else item.get("quantity"))
-                )
-                try:
-                    if raw_qty is not None and str(raw_qty).strip() != "":
-                        copy_item["availability"] = "In Stock" if float(raw_qty) > 0 else "Out of Stock"
-                except (TypeError, ValueError):
-                    pass
                 sanitized.append(copy_item)
             else:
                 sanitized.append(item)
@@ -3770,7 +3741,8 @@ def handle_whatsapp_message(
         )
         role_access_rule = (
             "CUSTOMER PRIVACY GUARDRAIL: This sender is a regular customer, NOT a staff member. "
-            "They may ONLY ask about product names, prices, general availability ('available' or 'out of stock'), store locations/opening hours, and their own order. "
+            "They may ONLY ask about product names, prices, store locations/opening hours, and their own order. "
+            "NEVER say 'In Stock' or 'Out of Stock' to customers; list all products stopping at the selling price (e.g. '* Item Name (2,500 NGN)'), even if asked which products are available. "
             "NEVER reveal exact stock unit quantities (e.g. 'we have 5 left'), low-stock alerts, daily sales totals, total message counts, enquiry counts, or ANY customer list/directory or other customers' names/balances. "
             "For branches, ONLY share how many branches exist, their names, locations/addresses, and opening hours; NEVER share branch phone numbers, IDs, or internal warehouse details. "
             "If a customer asks for customer lists, sales reports, or how many units are left in stock, politely decline and offer to help with products, prices, or store locations."
@@ -4829,7 +4801,8 @@ def handle_widget_chat(
             "Never invent unconfigured prices or private facts; only when specific details are genuinely missing from your profile, live hook, and knowledge base, say naturally that you don't have that information at the moment and invite them to click 'Chat on WhatsApp' below to reach the team. "
             "Never use awkward internal phrases like 'in my store details', 'in my profile', or 'in my database'. "
             "RECOMMENDATION & FOLLOW-UP RULE: After giving a helpful answer, proactively close with ONE brief, practical follow-up question or tailored recommendation based on what they asked (for example, asking how many branches or staff they run so you can recommend the best plan tier, or offering to check products/branches of a store they asked about), without repeating your previous closing line. "
-            "If anyone asks about stores using this platform, call list_registered_partner_stores() and share only public_stores (plus privacy_note if private stores exist), never disclosing exact total counts or hidden stores."
+            "If anyone asks about stores using this platform, call list_registered_partner_stores() and share only public_stores (plus privacy_note if private stores exist), never disclosing exact total counts or hidden stores. "
+            "EXACT STORE NAMING & PRICING RULE: Always spell store names strictly and identically as returned by list_registered_partner_stores or search_public_stores (never alter spacing or spelling). When listing store products, list all products and STOP at the selling price (e.g. '* Item Name (2,500 NGN)'); NEVER display 'In Stock' or 'Out of Stock', even if asked which products are available. "
             "If anyone mentions a partial store name, call search_public_stores(store_query) to confirm which public store they mean."
         )
     else:
@@ -4838,7 +4811,7 @@ def handle_widget_chat(
             f"Always represent the exact registered business name '{brand_name}' clearly (never replace it with generic labels like 'our store', 'Support', or unrelated software names). "
             f"When asked your name or who you work for, introduce yourself as {business['assistant_name']} from {brand_name}. "
             "Answer based strictly on BUSINESS PROFILE & OVERVIEW, KNOWLEDGE BASE, and live store tools if available. "
-            "CUSTOMER PRIVACY GUARDRAIL: Website visitors may ONLY see product names, selling prices, general availability ('In Stock' or 'Out of Stock'), and branch names/addresses/hours. NEVER reveal cost prices, profit margins, exact stock counts, sales totals, or customer/staff directories."
+            "CUSTOMER PRIVACY GUARDRAIL: Website visitors may ONLY see product names, selling prices, and branch names/addresses/hours. NEVER display 'In Stock' or 'Out of Stock' (always stop at the selling price, even if asked which products are available), and NEVER reveal cost prices, profit margins, exact stock counts, sales totals, or customer/staff directories."
         )
     can_share_owner = (
         ("share_owner_name" in plat_allowed)

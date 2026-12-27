@@ -1134,7 +1134,7 @@ def test_staff_vs_customer_privacy_and_role_permissions():
         assert "branch_stock_breakdown" not in res["items"][0]
         assert res["items"][0]["selling_price"] == "50000.00"
         assert res["items"][0]["wholesale_price"] == "45000.00"
-        assert res["items"][0]["availability"] == "In Stock"
+        assert "availability" not in res["items"][0]
         cust_res = tool_fn(table_name="customers")
         assert cust_res["ok"] is False
         assert "Access restricted" in cust_res["error"]
@@ -1640,7 +1640,7 @@ def test_live_api_schema_discovery_and_customer_field_filtering():
         item = res["items"][0]
         assert item["name"] == "01 Bulb"
         assert item["selling_price"] == "8100.00"
-        assert item["availability"] == "In Stock"
+        assert "availability" not in item
         assert "wholesale_price" not in item
         assert "total_stock" not in item
         return type("Resp", (), {"text": "01 Bulb is NGN 8,100 and in stock."})()
@@ -3437,7 +3437,7 @@ def test_public_store_products_browse_sanitization_and_partner_sync_sources():
         item = res["products"][0]
         assert item["name"] == "C6 LED Headlight Bulb"
         assert "cost_price" not in item and "unit_profit" not in item and "stock" not in item
-        assert item["availability"] == "In Stock"
+        assert "availability" not in item
         assert "search" not in seen_params[0]
 
         res_unconf = tools_map["search_public_store_products"]("Hayzed Group of Companies", "")

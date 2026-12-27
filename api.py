@@ -3335,10 +3335,19 @@ def serve_universal_widget_script(request: Request) -> Response:
 
 
 @app.get("/api/v1/businesses", tags=["Businesses"], dependencies=[Depends(auth.require_owner)])
-def list_businesses(actor: dict = Depends(auth.get_auth_actor)) -> list[dict]:
+def list_businesses(
+    include_biz_id: Optional[int] = Query(default=None),
+    actor: dict = Depends(auth.get_auth_actor),
+) -> list[dict]:
     ensure_schema_updates()
     uid = actor.get("user_id")
+    is_admin = auth.is_super_admin_actor(actor)
     with get_conn() as conn, conn.cursor() as cur:
+        allow_include_id: Optional[int] = None
+        if include_biz_id and include_biz_id > 0 and is_admin:
+            perms = _load_super_admin_permissions(cur, uid)
+            if perms.get("allow_open_any_store"):
+                allow_include_id = int(include_biz_id)
         if uid is not None:
             cur.execute(
                 """
@@ -3370,22 +3379,28 @@ def list_businesses(actor: dict = Depends(auth.get_auth_actor)) -> list[dict]:
                        COALESCE(b.widget_key, ''),
                        COALESCE(b.partner_slug, ''),
                        COALESCE(pp.name, ''),
-                       COALESCE(NULLIF(TRIM(pb.assistant_name), ''), COALESCE(b.assistant_name, 'Lina'))
+                       COALESCE(NULLIF(TRIM(pb.assistant_name), ''), COALESCE(b.assistant_name, 'Lina')),
+                       (b.owner_user_id = %s OR b.id IN (SELECT business_id FROM whatsflow_business_members WHERE user_id = %s)) AS is_direct_member
                 FROM whatsflow_businesses b
                 LEFT JOIN whatsflow_partner_platforms pp ON LOWER(pp.slug) = LOWER(COALESCE(b.partner_slug, ''))
                 LEFT JOIN whatsflow_businesses pb ON pb.id = pp.platform_business_id
                 WHERE COALESCE(b.is_platform_bot, FALSE) = FALSE
                   AND (
-                      b.owner_user_id = %s
-                      OR b.id IN (SELECT business_id FROM whatsflow_business_members WHERE user_id = %s)
-                  )
-                  AND (
-                      (COALESCE(b.status, 'active') = 'active' AND COALESCE(b.ai_enabled, TRUE) = TRUE)
-                      OR COALESCE(b.status, 'active') = 'pending_approval'
+                      (
+                          (
+                              b.owner_user_id = %s
+                              OR b.id IN (SELECT business_id FROM whatsflow_business_members WHERE user_id = %s)
+                          )
+                          AND (
+                              (COALESCE(b.status, 'active') = 'active' AND COALESCE(b.ai_enabled, TRUE) = TRUE)
+                              OR COALESCE(b.status, 'active') = 'pending_approval'
+                          )
+                      )
+                      OR (%s IS NOT NULL AND b.id = %s)
                   )
                 ORDER BY b.id ASC
                 """,
-                (uid, uid),
+                (uid, uid, uid, uid, allow_include_id, allow_include_id),
             )
         else:
             cur.execute(
@@ -3427,7 +3442,13 @@ def list_businesses(actor: dict = Depends(auth.get_auth_actor)) -> list[dict]:
                 """
             )
         rows = cur.fetchall()
-    return [_serialize_business_row(r) for r in rows]
+    out: list[dict] = []
+    for r in rows:
+        item = _serialize_business_row(r[:37])
+        if uid is not None and len(r) > 37:
+            item["admin_support_view"] = bool(allow_include_id and item.get("id") == allow_include_id and not bool(r[37]))
+        out.append(item)
+    return out
 
 
 @app.post("/api/v1/businesses", tags=["Businesses"], dependencies=[Depends(auth.require_owner)])
@@ -3926,10 +3947,31 @@ def get_admin_overview(actor: dict = Depends(auth.get_auth_actor)) -> dict:
         }
         for br in plat_rows
     ]
+    with get_conn() as conn, conn.cursor() as cur:
+        sa_perms = _load_super_admin_permissions(cur, uid)
+        my_businesses: list[dict] = []
+        if uid is not None:
+            cur.execute(
+                """
+                SELECT DISTINCT p.slug, p.name, p.status
+                FROM whatsflow_partner_platforms p
+                LEFT JOIN whatsflow_partner_owners po ON po.partner_id = p.id
+                WHERE p.owner_user_id = %s OR po.user_id = %s
+                ORDER BY p.name ASC
+                """,
+                (uid, uid),
+            )
+            my_businesses = [
+                {"slug": pr[0], "name": pr[1], "status": pr[2] or "active"}
+                for pr in cur.fetchall()
+            ]
     return {
         "platform_bot": serialized_bots[0] if serialized_bots else None,
         "platform_bots": serialized_bots,
         "my_stores": my_stores,
+        "my_businesses": my_businesses,
+        "super_admin_permissions": sa_perms,
+        "super_admin_permission_catalog": SUPER_ADMIN_PERMISSION_CATALOG,
         "stats": {
             "total_stores": int(stats_row[0] or 0) if stats_row else 0,
             "active_ai_stores": int(stats_row[1] or 0) if stats_row else 0,
@@ -3937,6 +3979,99 @@ def get_admin_overview(actor: dict = Depends(auth.get_auth_actor)) -> dict:
             "store_owners_count": int(stats_row[3] or 0) if stats_row else 0,
             "messages_this_month": int(stats_row[4] or 0) if stats_row else 0,
         },
+    }
+
+
+SUPER_ADMIN_PERMISSION_CATALOG = [
+    {
+        "key": "allow_open_any_store",
+        "label": "Open Any Store Workspace",
+        "description": "Allow Super Admin to open and inspect any store owner's dashboard via Open Store and Open Store to Assist.",
+        "default": False,
+    },
+    {
+        "key": "allow_partner_vault_admin",
+        "label": "Manage Partner Vaults & Secrets",
+        "description": "Allow rotating partner secrets, approving vault resets, and editing partner connectors.",
+        "default": True,
+    },
+    {
+        "key": "allow_user_account_edits",
+        "label": "Manage Users & Password Resets",
+        "description": "Allow editing user roles/limits and issuing password reset links for accounts.",
+        "default": True,
+    },
+    {
+        "key": "allow_platform_ai_edits",
+        "label": "Manage Platform AI Brain",
+        "description": "Allow editing Platform General AI prompts, knowledge sources, and WhatsApp AI tone.",
+        "default": True,
+    },
+]
+
+
+def _load_super_admin_permissions(cur, uid: Optional[int] = None) -> dict[str, bool]:
+    defaults = {item["key"]: bool(item["default"]) for item in SUPER_ADMIN_PERMISSION_CATALOG}
+    keys = [f"super_admin_perms:{uid}"] if uid is not None else []
+    keys.append("super_admin_perms:default")
+    for sk in keys:
+        cur.execute(
+            "SELECT setting_value FROM whatsflow_admin_settings WHERE setting_key = %s LIMIT 1",
+            (sk,),
+        )
+        row = cur.fetchone()
+        if row and isinstance(row[0], dict):
+            merged = dict(defaults)
+            for k in defaults:
+                if k in row[0]:
+                    merged[k] = bool(row[0][k])
+            return merged
+    return defaults
+
+
+class SuperAdminPermissionsPatch(BaseModel):
+    permissions: dict[str, bool]
+
+
+@app.get("/api/v1/admin/roles-permissions", tags=["Super Admin"], dependencies=[Depends(auth.require_super_admin)])
+def get_super_admin_roles_permissions(actor: dict = Depends(auth.get_auth_actor)) -> dict:
+    ensure_schema_updates()
+    uid = actor.get("user_id")
+    with get_conn() as conn, conn.cursor() as cur:
+        perms = _load_super_admin_permissions(cur, uid)
+    return {
+        "permissions": perms,
+        "catalog": SUPER_ADMIN_PERMISSION_CATALOG,
+    }
+
+
+@app.patch("/api/v1/admin/roles-permissions", tags=["Super Admin"], dependencies=[Depends(auth.require_super_admin)])
+def patch_super_admin_roles_permissions(
+    payload: SuperAdminPermissionsPatch,
+    actor: dict = Depends(auth.get_auth_actor),
+) -> dict:
+    ensure_schema_updates()
+    uid = actor.get("user_id")
+    valid_keys = {item["key"] for item in SUPER_ADMIN_PERMISSION_CATALOG}
+    with get_conn() as conn, conn.cursor() as cur:
+        current = _load_super_admin_permissions(cur, uid)
+        for k, v in (payload.permissions or {}).items():
+            if k in valid_keys:
+                current[k] = bool(v)
+        sk = f"super_admin_perms:{uid}" if uid is not None else "super_admin_perms:default"
+        cur.execute(
+            """
+            INSERT INTO whatsflow_admin_settings (setting_key, setting_value, updated_at)
+            VALUES (%s, %s::jsonb, NOW())
+            ON CONFLICT (setting_key)
+            DO UPDATE SET setting_value = EXCLUDED.setting_value, updated_at = NOW()
+            """,
+            (sk, json.dumps(current)),
+        )
+        conn.commit()
+    return {
+        "permissions": current,
+        "catalog": SUPER_ADMIN_PERMISSION_CATALOG,
     }
 
 

@@ -641,6 +641,15 @@ def _run_schema_ddl(conn) -> None:
             ON CONFLICT (partner_id, user_id) DO NOTHING
             """
         )
+        cur.execute(
+            """
+            CREATE TABLE IF NOT EXISTS whatsflow_admin_settings (
+                setting_key TEXT PRIMARY KEY,
+                setting_value JSONB NOT NULL DEFAULT '{}'::jsonb,
+                updated_at TIMESTAMPTZ DEFAULT NOW()
+            )
+            """
+        )
 
 
 def ensure_schema_updates() -> None:

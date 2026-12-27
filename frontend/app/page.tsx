@@ -81,6 +81,7 @@ interface Business {
   partner_slug?: string | null;
   partner_name?: string | null;
   is_partner_store?: boolean;
+  admin_support_view?: boolean;
 }
 
 interface StaffMember {
@@ -968,7 +969,15 @@ export default function WhatsFlowDashboard() {
         return;
       }
 
-      const res = await apiFetch("/api/v1/businesses");
+      const urlBizId =
+        typeof window !== "undefined"
+          ? Number(new URLSearchParams(window.location.search).get("biz") || 0)
+          : 0;
+      const bizListUrl =
+        urlBizId > 0
+          ? `/api/v1/businesses?include_biz_id=${encodeURIComponent(String(urlBizId))}`
+          : "/api/v1/businesses";
+      const res = await apiFetch(bizListUrl);
       if (res.status === 401) {
         clearOwnerToken();
         setAuthStatus({ ...statusData, authenticated: false });
@@ -988,10 +997,6 @@ export default function WhatsFlowDashboard() {
         setAnalytics(null);
         return;
       }
-      const urlBizId =
-        typeof window !== "undefined"
-          ? Number(new URLSearchParams(window.location.search).get("biz") || 0)
-          : 0;
       const targetBizId =
         urlBizId && data.some((b) => b.id === urlBizId)
           ? urlBizId
@@ -4100,6 +4105,21 @@ export default function WhatsFlowDashboard() {
       </header>
 
       <main className="max-w-6xl mx-auto px-3 sm:px-6 pt-4 sm:pt-6 space-y-5">
+        {activeBiz?.admin_support_view && (
+          <div className="rounded-2xl border border-indigo-300 dark:border-indigo-700 bg-indigo-50 dark:bg-indigo-950/40 px-4 py-3 flex flex-wrap items-center justify-between gap-3">
+            <div className="text-xs text-indigo-950 dark:text-indigo-100">
+              <span className="font-extrabold">Super Admin Support View:</span> You are inspecting{" "}
+              <span className="font-bold">{activeBiz.name}</span>
+              {activeBiz.store_code ? ` (#${activeBiz.store_code})` : ""}.
+            </div>
+            <a
+              href="/admin"
+              className="px-3 py-1.5 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-extrabold whitespace-nowrap"
+            >
+              Back to Super Admin
+            </a>
+          </div>
+        )}
         {/* KPI Cards Strip (Owner Mode only) */}
         {!isDemoSandbox && (
         <section className="grid grid-cols-2 lg:grid-cols-4 gap-3 sm:gap-4">

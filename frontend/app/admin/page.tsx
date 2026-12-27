@@ -130,6 +130,13 @@ interface PlatformBot {
   share_developer_in_ai?: boolean;
 }
 
+interface SuperAdminPermissionItem {
+  key: string;
+  label: string;
+  description: string;
+  default: boolean;
+}
+
 interface MyStoreShortcut {
   id: number;
   name: string;
@@ -170,7 +177,49 @@ export default function SuperAdminPage() {
   const [bootstrapRole, setBootstrapRole] = useState<"super_admin" | "developer">("super_admin");
   const [passcodeInput, setPasscodeInput] = useState("");
 
-  const [activeTab, setActiveTab] = useState<"platform" | "owners" | "tenants" | "partners" | "help">("platform");
+  const [activeTab, setActiveTab] = useState<"platform" | "owners" | "tenants" | "partners" | "help" | "roles">("platform");
+  const [superAdminPerms, setSuperAdminPerms] = useState<Record<string, boolean>>({
+    allow_open_any_store: false,
+    allow_partner_vault_admin: true,
+    allow_user_account_edits: true,
+    allow_platform_ai_edits: true,
+  });
+  const [savedSuperAdminPerms, setSavedSuperAdminPerms] = useState<Record<string, boolean>>({
+    allow_open_any_store: false,
+    allow_partner_vault_admin: true,
+    allow_user_account_edits: true,
+    allow_platform_ai_edits: true,
+  });
+  const [superAdminPermCatalog, setSuperAdminPermCatalog] = useState<SuperAdminPermissionItem[]>([
+    {
+      key: "allow_open_any_store",
+      label: "Open Any Store Workspace",
+      description: "Allow Super Admin to open and inspect any store owner's dashboard via Open Store and Open Store to Assist.",
+      default: false,
+    },
+    {
+      key: "allow_partner_vault_admin",
+      label: "Manage Partner Vaults & Secrets",
+      description: "Allow rotating partner secrets, approving vault resets, and editing partner connectors.",
+      default: true,
+    },
+    {
+      key: "allow_user_account_edits",
+      label: "Manage Users & Password Resets",
+      description: "Allow editing user roles/limits and issuing password reset links for accounts.",
+      default: true,
+    },
+    {
+      key: "allow_platform_ai_edits",
+      label: "Manage Platform AI Brain",
+      description: "Allow editing Platform General AI prompts, knowledge sources, and WhatsApp AI tone.",
+      default: true,
+    },
+  ]);
+  const [savingAdminPerms, setSavingAdminPerms] = useState(false);
+  const [expandedBusinessSlugs, setExpandedBusinessSlugs] = useState<Record<string, boolean>>({});
+  const [expandedStoreGroups, setExpandedStoreGroups] = useState<Record<string, boolean>>({});
+  const [myBusinesses, setMyBusinesses] = useState<{ slug: string; name: string; status: string }[]>([]);
   const [authStatus, setAuthStatus] = useState<AuthStatus | null>(null);
   const [myAiTone, setMyAiTone] = useState<string>("developer_technical");
   const [savingMyTone, setSavingMyTone] = useState(false);
@@ -500,6 +549,14 @@ export default function SuperAdminPage() {
       setShowPasscodeFallback(false);
       setStats(ovData.stats || null);
       setMyStores(Array.isArray(ovData.my_stores) ? ovData.my_stores : []);
+      setMyBusinesses(Array.isArray(ovData.my_businesses) ? ovData.my_businesses : []);
+      if (ovData.super_admin_permissions && typeof ovData.super_admin_permissions === "object") {
+        setSuperAdminPerms(ovData.super_admin_permissions);
+        setSavedSuperAdminPerms(ovData.super_admin_permissions);
+      }
+      if (Array.isArray(ovData.super_admin_permission_catalog) && ovData.super_admin_permission_catalog.length > 0) {
+        setSuperAdminPermCatalog(ovData.super_admin_permission_catalog);
+      }
       const allBots: PlatformBot[] = Array.isArray(ovData.platform_bots)
         ? ovData.platform_bots
         : ovData.platform_bot
@@ -615,6 +672,62 @@ export default function SuperAdminPage() {
     const start = (safeTenantPage - 1) * tenantPageSize;
     return filteredTenants.slice(start, start + tenantPageSize);
   }, [filteredTenants, safeTenantPage, tenantPageSize]);
+
+  const canOpenAnyStore = Boolean(superAdminPerms.allow_open_any_store);
+  const adminPermsDirty = useMemo(
+    () =>
+      Object.keys(superAdminPerms).some(
+        (k) => Boolean(superAdminPerms[k]) !== Boolean(savedSuperAdminPerms[k])
+      ),
+    [superAdminPerms, savedSuperAdminPerms]
+  );
+
+  const groupedFilteredTenants = useMemo(() => {
+    const partnerNameMap = new Map<string, string>();
+    for (const p of partners) {
+      partnerNameMap.set(p.slug.toLowerCase(), p.name);
+    }
+    const groups = new Map<string, { key: string; businessName: string; isPartner: boolean; stores: TenantStore[] }>();
+    for (const t of filteredTenants) {
+      const slug = (t.partner_slug || "").trim().toLowerCase();
+      const key = slug || "__direct__";
+      if (!groups.has(key)) {
+        groups.set(key, {
+          key,
+          businessName: slug ? partnerNameMap.get(slug) || slug.toUpperCase() : "Direct / Standalone Stores",
+          isPartner: Boolean(slug),
+          stores: [],
+        });
+      }
+      groups.get(key)!.stores.push(t);
+    }
+    return Array.from(groups.values());
+  }, [filteredTenants, partners]);
+
+  async function handleSaveAdminPermissions() {
+    setSavingAdminPerms(true);
+    try {
+      const res = await apiFetch("/api/v1/admin/roles-permissions", {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ permissions: superAdminPerms }),
+      });
+      if (!res.ok) {
+        const d = await res.json().catch(() => ({}));
+        throw new Error(d.detail || `HTTP ${res.status}`);
+      }
+      const d = await res.json();
+      if (d.permissions) {
+        setSuperAdminPerms(d.permissions);
+        setSavedSuperAdminPerms(d.permissions);
+      }
+      setNotice("Super Admin roles & permissions updated.");
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : "Failed to save Super Admin permissions");
+    } finally {
+      setSavingAdminPerms(false);
+    }
+  }
 
   const helpCounts = useMemo(() => {
     const counts = { all: helpRequests.length, open: 0, in_progress: 0, resolved: 0 };
@@ -1745,8 +1858,31 @@ export default function SuperAdminPage() {
               }}
               className="px-3 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold cursor-pointer"
             >
-              {myStores.length > 0 ? `Switch to My Store (${myStores[0].name})` : "Owner Dashboard"}
+              {myStores.length > 0 ? `My Store (${myStores[0].name})` : "My Store Dashboard"}
             </button>
+            {(authStatus?.is_business_owner || myBusinesses.length > 0) && (
+              <button
+                type="button"
+                onClick={() => {
+                  setAdminConfirmNotes("");
+                  setAdminConfirm({
+                    title: "Switch to My Business Portal?",
+                    message:
+                      myBusinesses.length > 0
+                        ? `Leave Super Admin Console and manage ${myBusinesses[0].name}?`
+                        : "Leave Super Admin Console and open your Business Owner Portal?",
+                    confirmLabel: "Open My Business",
+                    tone: "indigo",
+                    onConfirm: async () => {
+                      window.location.href = "/business";
+                    },
+                  });
+                }}
+                className="px-3 py-1.5 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-bold cursor-pointer"
+              >
+                {myBusinesses.length > 0 ? `My Business (${myBusinesses[0].name})` : "My Business Portal"}
+              </button>
+            )}
             <UserProfileMenu
               fullName={authStatus?.user?.full_name}
               email={authStatus?.user?.email}
@@ -1835,14 +1971,15 @@ export default function SuperAdminPage() {
         <div className="flex flex-wrap gap-2">
           {[
             { id: "platform" as const, label: "Platform General AI", badge: 0 },
-            { id: "tenants" as const, label: `All Businesses (${tenants.length})`, badge: tenantCounts.pending_approval },
-            { id: "owners" as const, label: `Users & Signups (${users.length})`, badge: userCounts.pending_review },
-            { id: "help" as const, label: `Setup Help (${helpRequests.length})`, badge: helpCounts.open },
             {
               id: "partners" as const,
-              label: `Partner Connectors (${partners.length})`,
+              label: `Businesses (${partners.length})`,
               badge: partners.filter((p) => p.status === "pending_review" || p.vault_reset_requested).length,
             },
+            { id: "tenants" as const, label: `Stores (${tenants.length})`, badge: tenantCounts.pending_approval },
+            { id: "owners" as const, label: `Users & Signups (${users.length})`, badge: userCounts.pending_review },
+            { id: "help" as const, label: `Setup Help (${helpRequests.length})`, badge: helpCounts.open },
+            { id: "roles" as const, label: "Roles & Permissions", badge: 0 },
           ].map((t) => (
             <button
               key={t.id}
@@ -2055,7 +2192,9 @@ export default function SuperAdminPage() {
                         {
                           label: "Open Store",
                           variant: "secondary" as const,
+                          disabled: !canOpenAnyStore,
                           onClick: () => {
+                            if (!canOpenAnyStore) return;
                             setAdminConfirmNotes("");
                             setAdminConfirm({
                               title: `Open "${t.name}"?`,
@@ -2113,243 +2252,321 @@ export default function SuperAdminPage() {
               </div>
             </div>
 
-            {/* Desktop (>= 768px): Standard Table + Pagination */}
-            <div className="hidden md:block bg-white dark:bg-slate-900 rounded-2xl border border-gray-200 dark:border-slate-800 overflow-hidden">
+            {/* Desktop (>= 768px): Stores Grouped by Parent Business (Collapsible) */}
+            <div className="hidden md:block space-y-3">
               {loadingTenants && tenants.length === 0 ? (
-                <TableSectionSkeleton rows={5} cols={7} label="Loading registered businesses..." />
+                <div className="bg-white dark:bg-slate-900 rounded-2xl border border-gray-200 dark:border-slate-800 overflow-hidden">
+                  <TableSectionSkeleton rows={5} cols={7} label="Loading registered stores..." />
+                </div>
+              ) : groupedFilteredTenants.length === 0 ? (
+                <div className="bg-white dark:bg-slate-900 rounded-2xl border border-dashed border-gray-300 dark:border-slate-700 p-8 text-center text-xs text-gray-500">
+                  No stores match this filter.
+                </div>
               ) : (
-              <>
-              <div className="overflow-x-auto">
-              <table className="w-full text-left text-xs">
-                <thead className="bg-gray-50 dark:bg-slate-800/70 text-[11px] uppercase text-gray-500 dark:text-slate-300">
-                  <tr>
-                    <th className="p-3">Business &amp; #Code</th>
-                    <th className="p-3">Owner</th>
-                    <th className="p-3">Source / Plan</th>
-                    <th className="p-3">Approval &amp; AI Status</th>
-                    <th className="p-3">Directory</th>
-                    <th className="p-3">Usage (Mo)</th>
-                    <th className="p-3">Actions</th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-gray-100 dark:divide-slate-800">
-                  {paginatedTenants.map((t) => {
-                    const isSyncedPartner = Boolean(t.external_store_id);
-                    const partnerBadge = t.partner_slug || (isSyncedPartner ? "partner" : "Direct");
+                <>
+                  <div className="flex items-center justify-between gap-2 px-1">
+                    <div className="text-[11px] font-bold text-gray-500 dark:text-slate-400">
+                      Showing {filteredTenants.length} store(s) grouped under {groupedFilteredTenants.length} business group(s). Click any business header to expand or collapse its stores.
+                    </div>
+                    <div className="flex items-center gap-2">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          const allOpen: Record<string, boolean> = {};
+                          for (const g of groupedFilteredTenants) allOpen[g.key] = true;
+                          setExpandedStoreGroups(allOpen);
+                        }}
+                        className="px-2.5 py-1 rounded-lg bg-slate-100 dark:bg-slate-800 text-[11px] font-bold cursor-pointer"
+                      >
+                        Expand All
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          const allClosed: Record<string, boolean> = {};
+                          for (const g of groupedFilteredTenants) allClosed[g.key] = false;
+                          setExpandedStoreGroups(allClosed);
+                        }}
+                        className="px-2.5 py-1 rounded-lg bg-slate-100 dark:bg-slate-800 text-[11px] font-bold cursor-pointer"
+                      >
+                        Collapse All
+                      </button>
+                    </div>
+                  </div>
+                  {groupedFilteredTenants.map((grp) => {
+                    const isExpanded =
+                      expandedStoreGroups[grp.key] !== undefined
+                        ? expandedStoreGroups[grp.key]
+                        : Boolean(tenantSearch.trim() || tenantFilter !== "all");
                     return (
-                    <tr key={t.id} className={t.status === "pending_approval" ? "bg-amber-50/40 dark:bg-amber-950/15" : ""}>
-                      <td className="p-3">
-                        <div className="font-bold text-gray-900 dark:text-white flex items-center gap-1.5">
-                          <span>#{t.id} {t.name}</span>
-                          {t.approval_escalated && t.status === "pending_approval" && (
-                            <span className="px-1.5 py-0.5 rounded-full text-[10px] font-black bg-rose-100 text-rose-800 border border-rose-200">
-                              Escalated
-                            </span>
-                          )}
-                        </div>
-                        <div className="text-[11px] text-gray-500 font-mono">
-                          Code: #{t.store_code} {t.industry ? `| ${t.industry}` : ""} {t.external_store_id ? `| ${partnerBadge} #${t.external_store_id}` : ""}
-                        </div>
-                      </td>
-                      <td className="p-3">
-                        <div>{t.owner_name || "Unclaimed"}</div>
-                        <div className="text-[11px] text-gray-500">{t.owner_email || "Not linked yet"}</div>
-                      </td>
-                      <td className="p-3">
-                        <div className="flex flex-wrap items-center gap-1">
-                          <span
-                            className={`px-2 py-0.5 rounded-full text-[10px] font-bold uppercase ${
-                              isSyncedPartner
-                                ? "bg-indigo-100 text-indigo-800 dark:bg-indigo-950/60 dark:text-indigo-200"
-                                : "bg-teal-100 text-teal-800 dark:bg-teal-950/60 dark:text-teal-200"
-                            }`}
-                          >
-                            {isSyncedPartner ? partnerBadge : "Direct"}
-                          </span>
-                          <span className="px-2 py-0.5 rounded-full bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-200 uppercase text-[10px] font-bold">
-                            {t.plan_tier}
-                          </span>
-                        </div>
-                      </td>
-                      <td className="p-3">
-                        <span
-                          className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[11px] font-bold border ${
-                            t.status === "pending_approval"
-                              ? "bg-amber-100 text-amber-900 border-amber-300 dark:bg-amber-950/60 dark:text-amber-200 dark:border-amber-500/40"
-                              : t.status !== "active"
-                              ? "bg-rose-100 text-rose-800 border-rose-200 dark:bg-rose-950/60 dark:text-rose-200 dark:border-rose-500/40"
-                              : t.ai_enabled
-                              ? "bg-emerald-100 text-emerald-800 border-emerald-200 dark:bg-emerald-950/60 dark:text-emerald-200 dark:border-emerald-500/40"
-                              : "bg-purple-100 text-purple-800 border-purple-200 dark:bg-purple-950/60 dark:text-purple-200 dark:border-purple-500/40"
-                          }`}
+                      <div
+                        key={grp.key}
+                        className="bg-white dark:bg-slate-900 rounded-2xl border border-gray-200 dark:border-slate-800 overflow-hidden"
+                      >
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setExpandedStoreGroups((prev) => ({
+                              ...prev,
+                              [grp.key]: !isExpanded,
+                            }))
+                          }
+                          className="w-full px-4 py-3 bg-gray-50 dark:bg-slate-800/80 hover:bg-gray-100 dark:hover:bg-slate-800 flex items-center justify-between gap-3 text-left cursor-pointer"
                         >
-                          {t.status === "pending_approval" && (
-                            <span className="w-1.5 h-1.5 rounded-full bg-amber-600 animate-pulse" />
-                          )}
-                          {t.status === "pending_approval"
-                            ? "Pending Approval"
-                            : t.status !== "active"
-                            ? "Suspended"
-                            : t.ai_enabled
-                            ? "AI Active"
-                            : isSyncedPartner
-                            ? "Plan Locked"
-                            : "AI Disabled"}
-                        </span>
-                      </td>
-                      <td className="p-3">
-                        {!isSyncedPartner ? (
-                          <span className="px-2.5 py-1 rounded-full text-[11px] font-bold bg-slate-100 text-slate-600 dark:bg-slate-800 dark:text-slate-300">
-                            Widget / Direct
+                          <div className="flex items-center gap-2.5">
+                            <span className="text-xs font-black text-indigo-600 dark:text-indigo-400">
+                              {isExpanded ? "▼" : "▶"}
+                            </span>
+                            <span className="text-xs font-extrabold text-gray-900 dark:text-white">
+                              {grp.businessName}
+                            </span>
+                            <span
+                              className={`px-2 py-0.5 rounded-full text-[10px] font-bold uppercase ${
+                                grp.isPartner
+                                  ? "bg-indigo-100 text-indigo-800 dark:bg-indigo-950/60 dark:text-indigo-200"
+                                  : "bg-teal-100 text-teal-800 dark:bg-teal-950/60 dark:text-teal-200"
+                              }`}
+                            >
+                              {grp.isPartner ? "Business" : "Direct"}
+                            </span>
+                            <span className="px-2 py-0.5 rounded-full bg-slate-200/80 dark:bg-slate-700 text-[10px] font-bold text-slate-700 dark:text-slate-200">
+                              {grp.stores.length} store(s)
+                            </span>
+                          </div>
+                          <span className="text-[11px] font-bold text-indigo-600 dark:text-indigo-400">
+                            {isExpanded ? "Collapse" : "Show Stores"}
                           </span>
-                        ) : (
-                          <span
-                            className={`px-2.5 py-1 rounded-full text-[11px] font-bold ${
-                              t.directory_visible !== false
-                                ? "bg-sky-100 text-sky-800 dark:bg-sky-950/60 dark:text-sky-200"
-                                : "bg-gray-100 text-gray-700 dark:bg-slate-800 dark:text-slate-300"
-                            }`}
-                          >
-                            {t.directory_visible !== false ? "Public" : "Hidden (Privacy)"}
-                          </span>
+                        </button>
+                        {isExpanded && (
+                          <div className="overflow-x-auto border-t border-gray-200 dark:border-slate-800">
+                            <table className="w-full text-left text-xs">
+                              <thead className="bg-gray-50/70 dark:bg-slate-800/50 text-[11px] uppercase text-gray-500 dark:text-slate-300">
+                                <tr>
+                                  <th className="p-3">Store &amp; #Code</th>
+                                  <th className="p-3">Owner</th>
+                                  <th className="p-3">Business / Plan</th>
+                                  <th className="p-3">Approval &amp; AI Status</th>
+                                  <th className="p-3">Directory</th>
+                                  <th className="p-3">Usage (Mo)</th>
+                                  <th className="p-3">Actions</th>
+                                </tr>
+                              </thead>
+                              <tbody className="divide-y divide-gray-100 dark:divide-slate-800">
+                                {grp.stores.map((t) => {
+                                  const isSyncedPartner = Boolean(t.external_store_id || t.partner_slug);
+                                  const partnerBadge = grp.businessName;
+                                  return (
+                                    <tr key={t.id} className={t.status === "pending_approval" ? "bg-amber-50/40 dark:bg-amber-950/15" : ""}>
+                                      <td className="p-3">
+                                        <div className="font-bold text-gray-900 dark:text-white flex items-center gap-1.5">
+                                          <span>#{t.id} {t.name}</span>
+                                          {t.approval_escalated && t.status === "pending_approval" && (
+                                            <span className="px-1.5 py-0.5 rounded-full text-[10px] font-black bg-rose-100 text-rose-800 border border-rose-200">
+                                              Escalated
+                                            </span>
+                                          )}
+                                        </div>
+                                        <div className="text-[11px] text-gray-500 font-mono">
+                                          Code: #{t.store_code} {t.industry ? `| ${t.industry}` : ""} {t.external_store_id ? `| ${t.partner_slug || "partner"} #${t.external_store_id}` : ""}
+                                        </div>
+                                      </td>
+                                      <td className="p-3">
+                                        <div>{t.owner_name || "Unclaimed"}</div>
+                                        <div className="text-[11px] text-gray-500">{t.owner_email || "Not linked yet"}</div>
+                                      </td>
+                                      <td className="p-3">
+                                        <div className="flex flex-wrap items-center gap-1">
+                                          <span
+                                            className={`px-2 py-0.5 rounded-full text-[10px] font-bold uppercase ${
+                                              isSyncedPartner
+                                                ? "bg-indigo-100 text-indigo-800 dark:bg-indigo-950/60 dark:text-indigo-200"
+                                                : "bg-teal-100 text-teal-800 dark:bg-teal-950/60 dark:text-teal-200"
+                                            }`}
+                                          >
+                                            {isSyncedPartner ? partnerBadge : "Direct"}
+                                          </span>
+                                          <span className="px-2 py-0.5 rounded-full bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-200 uppercase text-[10px] font-bold">
+                                            {t.plan_tier}
+                                          </span>
+                                        </div>
+                                      </td>
+                                      <td className="p-3">
+                                        <span
+                                          className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[11px] font-bold border ${
+                                            t.status === "pending_approval"
+                                              ? "bg-amber-100 text-amber-900 border-amber-300 dark:bg-amber-950/60 dark:text-amber-200 dark:border-amber-500/40"
+                                              : t.status !== "active"
+                                              ? "bg-rose-100 text-rose-800 border-rose-200 dark:bg-rose-950/60 dark:text-rose-200 dark:border-rose-500/40"
+                                              : t.ai_enabled
+                                              ? "bg-emerald-100 text-emerald-800 border-emerald-200 dark:bg-emerald-950/60 dark:text-emerald-200 dark:border-emerald-500/40"
+                                              : "bg-purple-100 text-purple-800 border-purple-200 dark:bg-purple-950/60 dark:text-purple-200 dark:border-purple-500/40"
+                                          }`}
+                                        >
+                                          {t.status === "pending_approval" && (
+                                            <span className="w-1.5 h-1.5 rounded-full bg-amber-600 animate-pulse" />
+                                          )}
+                                          {t.status === "pending_approval"
+                                            ? "Pending Approval"
+                                            : t.status !== "active"
+                                            ? "Suspended"
+                                            : t.ai_enabled
+                                            ? "AI Active"
+                                            : isSyncedPartner
+                                            ? "Plan Locked"
+                                            : "AI Disabled"}
+                                        </span>
+                                      </td>
+                                      <td className="p-3">
+                                        {!isSyncedPartner ? (
+                                          <span className="px-2.5 py-1 rounded-full text-[11px] font-bold bg-slate-100 text-slate-600 dark:bg-slate-800 dark:text-slate-300">
+                                            Widget / Direct
+                                          </span>
+                                        ) : (
+                                          <span
+                                            className={`px-2.5 py-1 rounded-full text-[11px] font-bold ${
+                                              t.directory_visible !== false
+                                                ? "bg-sky-100 text-sky-800 dark:bg-sky-950/60 dark:text-sky-200"
+                                                : "bg-gray-100 text-gray-700 dark:bg-slate-800 dark:text-slate-300"
+                                            }`}
+                                          >
+                                            {t.directory_visible !== false ? "Public" : "Hidden (Privacy)"}
+                                          </span>
+                                        )}
+                                      </td>
+                                      <td className="p-3">
+                                        <div>{t.messages_this_month} msgs</div>
+                                        <div className="text-[11px] text-gray-500">{t.staff_count} staff</div>
+                                      </td>
+                                      <td className="p-3">
+                                        <div className="flex flex-wrap gap-1.5">
+                                          {t.status === "pending_approval" && (
+                                            <button
+                                              type="button"
+                                              disabled={togglingTenantId === t.id}
+                                              onClick={() => {
+                                                setAdminConfirmNotes("");
+                                                setAdminConfirm({
+                                                  title: `Approve "${t.name}"?`,
+                                                  message: `Activate "${t.name}" (#${t.store_code}), enable AI, and notify the owner by email?`,
+                                                  confirmLabel: "Approve Store",
+                                                  tone: "emerald",
+                                                  onConfirm: async () => handleApproveTenant(t),
+                                                });
+                                              }}
+                                              className="px-2.5 py-1 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white font-extrabold cursor-pointer disabled:opacity-50"
+                                            >
+                                              Approve Now
+                                            </button>
+                                          )}
+                                          <button
+                                            type="button"
+                                            disabled={!canOpenAnyStore}
+                                            title={
+                                              !canOpenAnyStore
+                                                ? "Disabled in Super Admin Roles & Permissions (enable there when needed)"
+                                                : `Open ${t.name} workspace`
+                                            }
+                                            onClick={() => {
+                                              if (!canOpenAnyStore) return;
+                                              setAdminConfirmNotes("");
+                                              setAdminConfirm({
+                                                title: `Open "${t.name}"?`,
+                                                message: `Leave Super Admin Console and open ${t.name} (#${t.store_code}) dashboard?`,
+                                                confirmLabel: "Open Store",
+                                                tone: "indigo",
+                                                onConfirm: async () => {
+                                                  window.location.href = `/?biz=${t.id}`;
+                                                },
+                                              });
+                                            }}
+                                            className="px-2.5 py-1 rounded-lg bg-sky-50 dark:bg-sky-950/50 text-sky-700 dark:text-sky-200 border border-sky-200 dark:border-sky-500/40 font-bold cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed"
+                                          >
+                                            Open Store
+                                          </button>
+                                          <button
+                                            type="button"
+                                            onClick={() => setEditingTenant(t)}
+                                            className="px-2.5 py-1 rounded-lg bg-indigo-50 dark:bg-indigo-950/50 text-indigo-700 dark:text-indigo-200 font-bold cursor-pointer"
+                                          >
+                                            Edit
+                                          </button>
+                                          {!isSyncedPartner && t.status === "active" && (
+                                            <button
+                                              type="button"
+                                              onClick={() => {
+                                                const disabling = t.ai_enabled;
+                                                setAdminConfirmNotes("");
+                                                setAdminConfirm({
+                                                  title: disabling ? `Disable AI for "${t.name}"?` : `Enable AI for "${t.name}"?`,
+                                                  message: disabling
+                                                    ? `Turn off WhatsFlow AI responses for "${t.name}"?`
+                                                    : `Turn on WhatsFlow AI responses for "${t.name}"?`,
+                                                  confirmLabel: disabling ? "Yes, Disable AI" : "Yes, Enable AI",
+                                                  tone: disabling ? "amber" : "emerald",
+                                                  onConfirm: async () =>
+                                                    handleQuickTenantPatch(t.id, {
+                                                      ai_enabled: !t.ai_enabled,
+                                                    }),
+                                                });
+                                              }}
+                                              className="px-2.5 py-1 rounded-lg bg-emerald-50 dark:bg-emerald-950/50 text-emerald-700 dark:text-emerald-200 font-bold cursor-pointer"
+                                            >
+                                              {t.ai_enabled ? "Disable AI" : "Enable AI"}
+                                            </button>
+                                          )}
+                                          <button
+                                            type="button"
+                                            disabled={togglingTenantId === t.id}
+                                            onClick={() => {
+                                              const pausing = t.status === "active";
+                                              setAdminConfirmNotes("");
+                                              setAdminConfirm({
+                                                title: pausing ? `Pause / Suspend "${t.name}"?` : `Resume "${t.name}"?`,
+                                                message: pausing
+                                                  ? `Suspending "${t.name}" will pause AI replies and workspace access until resumed.`
+                                                  : `Restore active status for "${t.name}"?`,
+                                                confirmLabel: pausing ? "Yes, Pause" : "Yes, Resume",
+                                                tone: pausing ? "rose" : "emerald",
+                                                onConfirm: async () =>
+                                                  handleQuickTenantPatch(t.id, {
+                                                    status: pausing ? "suspended" : "active",
+                                                  }),
+                                              });
+                                            }}
+                                            className="px-2.5 py-1 rounded-lg bg-gray-100 dark:bg-slate-800 font-bold cursor-pointer disabled:opacity-60"
+                                          >
+                                            <ButtonLoader
+                                              busy={togglingTenantId === t.id}
+                                              busyText={t.status === "active" ? "Pausing..." : "Resuming..."}
+                                              idleText={t.status === "active" ? "Pause" : "Resume"}
+                                            />
+                                          </button>
+                                        </div>
+                                      </td>
+                                    </tr>
+                                  );
+                                })}
+                              </tbody>
+                            </table>
+                          </div>
                         )}
-                      </td>
-                      <td className="p-3">
-                        <div>
-                          {t.messages_this_month} msgs
-                        </div>
-                        <div className="text-[11px] text-gray-500">{t.staff_count} staff</div>
-                      </td>
-                      <td className="p-3">
-                        <div className="flex flex-wrap gap-1.5">
-                          {t.status === "pending_approval" && (
-                            <button
-                              type="button"
-                              disabled={togglingTenantId === t.id}
-                              onClick={() => {
-                                setAdminConfirmNotes("");
-                                setAdminConfirm({
-                                  title: `Approve "${t.name}"?`,
-                                  message: `Activate "${t.name}" (#${t.store_code}), enable AI, and notify the owner by email?`,
-                                  confirmLabel: "Approve Business",
-                                  tone: "emerald",
-                                  onConfirm: async () => handleApproveTenant(t),
-                                });
-                              }}
-                              className="px-2.5 py-1 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white font-extrabold cursor-pointer disabled:opacity-50"
-                            >
-                              Approve Now
-                            </button>
-                          )}
-                          <button
-                            type="button"
-                            onClick={() => {
-                              setAdminConfirmNotes("");
-                              setAdminConfirm({
-                                title: `Open "${t.name}"?`,
-                                message: `Leave Super Admin Console and open ${t.name} (#${t.store_code}) dashboard?`,
-                                confirmLabel: "Open Store",
-                                tone: "indigo",
-                                onConfirm: async () => {
-                                  window.location.href = `/?biz=${t.id}`;
-                                },
-                              });
-                            }}
-                            className="px-2.5 py-1 rounded-lg bg-sky-50 dark:bg-sky-950/50 text-sky-700 dark:text-sky-200 border border-sky-200 dark:border-sky-500/40 font-bold cursor-pointer"
-                          >
-                            Open Store
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => setEditingTenant(t)}
-                            className="px-2.5 py-1 rounded-lg bg-indigo-50 dark:bg-indigo-950/50 text-indigo-700 dark:text-indigo-200 font-bold cursor-pointer"
-                          >
-                            Edit
-                          </button>
-                          {!isSyncedPartner && t.status === "active" && (
-                            <button
-                              type="button"
-                              onClick={() => {
-                                const disabling = t.ai_enabled;
-                                setAdminConfirmNotes("");
-                                setAdminConfirm({
-                                  title: disabling ? `Disable AI for "${t.name}"?` : `Enable AI for "${t.name}"?`,
-                                  message: disabling
-                                    ? `Turn off WhatsFlow AI responses for "${t.name}"?`
-                                    : `Turn on WhatsFlow AI responses for "${t.name}"?`,
-                                  confirmLabel: disabling ? "Yes, Disable AI" : "Yes, Enable AI",
-                                  tone: disabling ? "amber" : "emerald",
-                                  onConfirm: async () =>
-                                    handleQuickTenantPatch(t.id, {
-                                      ai_enabled: !t.ai_enabled,
-                                    }),
-                                });
-                              }}
-                              className="px-2.5 py-1 rounded-lg bg-emerald-50 dark:bg-emerald-950/50 text-emerald-700 dark:text-emerald-200 font-bold cursor-pointer"
-                            >
-                              {t.ai_enabled ? "Disable AI" : "Enable AI"}
-                            </button>
-                          )}
-                          <button
-                            type="button"
-                            disabled={togglingTenantId === t.id}
-                            onClick={() => {
-                              const pausing = t.status === "active";
-                              setAdminConfirmNotes("");
-                              setAdminConfirm({
-                                title: pausing ? `Pause / Suspend "${t.name}"?` : `Resume "${t.name}"?`,
-                                message: pausing
-                                  ? `Suspending "${t.name}" will pause AI replies and workspace access until resumed.`
-                                  : `Restore active status for "${t.name}"?`,
-                                confirmLabel: pausing ? "Yes, Pause" : "Yes, Resume",
-                                tone: pausing ? "rose" : "emerald",
-                                onConfirm: async () =>
-                                  handleQuickTenantPatch(t.id, {
-                                    status: pausing ? "suspended" : "active",
-                                  }),
-                              });
-                            }}
-                            className="px-2.5 py-1 rounded-lg bg-gray-100 dark:bg-slate-800 font-bold cursor-pointer disabled:opacity-60"
-                          >
-                            <ButtonLoader
-                              busy={togglingTenantId === t.id}
-                              busyText={t.status === "active" ? "Pausing..." : "Resuming..."}
-                              idleText={t.status === "active" ? "Pause" : "Resume"}
-                            />
-                          </button>
-                        </div>
-                      </td>
-                    </tr>
+                      </div>
                     );
                   })}
-                </tbody>
-              </table>
-              </div>
-              <Pagination
-                currentPage={tenantPage}
-                totalItems={filteredTenants.length}
-                pageSize={tenantPageSize}
-                onPageChange={setTenantPage}
-                onPageSizeChange={(sz) => {
-                  setTenantPageSize(sz);
-                  setTenantPage(1);
-                }}
-                itemName="businesses"
-              />
-              </>
+                </>
               )}
             </div>
 
             <div className="bg-slate-100/80 dark:bg-slate-900/60 rounded-2xl border border-gray-200 dark:border-slate-800 p-3.5 text-xs text-gray-700 dark:text-slate-300 flex flex-wrap items-center justify-between gap-3">
               <div className="max-w-2xl">
-                <strong>Multi-Partner SaaS Connectors:</strong> Manage external SaaS platforms and marketplace integrations under <strong>Partner Connectors</strong> with zero server `.env` edits.
+                <strong>Businesses &amp; Connectors:</strong> View registered parent businesses and expand their child stores cleanly under <strong>Businesses</strong>.
               </div>
               <button
                 type="button"
                 onClick={() => setActiveTab("partners")}
                 className="px-3 py-1.5 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white font-bold cursor-pointer whitespace-nowrap"
               >
-                Open Partner Connectors
+                Open Businesses Tab
               </button>
             </div>
           </div>
@@ -2908,7 +3125,9 @@ export default function SuperAdminPage() {
                       {
                         label: "Open Store",
                         variant: "primary",
+                        disabled: !canOpenAnyStore,
                         onClick: () => {
+                          if (!canOpenAnyStore) return;
                           window.location.href = `/?biz=${req.business_id}`;
                         },
                       },
@@ -3019,7 +3238,14 @@ export default function SuperAdminPage() {
                           <div className="flex flex-wrap gap-1.5">
                             <button
                               type="button"
+                              disabled={!canOpenAnyStore}
+                              title={
+                                !canOpenAnyStore
+                                  ? "Disabled in Super Admin Roles & Permissions (enable there when needed)"
+                                  : `Open ${req.business_name} workspace`
+                              }
                               onClick={() => {
+                                if (!canOpenAnyStore) return;
                                 setAdminConfirmNotes("");
                                 setAdminConfirm({
                                   title: `Assist "${req.business_name}"?`,
@@ -3031,7 +3257,7 @@ export default function SuperAdminPage() {
                                   },
                                 });
                               }}
-                              className="px-2.5 py-1 rounded-lg bg-sky-50 dark:bg-sky-950/50 text-sky-700 dark:text-sky-200 border border-sky-200 font-bold cursor-pointer"
+                              className="px-2.5 py-1 rounded-lg bg-sky-50 dark:bg-sky-950/50 text-sky-700 dark:text-sky-200 border border-sky-200 font-bold cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed"
                             >
                               Open Store to Assist
                             </button>
@@ -3450,6 +3676,20 @@ export default function SuperAdminPage() {
                       </button>
                       <button
                         type="button"
+                        onClick={() =>
+                          setExpandedBusinessSlugs((prev) => ({
+                            ...prev,
+                            [p.slug]: !prev[p.slug],
+                          }))
+                        }
+                        className="px-2.5 py-1 rounded-lg bg-sky-50 dark:bg-sky-950/50 text-sky-700 dark:text-sky-200 border border-sky-200 dark:border-sky-500/40 text-[11px] font-bold cursor-pointer"
+                      >
+                        {expandedBusinessSlugs[p.slug]
+                          ? `Hide Stores (${tenants.filter((t) => (t.partner_slug || "").toLowerCase() === p.slug.toLowerCase()).length})`
+                          : `Show Stores (${tenants.filter((t) => (t.partner_slug || "").toLowerCase() === p.slug.toLowerCase()).length})`}
+                      </button>
+                      <button
+                        type="button"
                         disabled={deletingPartnerSlug === p.slug}
                         onClick={() => {
                           setAdminConfirmNotes("");
@@ -3466,6 +3706,80 @@ export default function SuperAdminPage() {
                         <ButtonLoader busy={deletingPartnerSlug === p.slug} busyText="Deleting..." idleText="Delete" />
                       </button>
                     </div>
+                    {expandedBusinessSlugs[p.slug] && (() => {
+                      const childStores = tenants.filter(
+                        (t) => (t.partner_slug || "").toLowerCase() === p.slug.toLowerCase()
+                      );
+                      return (
+                        <div className="mt-2 rounded-xl border border-gray-200 dark:border-slate-700 bg-gray-50/70 dark:bg-slate-800/40 overflow-hidden">
+                          {childStores.length === 0 ? (
+                            <div className="p-3 text-[11px] text-gray-500 dark:text-slate-400">
+                              No stores synced or registered under {p.name} yet.
+                            </div>
+                          ) : (
+                            <div className="overflow-x-auto">
+                              <table className="w-full text-left text-[11px]">
+                                <thead className="bg-gray-100 dark:bg-slate-800 text-[10px] uppercase text-gray-500 dark:text-slate-300">
+                                  <tr>
+                                    <th className="p-2.5">Store</th>
+                                    <th className="p-2.5">Owner</th>
+                                    <th className="p-2.5">Plan &amp; Status</th>
+                                    <th className="p-2.5">Usage</th>
+                                    <th className="p-2.5">Actions</th>
+                                  </tr>
+                                </thead>
+                                <tbody className="divide-y divide-gray-200/70 dark:divide-slate-700/70">
+                                  {childStores.map((st) => (
+                                    <tr key={st.id}>
+                                      <td className="p-2.5">
+                                        <div className="font-bold text-gray-900 dark:text-white">#{st.id} {st.name}</div>
+                                        <div className="text-[10px] text-gray-500 font-mono">#{st.store_code}</div>
+                                      </td>
+                                      <td className="p-2.5">
+                                        <div>{st.owner_name || "Unclaimed"}</div>
+                                        <div className="text-[10px] text-gray-500">{st.owner_email || "Not linked"}</div>
+                                      </td>
+                                      <td className="p-2.5">
+                                        <span className="uppercase font-bold">{st.plan_tier}</span> ·{" "}
+                                        <span className={st.status === "active" && st.ai_enabled ? "text-emerald-700 dark:text-emerald-300 font-bold" : "text-amber-700 dark:text-amber-300 font-bold"}>
+                                          {st.status !== "active" ? st.status : st.ai_enabled ? "AI Active" : "Plan Locked"}
+                                        </span>
+                                      </td>
+                                      <td className="p-2.5">
+                                        {st.messages_this_month} msgs · {st.staff_count} staff
+                                      </td>
+                                      <td className="p-2.5">
+                                        <div className="flex flex-wrap gap-1.5">
+                                          <button
+                                            type="button"
+                                            disabled={!canOpenAnyStore}
+                                            title={!canOpenAnyStore ? "Disabled in Super Admin Roles & Permissions" : `Open ${st.name}`}
+                                            onClick={() => {
+                                              if (!canOpenAnyStore) return;
+                                              window.location.href = `/?biz=${st.id}`;
+                                            }}
+                                            className="px-2 py-0.5 rounded-md bg-sky-100 dark:bg-sky-950/60 text-sky-800 dark:text-sky-200 font-bold cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed"
+                                          >
+                                            Open Store
+                                          </button>
+                                          <button
+                                            type="button"
+                                            onClick={() => setEditingTenant(st)}
+                                            className="px-2 py-0.5 rounded-md bg-indigo-100 dark:bg-indigo-950/60 text-indigo-800 dark:text-indigo-200 font-bold cursor-pointer"
+                                          >
+                                            Edit
+                                          </button>
+                                        </div>
+                                      </td>
+                                    </tr>
+                                  ))}
+                                </tbody>
+                              </table>
+                            </div>
+                          )}
+                        </div>
+                      );
+                    })()}
                   </div>
                 ))
               )}
@@ -3829,8 +4143,94 @@ export default function SuperAdminPage() {
               onClick={() => setActiveTab("partners")}
               className="px-4 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-extrabold cursor-pointer"
             >
-              Go to Partner Connectors
+              Go to Businesses
             </button>
+          </div>
+        )}
+
+        {/* TAB 6: SUPER ADMIN ROLES & PERMISSIONS */}
+        {activeTab === "roles" && (
+          <div className="bg-white dark:bg-slate-900 rounded-2xl border border-gray-200 dark:border-slate-800 p-5 space-y-4">
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <div>
+                <h2 className="text-sm font-extrabold text-gray-900 dark:text-white">
+                  Super Admin Roles &amp; Permissions
+                </h2>
+                <p className="text-xs text-gray-500 dark:text-slate-400">
+                  Control sensitive Super Admin capabilities. Toggle any permission on or off and click Save Changes.
+                </p>
+              </div>
+              {adminPermsDirty && (
+                <span className="px-2.5 py-1 rounded-full bg-amber-100 text-amber-900 border border-amber-300 text-[11px] font-extrabold">
+                  Unsaved Changes
+                </span>
+              )}
+            </div>
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+              {superAdminPermCatalog.map((item) => {
+                const enabled = Boolean(superAdminPerms[item.key]);
+                return (
+                  <div
+                    key={item.key}
+                    className={`rounded-2xl border p-3.5 flex items-start justify-between gap-3 transition ${
+                      enabled
+                        ? "border-emerald-200 dark:border-emerald-800/60 bg-emerald-50/40 dark:bg-emerald-950/20"
+                        : "border-amber-200 dark:border-amber-800/60 bg-amber-50/40 dark:bg-amber-950/20"
+                    }`}
+                  >
+                    <div className="space-y-1">
+                      <div className="flex items-center gap-2">
+                        <span className="text-xs font-extrabold text-gray-900 dark:text-white">
+                          {item.label}
+                        </span>
+                        <span
+                          className={`px-2 py-0.5 rounded-full text-[10px] font-black uppercase ${
+                            enabled
+                              ? "bg-emerald-100 text-emerald-800 dark:bg-emerald-900/60 dark:text-emerald-200"
+                              : "bg-amber-100 text-amber-900 dark:bg-amber-900/60 dark:text-amber-200"
+                          }`}
+                        >
+                          {enabled ? "Enabled" : "Disabled"}
+                        </span>
+                      </div>
+                      <p className="text-[11px] text-gray-600 dark:text-slate-300">
+                        {item.description}
+                      </p>
+                    </div>
+                    <button
+                      type="button"
+                      role="switch"
+                      aria-checked={enabled}
+                      onClick={() =>
+                        setSuperAdminPerms((prev) => ({
+                          ...prev,
+                          [item.key]: !prev[item.key],
+                        }))
+                      }
+                      className={`relative inline-flex h-6 w-11 shrink-0 cursor-pointer rounded-full border-2 border-transparent transition-colors ${
+                        enabled ? "bg-emerald-600" : "bg-gray-300 dark:bg-slate-700"
+                      }`}
+                    >
+                      <span
+                        className={`pointer-events-none inline-block h-5 w-5 transform rounded-full bg-white shadow transition ${
+                          enabled ? "translate-x-5" : "translate-x-0"
+                        }`}
+                      />
+                    </button>
+                  </div>
+                );
+              })}
+            </div>
+            <div className="flex justify-end pt-2 border-t border-gray-100 dark:border-slate-800">
+              <button
+                type="button"
+                disabled={savingAdminPerms || !adminPermsDirty}
+                onClick={() => void handleSaveAdminPermissions()}
+                className="px-4 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-extrabold cursor-pointer disabled:opacity-50"
+              >
+                <ButtonLoader busy={savingAdminPerms} busyText="Saving Changes..." idleText="Save Changes" />
+              </button>
+            </div>
           </div>
         )}
       </main>

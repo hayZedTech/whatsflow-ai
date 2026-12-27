@@ -765,6 +765,7 @@ export default function WhatsFlowDashboard() {
   const liveSseConnectedRef = useRef(false);
   liveSseConnectedRef.current = liveSseConnected;
   const [showLinkStoreModal, setShowLinkStoreModal] = useState(false);
+  const [showUnlinkStoreModal, setShowUnlinkStoreModal] = useState(false);
   const [storePasskey, setStorePasskey] = useState("");
   const [loadingPasskey, setLoadingPasskey] = useState(false);
   const [generatingPasskey, setGeneratingPasskey] = useState(false);
@@ -7149,6 +7150,16 @@ export default function WhatsFlowDashboard() {
                   </h2>
                 </div>
                 <div className="flex flex-wrap items-center gap-2">
+                  {selectedBizId > 0 && businesses.length > 1 && (
+                    <button
+                      type="button"
+                      onClick={() => setShowUnlinkStoreModal(true)}
+                      className="px-3 py-2 rounded-xl bg-rose-50 dark:bg-rose-950/40 hover:bg-rose-100 dark:hover:bg-rose-900/50 text-rose-700 dark:text-rose-200 border border-rose-200 dark:border-rose-700/60 text-xs font-bold cursor-pointer whitespace-nowrap"
+                      title="Unlink a linked store using its Store Passkey"
+                    >
+                      Unlink Store
+                    </button>
+                  )}
                   {selectedBizId > 0 && (
                     <button
                       type="button"
@@ -8930,6 +8941,19 @@ export default function WhatsFlowDashboard() {
           if (res.store?.id) {
             setSelectedBizId(res.store.id);
           }
+        }}
+      />
+      <StorePasskeyModal
+        open={showUnlinkStoreModal}
+        title="Unlink a Store"
+        subtitle="Enter the Store #Code (or name) and its Store Passkey to cleanly separate two linked stores."
+        sourceStoreId={selectedBizId > 0 ? selectedBizId : null}
+        mode="unlink"
+        confirmLabel="Verify & Unlink Store"
+        onClose={() => setShowUnlinkStoreModal(false)}
+        onSuccess={() => {
+          setShowUnlinkStoreModal(false);
+          void loadBusinesses();
         }}
       />
     </div>

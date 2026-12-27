@@ -2,7 +2,12 @@
 
 import React, { useEffect, useState } from "react";
 import { apiFetch } from "@/lib/auth";
-import { emitPopupAlert, emitToastAlert } from "@/components/AlertSystem";
+import {
+  ConfirmAlertModal,
+  ConfirmDialogOptions,
+  emitPopupAlert,
+  emitToastAlert,
+} from "@/components/AlertSystem";
 import { ButtonLoader } from "@/components/Loaders";
 import PasswordInput from "./PasswordInput";
 
@@ -13,7 +18,7 @@ interface StorePasskeyModalProps {
   storeId?: number | null;
   sourceStoreId?: number | null;
   storeLabel?: string;
-  mode?: "claim" | "verify_open";
+  mode?: "claim" | "verify_open" | "unlink";
   confirmLabel?: string;
   onClose: () => void;
   onSuccess: (result: { store?: { id: number; name: string; store_code: string } }) => void;
@@ -36,6 +41,7 @@ export function StorePasskeyModal({
   const [submitting, setSubmitting] = useState(false);
   const [sendingEmail, setSendingEmail] = useState(false);
   const [emailInfo, setEmailInfo] = useState("");
+  const [confirmUnlink, setConfirmUnlink] = useState<ConfirmDialogOptions | null>(null);
 
   useEffect(() => {
     if (!open) {
@@ -88,28 +94,13 @@ export function StorePasskeyModal({
     }
   }
 
-  async function handleSubmit(e: React.FormEvent) {
-    e.preventDefault();
-    if (!storeId && !storeIdentifier.trim()) {
-      emitPopupAlert({
-        variant: "warning",
-        title: "Store Required",
-        message: "Enter the Store #Code or Store Name.",
-      });
-      return;
-    }
-    if (!passkey.trim()) {
-      emitPopupAlert({
-        variant: "warning",
-        title: "Passkey Required",
-        message: "Enter the Store Passkey to verify ownership.",
-      });
-      return;
-    }
+  async function executeSubmit() {
     setSubmitting(true);
     try {
       const endpoint =
-        mode === "verify_open" && storeId
+        mode === "unlink"
+          ? "/api/v1/stores/unlink"
+          : mode === "verify_open" && storeId
           ? `/api/v1/businesses/${storeId}/verify-passkey`
           : "/api/v1/stores/claim";
       const body =
@@ -135,19 +126,52 @@ export function StorePasskeyModal({
       if (!res.ok) throw new Error(data.detail || `HTTP ${res.status}`);
       emitToastAlert({
         variant: "success",
-        title: "Store Linked",
-        message: data.message || "Store verified and linked to your account.",
+        title: mode === "unlink" ? "Store Unlinked" : "Store Linked",
+        message: data.message || (mode === "unlink" ? "Store unlinked." : "Store verified and linked to your account."),
       });
       onSuccess(data);
     } catch (err) {
       emitPopupAlert({
         variant: "error",
-        title: "Verification Failed",
+        title: mode === "unlink" ? "Unlink Failed" : "Verification Failed",
         message: err instanceof Error ? err.message : "Could not verify Store Passkey.",
       });
     } finally {
       setSubmitting(false);
     }
+  }
+
+  async function handleSubmit(e: React.FormEvent) {
+    e.preventDefault();
+    if (!storeId && !storeIdentifier.trim()) {
+      emitPopupAlert({
+        variant: "warning",
+        title: "Store Required",
+        message: "Enter the Store #Code or Store Name.",
+      });
+      return;
+    }
+    if (!passkey.trim()) {
+      emitPopupAlert({
+        variant: "warning",
+        title: "Passkey Required",
+        message: "Enter the Store Passkey to verify ownership.",
+      });
+      return;
+    }
+    if (mode === "unlink") {
+      setConfirmUnlink({
+        title: "Confirm Store Unlink?",
+        message: `Unlink ${storeLabel || storeIdentifier.trim()}? Both stores will be separated and no longer share access.`,
+        confirmLabel: "Yes, Unlink Store",
+        variant: "danger",
+        onConfirm: async () => {
+          await executeSubmit();
+        },
+      });
+      return;
+    }
+    await executeSubmit();
   }
 
   return (
@@ -254,6 +278,16 @@ export function StorePasskeyModal({
           </div>
         </form>
       </div>
+      <ConfirmAlertModal
+        dialog={confirmUnlink}
+        busy={submitting}
+        onClose={() => setConfirmUnlink(null)}
+        onConfirm={async () => {
+          if (!confirmUnlink) return;
+          await confirmUnlink.onConfirm();
+          setConfirmUnlink(null);
+        }}
+      />
     </div>
   );
 }

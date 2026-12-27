@@ -3722,10 +3722,118 @@ def claim_store_with_passkey(
             )
         except Exception:
             pass
+    if actor_email and actor_email.lower() != owner_email.lower():
+        try:
+            email_service.send_store_claimed_security_email(
+                actor_email,
+                actor_name or "Store Owner",
+                s_name,
+                s_code,
+                owner_email,
+                owner_name or "Store Owner",
+                action_label="linked with your WhatsFlow account",
+                support_email=plat_info.get("support_email") or "",
+                whatsapp_number=admin_wa or "",
+            )
+        except Exception:
+            pass
     return {
         "ok": True,
         "store": {"id": bid, "name": s_name, "store_code": s_code},
         "message": f"{s_name} is now linked to your account.",
+    }
+
+
+@app.post("/api/v1/stores/unlink", tags=["Businesses"], dependencies=[Depends(auth.require_owner)])
+def unlink_store_with_passkey(
+    payload: StoreClaimRequest,
+    actor: dict = Depends(auth.get_auth_actor),
+) -> dict:
+    """Verify a Store Passkey and mutually unlink two stores/accounts, notifying both owners."""
+    ensure_schema_updates()
+    uid = actor.get("user_id")
+    if uid is None:
+        raise HTTPException(status_code=403, detail="Please sign in with your user account to unlink stores.")
+    entered = (payload.passkey or "").strip().upper()
+    with get_conn() as conn, conn.cursor() as cur:
+        row = _lookup_target_store_for_claim(cur, payload.store_id, payload.store_identifier)
+        if not row:
+            raise HTTPException(status_code=404, detail="Store not found. Check the Store #Code or name.")
+        bid, s_name, s_code, saved_pk, owner_uid, owner_email, owner_name = row
+        saved_clean = (saved_pk or "").strip().upper()
+        if not saved_clean:
+            raise HTTPException(
+                status_code=400,
+                detail="This store does not have a Store Passkey yet. Click 'Send Passkey to Store Owner Email' first.",
+            )
+        if not hmac.compare_digest(entered, saved_clean):
+            raise HTTPException(status_code=403, detail="Incorrect Store Passkey.")
+
+        cur.execute(
+            """
+            SELECT store_b_id FROM whatsflow_store_links WHERE store_a_id = %s
+            UNION
+            SELECT store_a_id FROM whatsflow_store_links WHERE store_b_id = %s
+            """,
+            (bid, bid),
+        )
+        linked_peers = {int(r[0]) for r in (cur.fetchall() or [])}
+        if payload.source_store_id and int(payload.source_store_id) > 0 and int(payload.source_store_id) != bid:
+            linked_peers.add(int(payload.source_store_id))
+
+        cur.execute("DELETE FROM whatsflow_store_links WHERE store_a_id = %s OR store_b_id = %s", (bid, bid))
+        cur.execute(
+            "DELETE FROM whatsflow_business_members WHERE business_id = %s AND user_id = %s",
+            (bid, int(uid)),
+        )
+        if owner_uid:
+            for peer_id in linked_peers:
+                cur.execute(
+                    "DELETE FROM whatsflow_business_members WHERE business_id = %s AND user_id = %s",
+                    (peer_id, int(owner_uid)),
+                )
+
+        cur.execute("SELECT COALESCE(email, ''), COALESCE(full_name, '') FROM whatsflow_users WHERE id = %s", (int(uid),))
+        actor_row = cur.fetchone()
+        admin_wa = _get_admin_whatsapp_contact(cur)
+        plat_info = _load_platform_developer_info(cur, admin_wa)
+        conn.commit()
+    actor_email = (actor_row[0] or "") if actor_row else ""
+    actor_name = (actor_row[1] or "") if actor_row else ""
+    if owner_email and owner_email.lower() != actor_email.lower():
+        try:
+            email_service.send_store_claimed_security_email(
+                owner_email,
+                owner_name or "Store Owner",
+                s_name,
+                s_code,
+                actor_email,
+                actor_name,
+                action_label="unlinked from another WhatsFlow account",
+                support_email=plat_info.get("support_email") or "",
+                whatsapp_number=admin_wa or "",
+            )
+        except Exception:
+            pass
+    if actor_email and actor_email.lower() != owner_email.lower():
+        try:
+            email_service.send_store_claimed_security_email(
+                actor_email,
+                actor_name or "Store Owner",
+                s_name,
+                s_code,
+                owner_email,
+                owner_name or "Store Owner",
+                action_label="unlinked from your WhatsFlow account",
+                support_email=plat_info.get("support_email") or "",
+                whatsapp_number=admin_wa or "",
+            )
+        except Exception:
+            pass
+    return {
+        "ok": True,
+        "store": {"id": bid, "name": s_name, "store_code": s_code},
+        "message": f"{s_name} has been unlinked.",
     }
 
 

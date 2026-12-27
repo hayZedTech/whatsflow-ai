@@ -223,6 +223,9 @@ export default function SuperAdminPage() {
   const [expandedStoreGroups, setExpandedStoreGroups] = useState<Record<string, boolean>>({});
   const [myBusinesses, setMyBusinesses] = useState<{ slug: string; name: string; status: string }[]>([]);
   const [claimStoreTarget, setClaimStoreTarget] = useState<TenantStore | null>(null);
+  const [viewingBusinessSlug, setViewingBusinessSlug] = useState<string | null>(null);
+  const [partnerPage, setPartnerPage] = useState(1);
+  const [partnerPageSize, setPartnerPageSize] = useState(10);
   const [authStatus, setAuthStatus] = useState<AuthStatus | null>(null);
   const [myAiTone, setMyAiTone] = useState<string>("developer_technical");
   const [savingMyTone, setSavingMyTone] = useState(false);
@@ -677,6 +680,16 @@ export default function SuperAdminPage() {
   }, [filteredTenants, safeTenantPage, tenantPageSize]);
 
   const canOpenAnyStore = Boolean(superAdminPerms.allow_open_any_store);
+  const viewingBusiness = useMemo(
+    () => (viewingBusinessSlug ? partners.find((p) => p.slug === viewingBusinessSlug) || null : null),
+    [partners, viewingBusinessSlug]
+  );
+  const totalPartnerPages = Math.max(1, Math.ceil(partners.length / partnerPageSize));
+  const safePartnerPage = Math.min(Math.max(1, partnerPage), totalPartnerPages);
+  const paginatedPartners = useMemo(() => {
+    const start = (safePartnerPage - 1) * partnerPageSize;
+    return partners.slice(start, start + partnerPageSize);
+  }, [partners, safePartnerPage, partnerPageSize]);
   const adminPermsDirty = useMemo(
     () =>
       Object.keys(superAdminPerms).some(
@@ -3340,18 +3353,14 @@ export default function SuperAdminPage() {
           </div>
         )}
 
-        {/* TAB 4: MULTI-PARTNER SAAS CONNECTORS */}
+        {/* TAB 4: BUSINESSES */}
         {activeTab === "partners" && (
           <div className="space-y-4">
-            <div className="bg-indigo-50 dark:bg-indigo-950/40 rounded-2xl border border-indigo-200 dark:border-indigo-500/30 p-4 text-xs text-indigo-900 dark:text-indigo-200">
-              <strong>Multi-Partner SaaS Connectors (Zero .env Edits Needed):</strong> Connect any external SaaS platform, marketplace, or ERP (POS software, clinic SaaS, booking platforms, e-commerce builders) to provision stores, enable SSO login, and embed a Platform AI + Store Switcher widget directly using database-stored secrets.
-            </div>
-
             {revealedPartnerCreds && (
               <div className="rounded-2xl border border-emerald-300 dark:border-emerald-500/50 bg-emerald-50 dark:bg-emerald-950/40 p-4 space-y-2 text-xs">
                 <div className="flex items-center justify-between gap-2">
                   <strong className="text-emerald-900 dark:text-emerald-200">
-                    Partner Integration Credentials for {revealedPartnerCreds.name} ({revealedPartnerCreds.slug})
+                    Business Integration Credentials for {revealedPartnerCreds.name} ({revealedPartnerCreds.slug})
                   </strong>
                   <button
                     type="button"
@@ -3362,7 +3371,7 @@ export default function SuperAdminPage() {
                   </button>
                 </div>
                 <p className="text-emerald-800 dark:text-emerald-200/90">
-                  Share these credentials once with the partner&apos;s server. Nothing needs to be added to WhatsFlow&apos;s server environment variables.
+                  Share these credentials once with this business&apos;s server.
                 </p>
                 <div className="bg-white dark:bg-slate-900 border border-emerald-200 dark:border-emerald-500/30 rounded-xl p-3 font-mono text-[11px] space-y-1 overflow-x-auto">
                   <div>PARTNER_SLUG={revealedPartnerCreds.slug}</div>
@@ -3384,10 +3393,10 @@ export default function SuperAdminPage() {
             >
               <div>
                 <h3 className="text-xs font-extrabold uppercase tracking-wide text-gray-800 dark:text-slate-100">
-                  + Register SaaS Partner Connector
+                  + Register New Business
                 </h3>
                 <p className="text-[11px] text-gray-500 dark:text-slate-400">
-                  Automatically creates an isolated Platform AI workspace and a signed Partner Secret in Postgres.
+                  Add a business platform so its owners can manage their stores, AI assistant, and website widget.
                 </p>
               </div>
               <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-2">
@@ -3395,32 +3404,32 @@ export default function SuperAdminPage() {
                   required
                   value={partnerName}
                   onChange={(e) => setPartnerName(e.target.value)}
-                  placeholder="Platform Name (e.g. Acme POS) *"
+                  placeholder="Business Name *"
                   className="bg-gray-50 dark:bg-slate-800 border border-gray-300 dark:border-slate-700 rounded-xl px-3 py-2 text-xs"
                 />
                 <input
                   value={partnerSlugInput}
                   onChange={(e) => setPartnerSlugInput(e.target.value.toLowerCase().replace(/[^a-z0-9-]/g, ""))}
-                  placeholder="Slug (e.g. acmepos)"
+                  placeholder="Business Slug (e.g. acmepos)"
                   className="bg-gray-50 dark:bg-slate-800 border border-gray-300 dark:border-slate-700 rounded-xl px-3 py-2 text-xs font-mono"
                 />
                 <input
                   value={partnerApiBase}
                   onChange={(e) => setPartnerApiBase(e.target.value)}
-                  placeholder="Partner Base URL (https://...)"
+                  placeholder="Website / App URL (Optional)"
                   className="bg-gray-50 dark:bg-slate-800 border border-gray-300 dark:border-slate-700 rounded-xl px-3 py-2 text-xs font-mono"
                 />
                 <input
                   value={partnerTenantsUrl}
                   onChange={(e) => setPartnerTenantsUrl(e.target.value)}
-                  placeholder="Tenants Pull URL (Optional)"
+                  placeholder="Stores Sync URL (Optional)"
                   className="bg-gray-50 dark:bg-slate-800 border border-gray-300 dark:border-slate-700 rounded-xl px-3 py-2 text-xs font-mono"
                 />
                 <PhoneInput
                   value={partnerWaNumber}
                   onChange={(val) => setPartnerWaNumber(val)}
-                  placeholder="AI Bot WhatsApp No. (Optional)"
-                  title="Registered Meta WhatsApp AI number for Continue on WhatsApp (not personal escalation number)"
+                  placeholder="WhatsApp Number (Optional)"
+                  title="Registered WhatsApp AI number for this business"
                   inputClassName="bg-gray-50 dark:bg-slate-800 border border-gray-300 dark:border-slate-700 rounded-xl px-2.5 py-2 text-xs font-mono"
                   selectClassName="bg-gray-50 dark:bg-slate-800 border border-gray-300 dark:border-slate-700 rounded-xl px-1.5 py-2 text-[11px] font-semibold shrink-0"
                 />
@@ -3432,373 +3441,193 @@ export default function SuperAdminPage() {
               >
                 <ButtonLoader
                   busy={creatingPartner}
-                  busyText="Creating Partner..."
-                  idleText="+ Create Partner Connector & Generate Secret"
+                  busyText="Adding Business..."
+                  idleText="+ Add Business"
                 />
               </button>
             </form>
 
-            <div className="grid sm:grid-cols-2 gap-3">
+            {/* Mobile (< 768px): 3-Tier Cards */}
+            <div className="block md:hidden space-y-3">
               {loadingPartners && partners.length === 0 ? (
-                <div className="sm:col-span-2">
-                  <CardGridSkeleton count={2} label="Loading partner connectors..." />
-                </div>
-              ) : partners.length === 0 ? (
-                <div className="sm:col-span-2 bg-white dark:bg-slate-900 rounded-2xl border border-dashed border-gray-300 dark:border-slate-700 p-6 text-center text-xs text-gray-500">
-                  No Partner Connectors registered yet. Register any SaaS platform above to generate a signed Partner Secret and workspace.
+                <CardGridSkeleton count={2} label="Loading businesses..." />
+              ) : paginatedPartners.length === 0 ? (
+                <div className="bg-white dark:bg-slate-900 rounded-2xl border border-dashed border-gray-300 dark:border-slate-700 p-6 text-center text-xs text-gray-500">
+                  No businesses registered yet. Add a business above to get started.
                 </div>
               ) : (
-                partners.map((p) => (
-                  <div
-                    key={p.id}
-                    className="bg-white dark:bg-slate-900 rounded-2xl border border-gray-200 dark:border-slate-800 p-4 space-y-2.5"
-                  >
-                    <div className="flex items-start justify-between gap-2">
-                      <div>
-                        <div className="flex items-center gap-2">
-                          <span className="font-extrabold text-sm">{p.name}</span>
-                          <span className="px-2 py-0.5 rounded-full bg-slate-100 dark:bg-slate-800 font-mono text-[10px] font-bold">
-                            {p.slug}
-                          </span>
-                          <span
-                            className={`px-2 py-0.5 rounded-full text-[10px] font-bold uppercase ${
-                              p.status === "active"
-                                ? "bg-emerald-100 text-emerald-800 dark:bg-emerald-950/60 dark:text-emerald-200"
-                                : p.status === "pending_review"
-                                ? "bg-amber-100 text-amber-800 dark:bg-amber-950/60 dark:text-amber-200"
-                                : "bg-slate-200 text-slate-700"
-                            }`}
-                          >
-                            {p.status === "pending_review" ? "Pending Approval" : p.status}
-                          </span>
-                        </div>
-                        <p className="text-[11px] text-gray-500 font-mono mt-0.5">
-                          Secret: {p.secret_preview} | {p.tenant_count} store(s) | AI: {p.unified_assistant_name || "Lina"} | Widget: {p.widget_enabled === false ? "Paused" : "Active"}
-                        </p>
-                        <div className="flex flex-wrap items-center gap-1.5 mt-1">
-                          <span
-                            className={`px-2 py-0.5 rounded-full text-[10px] font-bold ${
-                              p.has_vault_pin
-                                ? "bg-emerald-50 text-emerald-700 border border-emerald-200"
-                                : "bg-slate-100 text-slate-600 border border-slate-200"
-                            }`}
-                          >
-                            {p.has_vault_pin ? "Vault Passcode Set" : "Vault Passcode Not Set"}
-                          </span>
-                          {p.vault_reset_requested && (
-                            <span className="px-2 py-0.5 rounded-full text-[10px] font-extrabold bg-amber-100 text-amber-900 border border-amber-300">
-                              Passcode Reset Requested
-                            </span>
-                          )}
-                        </div>
-                      </div>
-                    </div>
-                    {p.api_base_url && (
-                      <div className="text-[11px] text-gray-500 truncate">
-                        Base URL: <span className="font-mono">{p.api_base_url}</span>
-                      </div>
-                    )}
-                    {/* Business Owners Management */}
-                    <div className="rounded-xl bg-slate-50 dark:bg-slate-800/60 border border-gray-200 dark:border-slate-700/80 p-2.5 space-y-2">
-                      <div className="flex items-center justify-between gap-2">
-                        <span className="text-[10px] font-extrabold uppercase text-gray-500">
-                          Business Owners ({(p.owners || []).length})
-                        </span>
-                        {p.primary_owner_email && (
-                          <span className="text-[10px] font-semibold text-indigo-700 dark:text-indigo-300 truncate">
-                            Primary Email: {p.primary_owner_email}
-                          </span>
-                        )}
-                      </div>
-                      <div className="flex flex-wrap gap-1.5">
-                        {(p.owners || []).map((o) => (
-                          <span
-                            key={o.user_id}
-                            className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-full text-[11px] font-semibold bg-white dark:bg-slate-900 border border-gray-200 dark:border-slate-700"
-                          >
-                            <span>{o.full_name || o.email}</span>
-                            {o.is_primary && (
-                              <span className="px-1.5 py-0 rounded-full text-[9px] font-black uppercase bg-indigo-100 text-indigo-800">
-                                Primary
-                              </span>
-                            )}
-                            {!o.is_primary && (
-                              <button
-                                type="button"
-                                title="Remove Co-Owner"
-                                disabled={removingOwnerKey === `${p.slug}:${o.user_id}`}
-                                onClick={() => {
-                                  setAdminConfirmNotes("");
-                                  setAdminConfirm({
-                                    title: `Remove Co-Owner "${o.full_name || o.email}"?`,
-                                    message: `Revoke Business Co-Owner access for ${o.email} on ${p.name}?`,
-                                    confirmLabel: "Yes, Remove",
-                                    tone: "rose",
-                                    onConfirm: async () => handleRemovePartnerOwner(p.slug, o.user_id),
-                                  });
-                                }}
-                                className="text-rose-500 hover:text-rose-700 font-black cursor-pointer disabled:opacity-50"
-                              >
-                                &times;
-                              </button>
-                            )}
-                          </span>
-                        ))}
-                      </div>
-                      <div className="flex items-center gap-1.5">
-                        <input
-                          type="email"
-                          value={ownerAssignEmails[p.slug] || ""}
-                          onChange={(e) =>
-                            setOwnerAssignEmails((prev) => ({ ...prev, [p.slug]: e.target.value }))
-                          }
-                          placeholder="Assign Business Owner email..."
-                          className="flex-1 bg-white dark:bg-slate-900 border border-gray-300 dark:border-slate-700 rounded-lg px-2.5 py-1 text-[11px]"
-                        />
-                        <button
-                          type="button"
-                          disabled={assigningOwnerSlug === p.slug || !(ownerAssignEmails[p.slug] || "").trim()}
-                          onClick={() => void handleAssignPartnerOwner(p.slug)}
-                          className="px-2.5 py-1 rounded-lg bg-sky-600 text-white text-[11px] font-bold cursor-pointer disabled:opacity-50"
-                        >
-                          <ButtonLoader busy={assigningOwnerSlug === p.slug} busyText="Adding..." idleText="+ Assign" />
-                        </button>
-                      </div>
-                    </div>
-                    <div className="flex flex-wrap gap-1.5 pt-1">
-                      {p.status === "pending_review" && (
-                        <button
-                          type="button"
-                          disabled={togglingPartnerSlug === p.slug}
-                          onClick={() => {
-                            setAdminConfirmNotes("");
-                            setAdminConfirm({
-                              title: `Approve Business "${p.name}"?`,
-                              message: `Activate "${p.name}" (${p.slug}) so the Business Owner can sync stores and connect APIs?`,
-                              confirmLabel: "Approve Business",
-                              tone: "emerald",
-                              onConfirm: async () => handlePartnerAction(p.slug, "approve"),
-                            });
-                          }}
-                          className="px-2.5 py-1 rounded-lg bg-emerald-600 text-white text-[11px] font-bold cursor-pointer disabled:opacity-60"
-                        >
-                          Approve Business
-                        </button>
-                      )}
-                      {(p.tenants_sync_url || p.api_base_url) && p.status === "active" && (
-                        <button
-                          type="button"
-                          disabled={syncingPartnerSlug === p.slug}
-                          onClick={() => void handlePartnerAction(p.slug, "sync")}
-                          className="px-2.5 py-1 rounded-lg bg-indigo-600 text-white text-[11px] font-bold cursor-pointer disabled:opacity-60"
-                        >
-                          <ButtonLoader busy={syncingPartnerSlug === p.slug} busyText="Syncing..." idleText="Sync Stores" />
-                        </button>
-                      )}
-                      <button
-                        type="button"
-                        disabled={!p.primary_owner_email || resettingVaultSlug === p.slug}
-                        title={!p.primary_owner_email ? "Assign a Primary Owner email first" : undefined}
-                        onClick={() => {
-                          setAdminConfirmNotes("");
-                          setAdminConfirm({
-                            title: `Send New Vault Passcode for ${p.name}?`,
-                            message: `Generate a fresh Security Vault Passcode and email it strictly to Primary Owner (${p.primary_owner_email || "No email set"})?`,
-                            confirmLabel: "Email New Passcode",
-                            tone: "indigo",
-                            onConfirm: async () => handleResetVaultPasscode(p.slug, p.name),
-                          });
-                        }}
-                        className="px-2.5 py-1 rounded-lg bg-indigo-50 dark:bg-indigo-950/50 text-indigo-700 dark:text-indigo-200 border border-indigo-200 dark:border-indigo-500/40 text-[11px] font-bold cursor-pointer disabled:opacity-50"
-                      >
-                        <ButtonLoader
-                          busy={resettingVaultSlug === p.slug}
-                          busyText="Sending..."
-                          idleText={p.vault_reset_requested ? "Approve Vault Reset" : "Email New Vault Passcode"}
-                        />
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() =>
-                          setPrimaryOwnerModal({
-                            slug: p.slug,
-                            name: p.name,
-                            currentEmail: p.primary_owner_email || "",
-                            newEmail: p.primary_owner_email || "",
-                            fullName: p.primary_owner_name || "",
-                            updateExistingEmail: Boolean(p.owner_user_id),
-                          })
-                        }
-                        className="px-2.5 py-1 rounded-lg bg-sky-50 dark:bg-sky-950/50 text-sky-700 dark:text-sky-200 border border-sky-200 dark:border-sky-500/40 text-[11px] font-bold cursor-pointer"
-                      >
-                        Update Primary Email
-                      </button>
-                      <button
-                        type="button"
-                        disabled={!p.primary_owner_email}
-                        title={!p.primary_owner_email ? "Assign a Primary Owner email first" : undefined}
-                        onClick={() =>
-                          setNotifyOwnerModal({
-                            slug: p.slug,
-                            name: p.name,
-                            ownerEmail: p.primary_owner_email || "",
-                            subject: `Important notice regarding ${p.name}`,
-                            message: "",
-                          })
-                        }
-                        className="px-2.5 py-1 rounded-lg bg-emerald-50 dark:bg-emerald-950/50 text-emerald-700 dark:text-emerald-200 border border-emerald-200 dark:border-emerald-500/40 text-[11px] font-bold cursor-pointer disabled:opacity-50"
-                      >
-                        Notify Owner
-                      </button>
-                      <button
-                        type="button"
-                        disabled={rotatingSlug === p.slug}
-                        onClick={() => {
-                          setAdminConfirmNotes("");
-                          setAdminConfirm({
-                            title: `Rotate Secret for ${p.name}?`,
-                            message: `Generating a new secret will immediately invalidate the previous Partner Secret for "${p.slug}". Update the partner app right after.`,
-                            confirmLabel: "Rotate Secret",
-                            tone: "amber",
-                            onConfirm: async () => handlePartnerAction(p.slug, "rotate"),
-                          });
-                        }}
-                        className="px-2.5 py-1 rounded-lg bg-gray-100 dark:bg-slate-800 text-[11px] font-bold cursor-pointer disabled:opacity-50"
-                      >
-                        <ButtonLoader busy={rotatingSlug === p.slug} busyText="Rotating..." idleText="Rotate Secret" />
-                      </button>
-                      <button
-                        type="button"
-                        disabled={togglingPartnerSlug === p.slug}
-                        onClick={() => {
-                          const pausing = p.status === "active";
-                          setAdminConfirmNotes("");
-                          setAdminConfirm({
-                            title: pausing ? `Pause Partner "${p.name}"?` : `Activate Partner "${p.name}"?`,
-                            message: pausing
-                              ? `Pausing "${p.slug}" stops external sync/SSO requests from this connector.`
-                              : `Re-activate Partner Connector "${p.slug}"?`,
-                            confirmLabel: pausing ? "Yes, Pause" : "Yes, Activate",
-                            tone: pausing ? "amber" : "emerald",
-                            onConfirm: async () => handlePartnerAction(p.slug, "toggle", p.status),
-                          });
-                        }}
-                        className="px-2.5 py-1 rounded-lg bg-gray-100 dark:bg-slate-800 text-[11px] font-bold cursor-pointer disabled:opacity-50"
-                      >
-                        <ButtonLoader
-                          busy={togglingPartnerSlug === p.slug}
-                          busyText="Updating..."
-                          idleText={p.status === "active" ? "Pause" : "Activate"}
-                        />
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() =>
-                          setExpandedBusinessSlugs((prev) => ({
-                            ...prev,
-                            [p.slug]: !prev[p.slug],
-                          }))
-                        }
-                        className="px-2.5 py-1 rounded-lg bg-sky-50 dark:bg-sky-950/50 text-sky-700 dark:text-sky-200 border border-sky-200 dark:border-sky-500/40 text-[11px] font-bold cursor-pointer"
-                      >
-                        {expandedBusinessSlugs[p.slug]
-                          ? `Hide Stores (${tenants.filter((t) => (t.partner_slug || "").toLowerCase() === p.slug.toLowerCase()).length})`
-                          : `Show Stores (${tenants.filter((t) => (t.partner_slug || "").toLowerCase() === p.slug.toLowerCase()).length})`}
-                      </button>
-                      <button
-                        type="button"
-                        disabled={deletingPartnerSlug === p.slug}
-                        onClick={() => {
-                          setAdminConfirmNotes("");
-                          setAdminConfirm({
-                            title: `Delete Partner "${p.name}"?`,
-                            message: `Permanently delete Partner Connector "${p.slug}"? Sync/SSO integrations using this slug will stop working.`,
-                            confirmLabel: "Yes, Delete Partner",
-                            tone: "rose",
-                            onConfirm: async () => handlePartnerAction(p.slug, "delete"),
-                          });
-                        }}
-                        className="px-2.5 py-1 rounded-lg bg-rose-50 dark:bg-rose-950/40 text-rose-700 dark:text-rose-300 text-[11px] font-bold cursor-pointer disabled:opacity-50"
-                      >
-                        <ButtonLoader busy={deletingPartnerSlug === p.slug} busyText="Deleting..." idleText="Delete" />
-                      </button>
-                    </div>
-                    {expandedBusinessSlugs[p.slug] && (() => {
-                      const childStores = tenants.filter(
-                        (t) => (t.partner_slug || "").toLowerCase() === p.slug.toLowerCase()
-                      );
-                      return (
-                        <div className="mt-2 rounded-xl border border-gray-200 dark:border-slate-700 bg-gray-50/70 dark:bg-slate-800/40 overflow-hidden">
-                          {childStores.length === 0 ? (
-                            <div className="p-3 text-[11px] text-gray-500 dark:text-slate-400">
-                              No stores synced or registered under {p.name} yet.
-                            </div>
-                          ) : (
-                            <div className="overflow-x-auto">
-                              <table className="w-full text-left text-[11px]">
-                                <thead className="bg-gray-100 dark:bg-slate-800 text-[10px] uppercase text-gray-500 dark:text-slate-300">
-                                  <tr>
-                                    <th className="p-2.5">Store</th>
-                                    <th className="p-2.5">Owner</th>
-                                    <th className="p-2.5">Plan &amp; Status</th>
-                                    <th className="p-2.5">Usage</th>
-                                    <th className="p-2.5">Actions</th>
-                                  </tr>
-                                </thead>
-                                <tbody className="divide-y divide-gray-200/70 dark:divide-slate-700/70">
-                                  {childStores.map((st) => (
-                                    <tr key={st.id}>
-                                      <td className="p-2.5">
-                                        <div className="font-bold text-gray-900 dark:text-white">#{st.id} {st.name}</div>
-                                        <div className="text-[10px] text-gray-500 font-mono">#{st.store_code}</div>
-                                      </td>
-                                      <td className="p-2.5">
-                                        <div>{st.owner_name || "Unclaimed"}</div>
-                                        <div className="text-[10px] text-gray-500">{st.owner_email || "Not linked"}</div>
-                                      </td>
-                                      <td className="p-2.5">
-                                        <span className="uppercase font-bold">{st.plan_tier}</span> ·{" "}
-                                        <span className={st.status === "active" && st.ai_enabled ? "text-emerald-700 dark:text-emerald-300 font-bold" : "text-amber-700 dark:text-amber-300 font-bold"}>
-                                          {st.status !== "active" ? st.status : st.ai_enabled ? "AI Active" : "Plan Locked"}
+                paginatedPartners.map((p) => {
+                  const ownersList = (p.owners || []).map((o) => o.full_name || o.email).filter(Boolean);
+                  const badge: MobileCardBadge =
+                    p.status === "pending_review"
+                      ? { label: "Pending Approval", variant: "amber" }
+                      : p.status === "active"
+                      ? { label: "Active", variant: "emerald" }
+                      : { label: "Paused", variant: "red" };
+                  const initials = (p.name || "BZ")
+                    .split(/\s+/)
+                    .slice(0, 2)
+                    .map((w) => w[0]?.toUpperCase() || "")
+                    .join("");
+                  return (
+                    <ResponsiveMobileCard
+                      key={p.id}
+                      avatar={<span className="text-xs font-black">{initials || "BZ"}</span>}
+                      title={p.name}
+                      subtitle={`${p.slug} · ${p.tenant_count} store(s)`}
+                      badge={badge}
+                      rows={[
+                        { label: "Owner(s)", value: ownersList.join(", ") || p.primary_owner_name || "Unassigned" },
+                        { label: "Email", value: p.primary_owner_email || "Not set" },
+                        { label: "Phone", value: p.whatsapp_number || "Not set" },
+                      ]}
+                      extraActions={[
+                        {
+                          label: "View Business",
+                          variant: "primary" as const,
+                          onClick: () => setViewingBusinessSlug(p.slug),
+                        },
+                      ]}
+                    />
+                  );
+                })
+              )}
+              <div className="rounded-2xl overflow-hidden border border-gray-200 dark:border-slate-800">
+                <Pagination
+                  currentPage={safePartnerPage}
+                  totalItems={partners.length}
+                  pageSize={partnerPageSize}
+                  onPageChange={setPartnerPage}
+                  onPageSizeChange={(sz) => {
+                    setPartnerPageSize(sz);
+                    setPartnerPage(1);
+                  }}
+                  itemName="businesses"
+                />
+              </div>
+            </div>
+
+            {/* Desktop (>= 768px): Clean Table + Pagination */}
+            <div className="hidden md:block bg-white dark:bg-slate-900 rounded-2xl border border-gray-200 dark:border-slate-800 overflow-hidden">
+              {loadingPartners && partners.length === 0 ? (
+                <TableSectionSkeleton rows={4} cols={5} label="Loading businesses..." />
+              ) : partners.length === 0 ? (
+                <div className="p-8 text-center text-xs text-gray-500">
+                  No businesses registered yet. Add a business above to get started.
+                </div>
+              ) : (
+                <>
+                  <div className="overflow-x-auto">
+                    <table className="w-full text-left text-xs">
+                      <thead className="bg-gray-50 dark:bg-slate-800/70 text-[11px] uppercase text-gray-500 dark:text-slate-300">
+                        <tr>
+                          <th className="p-3.5">Business</th>
+                          <th className="p-3.5">Owner(s)</th>
+                          <th className="p-3.5">Email &amp; Phone</th>
+                          <th className="p-3.5">Status &amp; Vault</th>
+                          <th className="p-3.5 text-right">Actions</th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-gray-100 dark:divide-slate-800">
+                        {paginatedPartners.map((p) => {
+                          const owners = p.owners || [];
+                          return (
+                            <tr key={p.id} className="hover:bg-gray-50/70 dark:hover:bg-slate-800/40">
+                              <td className="p-3.5">
+                                <div className="font-extrabold text-sm text-gray-900 dark:text-white flex items-center gap-2">
+                                  <span>{p.name}</span>
+                                  <span className="px-2 py-0.5 rounded-full bg-slate-100 dark:bg-slate-800 font-mono text-[10px] font-bold text-slate-700 dark:text-slate-300">
+                                    {p.slug}
+                                  </span>
+                                </div>
+                                <div className="text-[11px] text-gray-500 mt-0.5">
+                                  {p.tenant_count} store(s) · AI: {p.unified_assistant_name || "Lina"}
+                                </div>
+                              </td>
+                              <td className="p-3.5">
+                                {owners.length === 0 ? (
+                                  <span className="text-gray-400">No owner assigned</span>
+                                ) : (
+                                  <div className="space-y-1">
+                                    {owners.map((o) => (
+                                      <div key={o.user_id} className="flex items-center gap-1.5">
+                                        <span className="font-semibold text-gray-900 dark:text-white">
+                                          {o.full_name || o.email}
                                         </span>
-                                      </td>
-                                      <td className="p-2.5">
-                                        {st.messages_this_month} msgs · {st.staff_count} staff
-                                      </td>
-                                      <td className="p-2.5">
-                                        <div className="flex flex-wrap gap-1.5">
-                                          <button
-                                            type="button"
-                                            disabled={!canOpenAnyStore}
-                                            title={!canOpenAnyStore ? "Disabled in Super Admin Roles & Permissions" : `Open ${st.name}`}
-                                            onClick={() => {
-                                              if (!canOpenAnyStore) return;
-                                              window.location.href = `/?biz=${st.id}`;
-                                            }}
-                                            className="px-2 py-0.5 rounded-md bg-sky-100 dark:bg-sky-950/60 text-sky-800 dark:text-sky-200 font-bold cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed"
-                                          >
-                                            Open Store
-                                          </button>
-                                          <button
-                                            type="button"
-                                            onClick={() => setEditingTenant(st)}
-                                            className="px-2 py-0.5 rounded-md bg-indigo-100 dark:bg-indigo-950/60 text-indigo-800 dark:text-indigo-200 font-bold cursor-pointer"
-                                          >
-                                            Edit
-                                          </button>
-                                        </div>
-                                      </td>
-                                    </tr>
-                                  ))}
-                                </tbody>
-                              </table>
-                            </div>
-                          )}
-                        </div>
-                      );
-                    })()}
+                                        {o.is_primary && (
+                                          <span className="px-1.5 py-0 rounded-full text-[9px] font-black uppercase bg-indigo-100 text-indigo-800 dark:bg-indigo-950/60 dark:text-indigo-200">
+                                            Primary
+                                          </span>
+                                        )}
+                                      </div>
+                                    ))}
+                                  </div>
+                                )}
+                              </td>
+                              <td className="p-3.5">
+                                <div className="text-gray-900 dark:text-white font-medium">
+                                  {p.primary_owner_email || "No primary email"}
+                                </div>
+                                <div className="text-[11px] text-gray-500 font-mono mt-0.5">
+                                  {p.whatsapp_number || "No WhatsApp number"}
+                                </div>
+                              </td>
+                              <td className="p-3.5">
+                                <div className="flex flex-wrap items-center gap-1.5">
+                                  <span
+                                    className={`px-2 py-0.5 rounded-full text-[10px] font-bold uppercase ${
+                                      p.status === "active"
+                                        ? "bg-emerald-100 text-emerald-800 dark:bg-emerald-950/60 dark:text-emerald-200"
+                                        : p.status === "pending_review"
+                                        ? "bg-amber-100 text-amber-800 dark:bg-amber-950/60 dark:text-amber-200"
+                                        : "bg-rose-100 text-rose-800 dark:bg-rose-950/60 dark:text-rose-200"
+                                    }`}
+                                  >
+                                    {p.status === "pending_review" ? "Pending" : p.status}
+                                  </span>
+                                  <span
+                                    className={`px-2 py-0.5 rounded-full text-[10px] font-bold ${
+                                      p.has_vault_pin
+                                        ? "bg-emerald-50 text-emerald-700 border border-emerald-200 dark:bg-emerald-950/30 dark:text-emerald-300 dark:border-emerald-800"
+                                        : "bg-slate-100 text-slate-600 border border-slate-200 dark:bg-slate-800 dark:text-slate-300 dark:border-slate-700"
+                                    }`}
+                                  >
+                                    {p.has_vault_pin ? "Vault Set" : "Vault Not Set"}
+                                  </span>
+                                  {p.vault_reset_requested && (
+                                    <span className="px-2 py-0.5 rounded-full text-[10px] font-extrabold bg-amber-100 text-amber-900 border border-amber-300">
+                                      Reset Requested
+                                    </span>
+                                  )}
+                                </div>
+                              </td>
+                              <td className="p-3.5 text-right">
+                                <button
+                                  type="button"
+                                  onClick={() => setViewingBusinessSlug(p.slug)}
+                                  className="px-3.5 py-1.5 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-extrabold cursor-pointer whitespace-nowrap"
+                                >
+                                  View Business
+                                </button>
+                              </td>
+                            </tr>
+                          );
+                        })}
+                      </tbody>
+                    </table>
                   </div>
-                ))
+                  <Pagination
+                    currentPage={safePartnerPage}
+                    totalItems={partners.length}
+                    pageSize={partnerPageSize}
+                    onPageChange={setPartnerPage}
+                    onPageSizeChange={(sz) => {
+                      setPartnerPageSize(sz);
+                      setPartnerPage(1);
+                    }}
+                    itemName="businesses"
+                  />
+                </>
               )}
             </div>
           </div>
@@ -5081,6 +4910,366 @@ export default function SuperAdminPage() {
           </form>
         </div>
       )}
+
+      {viewingBusiness && (() => {
+        const p = viewingBusiness;
+        const childStores = tenants.filter(
+          (t) => (t.partner_slug || "").toLowerCase() === p.slug.toLowerCase()
+        );
+        return (
+          <div className="fixed inset-0 z-50 bg-black/50 backdrop-blur-xs flex items-center justify-center p-4">
+            <div
+              role="dialog"
+              aria-modal="true"
+              className="w-full max-w-3xl max-h-[90vh] overflow-y-auto rounded-2xl bg-white dark:bg-slate-900 border border-gray-200 dark:border-slate-700 shadow-2xl p-5 space-y-4"
+            >
+              <div className="flex items-start justify-between gap-3 border-b border-gray-100 dark:border-slate-800 pb-3">
+                <div>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <h3 className="text-base font-extrabold text-gray-900 dark:text-white">{p.name}</h3>
+                    <span className="px-2 py-0.5 rounded-full bg-slate-100 dark:bg-slate-800 font-mono text-[10px] font-bold">
+                      {p.slug}
+                    </span>
+                    <span
+                      className={`px-2 py-0.5 rounded-full text-[10px] font-bold uppercase ${
+                        p.status === "active"
+                          ? "bg-emerald-100 text-emerald-800 dark:bg-emerald-950/60 dark:text-emerald-200"
+                          : p.status === "pending_review"
+                          ? "bg-amber-100 text-amber-800 dark:bg-amber-950/60 dark:text-amber-200"
+                          : "bg-rose-100 text-rose-800 dark:bg-rose-950/60 dark:text-rose-200"
+                      }`}
+                    >
+                      {p.status === "pending_review" ? "Pending Approval" : p.status}
+                    </span>
+                  </div>
+                  <p className="text-[11px] text-gray-500 font-mono mt-1">
+                    Secret: {p.secret_preview} · {childStores.length} store(s) · AI: {p.unified_assistant_name || "Lina"} · Widget: {p.widget_enabled === false ? "Paused" : "Active"}
+                  </p>
+                  {p.api_base_url && (
+                    <p className="text-[11px] text-gray-500 mt-0.5 truncate">
+                      Website / Base URL: <span className="font-mono">{p.api_base_url}</span>
+                    </p>
+                  )}
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setViewingBusinessSlug(null)}
+                  aria-label="Close modal"
+                  className="text-gray-400 hover:text-gray-700 dark:hover:text-white text-sm font-bold cursor-pointer"
+                >
+                  ✕
+                </button>
+              </div>
+
+              {/* Business Owners Management */}
+              <div className="rounded-xl bg-slate-50 dark:bg-slate-800/60 border border-gray-200 dark:border-slate-700/80 p-3 space-y-2">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <span className="text-[11px] font-extrabold uppercase text-gray-600 dark:text-slate-300">
+                    Business Owners ({(p.owners || []).length})
+                  </span>
+                  {p.primary_owner_email && (
+                    <span className="text-[11px] font-semibold text-indigo-700 dark:text-indigo-300">
+                      Primary Email: {p.primary_owner_email}
+                    </span>
+                  )}
+                </div>
+                <div className="flex flex-wrap gap-1.5">
+                  {(p.owners || []).map((o) => (
+                    <span
+                      key={o.user_id}
+                      className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-xs font-semibold bg-white dark:bg-slate-900 border border-gray-200 dark:border-slate-700"
+                    >
+                      <span>{o.full_name || o.email}</span>
+                      {o.is_primary && (
+                        <span className="px-1.5 py-0 rounded-full text-[9px] font-black uppercase bg-indigo-100 text-indigo-800">
+                          Primary
+                        </span>
+                      )}
+                      {!o.is_primary && (
+                        <button
+                          type="button"
+                          title="Remove Co-Owner"
+                          disabled={removingOwnerKey === `${p.slug}:${o.user_id}`}
+                          onClick={() => {
+                            setAdminConfirmNotes("");
+                            setAdminConfirm({
+                              title: `Remove Co-Owner "${o.full_name || o.email}"?`,
+                              message: `Revoke Business Co-Owner access for ${o.email} on ${p.name}?`,
+                              confirmLabel: "Yes, Remove",
+                              tone: "rose",
+                              onConfirm: async () => handleRemovePartnerOwner(p.slug, o.user_id),
+                            });
+                          }}
+                          className="text-rose-500 hover:text-rose-700 font-black cursor-pointer disabled:opacity-50"
+                        >
+                          &times;
+                        </button>
+                      )}
+                    </span>
+                  ))}
+                </div>
+                <div className="flex items-center gap-2 pt-1">
+                  <input
+                    type="email"
+                    value={ownerAssignEmails[p.slug] || ""}
+                    onChange={(e) =>
+                      setOwnerAssignEmails((prev) => ({ ...prev, [p.slug]: e.target.value }))
+                    }
+                    placeholder="Assign Business Owner email..."
+                    className="flex-1 bg-white dark:bg-slate-900 border border-gray-300 dark:border-slate-700 rounded-xl px-3 py-1.5 text-xs"
+                  />
+                  <button
+                    type="button"
+                    disabled={assigningOwnerSlug === p.slug || !(ownerAssignEmails[p.slug] || "").trim()}
+                    onClick={() => void handleAssignPartnerOwner(p.slug)}
+                    className="px-3 py-1.5 rounded-xl bg-sky-600 hover:bg-sky-700 text-white text-xs font-bold cursor-pointer disabled:opacity-50"
+                  >
+                    <ButtonLoader busy={assigningOwnerSlug === p.slug} busyText="Adding..." idleText="+ Assign" />
+                  </button>
+                </div>
+              </div>
+
+              {/* Business Actions */}
+              <div className="flex flex-wrap gap-2">
+                {p.status === "pending_review" && (
+                  <button
+                    type="button"
+                    disabled={togglingPartnerSlug === p.slug}
+                    onClick={() => {
+                      setAdminConfirmNotes("");
+                      setAdminConfirm({
+                        title: `Approve Business "${p.name}"?`,
+                        message: `Activate "${p.name}" (${p.slug}) so the Business Owner can sync stores and connect APIs?`,
+                        confirmLabel: "Approve Business",
+                        tone: "emerald",
+                        onConfirm: async () => handlePartnerAction(p.slug, "approve"),
+                      });
+                    }}
+                    className="px-3 py-1.5 rounded-xl bg-emerald-600 text-white text-xs font-bold cursor-pointer disabled:opacity-60"
+                  >
+                    Approve Business
+                  </button>
+                )}
+                {(p.tenants_sync_url || p.api_base_url) && p.status === "active" && (
+                  <button
+                    type="button"
+                    disabled={syncingPartnerSlug === p.slug}
+                    onClick={() => void handlePartnerAction(p.slug, "sync")}
+                    className="px-3 py-1.5 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-bold cursor-pointer disabled:opacity-60"
+                  >
+                    <ButtonLoader busy={syncingPartnerSlug === p.slug} busyText="Syncing..." idleText="Sync Stores" />
+                  </button>
+                )}
+                <button
+                  type="button"
+                  disabled={!p.primary_owner_email || resettingVaultSlug === p.slug}
+                  title={!p.primary_owner_email ? "Assign a Primary Owner email first" : undefined}
+                  onClick={() => {
+                    setAdminConfirmNotes("");
+                    setAdminConfirm({
+                      title: `Send New Vault Passcode for ${p.name}?`,
+                      message: `Generate a fresh Security Vault Passcode and email it strictly to Primary Owner (${p.primary_owner_email || "No email set"})?`,
+                      confirmLabel: "Email New Passcode",
+                      tone: "indigo",
+                      onConfirm: async () => handleResetVaultPasscode(p.slug, p.name),
+                    });
+                  }}
+                  className="px-3 py-1.5 rounded-xl bg-indigo-50 dark:bg-indigo-950/50 text-indigo-700 dark:text-indigo-200 border border-indigo-200 dark:border-indigo-500/40 text-xs font-bold cursor-pointer disabled:opacity-50"
+                >
+                  <ButtonLoader
+                    busy={resettingVaultSlug === p.slug}
+                    busyText="Sending..."
+                    idleText={p.vault_reset_requested ? "Approve Vault Reset" : "Email New Vault Passcode"}
+                  />
+                </button>
+                <button
+                  type="button"
+                  onClick={() =>
+                    setPrimaryOwnerModal({
+                      slug: p.slug,
+                      name: p.name,
+                      currentEmail: p.primary_owner_email || "",
+                      newEmail: p.primary_owner_email || "",
+                      fullName: p.primary_owner_name || "",
+                      updateExistingEmail: Boolean(p.owner_user_id),
+                    })
+                  }
+                  className="px-3 py-1.5 rounded-xl bg-sky-50 dark:bg-sky-950/50 text-sky-700 dark:text-sky-200 border border-sky-200 dark:border-sky-500/40 text-xs font-bold cursor-pointer"
+                >
+                  Update Primary Email
+                </button>
+                <button
+                  type="button"
+                  disabled={!p.primary_owner_email}
+                  title={!p.primary_owner_email ? "Assign a Primary Owner email first" : undefined}
+                  onClick={() =>
+                    setNotifyOwnerModal({
+                      slug: p.slug,
+                      name: p.name,
+                      ownerEmail: p.primary_owner_email || "",
+                      subject: `Important notice regarding ${p.name}`,
+                      message: "",
+                    })
+                  }
+                  className="px-3 py-1.5 rounded-xl bg-emerald-50 dark:bg-emerald-950/50 text-emerald-700 dark:text-emerald-200 border border-emerald-200 dark:border-emerald-500/40 text-xs font-bold cursor-pointer disabled:opacity-50"
+                >
+                  Notify Owner
+                </button>
+                <button
+                  type="button"
+                  disabled={rotatingSlug === p.slug}
+                  onClick={() => {
+                    setAdminConfirmNotes("");
+                    setAdminConfirm({
+                      title: `Rotate Secret for ${p.name}?`,
+                      message: `Generating a new secret will immediately invalidate the previous Secret for "${p.slug}". Update the business app right after.`,
+                      confirmLabel: "Rotate Secret",
+                      tone: "amber",
+                      onConfirm: async () => handlePartnerAction(p.slug, "rotate"),
+                    });
+                  }}
+                  className="px-3 py-1.5 rounded-xl bg-gray-100 dark:bg-slate-800 text-xs font-bold cursor-pointer disabled:opacity-50"
+                >
+                  <ButtonLoader busy={rotatingSlug === p.slug} busyText="Rotating..." idleText="Rotate Secret" />
+                </button>
+                <button
+                  type="button"
+                  disabled={togglingPartnerSlug === p.slug}
+                  onClick={() => {
+                    const pausing = p.status === "active";
+                    setAdminConfirmNotes("");
+                    setAdminConfirm({
+                      title: pausing ? `Pause "${p.name}"?` : `Activate "${p.name}"?`,
+                      message: pausing
+                        ? `Pausing "${p.slug}" stops external sync/SSO requests from this business.`
+                        : `Re-activate "${p.slug}"?`,
+                      confirmLabel: pausing ? "Yes, Pause" : "Yes, Activate",
+                      tone: pausing ? "amber" : "emerald",
+                      onConfirm: async () => handlePartnerAction(p.slug, "toggle", p.status),
+                    });
+                  }}
+                  className="px-3 py-1.5 rounded-xl bg-gray-100 dark:bg-slate-800 text-xs font-bold cursor-pointer disabled:opacity-50"
+                >
+                  <ButtonLoader
+                    busy={togglingPartnerSlug === p.slug}
+                    busyText="Updating..."
+                    idleText={p.status === "active" ? "Pause" : "Activate"}
+                  />
+                </button>
+                <button
+                  type="button"
+                  disabled={deletingPartnerSlug === p.slug}
+                  onClick={() => {
+                    setAdminConfirmNotes("");
+                    setAdminConfirm({
+                      title: `Delete "${p.name}"?`,
+                      message: `Permanently delete "${p.slug}"? Sync/SSO integrations using this slug will stop working.`,
+                      confirmLabel: "Yes, Delete Business",
+                      tone: "rose",
+                      onConfirm: async () => {
+                        await handlePartnerAction(p.slug, "delete");
+                        setViewingBusinessSlug(null);
+                      },
+                    });
+                  }}
+                  className="px-3 py-1.5 rounded-xl bg-rose-50 dark:bg-rose-950/40 text-rose-700 dark:text-rose-300 text-xs font-bold cursor-pointer disabled:opacity-50"
+                >
+                  <ButtonLoader busy={deletingPartnerSlug === p.slug} busyText="Deleting..." idleText="Delete" />
+                </button>
+              </div>
+
+              {/* Stores Under This Business */}
+              <div className="space-y-2 pt-2 border-t border-gray-100 dark:border-slate-800">
+                <div className="text-xs font-extrabold text-gray-800 dark:text-slate-100">
+                  Stores Under {p.name} ({childStores.length})
+                </div>
+                {childStores.length === 0 ? (
+                  <div className="rounded-xl border border-dashed border-gray-300 dark:border-slate-700 p-4 text-xs text-gray-500 text-center">
+                    No stores synced or registered under {p.name} yet.
+                  </div>
+                ) : (
+                  <div className="rounded-xl border border-gray-200 dark:border-slate-700 overflow-hidden">
+                    <div className="overflow-x-auto">
+                      <table className="w-full text-left text-xs">
+                        <thead className="bg-gray-50 dark:bg-slate-800 text-[10px] uppercase text-gray-500 dark:text-slate-300">
+                          <tr>
+                            <th className="p-2.5">Store</th>
+                            <th className="p-2.5">Owner</th>
+                            <th className="p-2.5">Plan &amp; Status</th>
+                            <th className="p-2.5">Actions</th>
+                          </tr>
+                        </thead>
+                        <tbody className="divide-y divide-gray-100 dark:divide-slate-800">
+                          {childStores.map((st) => (
+                            <tr key={st.id}>
+                              <td className="p-2.5">
+                                <div className="font-bold text-gray-900 dark:text-white flex items-center gap-1.5">
+                                  <span>#{st.id} {st.name}</span>
+                                  {st.is_claimed_by_me && (
+                                    <span className="px-1.5 py-0 rounded-full text-[9px] font-black bg-emerald-100 text-emerald-800">
+                                      My Store
+                                    </span>
+                                  )}
+                                </div>
+                                <div className="text-[10px] text-gray-500 font-mono">#{st.store_code}</div>
+                              </td>
+                              <td className="p-2.5">
+                                <div>{st.owner_name || "Unclaimed"}</div>
+                                <div className="text-[10px] text-gray-500">{st.owner_email || "Not linked"}</div>
+                              </td>
+                              <td className="p-2.5">
+                                <span className="uppercase font-bold">{st.plan_tier}</span> ·{" "}
+                                <span className={st.status === "active" && st.ai_enabled ? "text-emerald-700 dark:text-emerald-300 font-bold" : "text-amber-700 dark:text-amber-300 font-bold"}>
+                                  {st.status !== "active" ? st.status : st.ai_enabled ? "AI Active" : "Plan Locked"}
+                                </span>
+                              </td>
+                              <td className="p-2.5">
+                                <div className="flex flex-wrap gap-1.5">
+                                  <button
+                                    type="button"
+                                    disabled={!canOpenAnyStore}
+                                    title={!canOpenAnyStore ? "Disabled in Super Admin Roles & Permissions" : `Open ${st.name}`}
+                                    onClick={() => {
+                                      if (!canOpenAnyStore) return;
+                                      window.location.href = `/?biz=${st.id}`;
+                                    }}
+                                    className="px-2 py-1 rounded-lg bg-sky-100 dark:bg-sky-950/60 text-sky-800 dark:text-sky-200 font-bold cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed"
+                                  >
+                                    Open Store
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      setViewingBusinessSlug(null);
+                                      setEditingTenant(st);
+                                    }}
+                                    className="px-2 py-1 rounded-lg bg-indigo-100 dark:bg-indigo-950/60 text-indigo-800 dark:text-indigo-200 font-bold cursor-pointer"
+                                  >
+                                    Edit
+                                  </button>
+                                  {!st.is_claimed_by_me && (
+                                    <button
+                                      type="button"
+                                      onClick={() => setClaimStoreTarget(st)}
+                                      className="px-2 py-1 rounded-lg bg-teal-50 dark:bg-teal-950/50 text-teal-800 dark:text-teal-200 border border-teal-200 dark:border-teal-700/50 font-bold cursor-pointer"
+                                    >
+                                      Mark as My Store
+                                    </button>
+                                  )}
+                                </div>
+                              </td>
+                            </tr>
+                          ))}
+                        </tbody>
+                      </table>
+                    </div>
+                  </div>
+                )}
+              </div>
+            </div>
+          </div>
+        );
+      })()}
 
       <StorePasskeyModal
         open={Boolean(claimStoreTarget)}

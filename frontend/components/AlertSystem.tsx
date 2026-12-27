@@ -85,7 +85,7 @@ export function PopupAlertModal({
     <div
       className="fixed inset-0 z-[150] bg-slate-950/65 backdrop-blur-xs flex items-center justify-center p-4"
       onClick={() => {
-        if (!actionBusy) onClose();
+        if (!actionBusy) (onClose as () => void)();
       }}
     >
       <div
@@ -142,7 +142,7 @@ export function PopupAlertModal({
           <button
             type="button"
             disabled={actionBusy}
-            onClick={onClose}
+            onClick={() => (onClose as () => void)()}
             className={`w-full sm:w-auto flex-1 py-2.5 px-5 rounded-xl text-xs sm:text-sm font-extrabold shadow-sm transition cursor-pointer disabled:opacity-50 ${okBtn}`}
           >
             {alert.confirmLabel || "OK"}

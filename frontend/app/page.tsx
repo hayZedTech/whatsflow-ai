@@ -3842,7 +3842,7 @@ export default function WhatsFlowDashboard() {
                     const pLabel = b.partner_name || b.partner_slug;
                     return (
                       <option key={b.id} value={b.id}>
-                        #{idx + 1} {b.name} ({pLabel ? `${pLabel} · ` : ""}{formatIndustryLabel(b.industry)})
+                        #{idx + 1} {b.name} ({pLabel || formatIndustryLabel(b.industry)})
                       </option>
                     );
                   })

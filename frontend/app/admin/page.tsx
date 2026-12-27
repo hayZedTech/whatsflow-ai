@@ -1856,26 +1856,57 @@ export default function SuperAdminPage() {
                 Business Owner Console
               </button>
             )}
-            <button
-              type="button"
-              onClick={() => {
-                const targetUrl = myStores.length > 0 ? `/?biz=${myStores[0].id}` : "/";
-                const targetName = myStores.length > 0 ? myStores[0].name : "Store Owner Dashboard";
-                setAdminConfirmNotes("");
-                setAdminConfirm({
-                  title: "Switch to Store Dashboard?",
-                  message: `Leave Super Admin Console and open ${targetName}?`,
-                  confirmLabel: "Switch to Store",
-                  tone: "emerald",
-                  onConfirm: async () => {
-                    window.location.href = targetUrl;
-                  },
-                });
-              }}
-              className="px-3 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold cursor-pointer"
-            >
-              {myStores.length > 0 ? `My Store (${myStores[0].name})` : "My Store Dashboard"}
-            </button>
+            {myStores.length > 1 ? (
+              <select
+                value=""
+                aria-label="Switch to one of my stores"
+                onChange={(e) => {
+                  const pickedId = Number(e.target.value);
+                  if (!pickedId) return;
+                  const picked = myStores.find((s) => s.id === pickedId);
+                  if (!picked) return;
+                  setAdminConfirmNotes("");
+                  setAdminConfirm({
+                    title: `Open "${picked.name}"?`,
+                    message: `Leave Super Admin Console and open ${picked.name}?`,
+                    confirmLabel: "Open Store",
+                    tone: "emerald",
+                    onConfirm: async () => {
+                      window.location.href = `/?biz=${picked.id}`;
+                    },
+                  });
+                }}
+                className="px-3 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold cursor-pointer max-w-[230px]"
+              >
+                <option value="">My Stores ({myStores.length}) ▾</option>
+                {myStores.map((s) => (
+                  <option key={s.id} value={s.id} className="bg-white text-gray-900">
+                    {s.name}{s.store_code ? ` (#${s.store_code})` : ""}
+                  </option>
+                ))}
+              </select>
+            ) : (
+              <button
+                type="button"
+                onClick={() => {
+                  const targetUrl = myStores.length > 0 ? `/?biz=${myStores[0].id}` : "/";
+                  const targetName = myStores.length > 0 ? myStores[0].name : "Store Owner Dashboard";
+                  setAdminConfirmNotes("");
+                  setAdminConfirm({
+                    title: "Switch to Store Dashboard?",
+                    message: `Leave Super Admin Console and open ${targetName}?`,
+                    confirmLabel: "Switch to Store",
+                    tone: "emerald",
+                    onConfirm: async () => {
+                      window.location.href = targetUrl;
+                    },
+                  });
+                }}
+                className="px-3 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold cursor-pointer"
+              >
+                {myStores.length > 0 ? `My Store (${myStores[0].name})` : "My Store Dashboard"}
+              </button>
+            )}
             {(authStatus?.is_business_owner || myBusinesses.length > 0) && (
               <button
                 type="button"

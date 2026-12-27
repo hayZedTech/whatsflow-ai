@@ -228,6 +228,7 @@ export default function BusinessOwnerPortalPage() {
     store: BusinessStoreRow;
     mode: "claim" | "verify_open";
   } | null>(null);
+  const [myPersonalStores, setMyPersonalStores] = useState<{ id: number; name: string; store_code?: string }[]>([]);
 
   // Vault-locked AI Brain & Public Knowledge state
   const [cfgKnowledgeHookUrl, setCfgKnowledgeHookUrl] = useState("");
@@ -440,6 +441,18 @@ export default function BusinessOwnerPortalPage() {
           return;
         }
         setAuthenticated(true);
+        if ((stData.user?.active_ai_store_count || 0) > 0) {
+          void apiFetch("/api/v1/businesses")
+            .then(async (r) => (r.ok ? r.json() : []))
+            .then((rows) => {
+              if (reqEpoch === portalReqEpochRef.current && Array.isArray(rows)) {
+                setMyPersonalStores(rows);
+              }
+            })
+            .catch(() => {});
+        } else {
+          setMyPersonalStores([]);
+        }
         const res = await apiFetch("/api/v1/business-portal/businesses");
         if (!res.ok) {
           const err = await res.json().catch(() => ({}));
@@ -1553,24 +1566,56 @@ export default function BusinessOwnerPortalPage() {
             )}
 
             {hasStoreAccess && (
-              <button
-                type="button"
-                onClick={() => {
-                  setConfirmNotes("");
-                  setConfirmState({
-                    title: "Switch to Store Workspace?",
-                    message: "Switch from Business Owner Console to your personal Store Owner Workspace?",
-                    confirmLabel: "Open Store Workspace",
-                    tone: "emerald",
-                    onConfirm: async () => {
-                      window.location.href = "/";
-                    },
-                  });
-                }}
-                className="px-3 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold cursor-pointer"
-              >
-                My Store Workspace
-              </button>
+              myPersonalStores.length > 1 ? (
+                <select
+                  value=""
+                  aria-label="Switch to one of my stores"
+                  onChange={(e) => {
+                    const pickedId = Number(e.target.value);
+                    if (!pickedId) return;
+                    const picked = myPersonalStores.find((s) => s.id === pickedId);
+                    if (!picked) return;
+                    setConfirmNotes("");
+                    setConfirmState({
+                      title: `Open "${picked.name}"?`,
+                      message: `Switch from Business Owner Console to ${picked.name}?`,
+                      confirmLabel: "Open Store Workspace",
+                      tone: "emerald",
+                      onConfirm: async () => {
+                        window.location.href = `/?biz=${picked.id}`;
+                      },
+                    });
+                  }}
+                  className="px-3 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold cursor-pointer max-w-[230px]"
+                >
+                  <option value="">My Stores ({myPersonalStores.length}) ▾</option>
+                  {myPersonalStores.map((s) => (
+                    <option key={s.id} value={s.id} className="bg-white text-gray-900">
+                      {s.name}{s.store_code ? ` (#${s.store_code})` : ""}
+                    </option>
+                  ))}
+                </select>
+              ) : (
+                <button
+                  type="button"
+                  onClick={() => {
+                    const targetUrl = myPersonalStores.length === 1 ? `/?biz=${myPersonalStores[0].id}` : "/";
+                    setConfirmNotes("");
+                    setConfirmState({
+                      title: "Switch to Store Workspace?",
+                      message: "Switch from Business Owner Console to your personal Store Owner Workspace?",
+                      confirmLabel: "Open Store Workspace",
+                      tone: "emerald",
+                      onConfirm: async () => {
+                        window.location.href = targetUrl;
+                      },
+                    });
+                  }}
+                  className="px-3 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold cursor-pointer"
+                >
+                  {myPersonalStores.length === 1 ? `My Store (${myPersonalStores[0].name})` : "My Store Workspace"}
+                </button>
+              )
             )}
 
             <button

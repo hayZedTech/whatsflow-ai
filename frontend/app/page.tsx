@@ -3650,20 +3650,20 @@ export default function WhatsFlowDashboard() {
     <div className="min-h-screen bg-gray-50 dark:bg-slate-950 text-gray-900 dark:text-white pb-10 overflow-x-hidden">
       {/* Sticky Top Header */}
       <header className="sticky top-0 z-30 bg-white/95 dark:bg-slate-900/95 backdrop-blur border-b border-gray-200 dark:border-slate-700/80">
-        <div className="max-w-6xl mx-auto px-3 sm:px-6 py-3 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2.5">
-          <div className="flex items-center justify-between gap-2 min-w-0">
-            <div className="flex items-center gap-2.5 min-w-0 flex-1">
+        <div className="max-w-6xl mx-auto px-3 sm:px-6 py-3 flex flex-col md:flex-row md:items-center md:justify-between gap-2.5">
+          <div className="flex items-center justify-between gap-2 shrink-0">
+            <div className="flex items-center gap-2.5 shrink-0">
               <div className="w-9 h-9 rounded-xl bg-emerald-600 text-white flex items-center justify-center font-black text-base shadow-xs shrink-0">
                 W
               </div>
-              <div className="min-w-0 flex-1">
+              <div className="shrink-0">
                 <div className="flex items-center gap-2">
                   <h1 className="text-base sm:text-lg font-extrabold text-gray-900 dark:text-white whitespace-nowrap">WhatsFlow AI</h1>
-                  <span className="hidden lg:inline-flex text-[10px] font-bold uppercase tracking-wide bg-emerald-50 dark:bg-emerald-500/20 text-emerald-700 dark:text-emerald-200 border border-emerald-200 dark:border-emerald-500/40 px-2 py-0.5 rounded-full whitespace-nowrap">
+                  <span className="hidden xl:inline-flex text-[10px] font-bold uppercase tracking-wide bg-emerald-50 dark:bg-emerald-500/20 text-emerald-700 dark:text-emerald-200 border border-emerald-200 dark:border-emerald-500/40 px-2 py-0.5 rounded-full whitespace-nowrap">
                     Multi-Tenant
                   </span>
                 </div>
-                <p className="text-[11px] text-gray-500 dark:text-slate-200 truncate">WhatsApp AI Sales &amp; Order Hub</p>
+                <p className="text-[11px] text-gray-500 dark:text-slate-200 whitespace-nowrap">WhatsApp AI Sales &amp; Order Hub</p>
               </div>
             </div>
 
@@ -3817,7 +3817,7 @@ export default function WhatsFlowDashboard() {
             </div>
           </div>
 
-          <div className="flex items-center gap-2 min-w-0">
+          <div className="flex flex-wrap items-center justify-end gap-2 min-w-0 flex-1">
             {isDemoSandbox ? (
               <span className="inline-flex items-center gap-1.5 bg-amber-50 dark:bg-amber-500/20 border border-amber-200 dark:border-amber-500/40 text-amber-800 dark:text-amber-200 rounded-xl px-3 py-2 text-xs font-bold">
                 Public Demo Sandbox
@@ -3829,12 +3829,14 @@ export default function WhatsFlowDashboard() {
                   const nextId = Number(e.target.value);
                   if (!nextId || nextId === selectedBizId) return;
                   const targetBiz = businesses.find((b) => b.id === nextId);
-                  const currentName = activeBiz?.name || "current business";
-                  const targetName = targetBiz?.name || `Business #${nextId}`;
+                  const isTargetStore = Boolean(targetBiz?.is_partner_store || targetBiz?.partner_slug || activeBiz?.is_partner_store || activeBiz?.partner_slug);
+                  const noun = isTargetStore ? "Store" : "Business";
+                  const currentName = activeBiz?.name || `current ${noun.toLowerCase()}`;
+                  const targetName = targetBiz?.name || `${noun} #${nextId}`;
                   confirmAction({
-                    title: "Switch Business Workspace?",
-                    message: `Switch active workspace from "${currentName}" to "${targetName}"?`,
-                    confirmLabel: "Switch Business",
+                    title: `Switch ${noun} Workspace?`,
+                    message: `Switch active ${noun.toLowerCase()} from "${currentName}" to "${targetName}"?`,
+                    confirmLabel: `Switch ${noun}`,
                     variant: "emerald",
                     onConfirm: () => {
                       setSelectedBizId(nextId);
@@ -3842,18 +3844,21 @@ export default function WhatsFlowDashboard() {
                   });
                 }}
                 disabled={loadingBusinesses || businesses.length === 0}
-                className="w-full min-w-0 sm:w-auto flex-1 sm:flex-none bg-gray-50 dark:bg-slate-800 border border-gray-300 dark:border-slate-700 rounded-xl px-3 py-2 text-xs sm:text-sm font-semibold text-gray-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-emerald-500 disabled:opacity-60"
+                className="w-full sm:w-auto sm:max-w-[240px] min-w-0 bg-gray-50 dark:bg-slate-800 border border-gray-300 dark:border-slate-700 rounded-xl px-3 py-2 text-xs sm:text-sm font-semibold text-gray-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-emerald-500 disabled:opacity-60 truncate"
               >
                 {loadingBusinesses ? (
-                  <option value={0}>Loading businesses...</option>
+                  <option value={0}>Loading workspaces...</option>
                 ) : businesses.length === 0 ? (
-                  <option value={0}>No Business Created Yet</option>
+                  <option value={0}>No Store or Business Yet</option>
                 ) : (
-                  businesses.map((b, idx) => (
-                    <option key={b.id} value={b.id}>
-                      #{idx + 1} {b.name} ({formatIndustryLabel(b.industry)})
-                    </option>
-                  ))
+                  businesses.map((b, idx) => {
+                    const pLabel = b.partner_name || b.partner_slug;
+                    return (
+                      <option key={b.id} value={b.id}>
+                        #{idx + 1} {b.name} ({pLabel ? `${pLabel} · ` : ""}{formatIndustryLabel(b.industry)})
+                      </option>
+                    );
+                  })
                 )}
               </select>
             )}
@@ -4098,7 +4103,7 @@ export default function WhatsFlowDashboard() {
               {
                 id: "connect" as TabId,
                 mobileLabel: "Business Settings",
-                label: "Business & AI Settings",
+                label: isPartnerStore ? "Store & AI Settings" : "Business & AI Settings",
                 count: 0,
                 loading: !isDemoSandbox && (loadingBusinesses || syncingBusiness),
                 hasCount: false,

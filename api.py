@@ -1211,23 +1211,30 @@ def _load_platform_developer_info(cur=None, admin_wa: str = "") -> dict:
                     """
                 )
                 user_r = c.fetchone()
-                return bot_r, user_r
+                c.execute(
+                    """
+                    SELECT setting_value FROM whatsflow_admin_settings
+                    WHERE setting_key = 'platform_support_email' LIMIT 1
+                    """
+                )
+                supp_r = c.fetchone()
+                return bot_r, user_r, supp_r
 
             if cur is not None:
-                bot_r, user_r = _q(cur)
+                bot_r, user_r, supp_r = _q(cur)
             else:
                 with get_conn() as conn, conn.cursor() as c:
-                    bot_r, user_r = _q(c)
+                    bot_r, user_r, supp_r = _q(c)
             if bot_r:
                 if (bot_r[0] or "").strip():
                     dev_name = bot_r[0].strip()
                 if (bot_r[1] or "").strip():
                     supp_email = bot_r[1].strip()
                 share_in_ai = bool(bot_r[2])
+            if supp_r and isinstance(supp_r[0], dict) and (supp_r[0].get("email") or "").strip():
+                supp_email = (supp_r[0].get("email") or "").strip()
             if not dev_name and user_r and (user_r[0] or "").strip():
                 dev_name = user_r[0].strip()
-            if not supp_email and user_r and (user_r[1] or "").strip():
-                supp_email = user_r[1].strip()
         except Exception:
             pass
     return {

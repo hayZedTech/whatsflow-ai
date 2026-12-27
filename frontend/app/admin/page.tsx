@@ -4261,6 +4261,23 @@ export default function SuperAdminPage() {
             </div>
           </div>
         )}
+        <footer className="pt-4 pb-2 text-center text-[11px] text-gray-500 dark:text-slate-400">
+          WhatsFlow AI &middot; Developed by{" "}
+          <span className="font-bold text-gray-700 dark:text-slate-200">
+            {authStatus?.platform_info?.developer_name || "Azeez Ololade Musa"}
+          </span>
+          {(savedPlatformSupportEmail || authStatus?.platform_info?.support_email) && (
+            <>
+              {" "}&middot; Support:{" "}
+              <a
+                href={`mailto:${savedPlatformSupportEmail || authStatus?.platform_info?.support_email}`}
+                className="font-semibold text-indigo-700 dark:text-indigo-300 hover:underline"
+              >
+                {savedPlatformSupportEmail || authStatus?.platform_info?.support_email}
+              </a>
+            </>
+          )}
+        </footer>
       </main>
 
       {editingTenant && (

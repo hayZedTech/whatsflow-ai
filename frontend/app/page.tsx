@@ -8250,6 +8250,23 @@ export default function WhatsFlowDashboard() {
           ))}
         </>
         )}
+        <footer className="pt-4 pb-2 text-center text-[11px] text-gray-500 dark:text-slate-400">
+          WhatsFlow AI &middot; Developed by{" "}
+          <span className="font-bold text-gray-700 dark:text-slate-200">
+            {authStatus?.platform_info?.developer_name || "Azeez Ololade Musa"}
+          </span>
+          {authStatus?.platform_info?.support_email && (
+            <>
+              {" "}&middot; Support:{" "}
+              <a
+                href={`mailto:${authStatus.platform_info.support_email}`}
+                className="font-semibold text-emerald-700 dark:text-emerald-300 hover:underline"
+              >
+                {authStatus.platform_info.support_email}
+              </a>
+            </>
+          )}
+        </footer>
       </main>
 
       {/* NEW BUSINESS MODAL */}
@@ -8532,7 +8549,7 @@ export default function WhatsFlowDashboard() {
                 Built &amp; Maintained By
               </div>
               <div className="text-sm font-black text-gray-900 dark:text-white">
-                {authStatus?.platform_info?.developer_name || "Platform Engineering Team"}
+                {authStatus?.platform_info?.developer_name || "Azeez Ololade Musa"}
               </div>
               <p className="text-[11px] text-gray-600 dark:text-slate-300">
                 Platform Software Developer &amp; Systems Architect

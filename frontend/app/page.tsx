@@ -8921,6 +8921,7 @@ export default function WhatsFlowDashboard() {
         open={showLinkStoreModal}
         title="Link Another Store to Your Account"
         subtitle="Enter the Store #Code (or name) and its Store Passkey so your dashboard and WhatsApp AI recognize all stores you own."
+        sourceStoreId={selectedBizId > 0 ? selectedBizId : null}
         mode="claim"
         onClose={() => setShowLinkStoreModal(false)}
         onSuccess={(res) => {

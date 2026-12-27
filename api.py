@@ -3508,6 +3508,7 @@ class StoreClaimRequest(BaseModel):
     store_id: Optional[int] = None
     store_identifier: Optional[str] = None
     passkey: str = Field(..., min_length=4, max_length=64)
+    source_store_id: Optional[int] = None
 
 
 class StoreVerifyPasskeyRequest(BaseModel):
@@ -3588,8 +3589,16 @@ def email_store_passkey_to_owner(
             )
             conn.commit()
             generated = True
+        admin_wa = _get_admin_whatsapp_contact(cur)
+        plat_info = _load_platform_developer_info(cur, admin_wa)
     mail_res = email_service.send_store_passkey_email(
-        owner_email, owner_name or "Store Owner", s_name, s_code, pk
+        owner_email,
+        owner_name or "Store Owner",
+        s_name,
+        s_code,
+        pk,
+        support_email=plat_info.get("support_email") or "",
+        whatsapp_number=admin_wa or "",
     )
     if not (isinstance(mail_res, dict) and (mail_res.get("ok") or mail_res.get("sent"))):
         raise HTTPException(
@@ -3620,7 +3629,31 @@ def claim_store_with_passkey(
         row = _lookup_target_store_for_claim(cur, payload.store_id, payload.store_identifier)
         if not row:
             raise HTTPException(status_code=404, detail="Store not found. Check the Store #Code or name.")
-        bid, s_name, s_code, saved_pk, _owner_uid, owner_email, owner_name = row
+        bid, s_name, s_code, saved_pk, owner_uid, owner_email, owner_name = row
+        cur.execute(
+            """
+            SELECT 1 FROM whatsflow_businesses
+            WHERE id = %s AND owner_user_id = %s
+            UNION ALL
+            SELECT 1 FROM whatsflow_business_members
+            WHERE business_id = %s AND user_id = %s
+            LIMIT 1
+            """,
+            (bid, int(uid), bid, int(uid)),
+        )
+        already_member = bool(cur.fetchone())
+        already_linked = False
+        if payload.source_store_id and int(payload.source_store_id) > 0:
+            cur.execute(
+                "SELECT 1 FROM whatsflow_store_links WHERE store_a_id = %s AND store_b_id = %s LIMIT 1",
+                (int(payload.source_store_id), bid),
+            )
+            already_linked = bool(cur.fetchone())
+        if already_member or already_linked:
+            raise HTTPException(
+                status_code=409,
+                detail=f"{s_name} is already linked with your stores. You can switch between them from either account.",
+            )
         saved_clean = (saved_pk or "").strip().upper()
         if not saved_clean:
             raise HTTPException(
@@ -3637,8 +3670,40 @@ def claim_store_with_passkey(
             """,
             (bid, int(uid)),
         )
+        # Mutual / bidirectional linking so both Store A and Store B accounts see each other
+        cur.execute(
+            """
+            SELECT id FROM whatsflow_businesses
+            WHERE COALESCE(is_platform_bot, FALSE) = FALSE
+              AND (owner_user_id = %s OR id IN (SELECT business_id FROM whatsflow_business_members WHERE user_id = %s))
+            """,
+            (int(uid), int(uid)),
+        )
+        actor_store_ids = {int(r[0]) for r in (cur.fetchall() or []) if int(r[0]) != bid}
+        if payload.source_store_id and int(payload.source_store_id) > 0 and int(payload.source_store_id) != bid:
+            actor_store_ids.add(int(payload.source_store_id))
+        for src_bid in actor_store_ids:
+            cur.execute(
+                """
+                INSERT INTO whatsflow_store_links (store_a_id, store_b_id, linked_by_user_id)
+                VALUES (%s, %s, %s), (%s, %s, %s)
+                ON CONFLICT (store_a_id, store_b_id) DO NOTHING
+                """,
+                (src_bid, bid, int(uid), bid, src_bid, int(uid)),
+            )
+            if owner_uid and int(owner_uid) != int(uid):
+                cur.execute(
+                    """
+                    INSERT INTO whatsflow_business_members (business_id, user_id, role)
+                    VALUES (%s, %s, 'owner')
+                    ON CONFLICT (business_id, user_id) DO NOTHING
+                    """,
+                    (src_bid, int(owner_uid)),
+                )
         cur.execute("SELECT COALESCE(email, ''), COALESCE(full_name, '') FROM whatsflow_users WHERE id = %s", (int(uid),))
         actor_row = cur.fetchone()
+        admin_wa = _get_admin_whatsapp_contact(cur)
+        plat_info = _load_platform_developer_info(cur, admin_wa)
         conn.commit()
     actor_email = (actor_row[0] or "") if actor_row else ""
     actor_name = (actor_row[1] or "") if actor_row else ""
@@ -3652,6 +3717,8 @@ def claim_store_with_passkey(
                 actor_email,
                 actor_name,
                 action_label="linked to another WhatsFlow account",
+                support_email=plat_info.get("support_email") or "",
+                whatsapp_number=admin_wa or "",
             )
         except Exception:
             pass

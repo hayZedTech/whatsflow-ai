@@ -11,6 +11,7 @@ interface StorePasskeyModalProps {
   title: string;
   subtitle?: string;
   storeId?: number | null;
+  sourceStoreId?: number | null;
   storeLabel?: string;
   mode?: "claim" | "verify_open";
   confirmLabel?: string;
@@ -23,6 +24,7 @@ export function StorePasskeyModal({
   title,
   subtitle,
   storeId,
+  sourceStoreId,
   storeLabel,
   mode = "claim",
   confirmLabel,
@@ -114,8 +116,16 @@ export function StorePasskeyModal({
         mode === "verify_open" && storeId
           ? { passkey: passkey.trim() }
           : storeId
-          ? { store_id: storeId, passkey: passkey.trim() }
-          : { store_identifier: storeIdentifier.trim(), passkey: passkey.trim() };
+          ? {
+              store_id: storeId,
+              passkey: passkey.trim(),
+              ...(sourceStoreId ? { source_store_id: sourceStoreId } : {}),
+            }
+          : {
+              store_identifier: storeIdentifier.trim(),
+              passkey: passkey.trim(),
+              ...(sourceStoreId ? { source_store_id: sourceStoreId } : {}),
+            };
       const res = await apiFetch(endpoint, {
         method: "POST",
         headers: { "Content-Type": "application/json" },

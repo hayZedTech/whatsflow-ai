@@ -652,6 +652,17 @@ def _run_schema_ddl(conn) -> None:
             )
             """
         )
+        cur.execute(
+            """
+            CREATE TABLE IF NOT EXISTS whatsflow_store_links (
+                store_a_id INTEGER NOT NULL REFERENCES whatsflow_businesses(id) ON DELETE CASCADE,
+                store_b_id INTEGER NOT NULL REFERENCES whatsflow_businesses(id) ON DELETE CASCADE,
+                linked_by_user_id INTEGER REFERENCES whatsflow_users(id) ON DELETE SET NULL,
+                created_at TIMESTAMPTZ DEFAULT NOW(),
+                PRIMARY KEY (store_a_id, store_b_id)
+            )
+            """
+        )
 
 
 def ensure_schema_updates() -> None:

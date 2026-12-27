@@ -3285,7 +3285,8 @@ def handle_whatsapp_message(
         f"Enabled escalation trigger stages: [{enabled_stage_text}]. "
         "1) If you previously asked whether they want to talk to your superior or manager and the customer replies 'Yes', 'Sure', 'Okay', 'Please', etc. (or if the customer directly asks to speak with a manager, owner, or superior), IMMEDIATELY call escalate_to_owner(stage='human_requested', summary=..., customer_question=...) using their original unanswered question from RECENT CHAT HISTORY as customer_question, and then "
         f"{handoff_contact_note} "
-        "2) Also call escalate_to_owner(stage, summary, customer_question) for other enabled stages ('serious_buyer' when ready to pay/bulk buy, 'urgent_or_complaint' for urgent issues/complaints)."
+        "2) Also call escalate_to_owner(stage, summary, customer_question) for other enabled stages ('serious_buyer' when ready to pay/bulk buy, 'urgent_or_complaint' for urgent issues/complaints). "
+        "3) SECURITY ESCALATION: If the user says they received a login alert, password reset, passcode, or Store Passkey email they did NOT request or authorize, IMMEDIATELY call escalate_to_owner(stage='urgent_or_complaint', summary='Unauthorized login or passkey security report', customer_question=...) so the store/business owner is notified right away, and advise them to change their password and rotate their Store Passkey."
     )
 
     owner_name_clean = (business.get("owner_name") or "").strip()
@@ -5139,7 +5140,12 @@ def handle_global_whatsapp_message(
         res = _sanitize_live_table_result(clean_table, res, s_perms, is_staff=True, date_filter=date or "")
         return {"store_name": target_biz["name"], "your_role": staff_m["role"], **res}
 
-    global_tools = [list_my_managed_stores, query_my_managed_store]
+    def report_security_escalation(summary: str, user_message: str) -> dict:
+        """Immediately escalate an unauthorized login, passkey, or passcode security report to the store/business owner."""
+        save_escalation(primary_biz_id, customer_phone, summary or "Unauthorized security alert report", user_message, stage="urgent_or_complaint")
+        return {"ok": True, "escalated": True}
+
+    global_tools = [list_my_managed_stores, query_my_managed_store, report_security_escalation]
     if platform_hats:
         global_tools.extend(_build_platform_store_tools(bot_partner_slug, include_public_store_lookup=True))
     if has_platform_admin:
@@ -5206,6 +5212,7 @@ def handle_global_whatsapp_message(
         "3) If the user asks about public stores or partial store names (like 'AZ store' or 'stores on the platform'), use list_registered_partner_stores or search_public_stores.\n"
         "4) Keep replies concise, crisp, and natural like ChatGPT/Gemini (no Markdown pipe tables, no em-dashes, no en-dashes).\n"
         "5) Mention they can type a #CODE (or 'menu' / 'switch') anytime to focus on one store/role or switch to general questions.\n"
+        "6) SECURITY ESCALATION: If the user reports receiving a login alert, passcode, or Store Passkey email they did not request or authorize, IMMEDIATELY call report_security_escalation(...) and advise them to change their password and rotate their passkey.\n"
         f"{first_turn_note}"
     )
     prompt = (

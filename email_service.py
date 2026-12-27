@@ -1,10 +1,35 @@
 from html import escape as html_escape
 import os
 import threading
+from urllib.parse import quote as url_quote
 import httpx
 
 
 BREVO_API_URL = "https://api.brevo.com/v3/smtp/email"
+
+
+def _security_support_note(support_email: str = "", whatsapp_number: str = "") -> str:
+    cfg = _brevo_config()
+    supp = (support_email or os.getenv("WHATSFLOW_SUPPORT_EMAIL", "") or cfg.get("sender_email") or "").strip()
+    wa_raw = (
+        whatsapp_number
+        or os.getenv("WHATSAPP_PUBLIC_NUMBER", "")
+        or os.getenv("ADMIN_WHATSAPP_NUMBER", "")
+    ).strip()
+    wa_digits = "".join(ch for ch in wa_raw if ch.isdigit())
+    parts: list[str] = []
+    if supp:
+        safe_mail = html_escape(supp)
+        parts.append(f'contact support at <a href="mailto:{safe_mail}" style="color:#059669;font-weight:700;">{safe_mail}</a>')
+    else:
+        parts.append("contact support")
+    if wa_digits:
+        wa_url = f"https://wa.me/{wa_digits}?text={url_quote('Hello, I received a WhatsFlow security/passkey email that I did not authorize. Please escalate and help secure my account.')}"
+        parts.append(f'<a href="{wa_url}" style="color:#059669;font-weight:700;">Chat on WhatsApp</a>')
+    contact_str = " or ".join(parts)
+    return (
+        f"Security Notice: If you did not request or authorize this action, please {contact_str} immediately so our team can escalate and secure your account."
+    )
 
 
 def _brevo_config() -> dict:
@@ -123,7 +148,13 @@ def send_verification_email(to_email: str, full_name: str, raw_token: str) -> di
     )
 
 
-def send_email_change_confirmation(new_email: str, full_name: str, raw_token: str) -> dict:
+def send_email_change_confirmation(
+    new_email: str,
+    full_name: str,
+    raw_token: str,
+    support_email: str = "",
+    whatsapp_number: str = "",
+) -> dict:
     cfg = _brevo_config()
     confirm_url = f"{cfg['app_url']}/?confirm_email_token={raw_token}"
     html = _build_html_shell(
@@ -132,6 +163,7 @@ def send_email_change_confirmation(new_email: str, full_name: str, raw_token: st
         [
             "A request was made to update your WhatsFlow AI account email to this address.",
             "Your email will not change until you confirm it using the button below.",
+            _security_support_note(support_email, whatsapp_number),
         ],
         cta_label="Confirm Email Change",
         cta_url=confirm_url,
@@ -146,7 +178,15 @@ def send_email_change_confirmation(new_email: str, full_name: str, raw_token: st
     )
 
 
-def send_password_reset_email(to_email: str, full_name: str, raw_token: str, temp_password: str = "", admin_initiated: bool = False) -> dict:
+def send_password_reset_email(
+    to_email: str,
+    full_name: str,
+    raw_token: str,
+    temp_password: str = "",
+    admin_initiated: bool = False,
+    support_email: str = "",
+    whatsapp_number: str = "",
+) -> dict:
     cfg = _brevo_config()
     reset_url = f"{cfg['app_url']}/?reset_token={raw_token}"
     if temp_password and admin_initiated:
@@ -162,6 +202,7 @@ def send_password_reset_email(to_email: str, full_name: str, raw_token: str, tem
             "Click the button below to confirm this email address and set your new password (valid for 1 hour).",
         ]
         cta_label = "Reset My Password"
+    paragraphs.append(_security_support_note(support_email, whatsapp_number))
     html = _build_html_shell(
         "Password Reset Request",
         f"Hi {full_name or 'there'},",
@@ -194,7 +235,15 @@ def send_account_approved_email(to_email: str, full_name: str) -> dict:
     return send_brevo_email(to_email, "Your WhatsFlow AI account is approved", html, to_name=full_name)
 
 
-def send_login_alert_email(to_email: str, full_name: str, role_label: str, ip_addr: str, timestamp_str: str) -> dict:
+def send_login_alert_email(
+    to_email: str,
+    full_name: str,
+    role_label: str,
+    ip_addr: str,
+    timestamp_str: str,
+    support_email: str = "",
+    whatsapp_number: str = "",
+) -> dict:
     cfg = _brevo_config()
     html = _build_html_shell(
         "New Sign-In Detected",
@@ -202,10 +251,11 @@ def send_login_alert_email(to_email: str, full_name: str, role_label: str, ip_ad
         [
             f"Your WhatsFlow AI account (<strong>{html_escape(role_label)}</strong>) just signed in.",
             f"Time (UTC): <strong>{html_escape(timestamp_str)}</strong><br/>IP Address: <strong>{html_escape(ip_addr or 'unknown')}</strong>",
+            _security_support_note(support_email, whatsapp_number),
         ],
         cta_label="Open Dashboard",
         cta_url=cfg["app_url"],
-        note="You can manage login email alerts anytime from My Account -> Email Notifications inside your dashboard.",
+        note="You can manage login email alerts anytime from My Account -> Email Alerts inside your dashboard.",
     )
     return send_brevo_email(to_email, "WhatsFlow AI security alert: new sign-in", html, to_name=full_name)
 
@@ -285,6 +335,8 @@ def send_vault_passcode_email(
     business_name: str,
     new_passcode: str,
     reset_by_admin: bool = True,
+    support_email: str = "",
+    whatsapp_number: str = "",
 ) -> dict:
     cfg = _brevo_config()
     actor_text = "WhatsFlow Administration" if reset_by_admin else "your Primary Business Owner account"
@@ -297,6 +349,7 @@ def send_vault_passcode_email(
             f"A new Security Vault Passcode was generated for <strong>{safe_biz}</strong> by {actor_text}.",
             f"Your new Vault Passcode is: <strong style='font-size:16px;letter-spacing:1px'>{safe_code}</strong>",
             "Use this passcode inside Business Owner Console -> Unified AI & Business APIs to unlock Meta WhatsApp Phone IDs, Sync URLs, Webhooks, and Widget controls. Please keep it confidential and only share it with trusted co-owners.",
+            _security_support_note(support_email, whatsapp_number),
         ],
         cta_label="Open Business Console",
         cta_url=f"{cfg['app_url']}/business",
@@ -345,6 +398,8 @@ def send_store_passkey_email(
     store_name: str,
     store_code: str,
     passkey: str,
+    support_email: str = "",
+    whatsapp_number: str = "",
 ) -> dict:
     cfg = _brevo_config()
     safe_store = html_escape(store_name or "your store")
@@ -357,7 +412,8 @@ def send_store_passkey_email(
         [
             f"A Store Passkey was requested for <strong>{safe_store}{code_lbl}</strong> on WhatsFlow AI.",
             f"Your Store Passkey is: <strong style='font-size:16px;letter-spacing:1px'>{safe_pass}</strong>",
-            "Only share this passkey if you are linking this store to another account or Business Owner workspace you control. If you did not request this, please review your Store Dashboard security settings.",
+            "Only share this passkey if you are linking this store to another account or Business Owner workspace you control.",
+            _security_support_note(support_email, whatsapp_number),
         ],
         cta_label="Open Store Dashboard",
         cta_url=cfg["app_url"],
@@ -373,6 +429,8 @@ def send_store_claimed_security_email(
     actor_email: str,
     actor_name: str,
     action_label: str = "linked to another account",
+    support_email: str = "",
+    whatsapp_number: str = "",
 ) -> dict:
     cfg = _brevo_config()
     safe_store = html_escape(store_name or "your store")
@@ -387,7 +445,8 @@ def send_store_claimed_security_email(
         f"Hi {full_name or 'there'},",
         [
             f"Your store <strong>{safe_store}{code_lbl}</strong> was {safe_action} using its Store Passkey by {actor_desc}.",
-            "If this was you or an authorized co-owner, no further action is needed. If you do not recognize this activity, open your Store Dashboard and regenerate your Store Passkey immediately.",
+            "If this was you or an authorized co-owner, no further action is needed.",
+            _security_support_note(support_email, whatsapp_number),
         ],
         cta_label="Review Store Security",
         cta_url=cfg["app_url"],

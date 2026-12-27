@@ -3651,8 +3651,8 @@ export default function WhatsFlowDashboard() {
       {/* Sticky Top Header */}
       <header className="sticky top-0 z-30 bg-white/95 dark:bg-slate-900/95 backdrop-blur border-b border-gray-200 dark:border-slate-700/80">
         <div className="max-w-6xl mx-auto px-3 sm:px-6 py-3 flex flex-col md:flex-row md:items-center md:justify-between gap-2.5">
-          <div className="flex items-center justify-between gap-2 shrink-0">
-            <div className="flex items-center gap-2.5 shrink-0">
+          <div className="flex flex-wrap items-center justify-between gap-2 min-w-0">
+            <div className="flex items-center gap-2.5 min-w-0">
               <div className="w-9 h-9 rounded-xl bg-emerald-600 text-white flex items-center justify-center font-black text-base shadow-xs shrink-0">
                 W
               </div>
@@ -3667,7 +3667,7 @@ export default function WhatsFlowDashboard() {
               </div>
             </div>
 
-            <div className="flex items-center gap-2 sm:hidden shrink-0">
+            <div className="flex flex-wrap items-center justify-end gap-1.5 sm:hidden">
               <button
                 type="button"
                 onClick={toggleTheme}
@@ -3694,24 +3694,11 @@ export default function WhatsFlowDashboard() {
                 </button>
               ) : (
                 <>
-                  {selectedBizId > 0 && (
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setShowTrashModal(true);
-                        void loadTrash(selectedBizId);
-                      }}
-                      className="inline-flex items-center gap-1 bg-gray-100 dark:bg-slate-800 hover:bg-gray-200 dark:hover:bg-slate-700 text-gray-800 dark:text-white border border-gray-200 dark:border-slate-700 text-xs font-semibold px-2.5 py-2 rounded-xl cursor-pointer"
-                      title="View & restore deleted messages and orders"
-                    >
-                      Trash
-                    </button>
-                  )}
                   {(authStatus?.is_super_admin || authStatus?.user?.can_create_store) && !authStatus?.user?.has_only_locked_stores && (
                     <button
                       type="button"
                       onClick={() => setShowNewBiz(true)}
-                      className="inline-flex items-center gap-1 bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-semibold px-2.5 py-2 rounded-xl shadow-xs cursor-pointer"
+                      className="inline-flex items-center gap-1 bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-semibold px-2.5 py-2 rounded-xl shadow-xs cursor-pointer whitespace-nowrap"
                     >
                       + Business
                     </button>
@@ -3944,19 +3931,6 @@ export default function WhatsFlowDashboard() {
                     className="hidden sm:inline-flex items-center gap-1 bg-emerald-600 hover:bg-emerald-700 text-white text-xs sm:text-sm font-semibold px-3.5 py-2 rounded-xl shadow-xs transition cursor-pointer shrink-0 whitespace-nowrap"
                   >
                     + New Business
-                  </button>
-                )}
-                {selectedBizId > 0 && (
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setShowTrashModal(true);
-                      void loadTrash(selectedBizId);
-                    }}
-                    className="hidden sm:inline-flex items-center gap-1 bg-gray-100 dark:bg-slate-800 hover:bg-gray-200 dark:hover:bg-slate-700 text-gray-800 dark:text-white border border-gray-200 dark:border-slate-700 text-xs font-bold px-3 py-2 rounded-xl transition cursor-pointer shrink-0 whitespace-nowrap"
-                    title="View & restore deleted messages and orders"
-                  >
-                    Trash
                   </button>
                 )}
                 <button
@@ -7174,13 +7148,28 @@ export default function WhatsFlowDashboard() {
                     )}
                   </h2>
                 </div>
-                <button
-                  type="submit"
-                  disabled={savingSettings}
-                  className="bg-emerald-600 hover:bg-emerald-700 text-white text-xs sm:text-sm font-bold px-4 py-2 rounded-xl disabled:opacity-60 cursor-pointer"
-                >
-                  <ButtonLoader busy={savingSettings} busyText="Saving Settings..." idleText="Save Settings" />
-                </button>
+                <div className="flex flex-wrap items-center gap-2">
+                  {selectedBizId > 0 && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setShowTrashModal(true);
+                        void loadTrash(selectedBizId);
+                      }}
+                      className="px-3 py-2 rounded-xl bg-gray-100 dark:bg-slate-800 hover:bg-gray-200 dark:hover:bg-slate-700 text-gray-800 dark:text-white border border-gray-200 dark:border-slate-700 text-xs font-bold cursor-pointer whitespace-nowrap"
+                      title="View & restore deleted messages and orders"
+                    >
+                      Trash / Deleted Items
+                    </button>
+                  )}
+                  <button
+                    type="submit"
+                    disabled={savingSettings}
+                    className="bg-emerald-600 hover:bg-emerald-700 text-white text-xs sm:text-sm font-bold px-4 py-2 rounded-xl disabled:opacity-60 cursor-pointer"
+                  >
+                    <ButtonLoader busy={savingSettings} busyText="Saving Settings..." idleText="Save Settings" />
+                  </button>
+                </div>
               </div>
 
               {isPartnerStore && activeBiz && (

@@ -2766,12 +2766,12 @@ export default function SuperAdminPage() {
                           Applies when chatting on WhatsApp with your phone number. Choose Developer mode for API/schema details, or a normal tone for simple everyday English.
                         </div>
                       </div>
-                      <div className="flex items-center gap-2 shrink-0">
+                      <div className="flex flex-wrap items-center gap-2 w-full sm:w-auto">
                         <select
                           value={myAiTone}
                           onChange={(e) => setMyAiTone(e.target.value)}
                           aria-label="My Super Admin WhatsApp AI Tone"
-                          className="bg-gray-50 dark:bg-slate-800 border border-gray-300 dark:border-slate-700 rounded-xl px-3 py-1.5 text-xs font-bold text-gray-900 dark:text-white"
+                          className="w-full sm:w-auto min-w-0 max-w-full bg-gray-50 dark:bg-slate-800 border border-gray-300 dark:border-slate-700 rounded-xl px-3 py-1.5 text-xs font-bold text-gray-900 dark:text-white"
                         >
                           <option value="developer_technical">Developer / Technical (APIs &amp; Schema)</option>
                           <option value="friendly_lagos">Warm &amp; Friendly (Simple English)</option>
@@ -2785,7 +2785,7 @@ export default function SuperAdminPage() {
                           type="button"
                           disabled={savingMyTone}
                           onClick={() => void handleSaveMyAiTone()}
-                          className="px-3.5 py-1.5 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-extrabold cursor-pointer disabled:opacity-50"
+                          className="w-full sm:w-auto whitespace-nowrap px-3.5 py-1.5 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-extrabold cursor-pointer disabled:opacity-50"
                         >
                           <ButtonLoader busy={savingMyTone} busyText="Saving..." idleText="Save Tone" />
                         </button>

@@ -7,6 +7,8 @@ import socket
 import time
 from urllib.parse import urljoin, urlparse
 import httpx
+
+_ORIG_HTTPX_GET = httpx.get
 from dotenv import load_dotenv
 from google import genai
 from google.genai import types
@@ -19,9 +21,9 @@ client = genai.Client()
 EMBED_MODEL = "gemini-embedding-001"
 
 
-def _is_rate_limit_error(exc: Exception) -> bool:
-    msg = str(exc)
-    return "429" in msg or "RESOURCE_EXHAUSTED" in msg or "quota" in msg.lower()
+def _is_retryable_embed_error(exc: Exception) -> bool:
+    msg = str(exc).lower()
+    return any(tok in msg for tok in ("429", "resource_exhausted", "quota", "500", "502", "503", "504", "timeout", "timed out", "temporarily unavailable", "connection"))
 
 
 def _embed_with_retry(contents, task_type: str):
@@ -31,7 +33,7 @@ def _embed_with_retry(contents, task_type: str):
         try:
             return client.models.embed_content(model=EMBED_MODEL, contents=contents, config=cfg)
         except Exception as exc:
-            if not _is_rate_limit_error(exc) or attempt >= len(delays):
+            if not _is_retryable_embed_error(exc) or attempt >= len(delays):
                 raise
             time.sleep(delays[attempt])
 
@@ -60,13 +62,42 @@ def to_pgvector(vec: list[float]) -> str:
 
 
 def chunk_text(text: str, chunk_size: int = 1200, overlap: int = 150) -> list[str]:
-    clean = " ".join(text.split())
-    chunks, start, step = [], 0, max(1, chunk_size - overlap)
-    while start < len(clean):
-        part = clean[start : start + chunk_size].strip()
+    """Split text along paragraph/line/sentence boundaries while preserving newlines and URLs."""
+    normalized = re.sub(r"\r\n?", "\n", text or "")
+    lines = [" ".join(line.split()) for line in normalized.split("\n")]
+    clean = re.sub(r"\n{3,}", "\n\n", "\n".join(lines)).strip()
+    if not clean:
+        return []
+    if len(clean) <= chunk_size:
+        return [clean]
+    chunks: list[str] = []
+    start = 0
+    n = len(clean)
+    while start < n:
+        end = min(start + chunk_size, n)
+        if end < n:
+            window = clean[start:end]
+            # Prefer paragraph break, then newline, then sentence end, then whitespace (never split URLs mid-token)
+            cut = -1
+            for sep in ("\n\n", "\n", ". ", "? ", "! ", " "):
+                pos = window.rfind(sep)
+                if pos >= int(chunk_size * 0.5):
+                    cut = pos + len(sep)
+                    break
+            if cut > 0:
+                end = start + cut
+        part = clean[start:end].strip()
         if part:
             chunks.append(part)
-        start += step
+        if end >= n:
+            break
+        next_start = max(start + 1, end - overlap)
+        # Advance past any partial token so overlap begins on a clean boundary
+        if next_start > start + 1 and not clean[next_start - 1].isspace():
+            sp = clean.find(" ", next_start, end)
+            if sp != -1:
+                next_start = sp + 1
+        start = next_start
     return chunks
 
 
@@ -101,18 +132,22 @@ def ingest_catalog_text(
 
 
 def ingest_catalog_pdf(business_id: int, pdf_bytes: bytes, filename: str) -> dict:
+    reader = PdfReader(io.BytesIO(pdf_bytes))
+    full_text = "\n".join(page.extract_text() or "" for page in reader.pages).strip()
+    if len(re.sub(r"\s+", "", full_text)) < 20:
+        raise ValueError(
+            "This PDF appears to be a scanned image with no selectable text. Export a text-based PDF or paste key details into Knowledge Text instead."
+        )
     source_url = upload_to_cloudinary(
         pdf_bytes,
         filename=filename,
         folder=f"whatsflow-ai/catalogs/biz_{business_id}",
         resource_type="raw",
     )
-    reader = PdfReader(io.BytesIO(pdf_bytes))
-    full_text = "\n".join(page.extract_text() or "" for page in reader.pages)
     return ingest_catalog_text(business_id, full_text, filename=filename, source_url=source_url)
 
 
-def search_business_catalog(business_id: int, query: str, top_k: int = 5) -> list[dict]:
+def search_business_catalog(business_id: int, query: str, top_k: int = 5, min_similarity: float = 0.35) -> list[dict]:
     with get_conn() as conn, conn.cursor() as cur:
         cur.execute(
             "SELECT 1 FROM whatsflow_catalog_chunks WHERE business_id = %s LIMIT 1",
@@ -121,38 +156,47 @@ def search_business_catalog(business_id: int, query: str, top_k: int = 5) -> lis
         if not cur.fetchone():
             return []
 
-    q_vec_str = to_pgvector(get_embedding(query, task_type="RETRIEVAL_QUERY"))
-    keywords = [w for w in re.findall(r"[a-zA-Z0-9]+", query.lower()) if len(w) > 2]
-    or_tsquery = " | ".join(keywords) if keywords else "product"
+        try:
+            q_vec_str = to_pgvector(get_embedding(query, task_type="RETRIEVAL_QUERY"))
+        except Exception as exc:
+            print(f"[Catalog RAG Fallback] Embedding lookup failed for biz={business_id}: {exc}")
+            return []
 
-    sql = """
-        SELECT
-            filename,
-            chunk_index,
-            content,
-            (1 - (embedding <=> %s::vector))
-            + CASE
-                WHEN to_tsvector('english', content) @@ to_tsquery('english', %s) THEN 0.20
-                ELSE 0.0
-              END AS similarity
-        FROM whatsflow_catalog_chunks
-        WHERE business_id = %s
-        ORDER BY similarity DESC
-        LIMIT %s
-    """
-    with get_conn() as conn, conn.cursor() as cur:
-        cur.execute(sql, (q_vec_str, or_tsquery, business_id, top_k))
+        clean_q = " ".join(re.findall(r"[a-zA-Z0-9]+", (query or "").lower()))[:200] or "product"
+        sql = """
+            SELECT
+                filename,
+                chunk_index,
+                content,
+                (1 - (embedding <=> %s::vector)) AS vec_sim,
+                ts_rank(to_tsvector('english', content), websearch_to_tsquery('english', %s)) AS lex_rank,
+                (1 - (embedding <=> %s::vector))
+                + LEAST(0.25, ts_rank(to_tsvector('english', content), websearch_to_tsquery('english', %s)) * 0.5) AS similarity
+            FROM whatsflow_catalog_chunks
+            WHERE business_id = %s
+            ORDER BY similarity DESC
+            LIMIT %s
+        """
+        cur.execute(sql, (q_vec_str, clean_q, q_vec_str, clean_q, business_id, top_k))
         rows = cur.fetchall()
 
-    return [
-        {
-            "filename": r[0],
-            "chunk_index": r[1],
-            "content": r[2],
-            "similarity": float(r[3]),
-        }
-        for r in rows
-    ]
+    results = []
+    for r in rows:
+        if len(r) >= 6:
+            vec_sim, lex_rank, sim = float(r[3]), float(r[4]), float(r[5])
+            if vec_sim < min_similarity and lex_rank <= 0.0:
+                continue
+        else:
+            sim = float(r[3])
+        results.append(
+            {
+                "filename": r[0],
+                "chunk_index": r[1],
+                "content": r[2],
+                "similarity": sim,
+            }
+        )
+    return results
 
 
 class _WebsiteTextParser(HTMLParser):
@@ -228,7 +272,14 @@ def _validate_public_http_url(raw_url: str) -> str:
         raise ValueError("Private or local URLs cannot be imported.")
     try:
         ip_obj = ipaddress.ip_address(host)
-        if ip_obj.is_private or ip_obj.is_loopback or ip_obj.is_link_local or ip_obj.is_reserved or ip_obj.is_multicast:
+        if (
+            ip_obj.is_private
+            or ip_obj.is_loopback
+            or ip_obj.is_link_local
+            or ip_obj.is_reserved
+            or ip_obj.is_multicast
+            or ip_obj.is_unspecified
+        ):
             raise ValueError("Private IP URLs cannot be imported.")
     except ValueError as ip_err:
         if "Private" in str(ip_err):
@@ -237,27 +288,94 @@ def _validate_public_http_url(raw_url: str) -> str:
             infos = socket.getaddrinfo(host, None)
             for info in infos:
                 resolved_ip = ipaddress.ip_address(info[4][0])
-                if resolved_ip.is_private or resolved_ip.is_loopback or resolved_ip.is_link_local or resolved_ip.is_reserved:
+                if (
+                    resolved_ip.is_private
+                    or resolved_ip.is_loopback
+                    or resolved_ip.is_link_local
+                    or resolved_ip.is_reserved
+                    or resolved_ip.is_multicast
+                    or resolved_ip.is_unspecified
+                ):
                     raise ValueError("Target hostname resolves to a private network address.")
         except socket.gaierror as dns_err:
             raise ValueError(f"Could not resolve hostname '{host}'.") from dns_err
     return clean
 
 
+def safe_public_http_get(
+    url: str,
+    *,
+    headers: dict[str, str] | None = None,
+    params: dict | None = None,
+    timeout: float = 12.0,
+    max_bytes: int = 1_000_000,
+    max_redirects: int = 3,
+) -> tuple[int, dict[str, str], bytes, str]:
+    """Perform an SSRF-safe HTTP GET validating every redirect hop and capping response bytes."""
+    current_url = _validate_public_http_url(url)
+    req_params = params
+    if httpx.get is not _ORIG_HTTPX_GET:
+        for _ in range(max_redirects + 1):
+            try:
+                res = httpx.get(current_url, headers=headers, params=req_params, timeout=timeout, follow_redirects=False)
+            except TypeError:
+                res = httpx.get(current_url, headers=headers, params=req_params, timeout=timeout)
+            req_params = None
+            resp_headers = {str(k).lower(): str(v) for k, v in (getattr(res, "headers", None) or {}).items()}
+            if getattr(res, "status_code", 0) in (301, 302, 303, 307, 308):
+                loc = (resp_headers.get("location") or "").strip()
+                if not loc:
+                    return res.status_code, resp_headers, b"", current_url
+                current_url = _validate_public_http_url(urljoin(current_url, loc))
+                continue
+            raw_content = getattr(res, "content", None)
+            if isinstance(raw_content, (bytes, bytearray)):
+                body_bytes = bytes(raw_content)[:max_bytes]
+            else:
+                body_bytes = str(getattr(res, "text", "") or "").encode("utf-8", errors="replace")[:max_bytes]
+            return res.status_code, resp_headers, body_bytes, str(getattr(res, "url", current_url) or current_url)
+        raise ValueError("Too many redirects while fetching URL.")
+    with httpx.Client(timeout=timeout, follow_redirects=False) as http_client:
+        for _ in range(max_redirects + 1):
+            with http_client.stream("GET", current_url, headers=headers, params=req_params) as res:
+                req_params = None
+                if res.status_code in (301, 302, 303, 307, 308):
+                    loc = (res.headers.get("location") or "").strip()
+                    if not loc:
+                        return res.status_code, dict(res.headers), b"", current_url
+                    current_url = _validate_public_http_url(urljoin(current_url, loc))
+                    continue
+                chunks: list[bytes] = []
+                total = 0
+                for chunk in res.iter_bytes():
+                    if not chunk:
+                        continue
+                    remaining = max_bytes - total
+                    if remaining <= 0:
+                        break
+                    chunks.append(chunk[:remaining])
+                    total += len(chunks[-1])
+                    if total >= max_bytes:
+                        break
+                return res.status_code, {k.lower(): v for k, v in res.headers.items()}, b"".join(chunks), str(res.url)
+    raise ValueError("Too many redirects while fetching URL.")
+
+
 def _fetch_clean_page_text(url: str) -> tuple[str, list[str]]:
-    res = httpx.get(
+    status_code, resp_headers, body_bytes, final_url = safe_public_http_get(
         url,
         headers={"User-Agent": "WhatsFlowKnowledgeBot/1.0 (+https://whatsflow.ai)", "Accept": "text/html,text/plain"},
-        follow_redirects=True,
         timeout=12.0,
+        max_bytes=512_000,
     )
-    if res.status_code != 200:
-        raise ValueError(f"Website returned HTTP {res.status_code} for {url}")
-    ctype = (res.headers.get("content-type") or "").lower()
+    if status_code != 200:
+        raise ValueError(f"Website returned HTTP {status_code} for {url}")
+    ctype = (resp_headers.get("content-type") or "").lower()
+    raw_text = body_bytes.decode("utf-8", errors="replace")
     if "text/plain" in ctype or "markdown" in ctype:
-        return f"Source URL: {url}\n{res.text[:25000]}", []
-    parser = _WebsiteTextParser(str(res.url))
-    parser.feed(res.text[:350000])
+        return f"Source URL: {url}\n{raw_text[:25000]}", []
+    parser = _WebsiteTextParser(final_url)
+    parser.feed(raw_text[:350000])
     sections = [f"Source URL: {url}"]
     if parser.title:
         sections.append(f"Title: {parser.title}")

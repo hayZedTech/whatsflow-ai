@@ -50,7 +50,12 @@ export default function UserProfileMenu({
   onSignOut,
 }: UserProfileMenuProps) {
   const [open, setOpen] = useState(false);
+  const [avatarFailed, setAvatarFailed] = useState(false);
   const menuRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    setAvatarFailed(false);
+  }, [avatarUrl]);
 
   useEffect(() => {
     if (!open) return;
@@ -80,13 +85,15 @@ export default function UserProfileMenu({
         type="button"
         onClick={() => setOpen((prev) => !prev)}
         title={`${displayName}${email ? ` (${email})` : ""}`}
+        aria-haspopup="menu"
         aria-expanded={open}
         className="inline-flex items-center gap-1.5 p-1 pr-2 rounded-full bg-gray-100 dark:bg-slate-800 hover:bg-gray-200 dark:hover:bg-slate-700 border border-gray-200 dark:border-slate-700 transition cursor-pointer"
       >
-        {avatarUrl ? (
+        {avatarUrl && !avatarFailed ? (
           <img
             src={avatarUrl}
             alt={displayName}
+            onError={() => setAvatarFailed(true)}
             className="w-7 h-7 sm:w-8 sm:h-8 rounded-full object-cover border border-emerald-500/40"
           />
         ) : (
@@ -106,12 +113,16 @@ export default function UserProfileMenu({
       </button>
 
       {open && (
-        <div className="absolute right-0 mt-2 w-64 bg-white dark:bg-slate-900 rounded-2xl border border-gray-200 dark:border-slate-700 shadow-2xl z-50 overflow-hidden">
+        <div
+          role="menu"
+          className="absolute right-0 mt-2 w-64 max-w-[calc(100vw-1.5rem)] bg-white dark:bg-slate-900 rounded-2xl border border-gray-200 dark:border-slate-700 shadow-2xl z-50 overflow-hidden"
+        >
           <div className="p-3.5 bg-gradient-to-br from-slate-50 to-emerald-50/60 dark:from-slate-800/80 dark:to-slate-900 border-b border-gray-200 dark:border-slate-800 flex items-center gap-3">
-            {avatarUrl ? (
+            {avatarUrl && !avatarFailed ? (
               <img
                 src={avatarUrl}
                 alt={displayName}
+                onError={() => setAvatarFailed(true)}
                 className="w-11 h-11 rounded-full object-cover border-2 border-white dark:border-slate-700 shadow-xs shrink-0"
               />
             ) : (

@@ -20,6 +20,7 @@ export interface MobileCardAction {
   onClick: () => void;
   variant?: "primary" | "secondary" | "warning" | "danger";
   title?: string;
+  disabled?: boolean;
 }
 
 interface ResponsiveMobileCardProps {
@@ -123,7 +124,7 @@ export default function ResponsiveMobileCard({
             <div key={idx} className="flex items-start justify-between gap-3">
               <span className="text-gray-500 dark:text-slate-200 font-medium shrink-0">{row.label}</span>
               <span
-                className={`text-right break-words ${
+                className={`min-w-0 text-right break-words ${
                   row.className ||
                   (row.highlight
                     ? "font-bold text-emerald-700 dark:text-emerald-300"
@@ -138,6 +139,7 @@ export default function ResponsiveMobileCard({
       )}
 
       {/* Tier 3: Actions Footer */}
+      {(extraActions.some(Boolean) || Boolean(onView) || Boolean(onDelete)) && (
       <div className="flex items-center justify-end gap-1.5 pt-0.5 flex-wrap">
         {extraActions.map((act, idx) => {
           if (!act) return null;
@@ -157,9 +159,10 @@ export default function ResponsiveMobileCard({
             <button
               key={idx}
               type="button"
+              disabled={action.disabled}
               onClick={action.onClick}
               title={action.title || action.label}
-              className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-semibold rounded-lg border transition-colors cursor-pointer ${btnClass}`}
+              className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-semibold rounded-lg border transition-colors cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed ${btnClass}`}
             >
               {action.icon && <span className="shrink-0">{action.icon}</span>}
               {action.label && <span>{action.label}</span>}
@@ -172,6 +175,7 @@ export default function ResponsiveMobileCard({
             type="button"
             onClick={onView}
             title={viewTitle}
+            aria-label={viewTitle}
             className="p-1.5 text-sky-600 dark:text-sky-200 hover:bg-sky-50 dark:hover:bg-sky-500/25 bg-sky-50/60 dark:bg-sky-500/15 rounded-lg transition-colors border border-sky-200/70 dark:border-sky-500/40 cursor-pointer"
           >
             <svg className="w-4 h-4" fill="none" stroke="currentColor" strokeWidth={2} viewBox="0 0 24 24">
@@ -190,6 +194,7 @@ export default function ResponsiveMobileCard({
             type="button"
             onClick={onDelete}
             title={deleteTitle}
+            aria-label={deleteTitle}
             className="p-1.5 text-rose-600 dark:text-rose-200 hover:bg-rose-50 dark:hover:bg-rose-500/25 bg-rose-50/60 dark:bg-rose-500/15 rounded-lg transition-colors border border-rose-200/80 dark:border-rose-500/40 cursor-pointer"
           >
             <svg className="w-4 h-4" fill="none" stroke="currentColor" strokeWidth={2} viewBox="0 0 24 24">
@@ -202,6 +207,7 @@ export default function ResponsiveMobileCard({
           </button>
         )}
       </div>
+      )}
     </div>
   );
 }

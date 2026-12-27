@@ -69,11 +69,12 @@ export default function Pagination({
         )}
       </div>
 
-      <div className="flex items-center gap-1">
+      <nav aria-label="Pagination" className="flex flex-wrap items-center justify-center gap-1">
         <button
           type="button"
           onClick={() => onPageChange(1)}
           disabled={safeCurrentPage === 1}
+          aria-label="First page"
           className="px-2 py-1.5 rounded-lg border border-gray-200 dark:border-slate-700 text-gray-700 dark:text-white hover:bg-gray-100 dark:hover:bg-slate-800 disabled:opacity-40 disabled:cursor-not-allowed text-xs font-semibold cursor-pointer"
           title="First Page"
         >
@@ -83,13 +84,14 @@ export default function Pagination({
           type="button"
           onClick={() => onPageChange(safeCurrentPage - 1)}
           disabled={safeCurrentPage === 1}
+          aria-label="Previous page"
           className="px-2 py-1.5 rounded-lg border border-gray-200 dark:border-slate-700 text-gray-700 dark:text-white hover:bg-gray-100 dark:hover:bg-slate-800 disabled:opacity-40 disabled:cursor-not-allowed text-xs font-semibold cursor-pointer"
           title="Previous Page"
         >
           &lsaquo;
         </button>
 
-        <div className="flex items-center gap-1 px-1">
+        <div className="flex flex-wrap items-center justify-center gap-1 px-1">
           {getPageNumbers().map((page, index) => {
             if (page === "...") {
               return (
@@ -103,6 +105,7 @@ export default function Pagination({
               <button
                 key={page}
                 type="button"
+                aria-current={isActive ? "page" : undefined}
                 onClick={() => onPageChange(page)}
                 className={`min-w-[30px] h-7 px-2 rounded-lg text-xs font-semibold transition-colors cursor-pointer ${
                   isActive
@@ -120,6 +123,7 @@ export default function Pagination({
           type="button"
           onClick={() => onPageChange(safeCurrentPage + 1)}
           disabled={safeCurrentPage === totalPages}
+          aria-label="Next page"
           className="px-2 py-1.5 rounded-lg border border-gray-200 dark:border-slate-700 text-gray-700 dark:text-white hover:bg-gray-100 dark:hover:bg-slate-800 disabled:opacity-40 disabled:cursor-not-allowed text-xs font-semibold cursor-pointer"
           title="Next Page"
         >
@@ -129,12 +133,13 @@ export default function Pagination({
           type="button"
           onClick={() => onPageChange(totalPages)}
           disabled={safeCurrentPage === totalPages}
+          aria-label="Last page"
           className="px-2 py-1.5 rounded-lg border border-gray-200 dark:border-slate-700 text-gray-700 dark:text-white hover:bg-gray-100 dark:hover:bg-slate-800 disabled:opacity-40 disabled:cursor-not-allowed text-xs font-semibold cursor-pointer"
           title="Last Page"
         >
           &raquo;
         </button>
-      </div>
+      </nav>
     </div>
   );
 }

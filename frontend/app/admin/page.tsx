@@ -123,6 +123,8 @@ interface PlatformBot {
   store_code: string | null;
   has_whatsapp_phone?: boolean;
   whatsapp_display_number?: string | null;
+  ai_tone?: string;
+  payment_mode?: string;
   developer_name?: string;
   support_email?: string;
   share_developer_in_ai?: boolean;
@@ -248,6 +250,12 @@ export default function SuperAdminPage() {
     endpoints?: { sync_url?: string; sso_url?: string; widget_config_url?: string; widget_chat_url?: string };
   } | null>(null);
   const [syncingPartnerSlug, setSyncingPartnerSlug] = useState<string | null>(null);
+  const [assigningOwnerSlug, setAssigningOwnerSlug] = useState<string | null>(null);
+  const [removingOwnerKey, setRemovingOwnerKey] = useState<string | null>(null);
+  const [rotatingSlug, setRotatingSlug] = useState<string | null>(null);
+  const [togglingPartnerSlug, setTogglingPartnerSlug] = useState<string | null>(null);
+  const [deletingPartnerSlug, setDeletingPartnerSlug] = useState<string | null>(null);
+  const [resettingVaultSlug, setResettingVaultSlug] = useState<string | null>(null);
   const [ownerAssignEmails, setOwnerAssignEmails] = useState<Record<string, string>>({});
   const [primaryOwnerModal, setPrimaryOwnerModal] = useState<{
     slug: string;
@@ -295,7 +303,8 @@ export default function SuperAdminPage() {
   const [botWebUrl, setBotWebUrl] = useState("");
   const [botWebFollow, setBotWebFollow] = useState(true);
   const [botPdfFile, setBotPdfFile] = useState<File | null>(null);
-  const [importingBotKnowledge, setImportingBotKnowledge] = useState(false);
+  const [importingBotUrl, setImportingBotUrl] = useState(false);
+  const [uploadingBotPdf, setUploadingBotPdf] = useState(false);
 
   // Add Admin / Developer Login modal
   const [showAddUserModal, setShowAddUserModal] = useState(false);
@@ -309,7 +318,6 @@ export default function SuperAdminPage() {
 
   // Inline Legacy Store Link / Code Edit modal
   const [editingTenant, setEditingTenant] = useState<TenantStore | null>(null);
-  const [syncingTenants, setSyncingTenants] = useState(false);
 
   // Super Admin Manage User Account modal, Owned Stores viewer & compact Actions dropdown
   const [editingUser, setEditingUser] = useState<{
@@ -346,9 +354,12 @@ export default function SuperAdminPage() {
       if (res.ok) {
         const list = await res.json();
         setBotCatalogSources(Array.isArray(list) ? list : []);
+      } else {
+        const err = await res.json().catch(() => ({}));
+        setErrorMsg(err.detail || "Could not load indexed knowledge sources.");
       }
     } catch {
-      // non-fatal
+      setErrorMsg("Network error loading knowledge sources.");
     } finally {
       setLoadingBotCatalog(false);
     }
@@ -380,15 +391,23 @@ export default function SuperAdminPage() {
 
   const refreshSection = useCallback(
     async (sections: ("overview" | "users" | "tenants" | "partners" | "help")[]) => {
+      const failedSections: string[] = [];
       const tasks: Promise<void>[] = [];
       if (sections.includes("overview")) {
         tasks.push(
-          apiFetch("/api/v1/admin/overview").then(async (r) => {
-            if (!r.ok) return;
-            const ovData = await r.json();
-            setStats(ovData.stats || null);
-            setMyStores(Array.isArray(ovData.my_stores) ? ovData.my_stores : []);
-          })
+          apiFetch("/api/v1/admin/overview")
+            .then(async (r) => {
+              if (!r.ok) {
+                failedSections.push("overview");
+                return;
+              }
+              const ovData = await r.json();
+              setStats(ovData.stats || null);
+              setMyStores(Array.isArray(ovData.my_stores) ? ovData.my_stores : []);
+            })
+            .catch(() => {
+              failedSections.push("overview");
+            })
         );
       }
       if (sections.includes("users")) {
@@ -397,6 +416,10 @@ export default function SuperAdminPage() {
           apiFetch("/api/v1/admin/users")
             .then(async (r) => {
               if (r.ok) setUsers(await r.json());
+              else failedSections.push("users");
+            })
+            .catch(() => {
+              failedSections.push("users");
             })
             .finally(() => setLoadingUsers(false))
         );
@@ -407,6 +430,10 @@ export default function SuperAdminPage() {
           apiFetch("/api/v1/admin/tenants")
             .then(async (r) => {
               if (r.ok) setTenants(await r.json());
+              else failedSections.push("businesses");
+            })
+            .catch(() => {
+              failedSections.push("businesses");
             })
             .finally(() => setLoadingTenants(false))
         );
@@ -417,6 +444,10 @@ export default function SuperAdminPage() {
           apiFetch("/api/v1/admin/partners")
             .then(async (r) => {
               if (r.ok) setPartners(await r.json());
+              else failedSections.push("partners");
+            })
+            .catch(() => {
+              failedSections.push("partners");
             })
             .finally(() => setLoadingPartners(false))
         );
@@ -427,11 +458,18 @@ export default function SuperAdminPage() {
           apiFetch("/api/v1/admin/help-requests")
             .then(async (r) => {
               if (r.ok) setHelpRequests(await r.json());
+              else failedSections.push("help requests");
+            })
+            .catch(() => {
+              failedSections.push("help requests");
             })
             .finally(() => setLoadingHelp(false))
         );
       }
       await Promise.allSettled(tasks);
+      if (failedSections.length > 0) {
+        setErrorMsg(`Could not refresh ${failedSections.join(", ")}. Check connection and retry.`);
+      }
     },
     []
   );
@@ -527,10 +565,16 @@ export default function SuperAdminPage() {
     });
   }, [users, userSearch, userFilter]);
 
+  const totalUserPages = Math.max(1, Math.ceil(filteredUsers.length / userPageSize));
+  const safeUserPage = Math.min(Math.max(1, userPage), totalUserPages);
+  useEffect(() => {
+    if (userPage !== safeUserPage) setUserPage(safeUserPage);
+  }, [userPage, safeUserPage]);
+
   const paginatedUsers = useMemo(() => {
-    const start = (userPage - 1) * userPageSize;
+    const start = (safeUserPage - 1) * userPageSize;
     return filteredUsers.slice(start, start + userPageSize);
-  }, [filteredUsers, userPage, userPageSize]);
+  }, [filteredUsers, safeUserPage, userPageSize]);
 
   const tenantCounts = useMemo(() => {
     const counts = { all: tenants.length, pending_approval: 0, escalated: 0, active: 0, paused: 0 };
@@ -561,10 +605,16 @@ export default function SuperAdminPage() {
     });
   }, [tenants, tenantSearch, tenantFilter]);
 
+  const totalTenantPages = Math.max(1, Math.ceil(filteredTenants.length / tenantPageSize));
+  const safeTenantPage = Math.min(Math.max(1, tenantPage), totalTenantPages);
+  useEffect(() => {
+    if (tenantPage !== safeTenantPage) setTenantPage(safeTenantPage);
+  }, [tenantPage, safeTenantPage]);
+
   const paginatedTenants = useMemo(() => {
-    const start = (tenantPage - 1) * tenantPageSize;
+    const start = (safeTenantPage - 1) * tenantPageSize;
     return filteredTenants.slice(start, start + tenantPageSize);
-  }, [filteredTenants, tenantPage, tenantPageSize]);
+  }, [filteredTenants, safeTenantPage, tenantPageSize]);
 
   const helpCounts = useMemo(() => {
     const counts = { all: helpRequests.length, open: 0, in_progress: 0, resolved: 0 };
@@ -591,14 +641,88 @@ export default function SuperAdminPage() {
     });
   }, [helpRequests, helpSearch, helpFilter]);
 
+  const totalHelpPages = Math.max(1, Math.ceil(filteredHelp.length / helpPageSize));
+  const safeHelpPage = Math.min(Math.max(1, helpPage), totalHelpPages);
+  useEffect(() => {
+    if (helpPage !== safeHelpPage) setHelpPage(safeHelpPage);
+  }, [helpPage, safeHelpPage]);
+
   const paginatedHelp = useMemo(() => {
-    const start = (helpPage - 1) * helpPageSize;
+    const start = (safeHelpPage - 1) * helpPageSize;
     return filteredHelp.slice(start, start + helpPageSize);
-  }, [filteredHelp, helpPage, helpPageSize]);
+  }, [filteredHelp, safeHelpPage, helpPageSize]);
 
   useEffect(() => {
     void loadAdminData();
   }, [loadAdminData]);
+
+  useEffect(() => {
+    if (typeof window === "undefined") return;
+    function onExpired() {
+      setCheckingAuth(false);
+      setAuthenticated(false);
+      setTenants([]);
+      setUsers([]);
+      setPartners([]);
+      setHelpRequests([]);
+      setMyStores([]);
+      emitPopupAlert({
+        variant: "warning",
+        title: "Session Expired",
+        message: "Your admin session has expired. Please sign in again.",
+      });
+    }
+    window.addEventListener("whatsflow:session-expired", onExpired);
+    return () => window.removeEventListener("whatsflow:session-expired", onExpired);
+  }, []);
+
+  useEffect(() => {
+    if (!openUserMenu) return;
+    const close = () => setOpenUserMenu(null);
+    window.addEventListener("scroll", close, true);
+    window.addEventListener("resize", close);
+    return () => {
+      window.removeEventListener("scroll", close, true);
+      window.removeEventListener("resize", close);
+    };
+  }, [openUserMenu]);
+
+  useEffect(() => {
+    const anyModal =
+      Boolean(adminConfirm) ||
+      Boolean(editingTenant) ||
+      Boolean(editingUser) ||
+      Boolean(storesModalUser) ||
+      showAddUserModal ||
+      Boolean(primaryOwnerModal) ||
+      Boolean(notifyOwnerModal);
+    if (!anyModal) return;
+    function onKey(e: KeyboardEvent) {
+      if (e.key !== "Escape") return;
+      if (adminConfirm && !adminConfirmBusy) setAdminConfirm(null);
+      else if (editingTenant && togglingTenantId !== editingTenant.id) setEditingTenant(null);
+      else if (editingUser && actionUserId !== editingUser.id) setEditingUser(null);
+      else if (storesModalUser) setStoresModalUser(null);
+      else if (showAddUserModal && !creatingUser) setShowAddUserModal(false);
+      else if (primaryOwnerModal && !savingPartnerModal) setPrimaryOwnerModal(null);
+      else if (notifyOwnerModal && !savingPartnerModal) setNotifyOwnerModal(null);
+    }
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [
+    adminConfirm,
+    adminConfirmBusy,
+    editingTenant,
+    togglingTenantId,
+    editingUser,
+    actionUserId,
+    storesModalUser,
+    showAddUserModal,
+    creatingUser,
+    primaryOwnerModal,
+    notifyOwnerModal,
+    savingPartnerModal,
+  ]);
 
   async function handleAdminAuth(e: React.FormEvent) {
     e.preventDefault();
@@ -658,12 +782,12 @@ export default function SuperAdminPage() {
         body: JSON.stringify({
           name: botName.trim() || "Platform General AI",
           industry: "software_saas",
-          ai_tone: "formal",
+          ai_tone: platformBot.ai_tone || "formal",
           welcome_message: botWelcome.trim() || "Hello! Welcome to our platform assistant. How can we help your business today?",
           escalation_phone: botEscalations.map((s) => s.trim()).filter(Boolean).slice(0, 5).join(", ") || null,
           whatsapp_phone_id: botSharedPhoneId.trim() || null,
           whatsapp_display_number: botDisplayNumber.trim() || "",
-          payment_mode: "paystack",
+          payment_mode: platformBot.payment_mode || "paystack",
           owner_name: botOwnerName.trim() || "Platform Admin",
           business_summary: botSummary.trim() || null,
           developer_name: botDeveloperName.trim(),
@@ -674,6 +798,7 @@ export default function SuperAdminPage() {
       const data = await res.json();
       if (!res.ok) throw new Error(data.detail || "Failed saving Platform Assistant settings");
       setPlatformBot(data);
+      setPlatformBots((prev) => prev.map((b) => (b.id === data.id ? { ...b, ...data } : b)));
       setBotSharedPhoneId("");
       setNotice("Platform Assistant settings updated cleanly.");
     } catch (err) {
@@ -710,8 +835,8 @@ export default function SuperAdminPage() {
 
   async function handleImportPlatformUrl(e: React.FormEvent) {
     e.preventDefault();
-    if (!platformBot || !botWebUrl.trim()) return;
-    setImportingBotKnowledge(true);
+    if (!platformBot || !botWebUrl.trim() || importingBotUrl) return;
+    setImportingBotUrl(true);
     setNotice("");
     setErrorMsg("");
     try {
@@ -728,14 +853,14 @@ export default function SuperAdminPage() {
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : "Website import failed");
     } finally {
-      setImportingBotKnowledge(false);
+      setImportingBotUrl(false);
     }
   }
 
   async function handleUploadPlatformPdf(e: React.FormEvent) {
     e.preventDefault();
-    if (!platformBot || !botPdfFile) return;
-    setImportingBotKnowledge(true);
+    if (!platformBot || !botPdfFile || uploadingBotPdf) return;
+    setUploadingBotPdf(true);
     setNotice("");
     setErrorMsg("");
     try {
@@ -750,7 +875,7 @@ export default function SuperAdminPage() {
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : "PDF upload failed");
     } finally {
-      setImportingBotKnowledge(false);
+      setUploadingBotPdf(false);
     }
   }
 
@@ -982,7 +1107,10 @@ export default function SuperAdminPage() {
   ) {
     setErrorMsg("");
     setNotice("");
-    setSyncingPartnerSlug(slug);
+    if (action === "rotate") setRotatingSlug(slug);
+    else if (action === "toggle" || action === "approve") setTogglingPartnerSlug(slug);
+    else if (action === "delete") setDeletingPartnerSlug(slug);
+    else setSyncingPartnerSlug(slug);
     try {
       if (action === "approve") {
         const res = await apiFetch(`/api/v1/admin/partners/${encodeURIComponent(slug)}/approve`, { method: "POST" });
@@ -1026,14 +1154,17 @@ export default function SuperAdminPage() {
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : "Partner action failed");
     } finally {
-      setSyncingPartnerSlug(null);
+      if (action === "rotate") setRotatingSlug(null);
+      else if (action === "toggle" || action === "approve") setTogglingPartnerSlug(null);
+      else if (action === "delete") setDeletingPartnerSlug(null);
+      else setSyncingPartnerSlug(null);
     }
   }
 
   async function handleAssignPartnerOwner(slug: string) {
     const email = (ownerAssignEmails[slug] || "").trim();
     if (!email) return;
-    setSyncingPartnerSlug(slug);
+    setAssigningOwnerSlug(slug);
     setErrorMsg("");
     setNotice("");
     try {
@@ -1050,12 +1181,13 @@ export default function SuperAdminPage() {
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : "Assign failed");
     } finally {
-      setSyncingPartnerSlug(null);
+      setAssigningOwnerSlug(null);
     }
   }
 
   async function handleRemovePartnerOwner(slug: string, userId: number) {
-    setSyncingPartnerSlug(slug);
+    const key = `${slug}:${userId}`;
+    setRemovingOwnerKey(key);
     setErrorMsg("");
     try {
       const res = await apiFetch(`/api/v1/admin/partners/${encodeURIComponent(slug)}/owners/${userId}`, {
@@ -1067,12 +1199,12 @@ export default function SuperAdminPage() {
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : "Remove failed");
     } finally {
-      setSyncingPartnerSlug(null);
+      setRemovingOwnerKey(null);
     }
   }
 
   async function handleResetVaultPasscode(slug: string, name: string) {
-    setSyncingPartnerSlug(slug);
+    setResettingVaultSlug(slug);
     setErrorMsg("");
     setNotice("");
     try {
@@ -1086,7 +1218,7 @@ export default function SuperAdminPage() {
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : "Reset failed");
     } finally {
-      setSyncingPartnerSlug(null);
+      setResettingVaultSlug(null);
     }
   }
 
@@ -1154,7 +1286,7 @@ export default function SuperAdminPage() {
     bizId: number,
     patch: Partial<{
       name: string;
-      owner_user_id: number;
+      owner_user_id: number | null;
       plan_tier: string;
       ai_enabled: boolean;
       status: string;
@@ -1684,7 +1816,7 @@ export default function SuperAdminPage() {
 
       <main className="max-w-6xl mx-auto p-4 sm:p-6 space-y-5">
         {stats && (
-          <div className="grid grid-cols-2 sm:grid-cols-5 gap-3">
+          <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-3">
             {[
               { label: "Client Workspaces", val: stats.total_stores },
               { label: "AI Active", val: stats.active_ai_stores },
@@ -1706,7 +1838,11 @@ export default function SuperAdminPage() {
             { id: "tenants" as const, label: `All Businesses (${tenants.length})`, badge: tenantCounts.pending_approval },
             { id: "owners" as const, label: `Users & Signups (${users.length})`, badge: userCounts.pending_review },
             { id: "help" as const, label: `Setup Help (${helpRequests.length})`, badge: helpCounts.open },
-            { id: "partners" as const, label: `Partner Connectors (${partners.length})`, badge: 0 },
+            {
+              id: "partners" as const,
+              label: `Partner Connectors (${partners.length})`,
+              badge: partners.filter((p) => p.status === "pending_review" || p.vault_reset_requested).length,
+            },
           ].map((t) => (
             <button
               key={t.id}
@@ -1772,7 +1908,7 @@ export default function SuperAdminPage() {
                   </p>
                 </div>
               </div>
-              <div className="grid grid-cols-1 sm:grid-cols-5 gap-2">
+              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-2">
                 <input
                   required
                   value={directBizName}
@@ -2350,8 +2486,8 @@ export default function SuperAdminPage() {
                             ? "Enable Email Alerts for All Store Owners?"
                             : "Disable Email Alerts for All Store Owners?",
                           message: turnOn
-                            ? `Turn Brevo email notifications ON for all ${nonAdminUsers.length} store owner account(s)? Super Admin and Developer settings will stay untouched.`
-                            : `Turn Brevo email notifications OFF for all ${nonAdminUsers.length} store owner account(s) while testing? Individual accounts can still turn alerts ON inside My Account -> Email Alerts.`,
+                            ? `Turn platform email notifications ON for all ${nonAdminUsers.length} store owner account(s)? Super Admin and Developer settings will stay untouched.`
+                            : `Turn platform email notifications OFF for all ${nonAdminUsers.length} store owner account(s) while testing? Individual accounts can still turn alerts ON inside My Account -> Email Alerts.`,
                           confirmLabel: turnOn ? "Turn All ON" : "Turn All OFF",
                           tone: turnOn ? "emerald" : "amber",
                           onConfirm: async () => handleToggleBulkOwnerNotifications(turnOn),
@@ -2373,40 +2509,42 @@ export default function SuperAdminPage() {
                     </button>
                   </div>
                   {/* Super Admin / Developer Personal WhatsApp AI Tone */}
-                  <div className="flex flex-wrap items-center justify-between gap-2.5 pt-2.5 border-t border-dashed border-gray-200 dark:border-slate-800 text-xs">
-                    <div className="min-w-0">
-                      <div className="font-extrabold text-gray-800 dark:text-slate-100">
-                        My WhatsApp AI Tone (Super Admin / Developer):
+                  {authStatus?.user?.id !== undefined && (
+                    <div className="flex flex-wrap items-center justify-between gap-2.5 pt-2.5 border-t border-dashed border-gray-200 dark:border-slate-800 text-xs">
+                      <div className="min-w-0">
+                        <div className="font-extrabold text-gray-800 dark:text-slate-100">
+                          My WhatsApp AI Tone (Super Admin / Developer):
+                        </div>
+                        <div className="text-[11px] text-gray-500 dark:text-slate-400">
+                          Applies when chatting on WhatsApp with your phone number. Choose Developer mode for API/schema details, or a normal tone for simple everyday English.
+                        </div>
                       </div>
-                      <div className="text-[11px] text-gray-500 dark:text-slate-400">
-                        Applies when chatting on WhatsApp with your phone number. Choose Developer mode for API/schema details, or a normal tone for simple everyday English.
+                      <div className="flex items-center gap-2 shrink-0">
+                        <select
+                          value={myAiTone}
+                          onChange={(e) => setMyAiTone(e.target.value)}
+                          aria-label="My Super Admin WhatsApp AI Tone"
+                          className="bg-gray-50 dark:bg-slate-800 border border-gray-300 dark:border-slate-700 rounded-xl px-3 py-1.5 text-xs font-bold text-gray-900 dark:text-white"
+                        >
+                          <option value="developer_technical">Developer / Technical (APIs &amp; Schema)</option>
+                          <option value="friendly_lagos">Warm &amp; Friendly (Simple English)</option>
+                          <option value="formal">Formal / Corporate (Simple English)</option>
+                          <option value="concise">Short &amp; Concise (Simple English)</option>
+                          <option value="informal">Casual &amp; Relaxed (Simple English)</option>
+                          <option value="luxury">Luxury Concierge (Simple English)</option>
+                          <option value="playful">Funny &amp; Playful (Simple English)</option>
+                        </select>
+                        <button
+                          type="button"
+                          disabled={savingMyTone}
+                          onClick={() => void handleSaveMyAiTone()}
+                          className="px-3.5 py-1.5 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-extrabold cursor-pointer disabled:opacity-50"
+                        >
+                          <ButtonLoader busy={savingMyTone} busyText="Saving..." idleText="Save Tone" />
+                        </button>
                       </div>
                     </div>
-                    <div className="flex items-center gap-2 shrink-0">
-                      <select
-                        value={myAiTone}
-                        onChange={(e) => setMyAiTone(e.target.value)}
-                        aria-label="My Super Admin WhatsApp AI Tone"
-                        className="bg-gray-50 dark:bg-slate-800 border border-gray-300 dark:border-slate-700 rounded-xl px-3 py-1.5 text-xs font-bold text-gray-900 dark:text-white"
-                      >
-                        <option value="developer_technical">Developer / Technical (APIs &amp; Schema)</option>
-                        <option value="friendly_lagos">Warm &amp; Friendly (Simple English)</option>
-                        <option value="formal">Formal / Corporate (Simple English)</option>
-                        <option value="concise">Short &amp; Concise (Simple English)</option>
-                        <option value="informal">Casual &amp; Relaxed (Simple English)</option>
-                        <option value="luxury">Luxury Concierge (Simple English)</option>
-                        <option value="playful">Funny &amp; Playful (Simple English)</option>
-                      </select>
-                      <button
-                        type="button"
-                        disabled={savingMyTone}
-                        onClick={() => void handleSaveMyAiTone()}
-                        className="px-3.5 py-1.5 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-extrabold cursor-pointer disabled:opacity-50"
-                      >
-                        <ButtonLoader busy={savingMyTone} busyText="Saving..." idleText="Save Tone" />
-                      </button>
-                    </div>
-                  </div>
+                  )}
                 </div>
               );
             })()}
@@ -2981,14 +3119,16 @@ export default function SuperAdminPage() {
                   </button>
                 </div>
                 <p className="text-emerald-800 dark:text-emerald-200/90">
-                  Share these credentials once with the partner&apos;s server. Nothing needs to be added to WhatsFlow&apos;s Render `.env`.
+                  Share these credentials once with the partner&apos;s server. Nothing needs to be added to WhatsFlow&apos;s server environment variables.
                 </p>
                 <div className="bg-white dark:bg-slate-900 border border-emerald-200 dark:border-emerald-500/30 rounded-xl p-3 font-mono text-[11px] space-y-1 overflow-x-auto">
                   <div>PARTNER_SLUG={revealedPartnerCreds.slug}</div>
                   <div>PARTNER_SECRET={revealedPartnerCreds.sync_secret}</div>
                   <div>SYNC_ENDPOINT=/api/v1/partners/{revealedPartnerCreds.slug}/sync</div>
                   <div>SSO_ENDPOINT=/api/v1/partners/{revealedPartnerCreds.slug}/sso</div>
-                  <div>SSO_LAUNCH_URL=https://whatsflow-ai-auto.vercel.app/?sso=&lt;token&gt;&amp;partner={revealedPartnerCreds.slug}</div>
+                  <div>
+                    SSO_LAUNCH_URL={typeof window !== "undefined" ? window.location.origin : ""}/?sso=&lt;token&gt;&amp;partner={revealedPartnerCreds.slug}
+                  </div>
                   <div>WIDGET_CONFIG=/api/v1/partners/{revealedPartnerCreds.slug}/widget/config</div>
                   <div>WIDGET_CHAT=/api/v1/partners/{revealedPartnerCreds.slug}/widget/chat</div>
                 </div>
@@ -3007,7 +3147,7 @@ export default function SuperAdminPage() {
                   Automatically creates an isolated Platform AI workspace and a signed Partner Secret in Postgres.
                 </p>
               </div>
-              <div className="grid grid-cols-1 sm:grid-cols-5 gap-2">
+              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-2">
                 <input
                   required
                   value={partnerName}
@@ -3123,7 +3263,7 @@ export default function SuperAdminPage() {
                         </span>
                         {p.primary_owner_email && (
                           <span className="text-[10px] font-semibold text-indigo-700 dark:text-indigo-300 truncate">
-                            Primary Gmail: {p.primary_owner_email}
+                            Primary Email: {p.primary_owner_email}
                           </span>
                         )}
                       </div>
@@ -3143,8 +3283,18 @@ export default function SuperAdminPage() {
                               <button
                                 type="button"
                                 title="Remove Co-Owner"
-                                onClick={() => void handleRemovePartnerOwner(p.slug, o.user_id)}
-                                className="text-rose-500 hover:text-rose-700 font-black cursor-pointer"
+                                disabled={removingOwnerKey === `${p.slug}:${o.user_id}`}
+                                onClick={() => {
+                                  setAdminConfirmNotes("");
+                                  setAdminConfirm({
+                                    title: `Remove Co-Owner "${o.full_name || o.email}"?`,
+                                    message: `Revoke Business Co-Owner access for ${o.email} on ${p.name}?`,
+                                    confirmLabel: "Yes, Remove",
+                                    tone: "rose",
+                                    onConfirm: async () => handleRemovePartnerOwner(p.slug, o.user_id),
+                                  });
+                                }}
+                                className="text-rose-500 hover:text-rose-700 font-black cursor-pointer disabled:opacity-50"
                               >
                                 &times;
                               </button>
@@ -3164,11 +3314,11 @@ export default function SuperAdminPage() {
                         />
                         <button
                           type="button"
-                          disabled={syncingPartnerSlug === p.slug || !(ownerAssignEmails[p.slug] || "").trim()}
+                          disabled={assigningOwnerSlug === p.slug || !(ownerAssignEmails[p.slug] || "").trim()}
                           onClick={() => void handleAssignPartnerOwner(p.slug)}
                           className="px-2.5 py-1 rounded-lg bg-sky-600 text-white text-[11px] font-bold cursor-pointer disabled:opacity-50"
                         >
-                          + Assign
+                          <ButtonLoader busy={assigningOwnerSlug === p.slug} busyText="Adding..." idleText="+ Assign" />
                         </button>
                       </div>
                     </div>
@@ -3176,7 +3326,7 @@ export default function SuperAdminPage() {
                       {p.status === "pending_review" && (
                         <button
                           type="button"
-                          disabled={syncingPartnerSlug === p.slug}
+                          disabled={togglingPartnerSlug === p.slug}
                           onClick={() => {
                             setAdminConfirmNotes("");
                             setAdminConfirm({
@@ -3187,7 +3337,7 @@ export default function SuperAdminPage() {
                               onConfirm: async () => handlePartnerAction(p.slug, "approve"),
                             });
                           }}
-                          className="px-2.5 py-1 rounded-lg bg-emerald-600 text-white text-[11px] font-bold cursor-pointer"
+                          className="px-2.5 py-1 rounded-lg bg-emerald-600 text-white text-[11px] font-bold cursor-pointer disabled:opacity-60"
                         >
                           Approve Business
                         </button>
@@ -3204,19 +3354,25 @@ export default function SuperAdminPage() {
                       )}
                       <button
                         type="button"
+                        disabled={!p.primary_owner_email || resettingVaultSlug === p.slug}
+                        title={!p.primary_owner_email ? "Assign a Primary Owner email first" : undefined}
                         onClick={() => {
                           setAdminConfirmNotes("");
                           setAdminConfirm({
                             title: `Send New Vault Passcode for ${p.name}?`,
-                            message: `Generate a fresh Security Vault Passcode and email it strictly to Primary Owner (${p.primary_owner_email || "No Gmail set"})?`,
+                            message: `Generate a fresh Security Vault Passcode and email it strictly to Primary Owner (${p.primary_owner_email || "No email set"})?`,
                             confirmLabel: "Email New Passcode",
                             tone: "indigo",
                             onConfirm: async () => handleResetVaultPasscode(p.slug, p.name),
                           });
                         }}
-                        className="px-2.5 py-1 rounded-lg bg-indigo-50 dark:bg-indigo-950/50 text-indigo-700 dark:text-indigo-200 border border-indigo-200 dark:border-indigo-500/40 text-[11px] font-bold cursor-pointer"
+                        className="px-2.5 py-1 rounded-lg bg-indigo-50 dark:bg-indigo-950/50 text-indigo-700 dark:text-indigo-200 border border-indigo-200 dark:border-indigo-500/40 text-[11px] font-bold cursor-pointer disabled:opacity-50"
                       >
-                        Email New Vault Passcode
+                        <ButtonLoader
+                          busy={resettingVaultSlug === p.slug}
+                          busyText="Sending..."
+                          idleText={p.vault_reset_requested ? "Approve Vault Reset" : "Email New Vault Passcode"}
+                        />
                       </button>
                       <button
                         type="button"
@@ -3232,10 +3388,12 @@ export default function SuperAdminPage() {
                         }
                         className="px-2.5 py-1 rounded-lg bg-sky-50 dark:bg-sky-950/50 text-sky-700 dark:text-sky-200 border border-sky-200 dark:border-sky-500/40 text-[11px] font-bold cursor-pointer"
                       >
-                        Update Primary Gmail
+                        Update Primary Email
                       </button>
                       <button
                         type="button"
+                        disabled={!p.primary_owner_email}
+                        title={!p.primary_owner_email ? "Assign a Primary Owner email first" : undefined}
                         onClick={() =>
                           setNotifyOwnerModal({
                             slug: p.slug,
@@ -3245,12 +3403,13 @@ export default function SuperAdminPage() {
                             message: "",
                           })
                         }
-                        className="px-2.5 py-1 rounded-lg bg-emerald-50 dark:bg-emerald-950/50 text-emerald-700 dark:text-emerald-200 border border-emerald-200 dark:border-emerald-500/40 text-[11px] font-bold cursor-pointer"
+                        className="px-2.5 py-1 rounded-lg bg-emerald-50 dark:bg-emerald-950/50 text-emerald-700 dark:text-emerald-200 border border-emerald-200 dark:border-emerald-500/40 text-[11px] font-bold cursor-pointer disabled:opacity-50"
                       >
                         Notify Owner
                       </button>
                       <button
                         type="button"
+                        disabled={rotatingSlug === p.slug}
                         onClick={() => {
                           setAdminConfirmNotes("");
                           setAdminConfirm({
@@ -3261,12 +3420,13 @@ export default function SuperAdminPage() {
                             onConfirm: async () => handlePartnerAction(p.slug, "rotate"),
                           });
                         }}
-                        className="px-2.5 py-1 rounded-lg bg-gray-100 dark:bg-slate-800 text-[11px] font-bold cursor-pointer"
+                        className="px-2.5 py-1 rounded-lg bg-gray-100 dark:bg-slate-800 text-[11px] font-bold cursor-pointer disabled:opacity-50"
                       >
-                        Rotate Secret
+                        <ButtonLoader busy={rotatingSlug === p.slug} busyText="Rotating..." idleText="Rotate Secret" />
                       </button>
                       <button
                         type="button"
+                        disabled={togglingPartnerSlug === p.slug}
                         onClick={() => {
                           const pausing = p.status === "active";
                           setAdminConfirmNotes("");
@@ -3280,12 +3440,17 @@ export default function SuperAdminPage() {
                             onConfirm: async () => handlePartnerAction(p.slug, "toggle", p.status),
                           });
                         }}
-                        className="px-2.5 py-1 rounded-lg bg-gray-100 dark:bg-slate-800 text-[11px] font-bold cursor-pointer"
+                        className="px-2.5 py-1 rounded-lg bg-gray-100 dark:bg-slate-800 text-[11px] font-bold cursor-pointer disabled:opacity-50"
                       >
-                        {p.status === "active" ? "Pause" : "Activate"}
+                        <ButtonLoader
+                          busy={togglingPartnerSlug === p.slug}
+                          busyText="Updating..."
+                          idleText={p.status === "active" ? "Pause" : "Activate"}
+                        />
                       </button>
                       <button
                         type="button"
+                        disabled={deletingPartnerSlug === p.slug}
                         onClick={() => {
                           setAdminConfirmNotes("");
                           setAdminConfirm({
@@ -3296,9 +3461,9 @@ export default function SuperAdminPage() {
                             onConfirm: async () => handlePartnerAction(p.slug, "delete"),
                           });
                         }}
-                        className="px-2.5 py-1 rounded-lg bg-rose-50 dark:bg-rose-950/40 text-rose-700 dark:text-rose-300 text-[11px] font-bold cursor-pointer"
+                        className="px-2.5 py-1 rounded-lg bg-rose-50 dark:bg-rose-950/40 text-rose-700 dark:text-rose-300 text-[11px] font-bold cursor-pointer disabled:opacity-50"
                       >
-                        Delete
+                        <ButtonLoader busy={deletingPartnerSlug === p.slug} busyText="Deleting..." idleText="Delete" />
                       </button>
                     </div>
                   </div>
@@ -3546,10 +3711,10 @@ export default function SuperAdminPage() {
                   />
                   <button
                     type="submit"
-                    disabled={importingBotKnowledge || !botWebUrl.trim()}
+                    disabled={importingBotUrl || !botWebUrl.trim()}
                     className="px-3.5 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-extrabold cursor-pointer disabled:opacity-60 shrink-0"
                   >
-                    <ButtonLoader busy={importingBotKnowledge} busyText="Importing..." idleText="Import URL" />
+                    <ButtonLoader busy={importingBotUrl} busyText="Importing..." idleText="Import URL" />
                   </button>
                 </div>
                 <label className="inline-flex items-center gap-2 text-[11px] text-gray-500 dark:text-slate-400 cursor-pointer">
@@ -3578,17 +3743,17 @@ export default function SuperAdminPage() {
                   accept=".pdf"
                   file={botPdfFile}
                   onFileSelect={setBotPdfFile}
-                  disabled={importingBotKnowledge}
+                  disabled={uploadingBotPdf}
                   title="Click to choose PDF brochure or drag & drop here"
                   subtitle="Accepted: .pdf documents"
                 />
                 <div className="flex justify-end">
                   <button
                     type="submit"
-                    disabled={importingBotKnowledge || !botPdfFile}
+                    disabled={uploadingBotPdf || !botPdfFile}
                     className="px-4 py-2 rounded-xl bg-sky-600 hover:bg-sky-700 text-white text-xs font-extrabold cursor-pointer disabled:opacity-50 shrink-0"
                   >
-                    <ButtonLoader busy={importingBotKnowledge} busyText="Uploading..." idleText="Upload & Index PDF" />
+                    <ButtonLoader busy={uploadingBotPdf} busyText="Uploading..." idleText="Upload & Index PDF" />
                   </button>
                 </div>
               </form>
@@ -3652,21 +3817,47 @@ export default function SuperAdminPage() {
           </div>
           </div>
         )}
+
+        {activeTab === "platform" && !platformBot && (
+          <div className="bg-white dark:bg-slate-900 rounded-2xl border border-dashed border-gray-300 dark:border-slate-700 p-8 text-center space-y-3">
+            <h2 className="text-sm font-extrabold">No Platform General Assistant Configured Yet</h2>
+            <p className="text-xs text-gray-500 dark:text-slate-400 max-w-md mx-auto">
+              Register a Partner Connector or initialize a Platform Assistant workspace to configure shared public AI branding and knowledge sources.
+            </p>
+            <button
+              type="button"
+              onClick={() => setActiveTab("partners")}
+              className="px-4 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-extrabold cursor-pointer"
+            >
+              Go to Partner Connectors
+            </button>
+          </div>
+        )}
       </main>
 
       {editingTenant && (
         <div
           className="fixed inset-0 z-50 bg-slate-950/70 flex items-center justify-center p-4"
-          onClick={() => setEditingTenant(null)}
+          onClick={() => togglingTenantId !== editingTenant.id && setEditingTenant(null)}
         >
-          <div
-            className="w-full max-w-md bg-white dark:bg-slate-900 rounded-2xl border border-gray-200 dark:border-slate-800 p-5 space-y-3"
+          <form
+            onSubmit={(e) => {
+              e.preventDefault();
+              void handleQuickTenantPatch(editingTenant.id, {
+                name: editingTenant.name.trim(),
+                owner_user_id: editingTenant.owner_user_id,
+                store_code: editingTenant.store_code,
+              });
+            }}
+            className="w-full max-w-md max-h-[90vh] overflow-y-auto bg-white dark:bg-slate-900 rounded-2xl border border-gray-200 dark:border-slate-800 p-5 space-y-3"
             onClick={(e) => e.stopPropagation()}
           >
             <h3 className="text-sm font-extrabold">Edit Store #{editingTenant.id}</h3>
             <div>
-              <label className="block text-[11px] font-semibold mb-1">Store Name</label>
+              <label className="block text-[11px] font-semibold mb-1">Store Name *</label>
               <input
+                required
+                minLength={2}
                 value={editingTenant.name}
                 onChange={(e) => setEditingTenant({ ...editingTenant, name: e.target.value })}
                 className="w-full bg-gray-50 dark:bg-slate-800 border border-gray-300 dark:border-slate-700 rounded-xl px-3 py-2 text-xs"
@@ -3708,21 +3899,15 @@ export default function SuperAdminPage() {
             <div className="flex justify-end gap-2 pt-2">
               <button
                 type="button"
+                disabled={togglingTenantId === editingTenant.id}
                 onClick={() => setEditingTenant(null)}
                 className="px-3 py-1.5 rounded-xl bg-gray-100 dark:bg-slate-800 text-xs font-bold cursor-pointer"
               >
                 Cancel
               </button>
               <button
-                type="button"
+                type="submit"
                 disabled={togglingTenantId === editingTenant.id}
-                onClick={() =>
-                  void handleQuickTenantPatch(editingTenant.id, {
-                    name: editingTenant.name,
-                    owner_user_id: editingTenant.owner_user_id ?? undefined,
-                    store_code: editingTenant.store_code,
-                  })
-                }
                 className="px-4 py-1.5 rounded-xl bg-indigo-600 text-white text-xs font-extrabold cursor-pointer disabled:opacity-60"
               >
                 <ButtonLoader
@@ -3732,7 +3917,7 @@ export default function SuperAdminPage() {
                 />
               </button>
             </div>
-          </div>
+          </form>
         </div>
       )}
 
@@ -3982,6 +4167,11 @@ export default function SuperAdminPage() {
           <form
             onSubmit={(e) => {
               e.preventDefault();
+              const cleanPw = editingUser.new_password.trim();
+              if (cleanPw.length > 0 && cleanPw.length < 8) {
+                setErrorMsg("New password must be at least 8 characters long.");
+                return;
+              }
               void handleUpdateUserPatch(editingUser.id, {
                 full_name: editingUser.full_name.trim(),
                 email: editingUser.email.trim(),
@@ -3990,9 +4180,7 @@ export default function SuperAdminPage() {
                 status: editingUser.status,
                 email_verified: editingUser.email_verified,
                 allowed_store_limit: Number(editingUser.allowed_store_limit) || 1,
-                ...(editingUser.new_password.trim().length >= 8
-                  ? { password: editingUser.new_password.trim() }
-                  : {}),
+                ...(cleanPw.length >= 8 ? { password: cleanPw } : {}),
               });
             }}
             onClick={(e) => e.stopPropagation()}
@@ -4275,11 +4463,13 @@ export default function SuperAdminPage() {
 
       {adminConfirm && (
         <div
-          className="fixed inset-0 z-50 bg-slate-950/70 flex items-center justify-center p-4"
+          className="fixed inset-0 z-[80] bg-slate-950/70 flex items-center justify-center p-4"
           onClick={() => !adminConfirmBusy && setAdminConfirm(null)}
         >
           <div
-            className="w-full max-w-md bg-white dark:bg-slate-900 rounded-2xl border border-gray-200 dark:border-slate-800 p-5 space-y-3.5 shadow-2xl"
+            role="alertdialog"
+            aria-modal="true"
+            className="w-full max-w-md max-h-[90vh] overflow-y-auto bg-white dark:bg-slate-900 rounded-2xl border border-gray-200 dark:border-slate-800 p-5 space-y-3.5 shadow-2xl"
             onClick={(e) => e.stopPropagation()}
           >
             <h3 className="text-sm font-black text-gray-900 dark:text-white">{adminConfirm.title}</h3>
@@ -4315,6 +4505,9 @@ export default function SuperAdminPage() {
                   try {
                     await adminConfirm.onConfirm(adminConfirmNotes);
                     setAdminConfirm(null);
+                  } catch (err) {
+                    setErrorMsg(err instanceof Error ? err.message : "Action failed.");
+                    setAdminConfirm(null);
                   } finally {
                     setAdminConfirmBusy(false);
                   }
@@ -4337,10 +4530,14 @@ export default function SuperAdminPage() {
       )}
       {/* PRIMARY OWNER EMAIL / TRANSFER MODAL */}
       {primaryOwnerModal && (
-        <div className="fixed inset-0 z-50 bg-black/60 backdrop-blur-[2px] flex items-center justify-center p-4">
+        <div
+          className="fixed inset-0 z-50 bg-black/60 backdrop-blur-[2px] flex items-center justify-center p-4"
+          onClick={() => !savingPartnerModal && setPrimaryOwnerModal(null)}
+        >
           <form
             onSubmit={handleSavePrimaryOwnerModal}
-            className="bg-white dark:bg-slate-900 rounded-2xl border border-gray-200 dark:border-slate-700 w-full max-w-md p-5 space-y-3"
+            onClick={(e) => e.stopPropagation()}
+            className="bg-white dark:bg-slate-900 rounded-2xl border border-gray-200 dark:border-slate-700 w-full max-w-md max-h-[90vh] overflow-y-auto p-5 space-y-3"
           >
             <div className="flex items-center justify-between">
               <h3 className="text-sm font-extrabold">Update Primary Owner ({primaryOwnerModal.name})</h3>
@@ -4353,10 +4550,10 @@ export default function SuperAdminPage() {
               </button>
             </div>
             <p className="text-[11px] text-gray-500">
-              Update the Primary Owner&apos;s Gmail if they lost access, or transfer primary ownership to another registered account before sending a new Vault Passcode.
+              Update the Primary Owner&apos;s email if they lost access, or transfer primary ownership to another registered account before sending a new Vault Passcode.
             </p>
             <div>
-              <label className="block text-[11px] font-bold mb-1">Primary Owner Gmail *</label>
+              <label className="block text-[11px] font-bold mb-1">Primary Owner Email *</label>
               <input
                 type="email"
                 required
@@ -4381,7 +4578,7 @@ export default function SuperAdminPage() {
                   setPrimaryOwnerModal((p) => (p ? { ...p, updateExistingEmail: e.target.checked } : p))
                 }
               />
-              <span>Update existing Primary Owner&apos;s lost Gmail directly (uncheck to transfer to another user)</span>
+              <span>Update existing Primary Owner&apos;s email directly (uncheck to transfer to another user)</span>
             </label>
             <div className="flex justify-end gap-2 pt-2">
               <button
@@ -4405,10 +4602,14 @@ export default function SuperAdminPage() {
 
       {/* NOTIFY BUSINESS OWNER MODAL */}
       {notifyOwnerModal && (
-        <div className="fixed inset-0 z-50 bg-black/60 backdrop-blur-[2px] flex items-center justify-center p-4">
+        <div
+          className="fixed inset-0 z-50 bg-black/60 backdrop-blur-[2px] flex items-center justify-center p-4"
+          onClick={() => !savingPartnerModal && setNotifyOwnerModal(null)}
+        >
           <form
             onSubmit={handleSendPartnerNotice}
-            className="bg-white dark:bg-slate-900 rounded-2xl border border-gray-200 dark:border-slate-700 w-full max-w-md p-5 space-y-3"
+            onClick={(e) => e.stopPropagation()}
+            className="bg-white dark:bg-slate-900 rounded-2xl border border-gray-200 dark:border-slate-700 w-full max-w-md max-h-[90vh] overflow-y-auto p-5 space-y-3"
           >
             <div className="flex items-center justify-between">
               <h3 className="text-sm font-extrabold">Notify Business Owner ({notifyOwnerModal.name})</h3>

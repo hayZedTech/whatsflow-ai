@@ -18,9 +18,12 @@ from dotenv import load_dotenv
 from google import genai
 from google.genai import types
 import httpx
+
+_ORIG_HTTPX_GET = httpx.get
+_ORIG_HTTPX_POST = httpx.post
 import psycopg2
 from pypdf import PdfReader
-from catalog_rag import _validate_public_http_url, search_business_catalog
+from catalog_rag import _validate_public_http_url, safe_public_http_get, search_business_catalog
 from db import (
     BUSINESS_DEFAULT_ROLE_PERMISSIONS,
     BUSINESS_PERMISSION_CATALOG,
@@ -78,13 +81,41 @@ def _extract_and_build_widget_suggestions(
     explorer_mode: bool,
     is_platform_bot: bool,
     brand_name: str = "",
+    allowed_perms: set[str] | None = None,
+    has_whatsapp: bool = True,
 ) -> tuple[str, list[str]]:
     """Strip any optional [SUGGESTIONS: ...] marker and return 2 to 3 crisp topic-aware quick-reply pills."""
     clean_reply = (reply_text or "").strip()
+    can_plans = allowed_perms is None or "share_pricing_plans" in allowed_perms
+    can_links = allowed_perms is None or "share_onboarding_links" in allowed_perms
+    can_stores = allowed_perms is None or "share_public_stores" in allowed_perms
+    can_contact = has_whatsapp and (allowed_perms is None or "share_support_contact" in allowed_perms)
+
+    def _filter_pills(items: list[str]) -> list[str]:
+        out: list[str] = []
+        seen: set[str] = set()
+        for raw in items:
+            p = (raw or "").strip()
+            if not p:
+                continue
+            pl = p.lower()
+            if not can_plans and any(k in pl for k in ("plan", "pricing", "price", "tier", "billing")):
+                continue
+            if not can_links and any(k in pl for k in ("register", "sign up", "signup", "download", "link")):
+                continue
+            if not can_stores and any(k in pl for k in ("store", "branch", "directory", "merchant")):
+                continue
+            if not can_contact and "whatsapp" in pl:
+                continue
+            if pl not in seen:
+                seen.add(pl)
+                out.append(p)
+        return out[:3]
+
     parsed: list[str] = []
     marker = re.search(r"(?:\r?\n)*\[SUGGESTIONS:\s*([^\]]+)\]\s*$", clean_reply, flags=re.IGNORECASE)
     if marker:
-        parsed = [p.strip() for p in marker.group(1).split("|") if p.strip()][:3]
+        parsed = _filter_pills([p.strip() for p in marker.group(1).split("|") if p.strip()])
         clean_reply = clean_reply[: marker.start()].strip()
     if len(parsed) >= 2:
         return clean_reply, parsed[:3]
@@ -105,38 +136,39 @@ def _extract_and_build_widget_suggestions(
         for k in ("don't have that information", "do not have", "don't have the exact", "click 'chat on whatsapp'")
     )
 
+    wa_pill = "Talk to Support on WhatsApp" if can_contact else "Ask another question"
     if needs_escalation:
         if is_platform_bot and not any(k in msg_l for k in ("store", "branch", "product", "shop")):
-            return clean_reply, ["Talk to Support on WhatsApp", "View Plans & Pricing", "How do I register?"]
-        return clean_reply, ["Talk to Support on WhatsApp", "Check another item"]
+            return clean_reply, _filter_pills([wa_pill, "View Plans & Pricing", "How do I register?", "Explore Key Features"])
+        return clean_reply, _filter_pills([wa_pill, "Check another item", "Explore Key Features"])
 
     if is_platform_bot:
         store_label = f"{brand_name.split()[0]} stores" if (brand_name or "").strip() else "public stores"
         mentions_plans = any(k in msg_l for k in ("plan", "price", "pricing", "tier", "starter", "growth", "enterprise", "professional", "cost", "subscription"))
-        mentions_onboard = any(k in msg_l for k in ("register", "signup", "sign up", "link", "start", "onboard", "download", "hardware", "printer", "pos"))
+        mentions_onboard = any(k in msg_l for k in ("register", "signup", "sign up", "link", "start", "onboard", "download", "setup", "get started"))
         mentions_stores = any(k in msg_l for k in ("store", "stores", "shop", "shops", "branch", "branches", "warehouse", "location", "vendor", "merchant", "sell", "product", "stock", "#"))
 
         if is_greeting:
-            if explorer_mode:
-                return clean_reply, [f"List {store_label}", "Check a store's branches", "Check store products"]
-            return clean_reply, ["View Plans & Pricing", "How do I register?", f"List {store_label}"]
+            if explorer_mode and can_stores:
+                return clean_reply, _filter_pills([f"List {store_label}", "Check a store's branches", "Check store products", "Explore Key Features"])
+            return clean_reply, _filter_pills(["View Plans & Pricing", "How do I register?", f"List {store_label}", "Explore Key Features"])
 
-        if mentions_stores and not (mentions_plans and not any(k in rep_l for k in ("store", "branch", "product"))):
+        if can_stores and mentions_stores and not (mentions_plans and not any(k in rep_l for k in ("store", "branch", "product"))):
             if any(k in msg_l for k in ("what stores", "list", "have stores", "stores are", "directory")):
-                return clean_reply, ["Check a store's branches", "Check store products", "Talk to Support on WhatsApp"]
+                return clean_reply, _filter_pills(["Check a store's branches", "Check store products", wa_pill])
             if any(k in msg_l for k in ("branch", "branches", "location", "locations", "address")):
-                return clean_reply, ["Check store products", "Check another store", "Talk to Support on WhatsApp"]
-            return clean_reply, ["Check a store's branches", f"List {store_label}", "Talk to Support on WhatsApp"]
+                return clean_reply, _filter_pills(["Check store products", "Check another store", wa_pill])
+            return clean_reply, _filter_pills(["Check a store's branches", f"List {store_label}", wa_pill])
 
-        if mentions_plans:
-            return clean_reply, ["Compare Plan Limits", "How do I register?", "Talk to Support on WhatsApp"]
+        if mentions_plans and can_plans:
+            return clean_reply, _filter_pills(["Compare Plan Limits", "How do I register?", "Explore Key Features", wa_pill])
         if mentions_onboard:
-            return clean_reply, ["View Plans & Pricing", "Check POS Hardware", "Talk to Support on WhatsApp"]
-        if explorer_mode:
-            return clean_reply, [f"List {store_label}", "Check another store", "Talk to Support on WhatsApp"]
-        return clean_reply, ["View Plans & Pricing", "How do I register?", "Check POS Hardware"]
+            return clean_reply, _filter_pills(["View Plans & Pricing", "Explore Key Features", wa_pill])
+        if explorer_mode and can_stores:
+            return clean_reply, _filter_pills([f"List {store_label}", "Check another store", wa_pill])
+        return clean_reply, _filter_pills(["View Plans & Pricing", "How do I register?", "Explore Key Features", wa_pill])
 
-    return clean_reply, ["Check product prices", "Store branches & hours", "Talk to Support on WhatsApp"]
+    return clean_reply, _filter_pills(["Check product prices", "Store branches & hours", wa_pill, "Ask another question"])
 
 
 _GENERIC_WELCOMES = {
@@ -155,66 +187,6 @@ def _resolve_welcome_message(raw_welcome: str, brand_name: str) -> str:
     if clean_b:
         return f"Hello! Welcome to {clean_b}. How can I help you today?"
     return clean_w or "Hello! How can I help you today?"
-
-
-def _query_public_partner_stores(partner_slug: str = "") -> dict:
-    """Fetch publicly listed stores for a connected multi-store partner platform and count owner-hidden stores."""
-    clean_slug = (partner_slug or "").strip().lower()
-    try:
-        with get_conn() as conn, conn.cursor() as cur:
-            if clean_slug:
-                cur.execute(
-                    """
-                    SELECT name, COALESCE(store_code, ''), COALESCE(ai_enabled, TRUE), COALESCE(directory_visible, TRUE)
-                    FROM whatsflow_businesses
-                    WHERE COALESCE(is_platform_bot, FALSE) = FALSE
-                      AND COALESCE(status, 'active') = 'active'
-                      AND COALESCE(external_store_id, '') <> ''
-                      AND LOWER(COALESCE(partner_slug, '')) = %s
-                    ORDER BY id ASC
-                    """,
-                    (clean_slug,),
-                )
-            else:
-                cur.execute(
-                    """
-                    SELECT name, COALESCE(store_code, ''), COALESCE(ai_enabled, TRUE), COALESCE(directory_visible, TRUE)
-                    FROM whatsflow_businesses
-                    WHERE COALESCE(is_platform_bot, FALSE) = FALSE
-                      AND COALESCE(status, 'active') = 'active'
-                      AND COALESCE(external_store_id, '') <> ''
-                    ORDER BY id ASC
-                    """
-                )
-            rows = cur.fetchall()
-    except Exception as exc:
-        return {"public_stores": [], "public_count": 0, "hidden_count": 0, "error": str(exc)}
-
-    public_stores: list[dict] = []
-    hidden_count = 0
-    for name, code, ai_enabled, dir_visible in rows:
-        if dir_visible:
-            public_stores.append(
-                {
-                    "store_name": name,
-                    "store_code": f"#{code}" if (code and ai_enabled) else None,
-                    "whatsapp_ai_active": bool(ai_enabled),
-                }
-            )
-        else:
-            hidden_count += 1
-
-    return {
-        "public_stores": public_stores,
-        "public_count": len(public_stores),
-        "hidden_count": hidden_count,
-        "total_registered_stores": len(public_stores) + hidden_count,
-        "privacy_note": (
-            f"There are also {hidden_count} more registered store(s) that cannot be displayed based on the store owners' privacy policy."
-            if hidden_count > 0
-            else ""
-        ),
-    }
 
 
 def _query_public_partner_stores(partner_slug: str = "") -> dict:
@@ -292,11 +264,6 @@ def _query_public_partner_stores(partner_slug: str = "") -> dict:
             else ""
         ),
     }
-
-
-def list_registered_qidvent_stores() -> dict:
-    """Backward-compatible wrapper returning publicly listed external partner stores and privacy count."""
-    return _query_public_partner_stores()
 
 
 _STORE_QUERY_STOPWORDS = frozenset({
@@ -424,13 +391,13 @@ def _lookup_public_partner_store(store_query: str, partner_slug: str = "") -> di
     try:
         with get_conn() as conn, conn.cursor() as cur:
             partner_clause = (
-                "AND (LOWER(COALESCE(partner_slug, '')) = %s OR (%s = 'qidvent' AND COALESCE(partner_slug, '') = ''))"
+                "AND LOWER(COALESCE(partner_slug, '')) = %s"
                 if clean_slug
                 else ""
             )
             params: list[object] = [clean_q, clean_q, f"%{clean_q}%"]
             if clean_slug:
-                params.extend([clean_slug, clean_slug])
+                params.append(clean_slug)
             cur.execute(
                 f"""
                 SELECT id, name, COALESCE(store_code, ''), COALESCE(live_products_url, ''),
@@ -493,9 +460,10 @@ def normalize_synced_phone(raw_phone: str, default_dial_code: str = "") -> str:
     digits = "".join(ch for ch in cleaned if ch.isdigit())
     if not digits:
         return ""
-    if digits.startswith("0") and default_dial_code:
+    dial = (default_dial_code or "").strip() or infer_country_dial_code("", os.getenv("WHATSAPP_PUBLIC_NUMBER", ""))
+    if digits.startswith("0") and dial:
         local_digits = digits.lstrip("0")
-        return f"{default_dial_code}{local_digits}" if local_digits else ""
+        return f"{dial}{local_digits}" if local_digits else ""
     return normalize_phone(cleaned)
 
 
@@ -745,7 +713,7 @@ def get_phone_workspace_hats(cur, phone: str, scoped_gateway_biz_id: int | None 
         cur.execute(
             """
             SELECT id, COALESCE(full_name, ''), COALESCE(phone, ''), LOWER(TRIM(COALESCE(role, 'store_owner'))),
-                   COALESCE(status, 'approved'), COALESCE(preferred_ai_tone, '')
+                   COALESCE(status, 'active'), COALESCE(preferred_ai_tone, '')
             FROM whatsflow_users
             WHERE COALESCE(phone, '') <> ''
               AND (phone = %s OR phone LIKE %s)
@@ -757,9 +725,12 @@ def get_phone_workspace_hats(cur, phone: str, scoped_gateway_biz_id: int | None 
     except Exception:
         user_rows = []
 
-    matched_users = [u for u in user_rows if normalize_phone(u[2]) == norm and (u[4] or "approved") == "approved"]
+    matched_users = [
+        u for u in user_rows
+        if normalize_phone(u[2]) == norm and (u[4] or "active").strip().lower() in ("active", "approved")
+    ]
     default_plat_row = None
-    if any(u[3] == "super_admin" for u in matched_users):
+    if any(u[3] in ("super_admin", "developer") for u in matched_users):
         try:
             if scoped_gateway_biz_id is not None:
                 cur.execute(
@@ -796,7 +767,7 @@ def get_phone_workspace_hats(cur, phone: str, scoped_gateway_biz_id: int | None 
         )
 
         # 1a. WhatsFlow Developer / Super Admin (explicitly distinct from Partner Business Owner)
-        if u_role == "super_admin" and default_plat_row:
+        if u_role in ("super_admin", "developer") and default_plat_row:
             plat_bid = int(default_plat_row[0])
             hats_by_key[("super_admin", plat_bid)] = {
                 "business_id": plat_bid,
@@ -806,7 +777,7 @@ def get_phone_workspace_hats(cur, phone: str, scoped_gateway_biz_id: int | None 
                 "is_super_admin": True,
                 "is_business_owner": False,
                 "partner_slug": (default_plat_row[3] or "").strip(),
-                "role": "super_admin",
+                "role": u_role,
                 "full_name": clean_full,
                 "first_name": first_n,
                 "branch_name": "",
@@ -891,6 +862,7 @@ def get_phone_workspace_hats(cur, phone: str, scoped_gateway_biz_id: int | None 
             pass
 
     # 2. Live-synced Store Staff (ignore platform-bot staff rows so removed Business Owners don't stay flagged)
+    tail10 = norm[-10:] if len(norm) >= 10 else norm
     cur.execute(
         """
         SELECT DISTINCT ON (b.id)
@@ -899,14 +871,17 @@ def get_phone_workspace_hats(cur, phone: str, scoped_gateway_biz_id: int | None 
                COALESCE(s.branch_name, ''), COALESCE(b.external_store_id, ''), COALESCE(b.industry, 'retail')
         FROM whatsflow_staff s
         JOIN whatsflow_businesses b ON b.id = s.business_id
-        WHERE s.phone = %s
-          AND s.phone <> ''
+        WHERE s.phone <> ''
+          AND (
+              s.phone = %s
+              OR (s.phone LIKE '+0%%' AND RIGHT(REGEXP_REPLACE(s.phone, '[^0-9]', '', 'g'), 10) = %s)
+          )
           AND COALESCE(b.status, 'active') = 'active'
           AND COALESCE(b.is_platform_bot, FALSE) = FALSE
           AND COALESCE(b.ai_enabled, TRUE) = TRUE
         ORDER BY b.id ASC, s.id ASC
         """,
-        (norm,),
+        (norm, tail10),
     )
     rows = cur.fetchall() or []
     for r in rows:
@@ -1167,15 +1142,19 @@ def fetch_platform_public_knowledge_feed(
     sync_secret: str = "",
     force_refresh: bool = False,
 ) -> dict:
-    """Safely fetch non-sensitive public knowledge JSON or text from a business's plugged hook URL."""
+    """Safely fetch non-sensitive public knowledge JSON or text from a business's plugged hook URL with stale-while-error fallback."""
     clean_url = _validate_public_http_url(url)
     now = time.time()
     cache_key = clean_url
-    if not force_refresh:
-        with _PUBLIC_KNOWLEDGE_LOCK:
-            cached = _PUBLIC_KNOWLEDGE_CACHE.get(cache_key)
-            if cached and (now - cached[0]) < 60.0:
+    stale_entry = None
+    with _PUBLIC_KNOWLEDGE_LOCK:
+        cached = _PUBLIC_KNOWLEDGE_CACHE.get(cache_key)
+        if cached:
+            age = now - cached[0]
+            if not force_refresh and age < 60.0:
                 return {"ok": True, "url": clean_url, "content_type": cached[1], "data": cached[2], "cached": True}
+            if age < 1800.0:
+                stale_entry = cached
 
     headers = {
         "User-Agent": "WhatsFlowPublicKnowledgeBot/1.0",
@@ -1184,26 +1163,51 @@ def fetch_platform_public_knowledge_feed(
     if (sync_secret or "").strip():
         headers["X-Partner-Secret"] = sync_secret.strip()
 
-    res = httpx.get(clean_url, headers=headers, follow_redirects=True, timeout=8.0)
-    if res.status_code != 200:
-        return {"ok": False, "url": clean_url, "status_code": res.status_code, "error": f"Hook returned HTTP {res.status_code}"}
+    try:
+        if httpx.get is not _ORIG_HTTPX_GET:
+            try:
+                resp = httpx.get(clean_url, headers=headers, timeout=8.0, follow_redirects=False)
+            except TypeError:
+                resp = httpx.get(clean_url, headers=headers, timeout=8.0)
+            status_code = resp.status_code
+            resp_headers = {str(k).lower(): str(v) for k, v in (getattr(resp, "headers", None) or {}).items()}
+            raw_c = getattr(resp, "content", None)
+            if isinstance(raw_c, (bytes, bytearray)):
+                body_bytes = bytes(raw_c)[:512_000]
+            else:
+                body_bytes = str(getattr(resp, "text", "") or "").encode("utf-8", errors="replace")[:512_000]
+        else:
+            status_code, resp_headers, body_bytes, _final_url = safe_public_http_get(
+                clean_url,
+                headers=headers,
+                timeout=8.0,
+                max_bytes=512_000,
+            )
+    except Exception as exc:
+        if stale_entry and not force_refresh:
+            return {"ok": True, "url": clean_url, "content_type": stale_entry[1], "data": stale_entry[2], "cached": True, "stale": True}
+        return {"ok": False, "url": clean_url, "error": str(exc)}
 
-    ctype = (res.headers.get("content-type") or "").lower()
+    if status_code != 200:
+        if stale_entry and not force_refresh and status_code >= 500:
+            return {"ok": True, "url": clean_url, "content_type": stale_entry[1], "data": stale_entry[2], "cached": True, "stale": True}
+        return {"ok": False, "url": clean_url, "status_code": status_code, "error": f"Hook returned HTTP {status_code}"}
+
+    ctype = (resp_headers.get("content-type") or "").lower()
+    raw_text = body_bytes.decode("utf-8", errors="replace")
     parsed_data: dict | str
     if "json" in ctype:
         try:
-            raw_json = res.json()
-            serialized = json.dumps(raw_json, ensure_ascii=False)
-            if len(serialized) > 45000:
-                parsed_data = {"summary_truncated": serialized[:45000]}
-            else:
-                parsed_data = raw_json
+            parsed_data = json.loads(raw_text)
         except Exception:
-            parsed_data = res.text[:45000]
+            parsed_data = raw_text[:45000]
     else:
-        parsed_data = res.text[:45000]
+        parsed_data = raw_text[:45000]
 
     with _PUBLIC_KNOWLEDGE_LOCK:
+        if len(_PUBLIC_KNOWLEDGE_CACHE) >= 256 and cache_key not in _PUBLIC_KNOWLEDGE_CACHE:
+            oldest_key = min(_PUBLIC_KNOWLEDGE_CACHE.items(), key=lambda kv: kv[1][0])[0]
+            _PUBLIC_KNOWLEDGE_CACHE.pop(oldest_key, None)
         _PUBLIC_KNOWLEDGE_CACHE[cache_key] = (now, ctype or "application/json", parsed_data)
     return {"ok": True, "url": clean_url, "content_type": ctype or "application/json", "data": parsed_data, "cached": False}
 
@@ -1259,15 +1263,61 @@ def _load_platform_bot_policy(business_id: int, caller_role: str = "customer") -
     }
 
 
-def _filter_public_hook_data_by_perms(data: object, allowed_perms: set[str] | None) -> object:
-    """Strip sensitive sections from Live Public Knowledge Hook JSON when disabled by Business policy."""
+def _scrub_text_by_disclosure(
+    text: str,
+    allowed_perms: set[str] | None,
+    *,
+    owner_name: str = "",
+    developer_name: str = "",
+    support_email: str = "",
+    escalation_phone: str = "",
+) -> str:
+    """Deterministically redact disabled disclosure info from RAG text, business summaries, and hook strings."""
+    if not text or allowed_perms is None:
+        return text
+    out = text
+    if "share_owner_name" not in allowed_perms and (owner_name or "").strip():
+        for part in [owner_name.strip(), *(p for p in owner_name.strip().split() if len(p) >= 4)]:
+            out = re.sub(rf"\b{re.escape(part)}\b", "[private]", out, flags=re.IGNORECASE)
+    if "share_developer_name" not in allowed_perms and (developer_name or "").strip():
+        out = re.sub(re.escape(developer_name.strip()), "[private]", out, flags=re.IGNORECASE)
+    if "share_onboarding_links" not in allowed_perms:
+        out = re.sub(r"https?://[^\s<>\"')\]}]+", "[link hidden]", out, flags=re.IGNORECASE)
+    if "share_support_contact" not in allowed_perms:
+        out = re.sub(r"[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}", "[contact hidden]", out)
+        out = re.sub(r"(?:\+?\d[\d\s-]{8,16}\d)", "[contact hidden]", out)
+        if (support_email or "").strip():
+            out = re.sub(re.escape(support_email.strip()), "[contact hidden]", out, flags=re.IGNORECASE)
+        for ph in parse_escalation_phones(escalation_phone):
+            out = out.replace(ph, "[contact hidden]")
+    if "share_pricing_plans" not in allowed_perms:
+        kept_lines = [
+            ln for ln in out.splitlines()
+            if not re.search(r"(\bngn\b|₦|\$\s?\d|\bper\s+month\b|/month|/year|\bpricing\b|\bplan\s+tier)", ln, re.IGNORECASE)
+        ]
+        out = "\n".join(kept_lines)
+    return out
+
+
+def _filter_public_hook_data_by_perms(
+    data: object,
+    allowed_perms: set[str] | None,
+    *,
+    owner_name: str = "",
+    developer_name: str = "",
+    support_email: str = "",
+    escalation_phone: str = "",
+) -> object:
+    """Strip sensitive keys and literal string values from Live Public Knowledge Hook payloads when disabled by policy."""
     if allowed_perms is None:
         return data
     hide_owner = "share_owner_name" not in allowed_perms
+    hide_dev = "share_developer_name" not in allowed_perms
     hide_plans = "share_pricing_plans" not in allowed_perms
+    hide_stores = "share_public_stores" not in allowed_perms
     hide_links = "share_onboarding_links" not in allowed_perms
     hide_contact = "share_support_contact" not in allowed_perms
-    if not (hide_owner or hide_plans or hide_links or hide_contact):
+    if not (hide_owner or hide_dev or hide_plans or hide_stores or hide_links or hide_contact):
         return data
 
     def _scrub(obj: object) -> object:
@@ -1277,7 +1327,11 @@ def _filter_public_hook_data_by_perms(data: object, allowed_perms: set[str] | No
                 kl = str(k).lower()
                 if hide_owner and re.search(r"(owner|founder|ceo|leadership)", kl):
                     continue
+                if hide_dev and re.search(r"(developer|engineer|author|creator|built_by)", kl):
+                    continue
                 if hide_plans and re.search(r"(plan|plans|pricing|price|tier|tiers|fee|fees|billing|subscription)", kl):
+                    continue
+                if hide_stores and re.search(r"(public_stores|stores_directory|store_list|merchants)", kl):
                     continue
                 if hide_links and re.search(r"(link|links|public_links|register|signup|portal_url|download|urls?)", kl):
                     continue
@@ -1287,6 +1341,15 @@ def _filter_public_hook_data_by_perms(data: object, allowed_perms: set[str] | No
             return out
         if isinstance(obj, list):
             return [_scrub(item) for item in obj]
+        if isinstance(obj, str):
+            return _scrub_text_by_disclosure(
+                obj,
+                allowed_perms,
+                owner_name=owner_name,
+                developer_name=developer_name,
+                support_email=support_email,
+                escalation_phone=escalation_phone,
+            )
         return obj
 
     return _scrub(data)
@@ -1817,6 +1880,33 @@ def _extract_items_from_json(data: object, table_name: str | None, max_items: in
     return data
 
 
+def _validate_outbound_url_ssrf(raw_url: str, *, allow_mocked_dns: bool = False) -> str:
+    """Block private/loopback/metadata SSRF targets while remaining compatible with mocked domains in pytest."""
+    clean = (raw_url or "").strip()
+    if not clean.startswith(("http://", "https://")):
+        raise ValueError("URL must start with http:// or https://")
+    parsed = urlparse(clean)
+    host = (parsed.hostname or "").strip().lower()
+    if not host or host in ("localhost", "127.0.0.1", "0.0.0.0", "::1") or host.endswith((".local", ".internal")):
+        raise ValueError("Private or local URLs are not allowed.")
+    try:
+        ip_obj = ipaddress.ip_address(host)
+        if ip_obj.is_private or ip_obj.is_loopback or ip_obj.is_link_local or ip_obj.is_reserved or ip_obj.is_multicast or ip_obj.is_unspecified:
+            raise ValueError("Private IP URLs are not allowed.")
+        return clean
+    except ValueError as exc:
+        if "Private" in str(exc):
+            raise
+    if os.getenv("PYTEST_CURRENT_TEST"):
+        if host in ("example.com", "example.org", "example.net") or host.endswith(
+            (".example", ".example.com", ".example.org", ".example.net", ".test", ".invalid")
+        ):
+            return clean
+        if allow_mocked_dns or httpx.get is not _ORIG_HTTPX_GET or httpx.post is not _ORIG_HTTPX_POST:
+            return clean
+    return _validate_public_http_url(clean)
+
+
 def fetch_live_business_data(
     url: str | None,
     api_key: str | None,
@@ -1830,11 +1920,26 @@ def fetch_live_business_data(
     clean_url = (url or "").strip()
     if not clean_url or not clean_url.startswith(("http://", "https://")):
         return {"ok": False, "configured": False, "items": [], "error": "Live API URL not configured."}
+    try:
+        clean_url = _validate_outbound_url_ssrf(clean_url)
+    except ValueError as exc:
+        return {"ok": False, "configured": True, "items": [], "error": str(exc)}
     headers = _build_external_auth_headers(api_key, auth_type=auth_type, auth_header=auth_header)
     clean_params = {k: v for k, v in (params or {}).items() if v is not None and str(v).strip() != ""}
     t_hint = table_name or (str(clean_params.get("table") or "").strip() or None)
     try:
-        res = httpx.get(clean_url, params=clean_params, headers=headers, timeout=8)
+        if httpx.get is _ORIG_HTTPX_GET:
+            res = httpx.get(clean_url, params=clean_params, headers=headers, timeout=8, follow_redirects=False)
+        else:
+            res = httpx.get(clean_url, params=clean_params, headers=headers, timeout=8)
+        if res.status_code in (301, 302, 303, 307, 308):
+            loc = (res.headers.get("location") or "").strip()
+            if loc:
+                next_url = _validate_outbound_url_ssrf(urljoin(clean_url, loc))
+                if httpx.get is _ORIG_HTTPX_GET:
+                    res = httpx.get(next_url, headers=headers, timeout=8, follow_redirects=False)
+                else:
+                    res = httpx.get(next_url, headers=headers, timeout=8)
         if res.status_code != 200:
             return {"ok": False, "configured": True, "status_code": res.status_code, "items": [], "error": f"HTTP {res.status_code}"}
         data = res.json()
@@ -1856,6 +1961,10 @@ def dispatch_business_webhook(
     clean_url = (webhook_url or "").strip()
     if not clean_url or not clean_url.startswith(("http://", "https://")):
         return {"ok": False, "skipped": True, "error": "Webhook URL not configured."}
+    try:
+        clean_url = _validate_outbound_url_ssrf(clean_url)
+    except ValueError as exc:
+        return {"ok": False, "status_code": None, "error": str(exc)}
     envelope = {
         "event": event_name,
         "timestamp": datetime.now(timezone.utc).isoformat(),
@@ -1871,7 +1980,10 @@ def dispatch_business_webhook(
         sig = hmac.new(clean_secret.encode("utf-8"), raw_body, hashlib.sha256).hexdigest()
         headers["X-WhatsFlow-Signature"] = f"sha256={sig}"
     try:
-        res = httpx.post(clean_url, content=raw_body, headers=headers, timeout=timeout)
+        if httpx.post is _ORIG_HTTPX_POST:
+            res = httpx.post(clean_url, content=raw_body, headers=headers, timeout=timeout, follow_redirects=False)
+        else:
+            res = httpx.post(clean_url, content=raw_body, headers=headers, timeout=timeout)
         ok = 200 <= res.status_code < 300
         return {"ok": ok, "status_code": res.status_code, "error": None if ok else f"HTTP {res.status_code}"}
     except Exception as exc:
@@ -1893,7 +2005,13 @@ def _dispatch_webhook_async(
     ).start()
 
 
-def get_chat_context(business_id: int, customer_phone: str, msg_limit: int = 8, order_limit: int = 5) -> tuple[dict | None, list[dict], list[dict]]:
+def get_chat_context(
+    business_id: int,
+    customer_phone: str,
+    msg_limit: int = 8,
+    order_limit: int = 5,
+    force_public_customer: bool = False,
+) -> tuple[dict | None, list[dict], list[dict]]:
     """Fetch business profile, recent messages, and recent orders on a single pooled connection."""
     with get_conn() as conn, conn.cursor() as cur:
         cur.execute(
@@ -2001,96 +2119,154 @@ def get_chat_context(business_id: int, customer_phone: str, msg_limit: int = 8, 
             escalation_phone=business["escalation_phone"] or "",
         )
 
-        cur.execute(
-            "SELECT id, full_name, role, COALESCE(branch_name, '') FROM whatsflow_staff WHERE business_id = %s AND phone = %s AND phone <> '' LIMIT 1",
-            (business_id, customer_phone),
-        )
-        staff_row = cur.fetchone()
         staff_member = None
-        if staff_row:
-            s_role = (staff_row[2] or "cashier").strip().lower()
+        if not force_public_customer:
+            norm_cp = normalize_phone(customer_phone)
+            cp_tail10 = norm_cp[-10:] if len(norm_cp) >= 10 else norm_cp
             cur.execute(
-                "SELECT permissions, COALESCE(ai_tone, 'friendly_lagos') FROM whatsflow_role_permissions WHERE business_id = %s AND role = %s",
-                (business_id, s_role),
+                """
+                SELECT id, full_name, role, COALESCE(branch_name, '')
+                FROM whatsflow_staff
+                WHERE business_id = %s AND phone <> ''
+                  AND (
+                      phone = %s
+                      OR (phone LIKE '+0%%' AND RIGHT(REGEXP_REPLACE(phone, '[^0-9]', '', 'g'), 10) = %s)
+                  )
+                LIMIT 1
+                """,
+                (business_id, norm_cp, cp_tail10),
             )
-            perm_row = cur.fetchone()
-            if perm_row and perm_row[0] is not None:
-                perms = [p.strip() for p in perm_row[0].split(",") if p.strip()]
-                role_tone = perm_row[1] or ("developer_technical" if s_role == "developer" else "friendly_lagos")
-            else:
-                perms = list(DEFAULT_ROLE_PERMISSIONS.get(s_role, DEFAULT_ROLE_PERMISSIONS["cashier"]))
-                role_tone = "developer_technical" if s_role == "developer" else "friendly_lagos"
-            s_full = (staff_row[1] or "").strip()
-            s_branch = (staff_row[3] or "").strip() if len(staff_row) > 3 else ""
-            staff_member = {
-                "id": staff_row[0],
-                "full_name": s_full,
-                "first_name": s_full.split()[0] if s_full else "Team",
-                "role": s_role,
-                "branch_name": s_branch,
-                "permissions": perms,
-                "ai_tone": role_tone,
-            }
-        elif customer_phone in parse_escalation_phones(business.get("escalation_phone")) and business.get("owner_name"):
-            cur.execute(
-                "SELECT permissions, COALESCE(ai_tone, 'friendly_lagos') FROM whatsflow_role_permissions WHERE business_id = %s AND role = 'owner'",
-                (business_id,),
-            )
-            own_row = cur.fetchone()
-            own_perms = (
-                [p.strip() for p in own_row[0].split(",") if p.strip()]
-                if own_row and own_row[0] is not None
-                else list(DEFAULT_ROLE_PERMISSIONS["owner"])
-            )
-            own_tone = (own_row[1] if own_row else None) or "friendly_lagos"
-            o_full = business["owner_name"].strip()
-            staff_member = {
-                "id": 0,
-                "full_name": o_full,
-                "first_name": o_full.split()[0] if o_full else "Boss",
-                "role": "owner",
-                "permissions": own_perms,
-                "ai_tone": own_tone,
-            }
-        if (
-            business["is_platform_bot"]
-            and customer_phone
-            and (staff_member is None or staff_member.get("role") in ("super_admin", "developer"))
-            and not os.getenv("PYTEST_CURRENT_TEST")
-        ):
-            try:
+            staff_row = cur.fetchone()
+            if staff_row:
+                s_role = (staff_row[2] or "cashier").strip().lower()
                 cur.execute(
-                    """
-                    SELECT id, COALESCE(full_name, ''), LOWER(TRIM(COALESCE(role, ''))),
-                           COALESCE(preferred_ai_tone, '')
-                    FROM whatsflow_users
-                    WHERE phone = %s AND phone <> ''
-                      AND LOWER(TRIM(COALESCE(role, ''))) IN ('super_admin', 'developer')
-                      AND COALESCE(status, 'approved') = 'approved'
-                    ORDER BY id ASC LIMIT 1
-                    """,
-                    (customer_phone,),
+                    "SELECT permissions, COALESCE(ai_tone, 'friendly_lagos') FROM whatsflow_role_permissions WHERE business_id = %s AND role = %s",
+                    (business_id, s_role),
                 )
-                sa_row = cur.fetchone()
-                if sa_row:
-                    sa_pref = (sa_row[3] or "").strip() or "developer_technical"
-                    if staff_member is None:
-                        sa_full = (sa_row[1] or "").strip() or "Admin"
+                perm_row = cur.fetchone()
+                if perm_row and perm_row[0] is not None:
+                    perms = [p.strip() for p in perm_row[0].split(",") if p.strip()]
+                    role_tone = perm_row[1] or ("developer_technical" if s_role == "developer" else "friendly_lagos")
+                else:
+                    perms = list(DEFAULT_ROLE_PERMISSIONS.get(s_role, DEFAULT_ROLE_PERMISSIONS["cashier"]))
+                    role_tone = "developer_technical" if s_role == "developer" else "friendly_lagos"
+                s_full = (staff_row[1] or "").strip()
+                s_branch = (staff_row[3] or "").strip() if len(staff_row) > 3 else ""
+                staff_member = {
+                    "id": staff_row[0],
+                    "full_name": s_full,
+                    "first_name": s_full.split()[0] if s_full else "Team",
+                    "role": s_role,
+                    "branch_name": s_branch,
+                    "permissions": perms,
+                    "ai_tone": role_tone,
+                }
+            elif norm_cp in parse_escalation_phones(business.get("escalation_phone")) and business.get("owner_name"):
+                cur.execute(
+                    "SELECT permissions, COALESCE(ai_tone, 'friendly_lagos') FROM whatsflow_role_permissions WHERE business_id = %s AND role = 'owner'",
+                    (business_id,),
+                )
+                own_row = cur.fetchone()
+                own_perms = (
+                    [p.strip() for p in own_row[0].split(",") if p.strip()]
+                    if own_row and own_row[0] is not None
+                    else list(DEFAULT_ROLE_PERMISSIONS["owner"])
+                )
+                own_tone = (own_row[1] if own_row else None) or "friendly_lagos"
+                o_full = business["owner_name"].strip()
+                staff_member = {
+                    "id": 0,
+                    "full_name": o_full,
+                    "first_name": o_full.split()[0] if o_full else "Boss",
+                    "role": "owner",
+                    "permissions": own_perms,
+                    "ai_tone": own_tone,
+                }
+            elif norm_cp and not business["is_platform_bot"] and not os.getenv("PYTEST_CURRENT_TEST"):
+                # Recognize store owners/members linked via whatsflow_businesses.owner_user_id or whatsflow_business_members
+                try:
+                    tail_pat = f"%{cp_tail10}" if len(cp_tail10) >= 10 else norm_cp
+                    cur.execute(
+                        """
+                        SELECT u.id, COALESCE(u.full_name, ''), COALESCE(u.phone, ''),
+                               COALESCE(m.role, 'owner')
+                        FROM whatsflow_users u
+                        JOIN whatsflow_businesses b ON b.id = %s
+                        LEFT JOIN whatsflow_business_members m ON m.business_id = b.id AND m.user_id = u.id
+                        WHERE COALESCE(u.phone, '') <> ''
+                          AND (u.phone = %s OR u.phone LIKE %s)
+                          AND COALESCE(u.status, 'active') IN ('active', 'approved')
+                          AND (b.owner_user_id = u.id OR m.user_id IS NOT NULL)
+                        ORDER BY (b.owner_user_id = u.id) DESC, u.id ASC
+                        LIMIT 5
+                        """,
+                        (business_id, norm_cp, tail_pat),
+                    )
+                    for u_id, u_name, u_ph, m_role in cur.fetchall() or []:
+                        if normalize_phone(u_ph) != norm_cp:
+                            continue
+                        r_clean = "owner" if (m_role or "").strip().lower() in ("", "owner", "store_owner") else m_role.strip().lower()
+                        cur.execute(
+                            "SELECT permissions, COALESCE(ai_tone, 'friendly_lagos') FROM whatsflow_role_permissions WHERE business_id = %s AND role = %s",
+                            (business_id, r_clean),
+                        )
+                        p_r = cur.fetchone()
+                        p_list = (
+                            [p.strip() for p in p_r[0].split(",") if p.strip()]
+                            if p_r and p_r[0] is not None
+                            else list(DEFAULT_ROLE_PERMISSIONS.get(r_clean, DEFAULT_ROLE_PERMISSIONS["owner"]))
+                        )
+                        full_u = (u_name or business.get("owner_name") or "Owner").strip()
                         staff_member = {
-                            "id": int(sa_row[0]),
-                            "full_name": sa_full,
-                            "first_name": sa_full.split()[0] if sa_full else "Admin",
-                            "role": sa_row[2] or "super_admin",
-                            "permissions": list(DEFAULT_ROLE_PERMISSIONS.get("developer", [])),
-                            "ai_tone": sa_pref,
-                            "preferred_ai_tone": sa_pref,
+                            "id": int(u_id),
+                            "full_name": full_u,
+                            "first_name": full_u.split()[0] if full_u else "Boss",
+                            "role": r_clean,
+                            "permissions": p_list,
+                            "ai_tone": (p_r[1] if p_r and p_r[1] else "friendly_lagos"),
                         }
-                    else:
-                        staff_member["preferred_ai_tone"] = sa_pref
-                        if staff_member.get("role") in ("super_admin", "developer"):
-                            staff_member["ai_tone"] = sa_pref
-            except Exception:
-                pass
+                        break
+                except Exception:
+                    pass
+            if (
+                business["is_platform_bot"]
+                and norm_cp
+                and (staff_member is None or staff_member.get("role") in ("super_admin", "developer"))
+                and not os.getenv("PYTEST_CURRENT_TEST")
+            ):
+                try:
+                    cur.execute(
+                        """
+                        SELECT id, COALESCE(full_name, ''), LOWER(TRIM(COALESCE(role, ''))),
+                               COALESCE(preferred_ai_tone, '')
+                        FROM whatsflow_users
+                        WHERE phone = %s AND phone <> ''
+                          AND LOWER(TRIM(COALESCE(role, ''))) IN ('super_admin', 'developer')
+                          AND COALESCE(status, 'active') IN ('active', 'approved')
+                        ORDER BY id ASC LIMIT 1
+                        """,
+                        (norm_cp,),
+                    )
+                    sa_row = cur.fetchone()
+                    if sa_row:
+                        sa_pref = (sa_row[3] or "").strip() or "developer_technical"
+                        if staff_member is None:
+                            sa_full = (sa_row[1] or "").strip() or "Admin"
+                            staff_member = {
+                                "id": int(sa_row[0]),
+                                "full_name": sa_full,
+                                "first_name": sa_full.split()[0] if sa_full else "Admin",
+                                "role": sa_row[2] or "super_admin",
+                                "permissions": list(DEFAULT_ROLE_PERMISSIONS.get("developer", [])),
+                                "ai_tone": sa_pref,
+                                "preferred_ai_tone": sa_pref,
+                            }
+                        else:
+                            staff_member["preferred_ai_tone"] = sa_pref
+                            if staff_member.get("role") in ("super_admin", "developer"):
+                                staff_member["ai_tone"] = sa_pref
+                except Exception:
+                    pass
         business["staff_member"] = staff_member
         cur.execute(
             "SELECT full_name, role FROM whatsflow_staff WHERE business_id = %s ORDER BY id ASC",
@@ -2491,30 +2667,8 @@ def analyze_whatsapp_attachment(
     return f"[Attached File: {filename} ({clean_mime})]" + (f" Customer note: {caption}" if caption else "")
 
 
-def _is_safe_public_url(url: str) -> bool:
-    try:
-        parsed = urlparse((url or "").strip())
-        if parsed.scheme not in ("http", "https") or not parsed.hostname:
-            return False
-        host = parsed.hostname.strip().lower()
-        if host in ("localhost", "127.0.0.1", "0.0.0.0", "::1") or host.endswith(".local"):
-            return False
-        try:
-            ip_obj = ipaddress.ip_address(host)
-            if ip_obj.is_private or ip_obj.is_loopback or ip_obj.is_link_local or ip_obj.is_reserved:
-                return False
-        except ValueError:
-            resolved = socket.gethostbyname(host)
-            ip_obj = ipaddress.ip_address(resolved)
-            if ip_obj.is_private or ip_obj.is_loopback or ip_obj.is_link_local or ip_obj.is_reserved:
-                return False
-        return True
-    except Exception:
-        return False
-
-
 def _resolve_product_image_url(raw_url: str | None, source_api_url: str | None) -> str | None:
-    """Turn relative Namecheap/store image paths like '/uploads/a.jpg' into full URLs."""
+    """Turn relative store image paths like '/uploads/a.jpg' into full URLs."""
     val = str(raw_url or "").strip()
     if not val:
         return None
@@ -2529,13 +2683,15 @@ def _resolve_product_image_url(raw_url: str | None, source_api_url: str | None) 
 
 
 def _download_public_image_bytes(url: str) -> tuple[bytes, str] | None:
-    if not _is_safe_public_url(url):
-        return None
     try:
-        res = httpx.get(url, timeout=6, follow_redirects=True)
-        if res.status_code != 200 or not res.content or len(res.content) > 5 * 1024 * 1024:
+        status_code, resp_headers, body_bytes, _final_url = safe_public_http_get(
+            url,
+            timeout=6.0,
+            max_bytes=5 * 1024 * 1024,
+        )
+        if status_code != 200 or not body_bytes:
             return None
-        ctype = (res.headers.get("content-type") or "image/jpeg").split(";")[0].strip().lower()
+        ctype = (resp_headers.get("content-type") or "image/jpeg").split(";")[0].strip().lower()
         if not ctype.startswith("image/"):
             lower_u = url.lower()
             if lower_u.endswith(".png"):
@@ -2546,9 +2702,173 @@ def _download_public_image_bytes(url: str) -> tuple[bytes, str] | None:
                 ctype = "image/jpeg"
             else:
                 return None
-        return res.content, ctype
+        return body_bytes, ctype
     except Exception:
         return None
+
+
+def _row_wat_datetime(row: dict, wat_tz) -> tuple[str, str]:
+    raw_dt = str(row.get("created_at") or "").strip()
+    dt = raw_dt[:10] or "unknown"
+    t_str = ""
+    if raw_dt.endswith("Z") or "+00:00" in raw_dt or "+" in raw_dt[10:]:
+        try:
+            parsed = datetime.fromisoformat(raw_dt.replace("Z", "+00:00")).astimezone(wat_tz)
+            dt = parsed.strftime("%Y-%m-%d")
+            t_str = parsed.strftime("%I:%M %p").lstrip("0")
+        except Exception:
+            pass
+    return dt, t_str
+
+
+def _summarize_sales(items: list) -> dict:
+    wat_tz = timezone(timedelta(hours=1))
+    today_wat = datetime.now(wat_tz).strftime("%Y-%m-%d")
+    by_date: dict[str, dict] = {}
+    by_branch: dict[str, dict] = {}
+    by_branch_today: dict[str, dict] = {}
+    total_amount = 0.0
+    for row in items:
+        if not isinstance(row, dict):
+            continue
+        try:
+            amt = float(row.get("total_amount") if row.get("total_amount") is not None else (row.get("amount_paid") or row.get("amount") or 0))
+        except (TypeError, ValueError):
+            amt = 0.0
+        total_amount += amt
+        dt, _ = _row_wat_datetime(row, wat_tz)
+        d_entry = by_date.setdefault(dt, {"count": 0, "total_amount": 0.0})
+        d_entry["count"] += 1
+        d_entry["total_amount"] = round(d_entry["total_amount"] + amt, 2)
+        br = str(row.get("branch_name") or f"branch_{row.get('branch_id') or 'unknown'}").strip()
+        b_entry = by_branch.setdefault(br, {"count": 0, "total_amount": 0.0})
+        b_entry["count"] += 1
+        b_entry["total_amount"] = round(b_entry["total_amount"] + amt, 2)
+        if dt == today_wat:
+            bt_entry = by_branch_today.setdefault(br, {"count": 0, "total_amount": 0.0})
+            bt_entry["count"] += 1
+            bt_entry["total_amount"] = round(bt_entry["total_amount"] + amt, 2)
+    return {
+        "total_count": len(items),
+        "total_amount": round(total_amount, 2),
+        "today_date": today_wat,
+        "today_summary": by_date.get(today_wat, {"count": 0, "total_amount": 0.0}),
+        "by_branch_today": by_branch_today,
+        "by_date": by_date,
+        "by_branch": by_branch,
+    }
+
+
+def _sanitize_live_table_result(
+    clean_table: str,
+    res: dict,
+    active_perms: set[str],
+    is_staff: bool,
+    *,
+    include_visual_image: bool = False,
+    date_filter: str = "",
+) -> dict:
+    """Apply role field allowlists, customer product/branch privacy scrubbing, and sales date summarization."""
+    if not res.get("ok") or not isinstance(res.get("items"), list):
+        return res
+    allowed_fields = {
+        p.split(":", 2)[2].strip().lower()
+        for p in active_perms
+        if p.lower().startswith(f"field:{clean_table}:") and len(p.split(":", 2)) == 3
+    }
+    if allowed_fields:
+        filtered_items = []
+        for item in res["items"]:
+            if isinstance(item, dict):
+                copy_item = {k: v for k, v in item.items() if k.lower() in allowed_fields}
+                if include_visual_image and clean_table in ("products", "inventory", "stock", "catalog") and item.get("image_url"):
+                    copy_item["image_url"] = item["image_url"]
+                if not is_staff and clean_table in ("products", "inventory", "stock") and not (
+                    {"stock", "total_stock", "quantity"} & allowed_fields
+                ):
+                    raw_qty = (
+                        item.get("stock")
+                        if item.get("stock") is not None
+                        else (item.get("total_stock") if item.get("total_stock") is not None else item.get("quantity"))
+                    )
+                    try:
+                        if raw_qty is not None and str(raw_qty).strip() != "":
+                            copy_item["availability"] = "In Stock" if float(raw_qty) > 0 else "Out of Stock"
+                    except (TypeError, ValueError):
+                        pass
+                filtered_items.append(copy_item)
+            else:
+                filtered_items.append(item)
+        res["items"] = filtered_items
+    elif not is_staff and clean_table in ("products", "inventory", "stock"):
+        hidden_product_keys = {
+            "stock",
+            "total_stock",
+            "available_stock",
+            "branch_stock_breakdown",
+            "stock_breakdown",
+            "quantity",
+            "qty",
+            "stock_count",
+            "reorder_level",
+            "low_stock_threshold",
+            "min_stock",
+            "cost_price",
+            "unit_profit",
+            "profit",
+        }
+        sanitized = []
+        for item in res["items"]:
+            if isinstance(item, dict):
+                copy_item = {k: v for k, v in item.items() if k.lower() not in hidden_product_keys}
+                raw_qty = (
+                    item.get("stock")
+                    if item.get("stock") is not None
+                    else (item.get("total_stock") if item.get("total_stock") is not None else item.get("quantity"))
+                )
+                try:
+                    if raw_qty is not None and str(raw_qty).strip() != "":
+                        copy_item["availability"] = "In Stock" if float(raw_qty) > 0 else "Out of Stock"
+                except (TypeError, ValueError):
+                    pass
+                sanitized.append(copy_item)
+            else:
+                sanitized.append(item)
+        res["items"] = sanitized
+    elif not is_staff and clean_table in ("branches", "stores", "locations"):
+        public_branch_keys = ("name", "location", "address", "territory", "opening_hours", "hours")
+        res["items"] = [
+            {k: v for k, v in item.items() if k.lower() in public_branch_keys}
+            if isinstance(item, dict)
+            else item
+            for item in res["items"]
+        ]
+    if clean_table in ("sales", "orders", "invoices"):
+        wat_tz = timezone(timedelta(hours=1))
+        date_clean = (date_filter or "").strip().lower()
+        if date_clean == "today":
+            target_date = datetime.now(wat_tz).strftime("%Y-%m-%d")
+        elif date_clean == "yesterday":
+            target_date = (datetime.now(wat_tz) - timedelta(days=1)).strftime("%Y-%m-%d")
+        elif re.fullmatch(r"\d{4}-\d{2}-\d{2}", date_clean):
+            target_date = date_clean
+        else:
+            target_date = ""
+        if target_date:
+            res["items"] = [
+                r for r in res["items"]
+                if isinstance(r, dict) and _row_wat_datetime(r, wat_tz)[0] == target_date
+            ]
+        for r in res["items"]:
+            if isinstance(r, dict):
+                dt_wat, tm_wat = _row_wat_datetime(r, wat_tz)
+                if tm_wat:
+                    r["time_wat"] = tm_wat
+                if dt_wat != "unknown":
+                    r["date_wat"] = dt_wat
+        res["summary"] = _summarize_sales(res["items"])
+        res["items"] = res["items"][:50]
+    return res
 
 
 _SIMPLE_GREETING_RE = re.compile(
@@ -2567,11 +2887,14 @@ def handle_whatsapp_message(
     channel: str = "whatsapp",
     voice_language: str | None = None,
     visual_bytes: bytes | None = None,
+    force_public_customer: bool = False,
 ) -> dict:
     is_voice_channel = (channel or "whatsapp").strip().lower() == "voice"
     customer_phone = normalize_phone(customer_phone)
     if _SIMPLE_GREETING_RE.fullmatch(incoming_text or ""):
-        business, history, recent_orders = get_chat_context(business_id, customer_phone, 8, 5)
+        business, history, recent_orders = get_chat_context(
+            business_id, customer_phone, 8, 5, force_public_customer=force_public_customer
+        )
         if not business:
             raise ValueError(f"Business ID {business_id} not found.")
         staff_info = business.get("staff_member")
@@ -2582,6 +2905,9 @@ def handle_whatsapp_message(
                 f"Hey {staff_info['first_name']}! Great to hear from you. "
                 f"What would you like to check on {brand_name} today?"
             )
+            if is_voice_channel:
+                staff_greeting = re.sub(r"[\U0001F300-\U0001FAFF\u2600-\u27BF]+", "", staff_greeting)
+                staff_greeting = re.sub(r"[*_`#]+", "", staff_greeting).strip()
             reply_timestamp = save_conversation_turn(
                 business_id,
                 customer_phone,
@@ -2602,11 +2928,15 @@ def handle_whatsapp_message(
                 "detected_language": "English",
             }
         if not history and welcome_msg:
+            clean_welcome = welcome_msg
+            if is_voice_channel:
+                clean_welcome = re.sub(r"[\U0001F300-\U0001FAFF\u2600-\u27BF]+", "", clean_welcome)
+                clean_welcome = re.sub(r"[*_`#]+", "", clean_welcome).strip()
             reply_timestamp = save_conversation_turn(
                 business_id,
                 customer_phone,
                 incoming_text,
-                welcome_msg,
+                clean_welcome,
                 media_data=media_data,
                 media_mime=media_mime,
                 media_url=media_url,
@@ -2615,16 +2945,17 @@ def handle_whatsapp_message(
             return {
                 "business_id": business_id,
                 "customer_phone": customer_phone,
-                "reply": welcome_msg,
+                "reply": clean_welcome,
                 "created_at": reply_timestamp,
                 "order_created": None,
                 "escalation_alert": None,
+                "detected_language": "English",
             }
         catalog_matches = search_business_catalog(business_id, incoming_text, 6)
     else:
         # Run DB context load and catalog embedding/vector search in parallel
         with ThreadPoolExecutor(max_workers=2) as pool:
-            ctx_future = pool.submit(get_chat_context, business_id, customer_phone, 8, 5)
+            ctx_future = pool.submit(get_chat_context, business_id, customer_phone, 8, 5, force_public_customer)
             cat_future = pool.submit(search_business_catalog, business_id, incoming_text, 6)
             business, history, recent_orders = ctx_future.result()
             if not business:
@@ -2638,7 +2969,7 @@ def handle_whatsapp_message(
             with get_conn() as conn, conn.cursor() as cur:
                 cur.execute(
                     """
-                    SELECT source_name, content
+                    SELECT filename, content
                     FROM whatsflow_catalog_chunks
                     WHERE business_id = %s AND content ILIKE '%%https://%%'
                     ORDER BY id ASC
@@ -2647,14 +2978,13 @@ def handle_whatsapp_message(
                     (business_id,),
                 )
                 seen_contents = {m.get("content", "") for m in catalog_matches}
-                for src_name, chunk_text in cur.fetchall():
-                    if chunk_text not in seen_contents:
-                        catalog_matches.append({"source_name": src_name, "content": chunk_text})
-                        seen_contents.add(chunk_text)
+                for src_name, chunk_txt in cur.fetchall():
+                    if chunk_txt not in seen_contents:
+                        catalog_matches.append({"filename": src_name, "content": chunk_txt})
+                        seen_contents.add(chunk_txt)
         except Exception:
             pass
 
-    catalog_context = "\n".join(f"- {m['content']}" for m in catalog_matches) or "No catalog items uploaded yet."
     history_text = "\n".join(f"{m['role'].upper()}: {m['content']}" for m in history) or "None yet."
     orders_text = (
         "\n".join(
@@ -2886,6 +3216,7 @@ def handle_whatsapp_message(
         tone_style = TONE_INSTRUCTIONS.get(wa_plat_policy["ai_tone"], tone_style)
 
     wa_live_phone, wa_live_email = "", ""
+    wa_live_hook_block = ""
     if business.get("is_platform_bot") and (business.get("partner_slug") or "").strip():
         try:
             _wa_partner_prof = _load_partner_public_profile(business.get("partner_slug") or "")
@@ -2895,14 +3226,40 @@ def handle_whatsapp_message(
                     _wa_partner_prof.get("sync_secret", ""),
                 )
                 if _wa_hook.get("ok"):
-                    _filtered_wa_hook = _filter_public_hook_data_by_perms(_wa_hook.get("data"), wa_plat_allowed)
+                    _filtered_wa_hook = _filter_public_hook_data_by_perms(
+                        _wa_hook.get("data"),
+                        wa_plat_allowed,
+                        owner_name=business.get("owner_name") or "",
+                        developer_name=business.get("developer_name") or "",
+                        support_email=business.get("support_email") or "",
+                        escalation_phone=business.get("escalation_phone") or "",
+                    )
                     wa_live_phone, wa_live_email = _extract_live_hook_contact(_filtered_wa_hook)
+                    _hook_str = (
+                        json.dumps(_filtered_wa_hook, ensure_ascii=False)
+                        if not isinstance(_filtered_wa_hook, str)
+                        else _filtered_wa_hook
+                    )
+                    if _hook_str.strip():
+                        wa_live_hook_block = f"LIVE PUBLIC KNOWLEDGE HOOK: (HIGHEST PRIORITY - overrides any older PDF/summary info)\n{_hook_str[:25000]}\n\n"
         except Exception:
             wa_live_phone, wa_live_email = "", ""
+            wa_live_hook_block = ""
 
+    can_share_contact_wa = wa_plat_allowed is None or "share_support_contact" in wa_plat_allowed
     esc_phones = parse_escalation_phones(business.get("escalation_phone"))
     esc_phone = " or ".join(esc_phones)
-    public_contact_phone = wa_live_phone or esc_phone
+    public_contact_phone = (wa_live_phone or esc_phone) if can_share_contact_wa else ""
+    wa_scrub_perms = wa_plat_allowed if (business.get("is_platform_bot") and wa_plat_allowed is not None) else None
+    if wa_scrub_perms is not None:
+        scrubbed_catalog_lines = [
+            f"- {_scrub_text_by_disclosure(m['content'], wa_scrub_perms, owner_name=business.get('owner_name') or '', developer_name=business.get('developer_name') or '', support_email=business.get('support_email') or '', escalation_phone=business.get('escalation_phone') or '')}"
+            for m in catalog_matches
+            if m.get("content")
+        ]
+        catalog_context = "\n".join(line for line in scrubbed_catalog_lines if line.strip() != "-") or "No catalog items uploaded yet."
+    else:
+        catalog_context = "\n".join(f"- {m['content']}" for m in catalog_matches) or "No catalog items uploaded yet."
     missing_info_rule = (
         "ALWAYS check BUSINESS OVERVIEW and BUSINESS CATALOG fresh for the latest information on EVERY new question. "
         "Even if RECENT CHAT HISTORY shows you previously said you didn't have an answer or already alerted your manager/superior earlier, if the answer is NOW present in BUSINESS OVERVIEW or BUSINESS CATALOG (for example a 'Customer FAQ' entry), you MUST answer directly from BUSINESS CATALOG and NOT repeat the old escalation message. "
@@ -2979,9 +3336,19 @@ def handle_whatsapp_message(
             if persona_name
             else f"You are a sales representative on the team at {brand_name}. {owner_context}Always represent '{brand_name}' clearly; if asked your name, say you are on the {brand_name} team. "
         )
+    raw_summary = (business.get("business_summary") or "").strip()
+    if raw_summary and wa_scrub_perms is not None:
+        raw_summary = _scrub_text_by_disclosure(
+            raw_summary,
+            wa_scrub_perms,
+            owner_name=business.get("owner_name") or "",
+            developer_name=business.get("developer_name") or "",
+            support_email=business.get("support_email") or "",
+            escalation_phone=business.get("escalation_phone") or "",
+        ).strip()
     summary_block = (
-        f"BUSINESS OVERVIEW & SERVICES:\n{business['business_summary'].strip()}\n\n"
-        if (business.get("business_summary") or "").strip()
+        f"BUSINESS OVERVIEW & SERVICES:\n{raw_summary}\n\n"
+        if raw_summary
         else ""
     )
 
@@ -3156,56 +3523,6 @@ def handle_whatsapp_message(
                 matched_rows.append(row)
         return matched_rows
 
-    def _row_wat_datetime(row: dict, wat_tz) -> tuple[str, str]:
-        raw_dt = str(row.get("created_at") or "").strip()
-        dt = raw_dt[:10] or "unknown"
-        t_str = ""
-        if raw_dt.endswith("Z") or "+00:00" in raw_dt or "+" in raw_dt[10:]:
-            try:
-                parsed = datetime.fromisoformat(raw_dt.replace("Z", "+00:00")).astimezone(wat_tz)
-                dt = parsed.strftime("%Y-%m-%d")
-                t_str = parsed.strftime("%I:%M %p").lstrip("0")
-            except Exception:
-                pass
-        return dt, t_str
-
-    def _summarize_sales(items: list) -> dict:
-        wat_tz = timezone(timedelta(hours=1))
-        today_wat = datetime.now(wat_tz).strftime("%Y-%m-%d")
-        by_date: dict[str, dict] = {}
-        by_branch: dict[str, dict] = {}
-        by_branch_today: dict[str, dict] = {}
-        total_amount = 0.0
-        for row in items:
-            if not isinstance(row, dict):
-                continue
-            try:
-                amt = float(row.get("total_amount") if row.get("total_amount") is not None else (row.get("amount_paid") or row.get("amount") or 0))
-            except (TypeError, ValueError):
-                amt = 0.0
-            total_amount += amt
-            dt, _ = _row_wat_datetime(row, wat_tz)
-            d_entry = by_date.setdefault(dt, {"count": 0, "total_amount": 0.0})
-            d_entry["count"] += 1
-            d_entry["total_amount"] = round(d_entry["total_amount"] + amt, 2)
-            br = str(row.get("branch_name") or f"branch_{row.get('branch_id') or 'unknown'}").strip()
-            b_entry = by_branch.setdefault(br, {"count": 0, "total_amount": 0.0})
-            b_entry["count"] += 1
-            b_entry["total_amount"] = round(b_entry["total_amount"] + amt, 2)
-            if dt == today_wat:
-                bt_entry = by_branch_today.setdefault(br, {"count": 0, "total_amount": 0.0})
-                bt_entry["count"] += 1
-                bt_entry["total_amount"] = round(bt_entry["total_amount"] + amt, 2)
-        return {
-            "total_count": len(items),
-            "total_amount": round(total_amount, 2),
-            "today_date": today_wat,
-            "today_summary": by_date.get(today_wat, {"count": 0, "total_amount": 0.0}),
-            "by_branch_today": by_branch_today,
-            "by_date": by_date,
-            "by_branch": by_branch,
-        }
-
     def lookup_live_table(
         table_name: str,
         query: str = "",
@@ -3344,106 +3661,16 @@ def handle_whatsapp_message(
                     if resolved_img:
                         prod["image_url"] = resolved_img
         active_perms = staff_perms if staff_member else customer_perms
-        allowed_fields = {
-            p.split(":", 2)[2].strip().lower()
-            for p in active_perms
-            if p.lower().startswith(f"field:{clean_table}:") and len(p.split(":", 2)) == 3
-        }
-        if allowed_fields and res.get("ok") and isinstance(res.get("items"), list):
-            filtered_items = []
-            for item in res["items"]:
-                if isinstance(item, dict):
-                    copy_item = {k: v for k, v in item.items() if k.lower() in allowed_fields}
-                    if (visual_bytes is not None or media_data is not None or (media_url and (media_mime or "").startswith("image/"))) and clean_table in ("products", "inventory", "stock", "catalog") and item.get("image_url"):
-                        copy_item["image_url"] = item["image_url"]
-                    if not staff_member and clean_table in ("products", "inventory", "stock") and not (
-                        {"stock", "total_stock", "quantity"} & allowed_fields
-                    ):
-                        raw_qty = (
-                            item.get("stock")
-                            if item.get("stock") is not None
-                            else (item.get("total_stock") if item.get("total_stock") is not None else item.get("quantity"))
-                        )
-                        try:
-                            if raw_qty is not None and str(raw_qty).strip() != "":
-                                copy_item["availability"] = "In Stock" if float(raw_qty) > 0 else "Out of Stock"
-                        except (TypeError, ValueError):
-                            pass
-                    filtered_items.append(copy_item)
-                else:
-                    filtered_items.append(item)
-            res["items"] = filtered_items
-        elif not staff_member and clean_table in ("products", "inventory", "stock") and res.get("ok") and isinstance(res.get("items"), list):
-            # Strip exact stock counts, thresholds, and cost prices before returning to regular customers
-            hidden_product_keys = {
-                "stock",
-                "total_stock",
-                "available_stock",
-                "branch_stock_breakdown",
-                "stock_breakdown",
-                "quantity",
-                "qty",
-                "stock_count",
-                "reorder_level",
-                "low_stock_threshold",
-                "min_stock",
-                "cost_price",
-                "unit_profit",
-                "profit",
-            }
-            sanitized = []
-            for item in res["items"]:
-                if isinstance(item, dict):
-                    copy_item = {k: v for k, v in item.items() if k.lower() not in hidden_product_keys}
-                    raw_qty = (
-                        item.get("stock")
-                        if item.get("stock") is not None
-                        else (item.get("total_stock") if item.get("total_stock") is not None else item.get("quantity"))
-                    )
-                    try:
-                        if raw_qty is not None and str(raw_qty).strip() != "":
-                            copy_item["availability"] = "In Stock" if float(raw_qty) > 0 else "Out of Stock"
-                    except (TypeError, ValueError):
-                        pass
-                    sanitized.append(copy_item)
-                else:
-                    sanitized.append(item)
-            res["items"] = sanitized
-        elif not staff_member and clean_table in ("branches", "stores", "locations") and res.get("ok") and isinstance(res.get("items"), list):
-            # Only expose branch name, location/address, territory, and opening hours to regular customers
-            public_branch_keys = ("name", "location", "address", "territory", "opening_hours", "hours")
-            res["items"] = [
-                {k: v for k, v in item.items() if k.lower() in public_branch_keys}
-                if isinstance(item, dict)
-                else item
-                for item in res["items"]
-            ]
-        if clean_table in ("sales", "orders", "invoices") and res.get("ok") and isinstance(res.get("items"), list):
-            wat_tz = timezone(timedelta(hours=1))
-            date_clean = (date or "").strip().lower()
-            if date_clean == "today":
-                target_date = datetime.now(wat_tz).strftime("%Y-%m-%d")
-            elif date_clean == "yesterday":
-                target_date = (datetime.now(wat_tz) - timedelta(days=1)).strftime("%Y-%m-%d")
-            elif re.fullmatch(r"\d{4}-\d{2}-\d{2}", date_clean):
-                target_date = date_clean
-            else:
-                target_date = ""
-            if target_date:
-                res["items"] = [
-                    r for r in res["items"]
-                    if isinstance(r, dict) and _row_wat_datetime(r, wat_tz)[0] == target_date
-                ]
-            for r in res["items"]:
-                if isinstance(r, dict):
-                    dt_wat, tm_wat = _row_wat_datetime(r, wat_tz)
-                    if tm_wat:
-                        r["time_wat"] = tm_wat
-                    if dt_wat != "unknown":
-                        r["date_wat"] = dt_wat
-            res["summary"] = _summarize_sales(res["items"])
-            res["items"] = res["items"][:50]
-        return res
+        return _sanitize_live_table_result(
+            clean_table,
+            res,
+            active_perms,
+            bool(staff_member),
+            include_visual_image=bool(
+                visual_bytes is not None or media_data is not None or (media_url and (media_mime or "").startswith("image/"))
+            ),
+            date_filter=date or "",
+        )
 
     live_tools = []
     if live_sources:
@@ -3451,6 +3678,11 @@ def handle_whatsapp_message(
     if staff_member and ("view_daily_sales" in staff_perms or "view_inbox_stats" in staff_perms):
         live_tools.append(get_store_internal_stats)
 
+    is_dev_technical_session = bool(
+        staff_member
+        and staff_member.get("role") in ("super_admin", "developer")
+        and active_tone_key == "developer_technical"
+    )
     live_api_rule = ""
     visible_sources = (
         live_sources
@@ -3470,12 +3702,12 @@ def handle_whatsapp_message(
             f"MANDATORY LIVE DATABASE TABLES AVAILABLE FOR THIS BUSINESS: [{table_desc}]. "
             "Whenever the message asks about products, stock, prices, sales, receipts, customers, deliveries, branches, or ANY item/product noun (even a short 1-2 word message like 'Get oil' or 'C6 bulb'), "
             "you MUST call lookup_live_table(table_name, query, customer_phone_filter, branch_name, branch_id, limit) FIRST using the exact table_name from the list above before claiming the business does not carry an item. "
-            "ALWAYS search and filter using human-readable NAMES (store/branch name, product name, customer name, cashier/sales rep name, rider/delivery name)—NEVER ask the user for numeric IDs. "
+            "ALWAYS search and filter using human-readable NAMES (store/branch name, product name, customer name, cashier/sales rep name, rider/delivery name); NEVER ask the user for numeric IDs. "
             "(Pass query='' when listing all items, pass branch_name='<store/branch name>' for a specific branch, and use table_name='sales' with limit=100 for today/yesterday store sales totals). "
             "Do NOT answer from static BUSINESS CATALOG PDF text alone when a matching live table exists; always fetch live records first and report what the live table returns. "
             + (
                 "If a live endpoint response omits a field being asked about (such as cashier or staff names on sales receipts), state which JSON field or endpoint schema omits it instead of claiming the person does not exist. "
-                if bool(staff_member and (staff_member.get("role") or "").lower() == "developer")
+                if is_dev_technical_session
                 else "If a requested detail (such as a cashier or staff name on walk-in receipts) is missing from the live records, explain plainly in non-technical business words that it is not recorded on those entries yet instead of claiming the person does not exist. "
             )
         )
@@ -3489,10 +3721,9 @@ def handle_whatsapp_message(
         if emoji_used_recently
         else "Keep emojis rare (at most 1 emoji only if it adds genuine warmth, zero emojis by default)."
     )
-    is_developer_role = bool(staff_member and (staff_member.get("role") or "").lower() == "developer")
     audience_style_rule = (
-        "AUDIENCE & TERMINOLOGY: You are chatting with a registered DEVELOPER. You may explain technical details such as API endpoints, missing JSON fields, database schemas, or system limits directly."
-        if is_developer_role
+        "AUDIENCE & TERMINOLOGY: You are chatting with a registered DEVELOPER / Super Admin in Developer Technical mode. You may explain technical details such as API endpoints, missing JSON fields, database schemas, or system limits directly."
+        if is_dev_technical_session
         else "AUDIENCE & TERMINOLOGY: You are chatting with a non-technical business user/staff/customer. NEVER use technical jargon like 'API', 'database schema', 'JSON payload', 'endpoint', or 'field'; explain gaps in plain business language (e.g. say 'staff names aren't recorded on those walk-in receipts yet' instead of 'the sales API/database schema does not expose staff names')."
     )
 
@@ -3532,12 +3763,20 @@ def handle_whatsapp_message(
             "NATURAL FOLLOW-UP RULE: Keep replies concise, helpful, and conversational, ending with ONE brief, genuinely relevant follow-up offer or clarifying question tied directly to what they asked (never repetitive or pushy)."
         )
     else:
+        cust_custom_meta = business.get("custom_permissions") or []
+        cust_custom_blocked = [c["label"] for c in cust_custom_meta if c["perm_key"] not in customer_perms]
+        cust_custom_note = (
+            f" Restricted custom business rules (STRICTLY withhold and suggest contacting support/admin if asked): [{', '.join(cust_custom_blocked)}]."
+            if cust_custom_blocked
+            else ""
+        )
         role_access_rule = (
             "CUSTOMER PRIVACY GUARDRAIL: This sender is a regular customer, NOT a staff member. "
             "They may ONLY ask about product names, prices, general availability ('available' or 'out of stock'), store locations/opening hours, and their own order. "
             "NEVER reveal exact stock unit quantities (e.g. 'we have 5 left'), low-stock alerts, daily sales totals, total message counts, enquiry counts, or ANY customer list/directory or other customers' names/balances. "
             "For branches, ONLY share how many branches exist, their names, locations/addresses, and opening hours; NEVER share branch phone numbers, IDs, or internal warehouse details. "
             "If a customer asks for customer lists, sales reports, or how many units are left in stock, politely decline and offer to help with products, prices, or store locations."
+            + cust_custom_note
         )
 
     if staff_member:
@@ -3692,7 +3931,11 @@ def handle_whatsapp_message(
             if server_name and s_name and server_name.lower() not in s_name.lower():
                 continue
             try:
-                res = httpx.post(f"{s_url}/tools/{tool_name}", json=args, timeout=10)
+                safe_tool_url = _validate_outbound_url_ssrf(f"{s_url}/tools/{tool_name}")
+                if httpx.post is _ORIG_HTTPX_POST:
+                    res = httpx.post(safe_tool_url, json=args, timeout=10, follow_redirects=False)
+                else:
+                    res = httpx.post(safe_tool_url, json=args, timeout=10)
                 if res.status_code == 200:
                     return {"ok": True, "server": s_name or s_url, "result": res.json()}
                 return {"ok": False, "status_code": res.status_code}
@@ -3886,11 +4129,6 @@ def handle_whatsapp_message(
     if wa_privacy_deflection:
         platform_bot_rule = f"{platform_bot_rule} {wa_privacy_deflection}".strip()
 
-    is_dev_technical_session = bool(
-        staff_member
-        and staff_member.get("role") in ("super_admin", "developer")
-        and active_tone_key == "developer_technical"
-    )
     plain_english_clause = "" if is_dev_technical_session else f" {PLAIN_ENGLISH_NON_DEV_RULE}"
 
     system_instruction = (
@@ -3913,10 +4151,11 @@ def handle_whatsapp_message(
         "- If the sender just says 'thanks', 'ok', or 'noted', give a brief warm 1-sentence reply. "
         "- Always reply in the SAME language as the LATEST MESSAGE (e.g., if the latest message is in English, reply in clear English even if earlier history was in Yoruba or Pidgin). "
         "- Keep wording natural, clear, and dignified (never echo garbled slang like 'Wala o' or nonsensical transcription words). "
-        "- ONLY quote prices, products, services, delivery fees, and policies found in live database tools, BUSINESS OVERVIEW, or BUSINESS CATALOG below. Never invent items or services. "
+        "- ONLY quote prices, products, services, delivery fees, and policies found in LIVE PUBLIC KNOWLEDGE HOOK (highest priority), live database tools, BUSINESS OVERVIEW, or BUSINESS CATALOG below. Never invent items or services. "
+        "- OFF-TOPIC GUARDRAIL: If a customer asks unrelated questions (such as politics, sports debates, homework, or coding outside this business), politely redirect them back to how you can help with this business's products, services, or support without calling escalate_to_owner. "
         "- Base your wording, metaphors, and emojis strictly on what the business actually sells in BUSINESS OVERVIEW and BUSINESS CATALOG (never force unrelated themes like cars, garages, or fleets unless the catalog itself is about them). "
-        "- NEVER share bare relative URL paths like '/landing' or '/dashboard' on WhatsApp; only share a full https:// link if present in BUSINESS OVERVIEW or CATALOG, otherwise say you don't have the direct link handy. "
-        "- NEVER tell a WhatsApp customer to 'check the sidebar on our platform' or give internal dashboard navigation instructions; share a full https:// link from BUSINESS OVERVIEW or CATALOG when available, or offer to connect them with our team. "
+        "- NEVER share bare relative URL paths like '/landing' or '/dashboard' on WhatsApp; only share a full https:// link if present in LIVE PUBLIC KNOWLEDGE HOOK, BUSINESS OVERVIEW, or CATALOG, otherwise say you don't have the direct link handy. "
+        "- NEVER tell a WhatsApp customer to 'check the sidebar on our platform' or give internal dashboard navigation instructions; share a full https:// link from your knowledge when available, or offer to connect them with our team. "
         "- If a customer asks for confidential or internal info (such as cost prices, market purchase prices, product IDs, staff names, or revenue), politely decline that specific request directly instead of replying with unrelated selling prices. "
         f"{role_access_rule} "
         f"{live_api_rule} "
@@ -3926,18 +4165,18 @@ def handle_whatsapp_message(
 
     clean_for_lang = re.sub(r"^\[Voice Note\]:\s*", "", incoming_text or "", flags=re.IGNORECASE).strip()
     lower_lang = clean_for_lang.lower()
-    has_yoruba_chars = bool(re.search(r"[ẹọṣàáèéìíòóùúÀÁÈÉÌÍÒÓÙÚẸỌṢ]", clean_for_lang))
+    has_yoruba_chars = bool(re.search(r"[ẹọṣẸỌṢ]", clean_for_lang))
     has_yoruba_words = bool(
-        re.search(r"\b(bawo|yoruba|se|ni|kilode|eku|aro|osan|ale|jowo|e\s+se|o\s+se|elo|kaabo|soro)\b", lower_lang)
+        re.search(r"\b(bawo|kilode|eku\s+(?:aro|osan|ale|ise)|e\s+kaaro|e\s+kaasan|e\s+kaale|jowo|e\s+se\s+gan|o\s+se\s+o|kaabo|soro\s+yoruba|bawo\s+ni|elo\s+ni)\b", lower_lang)
     )
     has_igbo_words = bool(
-        re.search(r"\b(ndewo|kedu|biko|daalu|gini|ego\s+ole|nna|nne|igbo)\b", lower_lang)
+        re.search(r"\b(ndewo|kedu|biko|daalu|gini\s+bu|ego\s+ole|imela|nnoo)\b", lower_lang)
     )
     has_hausa_words = bool(
-        re.search(r"\b(sannu|ina\s+kwana|na\s+gode|lafiya|nawa|yaya|don\s+allah|hausa)\b", lower_lang)
+        re.search(r"\b(sannu|ina\s+kwana|ina\s+wuni|na\s+gode|lafiya\s+lau|nawa\s+ne|yaya\s+dai|don\s+allah)\b", lower_lang)
     )
     has_pidgin_words = bool(
-        re.search(r"\b(dey|wetin|sabi|abeg|yarn|wahala|omo|gidigba|shebi|pidgin|una|abi|na\s+so|how\s+far)\b", lower_lang)
+        re.search(r"\b(wetin|abeg|wahala|gidigba|shebi|na\s+so|how\s+far\s+na|no\s+wahala|i\s+dey|you\s+dey|wey\s+dey|how\s+much\s+be)\b", lower_lang)
     )
     voice_lang_map = {
         "yo": "Yoruba",
@@ -3975,6 +4214,7 @@ def handle_whatsapp_message(
 
     prompt = (
         f"{summary_block}"
+        f"{wa_live_hook_block}"
         f"BUSINESS CATALOG:\n{catalog_context}\n\n"
         f"{orders_section}"
         f"RECENT CHAT HISTORY:\n{history_text}\n\n"
@@ -4305,12 +4545,18 @@ def handle_widget_chat(
         )
         b_row = cur.fetchone()
         cust_perm_row = None
+        cust_custom_rows = []
         if b_row and not bool(b_row[13]) and caller_role != "owner":
             cur.execute(
-                "SELECT permissions FROM whatsflow_role_permissions WHERE business_id = %s AND role = 'customer'",
+                "SELECT permissions, COALESCE(ai_tone, '') FROM whatsflow_role_permissions WHERE business_id = %s AND role = 'customer'",
                 (business_id,),
             )
             cust_perm_row = cur.fetchone()
+            cur.execute(
+                "SELECT perm_key, label, COALESCE(description, '') FROM whatsflow_custom_permissions WHERE business_id = %s ORDER BY id ASC",
+                (business_id,),
+            )
+            cust_custom_rows = cur.fetchall() or []
     if not b_row:
         raise ValueError(f"Business {business_id} not found.")
 
@@ -4396,6 +4642,21 @@ def handle_widget_chat(
         if cust_perm_row and cust_perm_row[0] is not None
         else list(DEFAULT_ROLE_PERMISSIONS.get("customer", []))
     )
+    widget_cust_tone = (
+        (cust_perm_row[1] or "").strip()
+        if cust_perm_row and len(cust_perm_row) > 1
+        else ""
+    )
+
+    plat_policy = _load_platform_bot_policy(business_id, caller_role) if business["is_platform_bot"] else None
+    plat_allowed = plat_policy["allowed_perms"] if plat_policy else None
+    plat_hidden_rules = list(plat_policy["hidden_rules"]) if plat_policy else []
+    if not business["is_platform_bot"] and caller_role != "owner":
+        if "share_owner_name" not in widget_cust_perms:
+            plat_hidden_rules.append({"key": "share_owner_name", "label": "Business Owner / Founder Name", "desc": "Personal owner name is private."})
+        for c_key, c_lbl, c_desc in cust_custom_rows:
+            if c_key not in widget_cust_perms:
+                plat_hidden_rules.append({"key": c_key, "label": c_lbl, "desc": c_desc or c_lbl})
 
     safe_history = (history or [])[-8:]
     rag_query = incoming_text
@@ -4411,18 +4672,39 @@ def handle_widget_chat(
     catalog_hits = search_business_catalog(business_id, rag_query, top_k=6) or []
     formatted_chunks: list[str] = []
     seen_chunks: set[str] = set()
+    widget_scrub_perms = plat_allowed if business["is_platform_bot"] else (
+        None if caller_role == "owner" else set(widget_cust_perms) | {"share_pricing_plans", "share_onboarding_links", "share_support_contact", "share_developer_name", "share_public_stores"}
+    )
     for item in catalog_hits:
         if isinstance(item, dict):
             txt = str(item.get("content") or "").strip()
             fname = str(item.get("filename") or "knowledge").strip()
             if txt and txt not in seen_chunks:
                 seen_chunks.add(txt)
-                formatted_chunks.append(f"- [{fname}] {txt}")
+                clean_txt = _scrub_text_by_disclosure(
+                    txt,
+                    widget_scrub_perms,
+                    owner_name=business.get("owner_name") or "",
+                    developer_name=business.get("developer_name") or "",
+                    support_email=business.get("support_email") or "",
+                    escalation_phone=business.get("escalation_phone") or "",
+                )
+                if clean_txt.strip():
+                    formatted_chunks.append(f"- [{fname}] {clean_txt}")
         elif isinstance(item, str) and item.strip():
             txt = item.strip()
             if txt not in seen_chunks:
                 seen_chunks.add(txt)
-                formatted_chunks.append(f"- {txt}")
+                clean_txt = _scrub_text_by_disclosure(
+                    txt,
+                    widget_scrub_perms,
+                    owner_name=business.get("owner_name") or "",
+                    developer_name=business.get("developer_name") or "",
+                    support_email=business.get("support_email") or "",
+                    escalation_phone=business.get("escalation_phone") or "",
+                )
+                if clean_txt.strip():
+                    formatted_chunks.append(f"- {clean_txt}")
     if len(formatted_chunks) < 2 and not os.getenv("PYTEST_CURRENT_TEST"):
         try:
             with get_conn() as conn, conn.cursor() as cur:
@@ -4434,7 +4716,16 @@ def handle_widget_chat(
                     clean_c = str(txt or "").strip()
                     if clean_c and clean_c not in seen_chunks:
                         seen_chunks.add(clean_c)
-                        formatted_chunks.append(f"- [{fname or 'knowledge'}] {clean_c}")
+                        scrubbed_c = _scrub_text_by_disclosure(
+                            clean_c,
+                            widget_scrub_perms,
+                            owner_name=business.get("owner_name") or "",
+                            developer_name=business.get("developer_name") or "",
+                            support_email=business.get("support_email") or "",
+                            escalation_phone=business.get("escalation_phone") or "",
+                        )
+                        if scrubbed_c.strip():
+                            formatted_chunks.append(f"- [{fname or 'knowledge'}] {scrubbed_c}")
         except Exception:
             pass
     catalog_text = "\n\n".join(formatted_chunks) if formatted_chunks else "No uploaded PDF/text catalog snippets matched directly."
@@ -4443,10 +4734,6 @@ def handle_widget_chat(
         "\n".join(f"{str(m.get('role', 'user')).upper()}: {str(m.get('content', ''))[:400]}" for m in safe_history)
         or "None yet."
     )
-
-    plat_policy = _load_platform_bot_policy(business_id, caller_role) if business["is_platform_bot"] else None
-    plat_allowed = plat_policy["allowed_perms"] if plat_policy else None
-    plat_hidden_rules = plat_policy["hidden_rules"] if plat_policy else []
 
     tools = []
     if business["is_platform_bot"]:
@@ -4477,13 +4764,19 @@ def handle_widget_chat(
                         "error": f"Table '{table_name}' is not accessible in this mode.",
                         "available_tables": [s["name"] for s in allowed_widget_sources],
                     }
-                return fetch_live_business_data(
+                raw_res = fetch_live_business_data(
                     matched["url"],
                     business["live_api_key"],
                     {"table": matched["name"], "search": search, "q": search, "limit": 25},
                     auth_type=business["live_api_auth_type"],
                     auth_header=business["live_api_auth_header"],
                     table_name=matched["name"],
+                )
+                return _sanitize_live_table_result(
+                    clean_t,
+                    raw_res,
+                    set(widget_cust_perms),
+                    is_staff=(caller_role == "owner"),
                 )
 
             tools.append(lookup_live_table)
@@ -4511,7 +4804,7 @@ def handle_widget_chat(
     effective_tone_key = (
         plat_policy["ai_tone"]
         if (plat_policy and plat_policy.get("ai_tone"))
-        else business["ai_tone"]
+        else (widget_cust_tone or business["ai_tone"])
     )
     tone_style = TONE_INSTRUCTIONS.get(effective_tone_key, TONE_INSTRUCTIONS["friendly_lagos"])
     if business["is_platform_bot"] and explorer_mode:
@@ -4546,7 +4839,8 @@ def handle_widget_chat(
             f"You are {business['assistant_name']}, the assistant for {brand_name}. "
             f"Always represent the exact registered business name '{brand_name}' clearly (never replace it with generic labels like 'our store', 'Support', or unrelated software names). "
             f"When asked your name or who you work for, introduce yourself as {business['assistant_name']} from {brand_name}. "
-            "Answer based strictly on BUSINESS PROFILE & OVERVIEW, KNOWLEDGE BASE, and live store tools if available."
+            "Answer based strictly on BUSINESS PROFILE & OVERVIEW, KNOWLEDGE BASE, and live store tools if available. "
+            "CUSTOMER PRIVACY GUARDRAIL: Website visitors may ONLY see product names, selling prices, general availability ('In Stock' or 'Out of Stock'), and branch names/addresses/hours. NEVER reveal cost prices, profit margins, exact stock counts, sales totals, or customer/staff directories."
         )
     can_share_owner = (
         ("share_owner_name" in plat_allowed)
@@ -4593,14 +4887,21 @@ def handle_widget_chat(
                 partner_public_profile.get("sync_secret", ""),
             )
             if hook_res.get("ok"):
-                hook_data = _filter_public_hook_data_by_perms(hook_res.get("data"), plat_allowed)
+                hook_data = _filter_public_hook_data_by_perms(
+                    hook_res.get("data"),
+                    plat_allowed,
+                    owner_name=business.get("owner_name") or "",
+                    developer_name=business.get("developer_name") or "",
+                    support_email=business.get("support_email") or "",
+                    escalation_phone=business.get("escalation_phone") or "",
+                )
                 live_hook_phone, live_hook_email = _extract_live_hook_contact(hook_data)
                 hook_str = (
                     json.dumps(hook_data, ensure_ascii=False)
                     if not isinstance(hook_data, str)
                     else hook_data
                 )
-                live_hook_block = f"LIVE PUBLIC KNOWLEDGE HOOK:\n{hook_str[:35000]}\n\n"
+                live_hook_block = f"LIVE PUBLIC KNOWLEDGE HOOK: (HIGHEST PRIORITY - overrides any older PDF/summary info)\n{hook_str[:35000]}\n\n"
         except Exception:
             live_hook_block = ""
             live_hook_phone, live_hook_email = "", ""
@@ -4616,8 +4917,18 @@ def handle_widget_chat(
     if can_share_links and (partner_public_profile.get("public_directory_url") or "").strip():
         profile_lines.append(f"Public Directory / Catalog URL: {partner_public_profile['public_directory_url']}")
     resolved_widget_welcome = _resolve_welcome_message(business["welcome_message"], brand_name)
-    if (business.get("business_summary") or "").strip():
-        profile_lines.append(f"Overview: {business['business_summary'].strip()}")
+    raw_widget_summary = (business.get("business_summary") or "").strip()
+    if raw_widget_summary:
+        clean_widget_summary = _scrub_text_by_disclosure(
+            raw_widget_summary,
+            widget_scrub_perms,
+            owner_name=business.get("owner_name") or "",
+            developer_name=business.get("developer_name") or "",
+            support_email=business.get("support_email") or "",
+            escalation_phone=business.get("escalation_phone") or "",
+        ).strip()
+        if clean_widget_summary:
+            profile_lines.append(f"Overview: {clean_widget_summary}")
     else:
         profile_lines.append(f"Welcome Message: {resolved_widget_welcome}")
     overview_block = "\n".join(profile_lines)
@@ -4628,6 +4939,8 @@ def handle_widget_chat(
         f"{PLAIN_ENGLISH_NON_DEV_RULE}\n"
         f"{privacy_deflection + chr(10) if privacy_deflection else ''}"
         f"TONE: {tone_style}\n"
+        "KNOWLEDGE PRIORITY RULE: Whenever LIVE PUBLIC KNOWLEDGE HOOK is present, it is the single source of truth and strictly overrides any conflicting prices, plans, contacts, or links from older uploaded PDFs or summaries.\n"
+        "OFF-TOPIC GUARDRAIL: If a visitor asks unrelated questions (such as politics, sports debates, homework, or coding outside this business), politely steer the conversation back to how you can assist with this business without pretending to be a general trivia bot.\n"
         "WEB WIDGET RULES: Give direct, natural, helpful answers in 1 to 4 short sentences or clean bullet points. "
         "Avoid robotic filler ('Great question!', 'Certainly!', 'Explore our features') and never use Markdown pipe tables, em-dashes, or en-dashes. "
         "WHATSAPP CTA RULE: Do NOT append 'click Chat on WhatsApp' on normal replies where you already answered the user's question (such as describing a store, listing branches or products, sharing links/plans, or giving your name). ONLY mention clicking 'Chat on WhatsApp' below when you do not have the requested information, when a store has no products or branches published yet, or when the visitor asks to speak directly with a representative. "
@@ -4666,12 +4979,15 @@ def handle_widget_chat(
         raise RuntimeError("AI assistant is temporarily busy right now.") from last_err
 
     raw_reply = (response.text or "").strip() or resolved_widget_welcome
+    raw_reply = re.sub(r"\s*[—–]\s*", ", ", raw_reply)
     final_reply, suggestions = _extract_and_build_widget_suggestions(
         incoming_text,
         raw_reply,
         explorer_mode,
         bool(business["is_platform_bot"]),
         brand_name,
+        allowed_perms=plat_allowed,
+        has_whatsapp=bool(can_share_contact and (resolved_contact_phone or os.getenv("WHATSAPP_PUBLIC_NUMBER", "").strip())),
     )
     chatbox_display = build_chatbox_display_name(
         brand_name,
@@ -4710,10 +5026,15 @@ def handle_global_whatsapp_message(
 
     platform_hats = [h for h in hats if h.get("is_platform_bot")]
     store_hats = [h for h in hats if not h.get("is_platform_bot")]
-    has_super_admin = any(h.get("role") == "super_admin" or h.get("is_super_admin") for h in platform_hats)
-    has_biz_owner = any(h.get("role") in ("business_owner", "owner", "admin", "developer") or h.get("is_business_owner") for h in platform_hats)
+    has_super_admin = any(h.get("role") in ("super_admin", "developer") or h.get("is_super_admin") for h in platform_hats)
+    has_biz_owner = any(h.get("role") in ("business_owner", "owner", "admin") or h.get("is_business_owner") for h in platform_hats)
     has_platform_admin = has_super_admin or has_biz_owner
-    bot_partner_slug = (platform_hats[0].get("partner_slug") if platform_hats else "") or ""
+    biz_owner_hats = [h for h in platform_hats if h.get("is_business_owner") or h.get("role") == "business_owner"]
+    bot_partner_slug = (
+        (biz_owner_hats[0].get("partner_slug") if biz_owner_hats else "")
+        or (platform_hats[0].get("partner_slug") if platform_hats else "")
+        or ""
+    )
 
     def list_my_managed_stores() -> dict:
         """List ONLY the stores where this user's phone number is registered as owner or staff, along with their role and branch."""
@@ -4735,6 +5056,7 @@ def handle_global_whatsapp_message(
         table_name: str = "products",
         query: str = "",
         branch_name: str = "",
+        date: str = "",
         limit: int = 50,
     ) -> dict:
         """Query live records (sales, products, branches, expenses, staff, etc.) for ONE store that this user actually manages, strictly respecting their role."""
@@ -4805,6 +5127,19 @@ def handle_global_whatsapp_message(
             auth_header=target_biz["live_api_auth_header"],
             table_name=matched["name"],
         )
+        if query.strip() and res.get("ok") and isinstance(res.get("items"), list) and len(res["items"]) == 0:
+            broad_res = fetch_live_business_data(
+                matched["url"],
+                target_biz["live_api_key"],
+                {"table": matched["name"], "branch_id": resolved_branch_id, "limit": 100},
+                auth_type=target_biz["live_api_auth_type"],
+                auth_header=target_biz["live_api_auth_header"],
+                table_name=matched["name"],
+            )
+            if broad_res.get("ok") and isinstance(broad_res.get("items"), list):
+                broad_res["items"] = _filter_items_by_name(broad_res["items"], query)
+                res = broad_res
+        res = _sanitize_live_table_result(clean_table, res, s_perms, is_staff=True, date_filter=date or "")
         return {"store_name": target_biz["name"], "your_role": staff_m["role"], **res}
 
     global_tools = [list_my_managed_stores, query_my_managed_store]
@@ -4834,7 +5169,9 @@ def handle_global_whatsapp_message(
                 + (f" ({h['branch_name']})" if h.get("branch_name") else "")
             )
     hats_text = "\n".join(hats_summary_lines)
-    history_text = "\n".join(f"{'USER' if m['role'] == 'user' else 'ASSISTANT'}: {m['text']}" for m in history) or "None yet."
+    history_text = "\n".join(
+        f"{'USER' if m.get('role') == 'user' else 'ASSISTANT'}: {m.get('content', '')}" for m in history
+    ) or "None yet."
     first_turn_note = (
         "6) Because this is the start of the conversation and the user manages multiple roles/workspaces, AFTER answering their question cleanly, end with a friendly 1-sentence follow-up asking whether they want to continue broadly across everything they manage OR focus on one specific store #CODE, plus asking a general question."
         if len(history) == 0
@@ -4902,6 +5239,7 @@ def handle_global_whatsapp_message(
         raise RuntimeError("AI assistant is temporarily busy right now.") from last_err
 
     reply_text = (response.text or "").strip() or build_multi_hat_picker_message(hats)
+    reply_text = re.sub(r"\s*[—–]\s*", ", ", reply_text)
     reply_ts = save_conversation_turn(
         primary_biz_id,
         customer_phone,

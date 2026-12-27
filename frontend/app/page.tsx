@@ -21,9 +21,8 @@ import {
   AlertVariant,
   ConfirmAlertModal,
   ConfirmDialogOptions,
-  ToastItem,
-  ToastStack,
   emitPopupAlert,
+  emitToastAlert,
 } from "../components/AlertSystem";
 
 type TabId = "chat" | "voice" | "orders" | "catalog" | "staff" | "connect";
@@ -411,6 +410,20 @@ function VoiceNotePlayer({
   const directUrl = mediaUrl || localUrl || null;
   const [srcUrl, setSrcUrl] = useState<string | null>(directUrl);
   const [loading, setLoading] = useState(false);
+  const blobUrlRef = useRef<string | null>(null);
+
+  useEffect(() => {
+    setSrcUrl(directUrl);
+  }, [directUrl]);
+
+  useEffect(() => {
+    return () => {
+      if (blobUrlRef.current) {
+        URL.revokeObjectURL(blobUrlRef.current);
+        blobUrlRef.current = null;
+      }
+    };
+  }, []);
 
   async function handleLoadAudio() {
     if (!messageId || srcUrl || loading) return;
@@ -419,7 +432,10 @@ function VoiceNotePlayer({
       const res = await apiFetch(`/api/v1/businesses/${businessId}/messages/${messageId}/audio`);
       if (res.ok) {
         const blob = await res.blob();
-        setSrcUrl(URL.createObjectURL(blob));
+        const nextUrl = URL.createObjectURL(blob);
+        if (blobUrlRef.current) URL.revokeObjectURL(blobUrlRef.current);
+        blobUrlRef.current = nextUrl;
+        setSrcUrl(nextUrl);
       }
     } finally {
       setLoading(false);
@@ -687,7 +703,6 @@ export default function WhatsFlowDashboard() {
   const [helpMessage, setHelpMessage] = useState("");
   const [helpAllowAccess, setHelpAllowAccess] = useState(true);
   const [sendingHelp, setSendingHelp] = useState(false);
-  const [toasts, setToasts] = useState<ToastItem[]>([]);
   const [confirmDialog, setConfirmDialog] = useState<ConfirmDialogOptions | null>(null);
   const [confirmBusy, setConfirmBusy] = useState(false);
 
@@ -733,9 +748,20 @@ export default function WhatsFlowDashboard() {
   const sendingChatRef = useRef(false);
   sendingChatRef.current = sendingChat;
   const pollEpochRef = useRef(0);
+  const msgReqEpochRef = useRef(0);
+  const voiceNoteBlobUrlsRef = useRef<string[]>([]);
+  const savedDevBaselineRef = useRef({
+    displayNumber: "",
+    webhookUrl: "",
+    liveProductsUrl: "",
+    liveSalesUrl: "",
+    liveSourcesJson: "[]",
+  });
   const customerPhoneRef = useRef("");
   customerPhoneRef.current = customerPhone;
   const [liveSseConnected, setLiveSseConnected] = useState(false);
+  const liveSseConnectedRef = useRef(false);
+  liveSseConnectedRef.current = liveSseConnected;
   const [chatAttachment, setChatAttachment] = useState<File | null>(null);
   const [recordingVoice, setRecordingVoice] = useState(false);
   const [recordingSeconds, setRecordingSeconds] = useState(0);
@@ -752,6 +778,7 @@ export default function WhatsFlowDashboard() {
   // Tab 2: Orders (Search, Filter, Pagination, Detail Modal)
   const [orders, setOrders] = useState<Order[]>([]);
   const [escalations, setEscalations] = useState<EscalationItem[]>([]);
+  const [showAllEscalations, setShowAllEscalations] = useState(false);
   const [loadingOrders, setLoadingOrders] = useState(false);
   const [orderSearch, setOrderSearch] = useState("");
   const [orderStatusFilter, setOrderStatusFilter] = useState<string>("all");
@@ -804,6 +831,10 @@ export default function WhatsFlowDashboard() {
   const [bulkLiveText, setBulkLiveText] = useState("");
   const [staffList, setStaffList] = useState<StaffMember[]>([]);
   const [loadingStaff, setLoadingStaff] = useState(false);
+  const [staffSearch, setStaffSearch] = useState("");
+  const [staffRoleFilter, setStaffRoleFilter] = useState("all");
+  const [staffPage, setStaffPage] = useState(1);
+  const [staffPageSize, setStaffPageSize] = useState(10);
   const [staffTabUnlocked, setStaffTabUnlocked] = useState(false);
   const [staffPanelMode, setStaffPanelMode] = useState<"list" | "add" | "roles" | "pins">("list");
   const [editingStaffId, setEditingStaffId] = useState<number | null>(null);
@@ -879,16 +910,8 @@ export default function WhatsFlowDashboard() {
   const [catalogUrlFollow, setCatalogUrlFollow] = useState(true);
   const [savingCatalog, setSavingCatalog] = useState(false);
 
-  const dismissToast = useCallback((id: string) => {
-    setToasts((prev) => prev.filter((t) => t.id !== id));
-  }, []);
-
   const pushToast = useCallback((variant: AlertVariant, title: string, message?: string) => {
-    const id = `${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
-    setToasts((prev) => [...prev.slice(-3), { id, variant, title, message }]);
-    setTimeout(() => {
-      setToasts((prev) => prev.filter((t) => t.id !== id));
-    }, 4000);
+    emitToastAlert({ variant, title, message });
   }, []);
 
   const notify = useCallback(
@@ -994,20 +1017,20 @@ export default function WhatsFlowDashboard() {
     }
   }
 
-  async function loadAnalytics(bizId: number) {
-    setLoadingAnalytics(true);
+  async function loadAnalytics(bizId: number, silent = false) {
+    if (!silent) setLoadingAnalytics(true);
     try {
       const res = await apiFetch(`/api/v1/businesses/${bizId}/analytics`);
       if (res.ok) setAnalytics(await res.json());
     } catch {
       // handled silently
     } finally {
-      setLoadingAnalytics(false);
+      if (!silent) setLoadingAnalytics(false);
     }
   }
 
-  async function loadConversations(bizId: number) {
-    setLoadingConversations(true);
+  async function loadConversations(bizId: number, silent = false) {
+    if (!silent) setLoadingConversations(true);
     try {
       const res = await apiFetch(`/api/v1/businesses/${bizId}/conversations`);
       if (!res.ok) return;
@@ -1016,28 +1039,33 @@ export default function WhatsFlowDashboard() {
     } catch {
       // handled silently
     } finally {
-      setLoadingConversations(false);
+      if (!silent) setLoadingConversations(false);
     }
   }
 
   async function loadMessages(bizId: number, phone: string) {
-    if (!phone.trim()) return;
+    const cleanPhone = phone.trim();
+    if (!cleanPhone) return;
+    const reqEpoch = ++msgReqEpochRef.current;
     forceScrollRef.current = true;
     setMessages([]);
     setLoadingMessages(true);
     try {
       const res = await apiFetch(
-        `/api/v1/businesses/${bizId}/messages?customer_phone=${encodeURIComponent(phone.trim())}`
+        `/api/v1/businesses/${bizId}/messages?customer_phone=${encodeURIComponent(cleanPhone)}`
       );
       if (res.ok) {
         const rows = await res.json();
+        if (reqEpoch !== msgReqEpochRef.current || customerPhoneRef.current.trim() !== cleanPhone) return;
         forceScrollRef.current = true;
         setMessages(rows);
       }
     } catch {
       // handled silently
     } finally {
-      setLoadingMessages(false);
+      if (reqEpoch === msgReqEpochRef.current) {
+        setLoadingMessages(false);
+      }
     }
   }
 
@@ -2019,9 +2047,13 @@ export default function WhatsFlowDashboard() {
     }
     (async () => {
       try {
-        const ssoUrl = ssoPartner
-          ? `/api/v1/partners/${encodeURIComponent(ssoPartner)}/sso`
-          : "/api/v1/auth/qidvent-sso";
+        if (!ssoPartner) {
+          window.history.replaceState({}, "", window.location.pathname);
+          notifyError("Partner connector slug (?partner=...) is missing from this Single Sign-On link.");
+          void loadBusinesses();
+          return;
+        }
+        const ssoUrl = `/api/v1/partners/${encodeURIComponent(ssoPartner)}/sso`;
         const res = await apiFetch(ssoUrl, {
           method: "POST",
           headers: { "Content-Type": "application/json" },
@@ -2064,19 +2096,114 @@ export default function WhatsFlowDashboard() {
   }, [pushToast]);
 
   useEffect(() => {
+    return () => {
+      if (mediaRecorderRef.current && mediaRecorderRef.current.state !== "inactive") {
+        cancelVoiceRef.current = true;
+        try {
+          mediaRecorderRef.current.stop();
+        } catch {
+          // ignore
+        }
+      }
+      if (recordTimerRef.current) {
+        clearInterval(recordTimerRef.current);
+        recordTimerRef.current = null;
+      }
+      for (const u of voiceNoteBlobUrlsRef.current) {
+        URL.revokeObjectURL(u);
+      }
+      voiceNoteBlobUrlsRef.current = [];
+    };
+  }, []);
+
+  useEffect(() => {
+    const anyModal =
+      showNewBiz ||
+      Boolean(selectedOrder) ||
+      showPlatformHelpModal ||
+      showHelpModal ||
+      showTrashModal ||
+      Boolean(learnModal) ||
+      Boolean(pinPrompt) ||
+      Boolean(renameModal);
+    if (!anyModal) return;
+    function onKey(e: KeyboardEvent) {
+      if (e.key !== "Escape") return;
+      if (pinPrompt && !pinPromptBusy) setPinPrompt(null);
+      else if (learnModal && !savingLearn) setLearnModal(null);
+      else if (renameModal && !savingRename) setRenameModal(null);
+      else if (showTrashModal) setShowTrashModal(false);
+      else if (showHelpModal && !sendingHelp) setShowHelpModal(false);
+      else if (showPlatformHelpModal) setShowPlatformHelpModal(false);
+      else if (selectedOrder) setSelectedOrder(null);
+      else if (showNewBiz && !creatingBiz) setShowNewBiz(false);
+    }
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [
+    showNewBiz,
+    creatingBiz,
+    selectedOrder,
+    showPlatformHelpModal,
+    showHelpModal,
+    sendingHelp,
+    showTrashModal,
+    learnModal,
+    savingLearn,
+    pinPrompt,
+    pinPromptBusy,
+    renameModal,
+    savingRename,
+  ]);
+
+  useEffect(() => {
     if (!authChecked || !authStatus?.authenticated || !hasValidSelectedBiz) return;
+    msgReqEpochRef.current += 1;
+    if (mediaRecorderRef.current && mediaRecorderRef.current.state !== "inactive") {
+      cancelVoiceRef.current = true;
+      try {
+        mediaRecorderRef.current.stop();
+      } catch {
+        // ignore
+      }
+    }
+    for (const u of voiceNoteBlobUrlsRef.current) {
+      URL.revokeObjectURL(u);
+    }
+    voiceNoteBlobUrlsRef.current = [];
+    setCustomerPhone("");
+    setMessages([]);
+    setConversations([]);
+    setOrders([]);
+    setEscalations([]);
+    setCatalogSources([]);
+    setStaffList([]);
+    setLiveFacilities([]);
+    setBankInputUnlocked(false);
+    setSelectedOrder(null);
+    setRenameModal(null);
+    setLearnModal(null);
+    setShowHelpModal(false);
+    setShowTrashModal(false);
+    setPinPrompt(null);
+    setChatAttachment(null);
+    setShowAllEscalations(false);
     setOrderPage(1);
+    setStaffSearch("");
+    setStaffRoleFilter("all");
+    setStaffPage(1);
     setStaffTabUnlocked(false);
     setStaffPanelMode("list");
     refreshBusinessData(selectedBizId);
   }, [selectedBizId, hasValidSelectedBiz, authChecked, authStatus?.authenticated]);
 
-  // Auto-sync live WhatsApp threads & active chat silently every 10s when Inbox is visible
+  // Fallback poller every 10s ONLY when SSE stream is disconnected
   useEffect(() => {
     if (!authChecked || !authStatus?.authenticated || isDemoSandbox || !hasValidSelectedBiz || activeTab !== "chat") {
       return;
     }
     const timer = setInterval(() => {
+      if (liveSseConnectedRef.current) return;
       if (typeof document !== "undefined" && document.hidden) return;
       if (sendingChatRef.current) return;
       apiFetch(`/api/v1/businesses/${selectedBizId}/conversations`)
@@ -2087,14 +2214,15 @@ export default function WhatsFlowDashboard() {
         .catch(() => {});
       if (customerPhone.trim()) {
         const myEpoch = pollEpochRef.current;
+        const targetPhone = customerPhone.trim();
         apiFetch(
-          `/api/v1/businesses/${selectedBizId}/messages?customer_phone=${encodeURIComponent(customerPhone.trim())}`
+          `/api/v1/businesses/${selectedBizId}/messages?customer_phone=${encodeURIComponent(targetPhone)}`
         )
           .then((r) => (r.ok ? r.json() : null))
           .then((data) => {
             if (Array.isArray(data)) {
               setMessages((prev) => {
-                if (sendingChatRef.current || pollEpochRef.current !== myEpoch) return prev;
+                if (sendingChatRef.current || pollEpochRef.current !== myEpoch || customerPhoneRef.current.trim() !== targetPhone) return prev;
                 if (
                   prev.length === data.length &&
                   prev[prev.length - 1]?.id === data[data.length - 1]?.id &&
@@ -2120,9 +2248,11 @@ export default function WhatsFlowDashboard() {
     }
     let cancelled = false;
     let retryTimer: ReturnType<typeof setTimeout> | null = null;
+    let retryDelayMs = 4000;
     let controller = new AbortController();
 
     async function connectSse() {
+      if (cancelled || (typeof document !== "undefined" && document.hidden)) return;
       controller = new AbortController();
       try {
         const res = await apiFetch(`/api/v1/businesses/${selectedBizId}/events`, {
@@ -2130,6 +2260,7 @@ export default function WhatsFlowDashboard() {
           headers: { Accept: "text/event-stream" },
         });
         if (!res.ok || !res.body) throw new Error(`SSE HTTP ${res.status}`);
+        retryDelayMs = 4000;
         if (!cancelled) setLiveSseConnected(true);
         const reader = res.body.getReader();
         const decoder = new TextDecoder();
@@ -2137,7 +2268,7 @@ export default function WhatsFlowDashboard() {
         while (!cancelled) {
           const { value, done } = await reader.read();
           if (done) break;
-          buffer += decoder.decode(value, { stream: true });
+          buffer = (buffer + decoder.decode(value, { stream: true })).replace(/\r\n/g, "\n");
           const frames = buffer.split("\n\n");
           buffer = frames.pop() || "";
           for (const frame of frames) {
@@ -2153,9 +2284,9 @@ export default function WhatsFlowDashboard() {
                 has_escalation?: boolean;
               };
               if (!sendingChatRef.current) {
-                void loadConversations(selectedBizId);
+                void loadConversations(selectedBizId, true);
               }
-              void loadAnalytics(selectedBizId);
+              void loadAnalytics(selectedBizId, true);
               if (evt.has_order) void loadOrders(selectedBizId);
               if (evt.has_escalation) void loadEscalations(selectedBizId);
               const activePhone = customerPhoneRef.current.trim();
@@ -2168,7 +2299,7 @@ export default function WhatsFlowDashboard() {
                   .then((rows) => {
                     if (!Array.isArray(rows)) return;
                     setMessages((prev) => {
-                      if (sendingChatRef.current || pollEpochRef.current !== myEpoch) return prev;
+                      if (sendingChatRef.current || pollEpochRef.current !== myEpoch || customerPhoneRef.current.trim() !== activePhone) return prev;
                       return rows;
                     });
                   })
@@ -2184,19 +2315,41 @@ export default function WhatsFlowDashboard() {
       } finally {
         if (!cancelled) {
           setLiveSseConnected(false);
-          retryTimer = setTimeout(() => {
-            if (!cancelled) void connectSse();
-          }, 4000);
+          if (typeof document === "undefined" || !document.hidden) {
+            const waitMs = retryDelayMs;
+            retryDelayMs = Math.min(30000, Math.round(retryDelayMs * 1.8));
+            retryTimer = setTimeout(() => {
+              if (!cancelled) void connectSse();
+            }, waitMs);
+          }
         }
       }
     }
 
+    function handleVisibilityChange() {
+      if (cancelled || typeof document === "undefined") return;
+      if (!document.hidden && !liveSseConnectedRef.current) {
+        if (retryTimer) {
+          clearTimeout(retryTimer);
+          retryTimer = null;
+        }
+        retryDelayMs = 4000;
+        void connectSse();
+      }
+    }
+
+    if (typeof document !== "undefined") {
+      document.addEventListener("visibilitychange", handleVisibilityChange);
+    }
     void connectSse();
     return () => {
       cancelled = true;
       setLiveSseConnected(false);
       controller.abort();
       if (retryTimer) clearTimeout(retryTimer);
+      if (typeof document !== "undefined") {
+        document.removeEventListener("visibilitychange", handleVisibilityChange);
+      }
     };
   }, [authChecked, authStatus?.authenticated, isDemoSandbox, hasValidSelectedBiz, selectedBizId, activeTab]);
 
@@ -2247,6 +2400,21 @@ export default function WhatsFlowDashboard() {
           }))
         : []
     );
+    const normalizedBaselineSources = Array.isArray(biz.live_api_sources)
+      ? biz.live_api_sources.map((s) => ({
+          name: (s.name || "").trim(),
+          url: (s.url || "").trim(),
+          description: (s.description || "").trim(),
+          public_read: Boolean(s.public_read),
+        }))
+      : [];
+    savedDevBaselineRef.current = {
+      displayNumber: (biz.whatsapp_display_number || "").trim(),
+      webhookUrl: (biz.webhook_url || "").trim(),
+      liveProductsUrl: (biz.live_products_url || "").trim(),
+      liveSalesUrl: (biz.live_sales_url || "").trim(),
+      liveSourcesJson: JSON.stringify(normalizedBaselineSources),
+    };
     setSettingsLiveApiKey("");
     setSettingsLiveAuthType(biz.live_api_auth_type || "x_api_key");
     setSettingsLiveAuthHeader(biz.live_api_auth_header || "");
@@ -2347,12 +2515,29 @@ export default function WhatsFlowDashboard() {
       notifyError("Business Owner Name is required (at least 2 characters).");
       return;
     }
-    if (!partnerLocked && active?.has_developer_pin && (settingsPhoneId.trim() || settingsLiveApiKey.trim()) && !opts?.developerPin) {
+    const currentSourcesJson = JSON.stringify(
+      settingsLiveSources.map((s) => ({
+        name: (s.name || "").trim(),
+        url: (s.url || "").trim(),
+        description: (s.description || "").trim(),
+        public_read: Boolean(s.public_read),
+      }))
+    );
+    const touchesDevSettings =
+      Boolean(settingsPhoneId.trim()) ||
+      Boolean(settingsLiveApiKey.trim()) ||
+      Boolean(settingsWebhookSecret.trim()) ||
+      settingsWhatsappDisplayNumber.trim() !== savedDevBaselineRef.current.displayNumber ||
+      settingsWebhookUrl.trim() !== savedDevBaselineRef.current.webhookUrl ||
+      settingsLiveProductsUrl.trim() !== savedDevBaselineRef.current.liveProductsUrl ||
+      settingsLiveSalesUrl.trim() !== savedDevBaselineRef.current.liveSalesUrl ||
+      currentSourcesJson !== savedDevBaselineRef.current.liveSourcesJson;
+    if (!partnerLocked && active?.has_developer_pin && touchesDevSettings && !opts?.developerPin) {
       setPinPromptValue("");
       setPinPrompt({
         pinType: "developer",
         title: "Developer PIN Required",
-        subtitle: "Enter your Developer PIN before replacing WhatsApp Phone Number ID or Live API Key.",
+        subtitle: "Enter your Developer PIN before saving WhatsApp Connection, Webhook, or Live Database API settings.",
         onVerified: async (pin) => {
           await saveSettingsPatch({ ...opts, developerPin: pin });
         },
@@ -2483,23 +2668,21 @@ export default function WhatsFlowDashboard() {
       confirmLabel: "Delete Message",
       cancelLabel: "Cancel",
       variant: "danger",
-      onConfirm: () => {
+      onConfirm: async () => {
         const prevMessages = messages;
         setMessages((prev) => prev.filter((m) => m.id !== messageId));
-        void (async () => {
-          try {
-            const res = await apiFetch(`/api/v1/businesses/${selectedBizId}/messages/${messageId}`, {
-              method: "DELETE",
-            });
-            if (!res.ok) throw new Error(`HTTP ${res.status}`);
-            void loadConversations(selectedBizId);
-            void loadAnalytics(selectedBizId);
-            notify("Message removed from store inbox.", "Message Deleted");
-          } catch {
-            setMessages(prevMessages);
-            notifyError("Failed to delete message.");
-          }
-        })();
+        try {
+          const res = await apiFetch(`/api/v1/businesses/${selectedBizId}/messages/${messageId}`, {
+            method: "DELETE",
+          });
+          if (!res.ok) throw new Error(`HTTP ${res.status}`);
+          void loadConversations(selectedBizId, true);
+          void loadAnalytics(selectedBizId, true);
+          notify("Message removed from store inbox.", "Message Deleted");
+        } catch {
+          setMessages(prevMessages);
+          notifyError("Failed to delete message.");
+        }
       },
     });
   }
@@ -2511,24 +2694,22 @@ export default function WhatsFlowDashboard() {
       confirmLabel: "Clear for Store",
       cancelLabel: "Cancel",
       variant: "danger",
-      onConfirm: () => {
+      onConfirm: async () => {
         const prevConvs = conversations;
         setConversations((prev) => prev.filter((c) => c.customer_phone !== phone));
         if (customerPhone === phone) setMessages([]);
-        void (async () => {
-          try {
-            const res = await apiFetch(
-              `/api/v1/businesses/${selectedBizId}/messages?customer_phone=${encodeURIComponent(phone)}`,
-              { method: "DELETE" }
-            );
-            if (!res.ok) throw new Error(`HTTP ${res.status}`);
-            void loadAnalytics(selectedBizId);
-            notify(`Deleted chat with ${phone}.`, "Chat Deleted");
-          } catch {
-            setConversations(prevConvs);
-            notifyError("Failed to delete conversation.");
-          }
-        })();
+        try {
+          const res = await apiFetch(
+            `/api/v1/businesses/${selectedBizId}/messages?customer_phone=${encodeURIComponent(phone)}`,
+            { method: "DELETE" }
+          );
+          if (!res.ok) throw new Error(`HTTP ${res.status}`);
+          void loadAnalytics(selectedBizId, true);
+          notify(`Deleted chat with ${phone}.`, "Chat Deleted");
+        } catch {
+          setConversations(prevConvs);
+          notifyError("Failed to delete conversation.");
+        }
       },
     });
   }
@@ -2805,6 +2986,7 @@ export default function WhatsFlowDashboard() {
           return;
         }
         const localAudioUrl = URL.createObjectURL(blob);
+        voiceNoteBlobUrlsRef.current.push(localAudioUrl);
         const ext = mimeType.includes("ogg") ? "ogg" : mimeType.includes("mp4") ? "mp4" : "webm";
         const formData = new FormData();
         formData.append("business_id", String(selectedBizId));
@@ -3062,7 +3244,7 @@ export default function WhatsFlowDashboard() {
       confirmLabel: "Clear for Store",
       cancelLabel: "Keep Messages",
       variant: "warning",
-      onConfirm: () => {
+      onConfirm: async () => {
         if (isDemoSandbox) {
           setMessages([]);
           notify("Demo chat cleared.", "Chat Cleared");
@@ -3072,24 +3254,22 @@ export default function WhatsFlowDashboard() {
         const targetPhone = customerPhone;
         setMessages([]);
         setClearingChat(true);
-        void (async () => {
-          try {
-            const res = await apiFetch(
-              `/api/v1/businesses/${selectedBizId}/messages?customer_phone=${encodeURIComponent(targetPhone)}`,
-              { method: "DELETE" }
-            );
-            if (!res.ok) throw new Error(`HTTP ${res.status}`);
-            setConversations((prev) => prev.filter((c) => c.customer_phone !== targetPhone));
-            void loadConversations(selectedBizId);
-            void loadAnalytics(selectedBizId);
-            notify(`Chat history cleared for ${targetPhone}.`, "Chat Cleared");
-          } catch {
-            setMessages(prevMessages);
-            notifyError("Failed to clear chat history.");
-          } finally {
-            setClearingChat(false);
-          }
-        })();
+        try {
+          const res = await apiFetch(
+            `/api/v1/businesses/${selectedBizId}/messages?customer_phone=${encodeURIComponent(targetPhone)}`,
+            { method: "DELETE" }
+          );
+          if (!res.ok) throw new Error(`HTTP ${res.status}`);
+          setConversations((prev) => prev.filter((c) => c.customer_phone !== targetPhone));
+          void loadConversations(selectedBizId, true);
+          void loadAnalytics(selectedBizId, true);
+          notify(`Chat history cleared for ${targetPhone}.`, "Chat Cleared");
+        } catch {
+          setMessages(prevMessages);
+          notifyError("Failed to clear chat history.");
+        } finally {
+          setClearingChat(false);
+        }
       },
     });
   }
@@ -3098,9 +3278,8 @@ export default function WhatsFlowDashboard() {
     setCustomerPhone(phone);
     setMobileShowList(false);
     const conv = conversations.find((c) => c.customer_phone === phone);
-    if (conv?.ai_paused) {
-      setComposerMode("human_reply");
-    }
+    setComposerMode(conv?.ai_paused ? "human_reply" : "customer_ai");
+    if (conv?.ai_paused) setChatAttachment(null);
     loadMessages(selectedBizId, phone);
     setTimeout(() => chatInputRef.current?.focus(), 60);
   }
@@ -3328,10 +3507,41 @@ export default function WhatsFlowDashboard() {
     });
   }, [orders, orderSearch, orderStatusFilter]);
 
+  const totalOrderPages = Math.max(1, Math.ceil(filteredOrders.length / orderPageSize));
+  const safeOrderPage = Math.min(Math.max(1, orderPage), totalOrderPages);
+  useEffect(() => {
+    if (orderPage !== safeOrderPage) setOrderPage(safeOrderPage);
+  }, [orderPage, safeOrderPage]);
+
   const paginatedOrders = useMemo(() => {
-    const start = (orderPage - 1) * orderPageSize;
+    const start = (safeOrderPage - 1) * orderPageSize;
     return filteredOrders.slice(start, start + orderPageSize);
-  }, [filteredOrders, orderPage, orderPageSize]);
+  }, [filteredOrders, safeOrderPage, orderPageSize]);
+
+  const filteredStaff = useMemo(() => {
+    const q = staffSearch.trim().toLowerCase();
+    return staffList.filter((s) => {
+      if (staffRoleFilter !== "all" && (s.role || "").toLowerCase() !== staffRoleFilter.toLowerCase()) return false;
+      if (!q) return true;
+      return (
+        (s.full_name || "").toLowerCase().includes(q) ||
+        (s.phone || "").toLowerCase().includes(q) ||
+        (s.role || "").toLowerCase().includes(q) ||
+        (s.branch_name || "").toLowerCase().includes(q)
+      );
+    });
+  }, [staffList, staffSearch, staffRoleFilter]);
+
+  const totalStaffPages = Math.max(1, Math.ceil(filteredStaff.length / staffPageSize));
+  const safeStaffPage = Math.min(Math.max(1, staffPage), totalStaffPages);
+  useEffect(() => {
+    if (staffPage !== safeStaffPage) setStaffPage(safeStaffPage);
+  }, [staffPage, safeStaffPage]);
+
+  const paginatedStaff = useMemo(() => {
+    const start = (safeStaffPage - 1) * staffPageSize;
+    return filteredStaff.slice(start, start + staffPageSize);
+  }, [filteredStaff, safeStaffPage, staffPageSize]);
 
   if (!authChecked) {
     return (
@@ -3673,6 +3883,19 @@ export default function WhatsFlowDashboard() {
                     className="hidden sm:inline-flex items-center gap-1 bg-emerald-600 hover:bg-emerald-700 text-white text-xs sm:text-sm font-semibold px-3.5 py-2 rounded-xl shadow-xs transition cursor-pointer shrink-0 whitespace-nowrap"
                   >
                     + New Business
+                  </button>
+                )}
+                {selectedBizId > 0 && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setShowTrashModal(true);
+                      void loadTrash(selectedBizId);
+                    }}
+                    className="hidden sm:inline-flex items-center gap-1 bg-gray-100 dark:bg-slate-800 hover:bg-gray-200 dark:hover:bg-slate-700 text-gray-800 dark:text-white border border-gray-200 dark:border-slate-700 text-xs font-bold px-3 py-2 rounded-xl transition cursor-pointer shrink-0 whitespace-nowrap"
+                    title="View & restore deleted messages and orders"
+                  >
+                    Trash
                   </button>
                 )}
                 <button
@@ -4141,9 +4364,18 @@ export default function WhatsFlowDashboard() {
                   <span className="text-xs font-bold uppercase tracking-wide text-amber-800 dark:text-amber-200">
                     Customer Follow-Ups Needed ({escalations.length})
                   </span>
+                  {escalations.length > 4 && (
+                    <button
+                      type="button"
+                      onClick={() => setShowAllEscalations((v) => !v)}
+                      className="text-[11px] font-bold text-amber-800 dark:text-amber-200 hover:underline cursor-pointer"
+                    >
+                      {showAllEscalations ? "Show fewer" : `Show all (${escalations.length})`}
+                    </button>
+                  )}
                 </div>
                 <div className="grid gap-2 sm:grid-cols-2">
-                  {escalations.slice(0, 4).map((esc) => (
+                  {(showAllEscalations ? escalations : escalations.slice(0, 4)).map((esc) => (
                     <div
                       key={esc.id}
                       className="rounded-xl bg-white dark:bg-slate-900 border border-amber-200/80 dark:border-amber-500/30 p-2.5 flex flex-col gap-1.5 shadow-2xs"
@@ -4598,7 +4830,10 @@ export default function WhatsFlowDashboard() {
                     </div>
                   ) : (
                     messages.map((m, i) => (
-                      <div key={i} className={`flex flex-col ${m.role === "user" ? "items-end" : "items-start"}`}>
+                      <div
+                        key={m.id ?? `${m.role}-${m.created_at ?? ""}-${i}`}
+                        className={`flex flex-col ${m.role === "user" ? "items-end" : "items-start"}`}
+                      >
                         <div
                           className={`max-w-[88%] sm:max-w-[78%] rounded-2xl px-3.5 py-2 text-xs sm:text-sm shadow-2xs whitespace-pre-wrap ${
                             m.role === "user"
@@ -4834,7 +5069,10 @@ export default function WhatsFlowDashboard() {
                                   confirmLabel: "Yes, Reply as Store",
                                   cancelLabel: "Cancel",
                                   variant: "emerald",
-                                  onConfirm: () => setComposerMode("human_reply"),
+                                  onConfirm: () => {
+                                    setComposerMode("human_reply");
+                                    setChatAttachment(null);
+                                  },
                                 });
                               }}
                               className={`px-2.5 py-1.5 sm:py-1 rounded-md font-semibold cursor-pointer truncate ${
@@ -4932,9 +5170,15 @@ export default function WhatsFlowDashboard() {
                       {!isDemoSandbox && (
                         <>
                           <label
-                            title="Attach image, PDF, or text file for AI to read"
+                            title={
+                              composerMode === "human_reply"
+                                ? "File attachments are only supported in Customer (AI) simulator mode"
+                                : "Attach image, PDF, or text file for AI to read"
+                            }
                             className={`p-2.5 rounded-xl bg-white dark:bg-slate-800 border border-gray-300 dark:border-slate-700 text-gray-600 dark:text-slate-200 hover:text-emerald-600 dark:hover:text-emerald-300 transition shrink-0 ${
-                              !customerPhone || sendingChat ? "opacity-40 pointer-events-none" : "cursor-pointer"
+                              !customerPhone || sendingChat || composerMode === "human_reply"
+                                ? "opacity-40 pointer-events-none"
+                                : "cursor-pointer"
                             }`}
                           >
                             <svg className="w-4 h-4" fill="none" stroke="currentColor" strokeWidth={2} viewBox="0 0 24 24">
@@ -4943,7 +5187,7 @@ export default function WhatsFlowDashboard() {
                             <input
                               type="file"
                               accept=".png,.jpg,.jpeg,.webp,.pdf,.txt,.csv,.md"
-                              disabled={!customerPhone || sendingChat}
+                              disabled={!customerPhone || sendingChat || composerMode === "human_reply"}
                               onChange={(e) => {
                                 const f = e.target.files?.[0] || null;
                                 e.target.value = "";
@@ -5135,13 +5379,22 @@ export default function WhatsFlowDashboard() {
                             key="status"
                             value={order.payment_status}
                             onChange={(e) => handleStatusChange(order.id, e.target.value as Order["payment_status"])}
-                            className="bg-gray-50 dark:bg-slate-800 border border-gray-300 dark:border-slate-700 text-gray-900 dark:text-white placeholder-gray-400 dark:placeholder-slate-300 rounded-lg px-2 py-1 text-xs font-semibold text-gray-800"
+                            className="bg-gray-50 dark:bg-slate-800 border border-gray-300 dark:border-slate-700 text-gray-900 dark:text-white placeholder-gray-400 dark:placeholder-slate-300 rounded-lg px-2 py-1 text-xs font-semibold"
                           >
                             <option value="pending">pending</option>
                             <option value="paid">paid</option>
                             <option value="fulfilled">fulfilled</option>
                             <option value="cancelled">cancelled</option>
                           </select>,
+                          ...(order.payment_status === "pending"
+                            ? [
+                                {
+                                  label: "Remind",
+                                  variant: "warning" as const,
+                                  onClick: () => handleRemindOrder(order),
+                                },
+                              ]
+                            : []),
                           {
                             label: "Chat",
                             variant: "primary",
@@ -5157,7 +5410,7 @@ export default function WhatsFlowDashboard() {
                   {filteredOrders.length > 0 && (
                     <div className="bg-white dark:bg-slate-900 rounded-2xl border border-gray-200 dark:border-slate-700/80 overflow-hidden">
                       <Pagination
-                        currentPage={orderPage}
+                        currentPage={safeOrderPage}
                         totalItems={filteredOrders.length}
                         pageSize={orderPageSize}
                         onPageChange={setOrderPage}
@@ -5173,7 +5426,7 @@ export default function WhatsFlowDashboard() {
                   <div className="overflow-x-auto w-full">
                     <table className="w-full text-left text-xs [&_th]:px-3.5 [&_th]:py-3 [&_td]:px-3.5 [&_td]:py-3">
                       <thead>
-                        <tr className="bg-gray-50 dark:bg-slate-800/80 border-b border-gray-200 dark:border-slate-700/80 text-gray-700 text-[11px] font-bold uppercase tracking-wider">
+                        <tr className="bg-gray-50 dark:bg-slate-800/80 border-b border-gray-200 dark:border-slate-700/80 text-gray-700 dark:text-slate-200 text-[11px] font-bold uppercase tracking-wider">
                           <th>Order # / Time</th>
                           <th>Customer</th>
                           <th>Order Summary</th>
@@ -5203,10 +5456,10 @@ export default function WhatsFlowDashboard() {
                                 <div className="text-[11px] text-gray-500 dark:text-slate-200 mt-0.5">{formatDateTime(order.created_at)}</div>
                               </td>
                               <td>
-                                <div className="font-bold text-gray-900">{order.customer_name || "WhatsApp Customer"}</div>
+                                <div className="font-bold text-gray-900 dark:text-white">{order.customer_name || "WhatsApp Customer"}</div>
                                 <div className="text-[11px] font-mono text-gray-500 dark:text-slate-200">{order.customer_phone}</div>
                               </td>
-                              <td className="max-w-xs text-gray-800 font-medium">{order.item_summary}</td>
+                              <td className="max-w-xs text-gray-800 dark:text-slate-100 font-medium">{order.item_summary}</td>
                               <td className="whitespace-nowrap">
                                 <div className="font-bold text-emerald-700 dark:text-emerald-300">{formatNgn(order.amount_ngn)}</div>
                                 <div className="text-[11px] font-medium text-gray-600 dark:text-slate-200 mt-0.5">
@@ -5281,7 +5534,7 @@ export default function WhatsFlowDashboard() {
                     </table>
                   </div>
                   <Pagination
-                    currentPage={orderPage}
+                    currentPage={safeOrderPage}
                     totalItems={filteredOrders.length}
                     pageSize={orderPageSize}
                     onPageChange={setOrderPage}
@@ -5531,7 +5784,7 @@ export default function WhatsFlowDashboard() {
               <div className="hidden md:block bg-white dark:bg-slate-900 rounded-2xl border border-gray-200 dark:border-slate-700/80 shadow-2xs overflow-hidden">
                 <table className="w-full text-left text-xs [&_th]:px-4 [&_th]:py-3 [&_td]:px-4 [&_td]:py-3">
                   <thead>
-                    <tr className="bg-gray-50 dark:bg-slate-800/80 border-b border-gray-200 dark:border-slate-700/80 text-gray-700 text-[11px] font-bold uppercase tracking-wider">
+                    <tr className="bg-gray-50 dark:bg-slate-800/80 border-b border-gray-200 dark:border-slate-700/80 text-gray-700 dark:text-slate-200 text-[11px] font-bold uppercase tracking-wider">
                       <th>Source File</th>
                       <th>Chunks</th>
                       <th>Content Preview</th>
@@ -5555,7 +5808,7 @@ export default function WhatsFlowDashboard() {
                     ) : (
                       catalogSources.map((src) => (
                         <tr key={src.filename} className="hover:bg-gray-50 dark:hover:bg-slate-800/70">
-                          <td className="font-bold text-gray-900">{src.filename}</td>
+                          <td className="font-bold text-gray-900 dark:text-white">{src.filename}</td>
                           <td>
                             <span className="px-2 py-0.5 rounded-full text-[11px] font-semibold bg-emerald-50 dark:bg-emerald-500/20 text-emerald-700 dark:text-emerald-300 dark:text-emerald-200 border border-emerald-200 dark:border-emerald-500/40">
                               {src.chunk_count} chunks
@@ -5606,6 +5859,36 @@ export default function WhatsFlowDashboard() {
               onTryDemo={() => setActiveTab("chat")}
               onUnlock={() => setShowUnlockModal(true)}
             />
+          ) : activeBiz?.has_staff_pin && !staffTabUnlocked ? (
+            <div className="max-w-lg mx-auto bg-white dark:bg-slate-900 rounded-3xl border border-amber-200 dark:border-amber-500/40 shadow-xs p-6 text-center space-y-4">
+              <div className="w-12 h-12 rounded-2xl bg-amber-100 dark:bg-amber-950/60 text-amber-700 dark:text-amber-300 mx-auto flex items-center justify-center font-black">
+                PIN
+              </div>
+              <div className="space-y-1">
+                <h2 className="text-base font-extrabold text-gray-900 dark:text-white">
+                  Staff &amp; Role Security PIN Required
+                </h2>
+                <p className="text-xs text-gray-500 dark:text-slate-300">
+                  Enter your Staff Management PIN to view, add, or modify staff numbers and role permissions for{" "}
+                  <strong>{activeBiz.name}</strong>.
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => {
+                  setPinPromptValue("");
+                  setPinPrompt({
+                    pinType: "staff",
+                    title: "Staff & Security PIN",
+                    subtitle: "Enter your Staff Management PIN to unlock team members & role permissions.",
+                    onVerified: () => setStaffTabUnlocked(true),
+                  });
+                }}
+                className="px-5 py-2.5 rounded-xl bg-amber-500 hover:bg-amber-600 text-slate-950 text-xs font-extrabold cursor-pointer"
+              >
+                Unlock Staff &amp; Roles
+              </button>
+            </div>
           ) : (
             <section className="w-full min-w-0 bg-white dark:bg-slate-900 rounded-2xl border border-gray-200 dark:border-slate-700/80 shadow-xs p-4 sm:p-6 space-y-5">
               <div className="flex flex-wrap items-center justify-between gap-3">
@@ -6584,22 +6867,59 @@ export default function WhatsFlowDashboard() {
                 );
               })()}
 
-              <div className="space-y-2">
-                <div className="flex items-center justify-between gap-2">
+              <div className="space-y-2.5">
+                <div className="flex flex-wrap items-center justify-between gap-2">
                   <h3 className="text-xs font-bold uppercase tracking-wide text-gray-500 dark:text-slate-300">
-                    Registered Staff ({staffList.length})
+                    Registered Staff ({filteredStaff.length} of {staffList.length})
                   </h3>
                   <SectionSyncBadge busy={(loadingBusinesses || loadingStaff) && staffList.length > 0} label="Syncing staff..." />
                 </div>
+                {staffList.length > 0 && (
+                  <div className="flex flex-wrap items-center gap-2">
+                    <input
+                      type="text"
+                      value={staffSearch}
+                      onChange={(e) => {
+                        setStaffSearch(e.target.value);
+                        setStaffPage(1);
+                      }}
+                      placeholder="Search staff name, phone, branch..."
+                      className="flex-1 min-w-[180px] bg-gray-50 dark:bg-slate-800 border border-gray-300 dark:border-slate-700 text-gray-900 dark:text-white rounded-xl px-3 py-1.5 text-xs"
+                    />
+                    <select
+                      value={staffRoleFilter}
+                      onChange={(e) => {
+                        setStaffRoleFilter(e.target.value);
+                        setStaffPage(1);
+                      }}
+                      aria-label="Filter staff by role"
+                      className="bg-gray-50 dark:bg-slate-800 border border-gray-300 dark:border-slate-700 text-gray-900 dark:text-white rounded-xl px-3 py-1.5 text-xs font-semibold capitalize"
+                    >
+                      <option value="all">All Roles ({staffList.length})</option>
+                      {Array.from(new Set(staffList.map((s) => (s.role || "staff").toLowerCase()))).map((rk) => (
+                        <option key={rk} value={rk}>
+                          {rk.replace(/_/g, " ")}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                )}
                 {(loadingBusinesses || loadingStaff) && staffList.length === 0 ? (
                   <CardGridSkeleton count={2} label="Loading team members..." />
-                ) : staffList.length === 0 ? (
+                ) : filteredStaff.length === 0 ? (
                   <div className="rounded-xl border border-dashed border-gray-300 dark:border-slate-700 p-6 text-center text-xs text-gray-500 dark:text-slate-300">
-                    No staff added yet. Click <strong>+ Add New Staff</strong> above so the AI recognizes your team on WhatsApp.
+                    {staffList.length === 0 ? (
+                      <>
+                        No staff added yet. Click <strong>+ Add New Staff</strong> above so the AI recognizes your team on WhatsApp.
+                      </>
+                    ) : (
+                      "No staff members match your current search or role filter."
+                    )}
                   </div>
                 ) : (
-                  <div className="grid sm:grid-cols-2 gap-2.5">
-                    {staffList.map((s) => (
+                  <>
+                    <div className="grid sm:grid-cols-2 gap-2.5">
+                      {paginatedStaff.map((s) => (
                       <div
                         key={s.id}
                         className={`rounded-xl border p-3 transition ${
@@ -6656,7 +6976,23 @@ export default function WhatsFlowDashboard() {
                         )}
                       </div>
                     ))}
-                  </div>
+                    </div>
+                    {filteredStaff.length > staffPageSize && (
+                      <div className="rounded-2xl border border-gray-200 dark:border-slate-700/80 overflow-hidden">
+                        <Pagination
+                          currentPage={safeStaffPage}
+                          totalItems={filteredStaff.length}
+                          pageSize={staffPageSize}
+                          onPageChange={setStaffPage}
+                          onPageSizeChange={(sz) => {
+                            setStaffPageSize(sz);
+                            setStaffPage(1);
+                          }}
+                          itemName="staff members"
+                        />
+                      </div>
+                    )}
+                  </>
                 )}
               </div>
             </section>
@@ -7730,14 +8066,20 @@ export default function WhatsFlowDashboard() {
 
       {/* NEW BUSINESS MODAL */}
       {showNewBiz && (
-        <div className="fixed inset-0 z-50 bg-black/65 backdrop-blur-[2px] flex items-center justify-center p-4">
-          <div className="bg-white dark:bg-slate-900 rounded-2xl border border-gray-200 dark:border-slate-700/80 shadow-xl w-full max-w-md p-5 space-y-4">
+        <div
+          className="fixed inset-0 z-50 bg-black/65 backdrop-blur-[2px] flex items-center justify-center p-4"
+          onClick={() => !creatingBiz && setShowNewBiz(false)}
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="bg-white dark:bg-slate-900 rounded-2xl border border-gray-200 dark:border-slate-700/80 shadow-xl w-full max-w-md max-h-[90vh] overflow-y-auto p-5 space-y-4"
+          >
             <div className="flex items-center justify-between">
-              <h2 className="font-bold text-base text-gray-900">Onboard New Business Workspace</h2>
+              <h2 className="font-bold text-base text-gray-900 dark:text-white">Onboard New Business Workspace</h2>
               <button
                 type="button"
                 onClick={() => setShowNewBiz(false)}
-                className="text-gray-400 hover:text-gray-700 font-bold text-sm cursor-pointer"
+                className="text-gray-400 hover:text-gray-700 dark:hover:text-white font-bold text-sm cursor-pointer"
               >
                 Close
               </button>
@@ -7822,7 +8164,7 @@ export default function WhatsFlowDashboard() {
                 />
               </div>
               <div>
-                <label className="block text-xs font-semibold text-gray-700 mb-1">
+                <label className="block text-xs font-semibold text-gray-700 dark:text-slate-100 mb-1">
                   Meta WhatsApp Phone Number ID (Optional)
                 </label>
                 <input
@@ -7836,7 +8178,7 @@ export default function WhatsFlowDashboard() {
                 <button
                   type="button"
                   onClick={() => setShowNewBiz(false)}
-                  className="px-4 py-2 rounded-xl text-xs font-semibold bg-gray-100 text-gray-700 cursor-pointer"
+                  className="px-4 py-2 rounded-xl text-xs font-semibold bg-gray-100 dark:bg-slate-800 text-gray-700 dark:text-slate-200 cursor-pointer"
                 >
                   Cancel
                 </button>
@@ -7855,11 +8197,17 @@ export default function WhatsFlowDashboard() {
 
       {/* ORDER DETAIL & WHATSAPP FOLLOW-UP MODAL */}
       {selectedOrder && (
-        <div className="fixed inset-0 z-50 bg-black/65 backdrop-blur-[2px] flex items-center justify-center p-4">
-          <div className="bg-white dark:bg-slate-900 rounded-2xl border border-gray-200 dark:border-slate-700/80 shadow-xl w-full max-w-md p-5 space-y-4">
+        <div
+          className="fixed inset-0 z-50 bg-black/65 backdrop-blur-[2px] flex items-center justify-center p-4"
+          onClick={() => setSelectedOrder(null)}
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="bg-white dark:bg-slate-900 rounded-2xl border border-gray-200 dark:border-slate-700/80 shadow-xl w-full max-w-md max-h-[90vh] overflow-y-auto p-5 space-y-4"
+          >
             <div className="flex items-start justify-between gap-3">
               <div>
-                <h2 className="font-extrabold text-base text-gray-900">Order #{selectedOrder.id}</h2>
+                <h2 className="font-extrabold text-base text-gray-900 dark:text-white">Order #{selectedOrder.id}</h2>
                 <p className="text-xs text-gray-500 dark:text-slate-200 mt-0.5">{formatDateTime(selectedOrder.created_at)}</p>
               </div>
               <span
@@ -7874,15 +8222,15 @@ export default function WhatsFlowDashboard() {
             <div className="py-3 border-y border-dashed border-gray-200 dark:border-slate-700/80 space-y-2 text-xs sm:text-sm">
               <div className="flex justify-between gap-3">
                 <span className="text-gray-500 dark:text-slate-200">Customer</span>
-                <span className="font-bold text-gray-900 text-right">{selectedOrder.customer_name || "Unknown"}</span>
+                <span className="font-bold text-gray-900 dark:text-white text-right">{selectedOrder.customer_name || "Unknown"}</span>
               </div>
               <div className="flex justify-between gap-3">
                 <span className="text-gray-500 dark:text-slate-200">Phone</span>
-                <span className="font-mono text-gray-900">{selectedOrder.customer_phone}</span>
+                <span className="font-mono text-gray-900 dark:text-white">{selectedOrder.customer_phone}</span>
               </div>
               <div className="flex justify-between gap-3">
                 <span className="text-gray-500 dark:text-slate-200">Items</span>
-                <span className="font-semibold text-gray-900 text-right">{selectedOrder.item_summary}</span>
+                <span className="font-semibold text-gray-900 dark:text-white text-right">{selectedOrder.item_summary}</span>
               </div>
               <div className="flex justify-between gap-3">
                 <span className="text-gray-500 dark:text-slate-200">Amount</span>
@@ -7941,7 +8289,6 @@ export default function WhatsFlowDashboard() {
         </div>
       )}
 
-      <ToastStack toasts={toasts} onDismiss={dismissToast} />
       {showUnlockModal && (
         <LockScreen
           isModal

@@ -108,23 +108,26 @@ def _get_pool() -> ThreadedConnectionPool:
 
 @contextmanager
 def get_conn():
-    """Borrow a warm PostgreSQL connection from the pool, commit on success, and return it safely."""
+    """Borrow a warm PostgreSQL connection from the pool, commit on success, and discard dead connections safely."""
     pool = _get_pool()
     conn = pool.getconn()
-    # Discard stale or closed SSL connections transparently
     if conn.closed:
         pool.putconn(conn, close=True)
         conn = pool.getconn()
+    broken = False
     try:
         yield conn
         if not conn.closed:
             conn.commit()
     except Exception:
         if not conn.closed:
-            conn.rollback()
+            try:
+                conn.rollback()
+            except Exception:
+                broken = True
         raise
     finally:
-        if conn.closed:
+        if broken or conn.closed:
             pool.putconn(conn, close=True)
         else:
             pool.putconn(conn)
@@ -576,7 +579,7 @@ def _run_schema_ddl(conn) -> None:
                 'Platform General AI',
                 'software_saas',
                 'Hello! Welcome to our platform assistant. How can I help your business today?',
-                'professional',
+                'formal',
                 'Lina',
                 'Answer general platform questions, supported features, pricing tiers, and onboarding steps cleanly. Never invent or expose private tenant business records.',
                 'Platform Admin',
@@ -589,13 +592,45 @@ def _run_schema_ddl(conn) -> None:
             WHERE NOT EXISTS (SELECT 1 FROM whatsflow_businesses WHERE is_platform_bot = TRUE)
             """
         )
-        # Merge legacy un-prefixed numeric phones (e.g. '23480...') with '+23480...'
+        # Guard legacy phone backfill so cold starts skip table-locking UPDATEs once clean
         cur.execute(
-            "UPDATE whatsflow_messages SET customer_phone = '+' || customer_phone WHERE customer_phone ~ '^[0-9]{7,}$'"
+            "SELECT 1 FROM whatsflow_messages WHERE customer_phone ~ '^[0-9]{7,}$' LIMIT 1"
         )
+        if cur.fetchone():
+            cur.execute(
+                "UPDATE whatsflow_messages SET customer_phone = '+' || customer_phone WHERE customer_phone ~ '^[0-9]{7,}$'"
+            )
         cur.execute(
-            "UPDATE whatsflow_orders SET customer_phone = '+' || customer_phone WHERE customer_phone ~ '^[0-9]{7,}$'"
+            "SELECT 1 FROM whatsflow_orders WHERE customer_phone ~ '^[0-9]{7,}$' LIMIT 1"
         )
+        if cur.fetchone():
+            cur.execute(
+                "UPDATE whatsflow_orders SET customer_phone = '+' || customer_phone WHERE customer_phone ~ '^[0-9]{7,}$'"
+            )
+        # Performance indexes on hot query paths (inbox, orders, tenants, staff, voice, auth tokens)
+        for idx_sql in (
+            "CREATE INDEX IF NOT EXISTS idx_wf_messages_biz_created ON whatsflow_messages (business_id, created_at DESC) WHERE deleted_at IS NULL",
+            "CREATE INDEX IF NOT EXISTS idx_wf_messages_biz_phone_created ON whatsflow_messages (business_id, customer_phone, created_at DESC) WHERE deleted_at IS NULL",
+            "CREATE INDEX IF NOT EXISTS idx_wf_orders_biz_created ON whatsflow_orders (business_id, created_at DESC) WHERE deleted_at IS NULL",
+            "CREATE INDEX IF NOT EXISTS idx_wf_orders_biz_phone ON whatsflow_orders (business_id, customer_phone) WHERE deleted_at IS NULL",
+            "CREATE INDEX IF NOT EXISTS idx_wf_biz_owner_user ON whatsflow_businesses (owner_user_id)",
+            "CREATE INDEX IF NOT EXISTS idx_wf_biz_partner_lower ON whatsflow_businesses (LOWER(COALESCE(partner_slug, '')))",
+            "CREATE INDEX IF NOT EXISTS idx_wf_biz_members_user ON whatsflow_business_members (user_id)",
+            "CREATE INDEX IF NOT EXISTS idx_wf_staff_phone ON whatsflow_staff (phone) WHERE phone <> ''",
+            "CREATE INDEX IF NOT EXISTS idx_wf_escalations_biz_resolved ON whatsflow_escalations (business_id, resolved, created_at DESC)",
+            "CREATE INDEX IF NOT EXISTS idx_wf_catalog_biz_file ON whatsflow_catalog_chunks (business_id, filename)",
+            "CREATE INDEX IF NOT EXISTS idx_wf_setup_req_biz_status ON whatsflow_setup_requests (business_id, status)",
+            "CREATE INDEX IF NOT EXISTS idx_wf_setup_req_partner ON whatsflow_setup_requests (LOWER(COALESCE(partner_slug, '')))",
+            "CREATE INDEX IF NOT EXISTS idx_wf_voice_calls_biz_started ON whatsflow_voice_calls (business_id, started_at DESC)",
+            "CREATE INDEX IF NOT EXISTS idx_wf_appointments_biz_date ON whatsflow_appointments (business_id, appointment_date DESC)",
+            "CREATE INDEX IF NOT EXISTS idx_wf_outbound_biz_sched ON whatsflow_outbound_calls (business_id, scheduled_for DESC)",
+            "CREATE INDEX IF NOT EXISTS idx_wf_voice_topups_biz ON whatsflow_voice_topups (business_id)",
+            "CREATE INDEX IF NOT EXISTS idx_wf_partner_owners_user ON whatsflow_partner_owners (user_id)",
+            "CREATE INDEX IF NOT EXISTS idx_wf_users_verify_hash ON whatsflow_users (email_verify_token_hash) WHERE email_verify_token_hash IS NOT NULL",
+            "CREATE INDEX IF NOT EXISTS idx_wf_users_reset_hash ON whatsflow_users (reset_token_hash) WHERE reset_token_hash IS NOT NULL",
+            "CREATE INDEX IF NOT EXISTS idx_wf_users_email_chg_hash ON whatsflow_users (email_change_token_hash) WHERE email_change_token_hash IS NOT NULL",
+        ):
+            cur.execute(idx_sql)
         # Backfill primary owner_user_id into whatsflow_partner_owners (Super Admin is NOT auto-linked)
         cur.execute(
             """
@@ -622,5 +657,6 @@ def ensure_schema_updates() -> None:
             try:
                 _run_schema_ddl(conn)
             finally:
-                conn.autocommit = prev_autocommit
+                if not conn.closed:
+                    conn.autocommit = prev_autocommit
         _schema_updated = True

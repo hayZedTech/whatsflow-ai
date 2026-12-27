@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useEffect, useState } from "react";
+import React, { useEffect, useRef, useState } from "react";
 
 export const COUNTRY_DIAL_CODES = [
   { code: "+234", label: "NG +234" },
@@ -65,9 +65,14 @@ export default function PhoneInput({
 }: PhoneInputProps) {
   const [dialCode, setDialCode] = useState("+234");
   const [localNumber, setLocalNumber] = useState("");
+  const lastEmittedRef = useRef<string | null>(null);
 
   useEffect(() => {
     const trimmed = (value || "").trim();
+    if (lastEmittedRef.current !== null && trimmed === lastEmittedRef.current) {
+      return;
+    }
+    lastEmittedRef.current = trimmed;
     if (!trimmed) {
       setLocalNumber("");
       return;
@@ -76,6 +81,12 @@ export default function PhoneInput({
     setDialCode(parsed.dialCode);
     setLocalNumber(parsed.local);
   }, [value]);
+
+  function emitChange(nextLocal: string, nextCode: string) {
+    const formatted = formatPhoneWithDialCode(nextLocal, nextCode);
+    lastEmittedRef.current = formatted.trim();
+    onChange(formatted);
+  }
 
   return (
     <div className={`flex items-center gap-1.5 min-w-0 ${wrapperClassName}`} title={title}>
@@ -86,7 +97,7 @@ export default function PhoneInput({
         onChange={(e) => {
           const nextCode = e.target.value;
           setDialCode(nextCode);
-          onChange(formatPhoneWithDialCode(localNumber, nextCode));
+          emitChange(localNumber, nextCode);
         }}
         className={`${selectClassName} focus:outline-none focus:ring-2 focus:ring-emerald-500`}
       >
@@ -104,7 +115,7 @@ export default function PhoneInput({
         onChange={(e) => {
           const nextLocal = e.target.value;
           setLocalNumber(nextLocal);
-          onChange(formatPhoneWithDialCode(nextLocal, dialCode));
+          emitChange(nextLocal, dialCode);
         }}
         placeholder={dialCode ? placeholder : "+2348012345678"}
         className={`flex-1 min-w-0 w-full ${inputClassName} focus:outline-none focus:ring-2 focus:ring-emerald-500`}

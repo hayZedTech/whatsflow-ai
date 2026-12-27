@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useEffect, useState } from "react";
+import React, { useEffect, useRef, useState } from "react";
 import { apiFetch, AuthStatus, setOwnerToken } from "../lib/auth";
 import PasswordInput from "./PasswordInput";
 import PhoneInput from "./PhoneInput";
@@ -28,6 +28,7 @@ export default function LockScreen({ isModal = false, onUnlocked, onCloseModal, 
   const [notice, setNotice] = useState("");
   const [unverifiedEmail, setUnverifiedEmail] = useState<string | null>(null);
   const [upgradeLock, setUpgradeLock] = useState<{ businessName: string; detail: string } | null>(null);
+  const handledTokenRef = useRef(false);
   const [underReviewModal, setUnderReviewModal] = useState<{ open: boolean; email: string; verified: boolean }>({
     open: false,
     email: "",
@@ -68,11 +69,13 @@ export default function LockScreen({ isModal = false, onUnlocked, onCloseModal, 
   }, [notice, unverifiedEmail]);
 
   useEffect(() => {
-    if (typeof window === "undefined") return;
+    if (typeof window === "undefined" || handledTokenRef.current) return;
     const params = new URLSearchParams(window.location.search);
     const vTok = params.get("verify_token");
     const cTok = params.get("confirm_email_token");
     const rTok = params.get("reset_token");
+    if (!vTok && !cTok && !rTok) return;
+    handledTokenRef.current = true;
 
     if (vTok) {
       setLoading(true);
@@ -82,7 +85,7 @@ export default function LockScreen({ isModal = false, onUnlocked, onCloseModal, 
         body: JSON.stringify({ token: vTok }),
       })
         .then(async (res) => {
-          const data = await res.json();
+          const data = await res.json().catch(() => ({}));
           if (!res.ok) throw new Error(data.detail || "Email verification failed.");
           if (data.under_review) {
             setUnderReviewModal({ open: true, email: data.email || "", verified: true });
@@ -101,7 +104,7 @@ export default function LockScreen({ isModal = false, onUnlocked, onCloseModal, 
         body: JSON.stringify({ token: cTok }),
       })
         .then(async (res) => {
-          const data = await res.json();
+          const data = await res.json().catch(() => ({}));
           if (!res.ok) throw new Error(data.detail || "Could not confirm email change.");
           setNotice(data.message || "Your login email was updated. Please sign in.");
           window.history.replaceState({}, "", window.location.pathname);
@@ -124,7 +127,7 @@ export default function LockScreen({ isModal = false, onUnlocked, onCloseModal, 
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ email: targetEmail }),
       });
-      const data = await res.json();
+      const data = await res.json().catch(() => ({}));
       if (!res.ok) throw new Error(data.detail || "Could not resend email.");
       setNotice(data.message || "Confirmation email sent. Please check your inbox.");
     } catch (err) {
@@ -150,7 +153,7 @@ export default function LockScreen({ isModal = false, onUnlocked, onCloseModal, 
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({ email: email.trim(), password, portal: "owner" }),
         });
-        const data = await res.json();
+        const data = await res.json().catch(() => ({}));
         if (!res.ok) {
           if (data.code === "EMAIL_UNVERIFIED") {
             setUnverifiedEmail(data.email || email.trim());
@@ -169,12 +172,13 @@ export default function LockScreen({ isModal = false, onUnlocked, onCloseModal, 
         if (onCloseModal) onCloseModal();
         if (typeof window !== "undefined") {
           const params = new URLSearchParams(window.location.search);
+          const pathname = window.location.pathname;
           if (!params.get("biz")) {
-            if (data.is_super_admin) {
+            if (data.is_super_admin && !pathname.startsWith("/admin")) {
               window.location.href = "/admin";
               return;
             }
-            if (data.is_business_owner) {
+            if (data.is_business_owner && !pathname.startsWith("/business") && !pathname.startsWith("/admin")) {
               window.location.href = "/business";
               return;
             }
@@ -265,7 +269,7 @@ export default function LockScreen({ isModal = false, onUnlocked, onCloseModal, 
   }
 
   const card = (
-    <div className="w-full max-w-md bg-white dark:bg-slate-900 rounded-3xl border border-gray-200 dark:border-slate-700/80 shadow-2xl p-6 sm:p-7 space-y-5">
+    <div className="w-full max-w-md max-h-[90vh] overflow-y-auto bg-white dark:bg-slate-900 rounded-3xl border border-gray-200 dark:border-slate-700/80 shadow-2xl p-6 sm:p-7 space-y-5">
       <div className="flex items-start justify-between gap-3">
         <div className="flex items-center gap-3">
           <div className="w-11 h-11 rounded-2xl bg-gradient-to-br from-emerald-600 to-teal-700 flex items-center justify-center text-white font-black shadow-md">
@@ -349,6 +353,8 @@ export default function LockScreen({ isModal = false, onUnlocked, onCloseModal, 
             <div>
               <label className="block text-xs font-bold text-gray-700 dark:text-slate-100 mb-1">Server Bootstrap Passcode *</label>
               <PasswordInput
+                preventAutofill
+                name="bootstrap_passcode"
                 required
                 value={passcode}
                 onChange={(e) => setPasscode(e.target.value)}

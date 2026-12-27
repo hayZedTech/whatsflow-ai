@@ -91,7 +91,7 @@ export function PopupAlertModal({
       <div
         role="alertdialog"
         aria-modal="true"
-        className="bg-white dark:bg-slate-900 rounded-3xl border border-slate-200 dark:border-slate-700/80 shadow-2xl w-full max-w-sm p-6 text-center space-y-4 animate-modal-pop"
+        className="bg-white dark:bg-slate-900 rounded-3xl border border-slate-200 dark:border-slate-700/80 shadow-2xl w-full max-w-sm max-h-[90vh] overflow-y-auto p-6 text-center space-y-4 animate-modal-pop"
         onClick={(e) => e.stopPropagation()}
       >
         <div className={`w-14 h-14 mx-auto rounded-full flex items-center justify-center ${iconWrap}`}>
@@ -126,9 +126,10 @@ export function PopupAlertModal({
               disabled={actionBusy}
               onClick={async () => {
                 setActionBusy(true);
+                const closingAlert = alert;
                 try {
                   await alert.onAction?.();
-                  onClose();
+                  (onClose as (ref?: PopupAlertOptions) => void)(closingAlert);
                 } finally {
                   setActionBusy(false);
                 }
@@ -155,6 +156,7 @@ export function PopupAlertModal({
 export function GlobalAlertHost() {
   const [toasts, setToasts] = React.useState<ToastItem[]>([]);
   const [popup, setPopup] = React.useState<PopupAlertOptions | null>(null);
+  const timersRef = React.useRef<number[]>([]);
 
   useEffect(() => {
     function onToast(ev: Event) {
@@ -162,9 +164,11 @@ export function GlobalAlertHost() {
       if (!detail) return;
       const id = `${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
       setToasts((prev) => [...prev.slice(-3), { ...detail, id }]);
-      window.setTimeout(() => {
+      const timerId = window.setTimeout(() => {
         setToasts((prev) => prev.filter((t) => t.id !== id));
+        timersRef.current = timersRef.current.filter((x) => x !== timerId);
       }, 4500);
+      timersRef.current.push(timerId);
     }
     function onPopup(ev: Event) {
       const detail = (ev as CustomEvent<PopupAlertOptions>).detail;
@@ -176,13 +180,20 @@ export function GlobalAlertHost() {
     return () => {
       window.removeEventListener(TOAST_EVENT, onToast);
       window.removeEventListener(POPUP_EVENT, onPopup);
+      for (const tid of timersRef.current) window.clearTimeout(tid);
+      timersRef.current = [];
     };
   }, []);
 
   return (
     <>
       <ToastStack toasts={toasts} onDismiss={(id) => setToasts((prev) => prev.filter((t) => t.id !== id))} />
-      <PopupAlertModal alert={popup} onClose={() => setPopup(null)} />
+      <PopupAlertModal
+        alert={popup}
+        onClose={(ref?: PopupAlertOptions) =>
+          setPopup((prev) => (!ref || prev === ref ? null : prev))
+        }
+      />
     </>
   );
 }
@@ -333,7 +344,9 @@ export function ConfirmAlertModal({
       }}
     >
       <div
-        className="bg-white dark:bg-slate-900 rounded-3xl border border-slate-200 dark:border-slate-700/80 shadow-2xl w-full max-w-sm p-6 text-center space-y-4 animate-modal-pop"
+        role="alertdialog"
+        aria-modal="true"
+        className="bg-white dark:bg-slate-900 rounded-3xl border border-slate-200 dark:border-slate-700/80 shadow-2xl w-full max-w-sm max-h-[90vh] overflow-y-auto p-6 text-center space-y-4 animate-modal-pop"
         onClick={(e) => e.stopPropagation()}
       >
         <div className={`w-14 h-14 mx-auto rounded-full flex items-center justify-center ${iconWrap}`}>

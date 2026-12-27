@@ -4,7 +4,8 @@ import React, { useCallback, useEffect, useRef, useState } from "react";
 import { API_BASE, apiFetch } from "../lib/auth";
 import type { AlertVariant } from "./AlertSystem";
 import FileUploadDropzone from "./FileUploadDropzone";
-import { ButtonLoader } from "./Loaders";
+import { ButtonLoader, FormSkeleton } from "./Loaders";
+import PhoneInput from "./PhoneInput";
 
 interface VoiceCapabilities {
   livekit_configured: boolean;
@@ -186,13 +187,15 @@ export default function VoiceCallsTab({
   >(null);
 
   // Live Call Session State
-  const [callerPhone, setCallerPhone] = useState("+2348099991111");
+  const [callerPhone, setCallerPhone] = useState("");
   const [callerName, setCallerName] = useState("");
   const [activeCallId, setActiveCallId] = useState<number | null>(null);
   const [activeRoomMode, setActiveRoomMode] = useState<string>("browser_turn");
   const [callSeconds, setCallSeconds] = useState(0);
   const [liveTurns, setLiveTurns] = useState<VoiceTurn[]>([]);
   const [spokenInput, setSpokenInput] = useState("");
+  const [startingCall, setStartingCall] = useState(false);
+  const [endingCall, setEndingCall] = useState(false);
   const [sendingTurn, setSendingTurn] = useState(false);
   const [listeningMic, setListeningMic] = useState(false);
   const [recordingTurn, setRecordingTurn] = useState(false);
@@ -202,7 +205,10 @@ export default function VoiceCallsTab({
   const [showStudio, setShowStudio] = useState(false);
   const [voiceSubTab, setVoiceSubTab] = useState<"calls" | "appointments" | "outbound" | "billing">("calls");
   const [appointments, setAppointments] = useState<AppointmentItem[]>([]);
+  const [updatingApptId, setUpdatingApptId] = useState<number | null>(null);
   const [outboundCalls, setOutboundCalls] = useState<OutboundCallItem[]>([]);
+  const [runningOutboundId, setRunningOutboundId] = useState<number | null>(null);
+  const [deletingOutboundId, setDeletingOutboundId] = useState<number | null>(null);
   const [outboundBulkText, setOutboundBulkText] = useState("");
   const [outboundPurpose, setOutboundPurpose] = useState("Order or appointment follow-up");
   const [schedulingOutbound, setSchedulingOutbound] = useState(false);
@@ -210,7 +216,7 @@ export default function VoiceCallsTab({
   const [usage, setUsage] = useState<VoiceUsageSummary | null>(null);
   const [topupPacks, setTopupPacks] = useState<VoicePackItem[]>([]);
   const [topups, setTopups] = useState<VoiceTopUpItem[]>([]);
-  const [selectedPackId, setSelectedPackId] = useState("pack_200");
+  const [selectedPackId, setSelectedPackId] = useState("");
   const [topupProvider, setTopupProvider] = useState<"paystack" | "flutterwave">("paystack");
   const [topupEmail, setTopupEmail] = useState("");
   const [startingTopup, setStartingTopup] = useState(false);
@@ -281,8 +287,16 @@ export default function VoiceCallsTab({
       if (uRes.ok) {
         const uData = await uRes.json();
         if (uData.usage) setUsage(uData.usage);
-        if (Array.isArray(uData.packs)) setTopupPacks(uData.packs);
+        if (Array.isArray(uData.packs)) {
+          setTopupPacks(uData.packs);
+          setSelectedPackId((prev) =>
+            uData.packs.some((pk: VoicePackItem) => pk.id === prev) ? prev : uData.packs[0]?.id || ""
+          );
+        }
         if (Array.isArray(uData.topups)) setTopups(uData.topups);
+      }
+      if (!sRes.ok || !cRes.ok || !aRes.ok || !oRes.ok || !uRes.ok) {
+        onToast("error", "Partial Voice Sync", "Some voice sections failed to refresh. Please try again.");
       }
     } catch {
       onToast("error", "Voice Load Failed", "Could not fetch Voice AI settings and calls.");
@@ -303,7 +317,7 @@ export default function VoiceCallsTab({
         onToast(
           "info",
           "Modal GPU Not Connected Yet",
-          data.detail || "Deploy voice_worker/modal_gpu.py and set MODAL_VOICE_URL on Render."
+          data.detail || "Deploy voice_worker/modal_gpu.py and set MODAL_VOICE_URL on server."
         );
       }
     } catch {
@@ -314,6 +328,8 @@ export default function VoiceCallsTab({
   };
 
   const handleUpdateAppointmentStatus = async (apptId: number, status: "confirmed" | "completed" | "cancelled") => {
+    if (updatingApptId === apptId) return;
+    setUpdatingApptId(apptId);
     try {
       const res = await apiFetch(`/api/v1/appointments/${apptId}/status`, {
         method: "PATCH",
@@ -323,9 +339,14 @@ export default function VoiceCallsTab({
       if (res.ok) {
         setAppointments((prev) => prev.map((a) => (a.id === apptId ? { ...a, status } : a)));
         onToast("success", "Appointment Updated", `Marked as ${status}.`);
+      } else {
+        const data = await res.json().catch(() => ({}));
+        onToast("error", "Update Failed", data.detail || "Could not update appointment status.");
       }
     } catch {
       onToast("error", "Update Failed", "Could not update appointment status.");
+    } finally {
+      setUpdatingApptId(null);
     }
   };
 
@@ -375,6 +396,8 @@ export default function VoiceCallsTab({
   };
 
   const handleRunOutboundNow = async (outboundId: number) => {
+    if (runningOutboundId === outboundId) return;
+    setRunningOutboundId(outboundId);
     try {
       const res = await apiFetch(`/api/v1/businesses/${businessId}/voice/outbound/${outboundId}/run`, {
         method: "POST",
@@ -388,12 +411,16 @@ export default function VoiceCallsTab({
       loadVoiceData();
     } catch {
       onToast("error", "Error", "Could not run outbound call.");
+    } finally {
+      setRunningOutboundId(null);
     }
   };
 
   const [confirmOutboundDeleteId, setConfirmOutboundDeleteId] = useState<number | null>(null);
 
   const handleDeleteOutbound = async (outboundId: number) => {
+    if (deletingOutboundId === outboundId) return;
+    setDeletingOutboundId(outboundId);
     try {
       const res = await apiFetch(`/api/v1/businesses/${businessId}/voice/outbound/${outboundId}`, {
         method: "DELETE",
@@ -401,9 +428,14 @@ export default function VoiceCallsTab({
       if (res.ok) {
         setOutboundCalls((prev) => prev.filter((o) => o.id !== outboundId));
         onToast("success", "Removed", "Outbound queue item removed.");
+      } else {
+        const data = await res.json().catch(() => ({}));
+        onToast("error", "Delete Failed", data.detail || "Could not delete outbound item.");
       }
     } catch {
       onToast("error", "Delete Failed", "Could not delete outbound item.");
+    } finally {
+      setDeletingOutboundId(null);
     }
   };
 
@@ -565,17 +597,74 @@ export default function VoiceCallsTab({
     [businessId, callerPhone, onToast, speakAiReply, stopActiveAiAudio]
   );
 
+  useEffect(() => {
+    if (!selectedCallDetail && confirmOutboundDeleteId === null) return;
+    function onKey(e: KeyboardEvent) {
+      if (e.key !== "Escape") return;
+      if (confirmOutboundDeleteId !== null) setConfirmOutboundDeleteId(null);
+      else if (selectedCallDetail) setSelectedCallDetail(null);
+    }
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [selectedCallDetail, confirmOutboundDeleteId]);
+
+  useEffect(() => {
+    return () => {
+      if (vadCleanupRef.current) {
+        vadCleanupRef.current();
+        vadCleanupRef.current = null;
+      }
+      if (turnRecorderRef.current && turnRecorderRef.current.state !== "inactive") {
+        try {
+          turnRecorderRef.current.stop();
+        } catch {
+          // ignore
+        }
+        turnRecorderRef.current = null;
+      }
+      if (callRecorderRef.current && callRecorderRef.current.state !== "inactive") {
+        try {
+          callRecorderRef.current.stop();
+        } catch {
+          // ignore
+        }
+        callRecorderRef.current = null;
+      }
+      if (turnStreamRef.current) {
+        turnStreamRef.current.getTracks().forEach((t) => t.stop());
+        turnStreamRef.current = null;
+      }
+      if (streamRef.current) {
+        streamRef.current.getTracks().forEach((t) => t.stop());
+        streamRef.current = null;
+      }
+      stopActiveAiAudio();
+      setActiveCallId(null);
+      setLiveTurns([]);
+      setSpokenInput("");
+      setSelectedCallDetail(null);
+      setSettings(null);
+      setCalls([]);
+      setAppointments([]);
+      setOutboundCalls([]);
+      setTopupPacks([]);
+      setTopups([]);
+    };
+  }, [businessId, stopActiveAiAudio]);
+
   const startLiveCall = async () => {
+    if (startingCall) return;
     if (isDemoSandbox) {
       onTryDemo();
       return;
     }
+    setStartingCall(true);
     try {
       const res = await apiFetch(`/api/v1/businesses/${businessId}/voice/token`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
-          caller_phone: callerPhone.trim() || "+2348000000000",
+          caller_phone: callerPhone.trim() || "web_test_caller",
           caller_name: callerName.trim(),
           channel: "webrtc",
           direction: "inbound",
@@ -599,7 +688,8 @@ export default function VoiceCallsTab({
           });
           streamRef.current = stream;
           callChunksRef.current = [];
-          const rec = new MediaRecorder(stream);
+          const mime = pickSupportedAudioMime();
+          const rec = mime ? new MediaRecorder(stream, { mimeType: mime }) : new MediaRecorder(stream);
           rec.ondataavailable = (ev) => {
             if (ev.data && ev.data.size > 0) callChunksRef.current.push(ev.data);
           };
@@ -616,6 +706,8 @@ export default function VoiceCallsTab({
       onToast("success", "Voice Call Connected", `Room ${data.room_name} is live (${data.mode}).`);
     } catch {
       onToast("error", "Call Connection Error", "Unable to start live voice call.");
+    } finally {
+      setStartingCall(false);
     }
   };
 
@@ -789,7 +881,8 @@ export default function VoiceCallsTab({
   };
 
   const endLiveCall = async () => {
-    if (activeCallId === null) return;
+    if (activeCallId === null || endingCall) return;
+    setEndingCall(true);
     const closingCallId = activeCallId;
     const elapsed = callSeconds;
     stopHandsFreeVad();
@@ -800,14 +893,18 @@ export default function VoiceCallsTab({
     setRecordingTurn(false);
 
     let recordedBlob: Blob | null = null;
+    let recordedExt = "webm";
     if (callRecorderRef.current && callRecorderRef.current.state !== "inactive") {
+      const r = callRecorderRef.current;
+      const mimeType = r.mimeType || pickSupportedAudioMime() || "audio/webm";
+      if (mimeType.includes("mp4") || mimeType.includes("aac")) recordedExt = "m4a";
+      else if (mimeType.includes("ogg")) recordedExt = "ogg";
       await new Promise<void>((resolve) => {
-        const r = callRecorderRef.current!;
         r.onstop = () => resolve();
         r.stop();
       });
       if (callChunksRef.current.length > 0) {
-        recordedBlob = new Blob(callChunksRef.current, { type: "audio/webm" });
+        recordedBlob = new Blob(callChunksRef.current, { type: mimeType });
       }
     }
     if (streamRef.current) {
@@ -821,7 +918,7 @@ export default function VoiceCallsTab({
       const form = new FormData();
       form.append("duration_seconds", String(elapsed));
       if (recordedBlob) {
-        form.append("recording", recordedBlob, `call_${closingCallId}.webm`);
+        form.append("recording", recordedBlob, `call_${closingCallId}.${recordedExt}`);
       }
       const res = await apiFetch(`/api/v1/businesses/${businessId}/voice/calls/${closingCallId}/end`, {
         method: "POST",
@@ -830,9 +927,14 @@ export default function VoiceCallsTab({
       if (res.ok) {
         onToast("success", "Call Saved & Summarized", "Recording, transcript, and analytics updated.");
         loadVoiceData();
+      } else {
+        const data = await res.json().catch(() => ({}));
+        onToast("error", "Save Failed", data.detail || "Could not finalize call recording.");
       }
     } catch {
       onToast("error", "Save Failed", "Could not finalize call recording.");
+    } finally {
+      setEndingCall(false);
     }
   };
 
@@ -890,6 +992,9 @@ export default function VoiceCallsTab({
       const res = await apiFetch(`/api/v1/businesses/${businessId}/voice/calls/${callId}`);
       if (res.ok) {
         setSelectedCallDetail(await res.json());
+      } else {
+        const data = await res.json().catch(() => ({}));
+        onToast("error", "Load Failed", data.detail || "Failed to load call transcript.");
       }
     } catch {
       onToast("error", "Error", "Failed to load call transcript.");
@@ -1011,16 +1116,14 @@ export default function VoiceCallsTab({
 
         {activeCallId === null ? (
           <div className="grid grid-cols-1 sm:grid-cols-12 gap-3 items-end">
-            <div className="sm:col-span-4">
+            <div className="sm:col-span-5">
               <label className="block text-[11px] font-semibold text-gray-600 dark:text-slate-300 mb-1">
-                Caller Phone (tests Customer vs. Staff/Owner role)
+                Caller Phone (optional: tests Customer vs. Staff/Owner role)
               </label>
-              <input
-                type="text"
+              <PhoneInput
                 value={callerPhone}
-                onChange={(e) => setCallerPhone(e.target.value)}
-                placeholder="+2348099991111"
-                className="w-full bg-gray-50 dark:bg-slate-800 border border-gray-300 dark:border-slate-700 rounded-xl px-3 py-2 text-xs text-gray-900 dark:text-white"
+                onChange={(val) => setCallerPhone(val)}
+                placeholder="8012345678"
               />
             </div>
             <div className="sm:col-span-4">
@@ -1035,14 +1138,14 @@ export default function VoiceCallsTab({
                 className="w-full bg-gray-50 dark:bg-slate-800 border border-gray-300 dark:border-slate-700 rounded-xl px-3 py-2 text-xs text-gray-900 dark:text-white"
               />
             </div>
-            <div className="sm:col-span-4 flex items-center gap-2">
+            <div className="sm:col-span-3 flex items-center gap-2">
               <button
                 type="button"
                 onClick={startLiveCall}
-                disabled={loadingSettings}
+                disabled={loadingSettings || startingCall}
                 className="flex-1 px-4 py-2 rounded-xl text-xs font-extrabold bg-emerald-600 hover:bg-emerald-700 text-white cursor-pointer disabled:opacity-50"
               >
-                Start Live Voice Call
+                <ButtonLoader busy={startingCall} busyText="Connecting..." idleText="Start Live Voice Call" />
               </button>
             </div>
           </div>
@@ -1103,10 +1206,11 @@ export default function VoiceCallsTab({
                 </button>
                 <button
                   type="button"
+                  disabled={endingCall}
                   onClick={endLiveCall}
-                  className="px-3.5 py-1.5 rounded-xl text-xs font-extrabold bg-rose-600 hover:bg-rose-700 text-white cursor-pointer"
+                  className="px-3.5 py-1.5 rounded-xl text-xs font-extrabold bg-rose-600 hover:bg-rose-700 text-white cursor-pointer disabled:opacity-60"
                 >
-                  End Call &amp; Save
+                  <ButtonLoader busy={endingCall} busyText="Saving..." idleText="End Call & Save" />
                 </button>
               </div>
             </div>
@@ -1159,6 +1263,24 @@ export default function VoiceCallsTab({
       </div>
 
       {/* Voice Studio, Cloning & Integrations Form */}
+      {showStudio && !settings && (
+        <div className="bg-white dark:bg-slate-900 rounded-2xl border border-gray-200 dark:border-slate-800 p-4 sm:p-5 space-y-3">
+          {loadingSettings ? (
+            <FormSkeleton lines={4} label="Loading Voice Studio settings..." />
+          ) : (
+            <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-gray-600 dark:text-slate-300">
+              <span>Voice Studio configuration could not be loaded yet.</span>
+              <button
+                type="button"
+                onClick={() => void loadVoiceData()}
+                className="px-3 py-1.5 rounded-xl bg-emerald-600 text-white font-bold cursor-pointer"
+              >
+                Retry Load
+              </button>
+            </div>
+          )}
+        </div>
+      )}
       {showStudio && settings && (
         <form
           onSubmit={handleSaveSettings}
@@ -1538,17 +1660,19 @@ export default function VoiceCallsTab({
                     {appt.status !== "completed" && (
                       <button
                         type="button"
+                        disabled={updatingApptId === appt.id}
                         onClick={() => handleUpdateAppointmentStatus(appt.id, "completed")}
-                        className="px-2.5 py-1 rounded-lg text-[11px] font-bold bg-emerald-50 text-emerald-700 dark:bg-emerald-950/60 dark:text-emerald-300 cursor-pointer"
+                        className="px-2.5 py-1 rounded-lg text-[11px] font-bold bg-emerald-50 text-emerald-700 dark:bg-emerald-950/60 dark:text-emerald-300 cursor-pointer disabled:opacity-50"
                       >
-                        Complete
+                        <ButtonLoader busy={updatingApptId === appt.id} busyText="Updating..." idleText="Complete" />
                       </button>
                     )}
                     {appt.status !== "cancelled" && (
                       <button
                         type="button"
+                        disabled={updatingApptId === appt.id}
                         onClick={() => handleUpdateAppointmentStatus(appt.id, "cancelled")}
-                        className="px-2.5 py-1 rounded-lg text-[11px] font-bold bg-rose-50 text-rose-700 dark:bg-rose-950/60 dark:text-rose-300 cursor-pointer"
+                        className="px-2.5 py-1 rounded-lg text-[11px] font-bold bg-rose-50 text-rose-700 dark:bg-rose-950/60 dark:text-rose-300 cursor-pointer disabled:opacity-50"
                       >
                         Cancel
                       </button>
@@ -1626,17 +1750,19 @@ export default function VoiceCallsTab({
                   <div className="flex items-center gap-2">
                     <button
                       type="button"
+                      disabled={runningOutboundId === ob.id}
                       onClick={() => handleRunOutboundNow(ob.id)}
-                      className="px-3 py-1 rounded-lg text-[11px] font-bold bg-indigo-600 text-white cursor-pointer"
+                      className="px-3 py-1 rounded-lg text-[11px] font-bold bg-indigo-600 text-white cursor-pointer disabled:opacity-50"
                     >
-                      Trigger Now
+                      <ButtonLoader busy={runningOutboundId === ob.id} busyText="Calling..." idleText="Trigger Now" />
                     </button>
                     <button
                       type="button"
+                      disabled={deletingOutboundId === ob.id}
                       onClick={() => setConfirmOutboundDeleteId(ob.id)}
-                      className="px-2.5 py-1 rounded-lg text-[11px] font-bold bg-rose-50 text-rose-700 dark:bg-rose-950/60 dark:text-rose-300 cursor-pointer"
+                      className="px-2.5 py-1 rounded-lg text-[11px] font-bold bg-rose-50 text-rose-700 dark:bg-rose-950/60 dark:text-rose-300 cursor-pointer disabled:opacity-50"
                     >
-                      Remove
+                      <ButtonLoader busy={deletingOutboundId === ob.id} busyText="Removing..." idleText="Remove" />
                     </button>
                   </div>
                 </div>
@@ -1702,26 +1828,27 @@ export default function VoiceCallsTab({
                 <label className="block text-[11px] font-semibold text-gray-600 dark:text-slate-300 mb-1">
                   Minute Pack
                 </label>
-                <select
-                  value={selectedPackId}
-                  onChange={(e) => setSelectedPackId(e.target.value)}
-                  className="w-full bg-gray-50 dark:bg-slate-800 border border-gray-300 dark:border-slate-700 rounded-xl px-3 py-2 text-xs text-gray-900 dark:text-white"
-                >
-                  {(topupPacks.length > 0
-                    ? topupPacks
-                    : [
-                        { id: "pack_200", minutes: 200, amount_ngn: 5000, label: "Starter Pack (200 mins)" },
-                        { id: "pack_1000", minutes: 1000, amount_ngn: 20000, label: "Growth Pack (1,000 mins)" },
-                        { id: "pack_5000", minutes: 5000, amount_ngn: 85000, label: "Scale Pack (5,000 mins)" },
-                      ]
-                  ).map((pk) => (
-                    <option key={pk.id} value={pk.id}>
-                      {pk.label} - NGN {pk.amount_ngn.toLocaleString()}
-                    </option>
-                  ))}
-                </select>
+                {topupPacks.length === 0 ? (
+                  <div className="rounded-xl border border-dashed border-gray-300 dark:border-slate-700 px-3 py-2.5 text-xs text-gray-500 dark:text-slate-400">
+                    {loadingSettings
+                      ? "Loading live voice minute packs..."
+                      : "No top-up packs configured on the server yet."}
+                  </div>
+                ) : (
+                  <select
+                    value={selectedPackId}
+                    onChange={(e) => setSelectedPackId(e.target.value)}
+                    className="w-full bg-gray-50 dark:bg-slate-800 border border-gray-300 dark:border-slate-700 rounded-xl px-3 py-2 text-xs text-gray-900 dark:text-white"
+                  >
+                    {topupPacks.map((pk) => (
+                      <option key={pk.id} value={pk.id}>
+                        {pk.label} - NGN {pk.amount_ngn.toLocaleString()}
+                      </option>
+                    ))}
+                  </select>
+                )}
               </div>
-              <div className="grid grid-cols-2 gap-2">
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
                 <div>
                   <label className="block text-[11px] font-semibold text-gray-600 dark:text-slate-300 mb-1">
                     Gateway
@@ -1750,7 +1877,7 @@ export default function VoiceCallsTab({
               </div>
               <button
                 type="submit"
-                disabled={startingTopup}
+                disabled={startingTopup || topupPacks.length === 0 || !selectedPackId}
                 className="w-full py-2 rounded-xl text-xs font-extrabold bg-emerald-600 hover:bg-emerald-700 text-white disabled:opacity-50 cursor-pointer"
               >
                 {startingTopup ? "Generating Payment Link..." : "Pay & Add Voice Minutes"}
@@ -1809,8 +1936,16 @@ export default function VoiceCallsTab({
 
       {/* Transcript & Recording Modal */}
       {selectedCallDetail && (
-        <div className="fixed inset-0 z-50 bg-black/50 flex items-center justify-center p-4">
-          <div className="bg-white dark:bg-slate-900 rounded-2xl border border-gray-200 dark:border-slate-700 max-w-lg w-full p-5 space-y-3 max-h-[85vh] overflow-y-auto">
+        <div
+          className="fixed inset-0 z-50 bg-black/50 flex items-center justify-center p-4"
+          onClick={() => setSelectedCallDetail(null)}
+        >
+          <div
+            role="dialog"
+            aria-modal="true"
+            onClick={(e) => e.stopPropagation()}
+            className="bg-white dark:bg-slate-900 rounded-2xl border border-gray-200 dark:border-slate-700 max-w-lg w-full p-5 space-y-3 max-h-[85vh] overflow-y-auto"
+          >
             <div className="flex items-center justify-between gap-2">
               <h4 className="text-sm font-extrabold text-gray-900 dark:text-white">
                 Call #{selectedCallDetail.id} ({selectedCallDetail.language_detected})
@@ -1862,11 +1997,13 @@ export default function VoiceCallsTab({
       )}
       {confirmOutboundDeleteId !== null && (
         <div
-          className="fixed inset-0 z-50 bg-slate-950/70 flex items-center justify-center p-4"
+          className="fixed inset-0 z-[80] bg-slate-950/70 flex items-center justify-center p-4"
           onClick={() => setConfirmOutboundDeleteId(null)}
         >
           <div
-            className="w-full max-w-sm bg-white dark:bg-slate-900 rounded-2xl border border-gray-200 dark:border-slate-800 p-5 space-y-3 shadow-2xl"
+            role="alertdialog"
+            aria-modal="true"
+            className="w-full max-w-sm max-h-[90vh] overflow-y-auto bg-white dark:bg-slate-900 rounded-2xl border border-gray-200 dark:border-slate-800 p-5 space-y-3 shadow-2xl"
             onClick={(e) => e.stopPropagation()}
           >
             <h4 className="text-sm font-black text-gray-900 dark:text-white">Remove Scheduled Call?</h4>

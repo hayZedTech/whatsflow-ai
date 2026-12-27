@@ -1,4 +1,5 @@
 import os
+import secrets
 import time
 import httpx
 from dotenv import load_dotenv
@@ -16,7 +17,7 @@ def create_paystack_link(
     secret = os.getenv("PAYSTACK_SECRET_KEY", "").strip()
     if not secret or amount_ngn <= 0:
         return None
-    reference = f"WF-{business_id}-{order_id}-{int(time.time())}"
+    reference = f"WF-{business_id}-{order_id}-{int(time.time())}-{secrets.token_hex(3)}"
     payload = {
         "email": email,
         "amount": int(round(amount_ngn * 100)),  # Paystack expects kobo
@@ -33,7 +34,9 @@ def create_paystack_link(
         data = res.json()
         if res.status_code == 200 and data.get("status"):
             return data["data"]["authorization_url"]
-    except Exception:
+        print(f"[PAYSTACK INIT FAILED] status={res.status_code} msg={data.get('message')}")
+    except Exception as exc:
+        print(f"[PAYSTACK INIT EXCEPTION] {exc}")
         return None
     return None
 
@@ -49,7 +52,7 @@ def create_flutterwave_link(
     secret = os.getenv("FLUTTERWAVE_SECRET_KEY", "").strip()
     if not secret or amount_ngn <= 0:
         return None
-    tx_ref = f"WF-{business_id}-{order_id}-{int(time.time())}"
+    tx_ref = f"WF-{business_id}-{order_id}-{int(time.time())}-{secrets.token_hex(3)}"
     redirect_url = os.getenv("PAYMENT_REDIRECT_URL", "https://whatsflow-ai-auto.vercel.app")
     payload = {
         "tx_ref": tx_ref,
@@ -66,7 +69,9 @@ def create_flutterwave_link(
         data = res.json()
         if res.status_code == 200 and data.get("status") == "success":
             return data["data"]["link"]
-    except Exception:
+        print(f"[FLUTTERWAVE INIT FAILED] status={res.status_code} msg={data.get('message')}")
+    except Exception as exc:
+        print(f"[FLUTTERWAVE INIT EXCEPTION] {exc}")
         return None
     return None
 
@@ -190,7 +195,9 @@ def create_voice_topup_link(
             data = res.json()
             if res.status_code == 200 and data.get("status") == "success":
                 return data["data"]["link"]
-        except Exception:
+            print(f"[FLUTTERWAVE TOPUP FAILED] status={res.status_code} msg={data.get('message')}")
+        except Exception as exc:
+            print(f"[FLUTTERWAVE TOPUP EXCEPTION] {exc}")
             return None
         return None
 
@@ -216,6 +223,8 @@ def create_voice_topup_link(
         data = res.json()
         if res.status_code == 200 and data.get("status"):
             return data["data"]["authorization_url"]
-    except Exception:
+        print(f"[PAYSTACK TOPUP FAILED] status={res.status_code} msg={data.get('message')}")
+    except Exception as exc:
+        print(f"[PAYSTACK TOPUP EXCEPTION] {exc}")
         return None
     return None

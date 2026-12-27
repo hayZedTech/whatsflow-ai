@@ -1,6 +1,21 @@
 "use client";
 
 import { useRef, useState } from "react";
+import { emitPopupAlert } from "./AlertSystem";
+
+function matchesAccept(file: File, accept?: string): boolean {
+  const clean = (accept || "").trim();
+  if (!clean) return true;
+  const tokens = clean.split(",").map((t) => t.trim().toLowerCase()).filter(Boolean);
+  if (tokens.length === 0) return true;
+  const nameLower = (file.name || "").toLowerCase();
+  const typeLower = (file.type || "").toLowerCase();
+  return tokens.some((tok) => {
+    if (tok.startsWith(".")) return nameLower.endsWith(tok);
+    if (tok.endsWith("/*")) return typeLower.startsWith(tok.slice(0, -1));
+    return typeLower === tok;
+  });
+}
 
 interface FileUploadDropzoneProps {
   accept?: string;
@@ -62,7 +77,16 @@ export default function FileUploadDropzone({
         onChange={(e) => {
           const picked = e.target.files?.[0] || null;
           e.target.value = "";
-          if (picked) onFileSelect(picked);
+          if (!picked) return;
+          if (!matchesAccept(picked, accept)) {
+            emitPopupAlert({
+              variant: "error",
+              title: "Unsupported File Type",
+              message: `"${picked.name}" does not match the accepted format (${acceptLabel}).`,
+            });
+            return;
+          }
+          onFileSelect(picked);
         }}
         className="hidden"
       />
@@ -77,15 +101,28 @@ export default function FileUploadDropzone({
             e.preventDefault();
             setDragging(true);
           }}
-          onDragLeave={() => setDragging(false)}
+          onDragLeave={(e) => {
+            if (!e.currentTarget.contains(e.relatedTarget as Node)) {
+              setDragging(false);
+            }
+          }}
           onDrop={(e) => {
             e.preventDefault();
             setDragging(false);
             if (disabled) return;
             const dropped = e.dataTransfer?.files?.[0] || null;
-            if (dropped) onFileSelect(dropped);
+            if (!dropped) return;
+            if (!matchesAccept(dropped, accept)) {
+              emitPopupAlert({
+                variant: "error",
+                title: "Unsupported File Type",
+                message: `"${dropped.name}" does not match the accepted format (${acceptLabel}).`,
+              });
+              return;
+            }
+            onFileSelect(dropped);
           }}
-          className={`w-full text-left rounded-2xl border-2 border-dashed transition-all cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed flex items-center gap-3 ${
+          className={`w-full text-left rounded-2xl border-2 border-dashed transition-all cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed flex flex-wrap sm:flex-nowrap items-center gap-3 ${
             compact ? "px-3.5 py-2.5" : "px-4 py-4"
           } ${
             dragging

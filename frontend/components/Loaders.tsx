@@ -78,9 +78,9 @@ export function TableSectionSkeleton({
         </span>
         <div className="h-3 w-20 rounded-full wf-shimmer" />
       </div>
-      <div className="divide-y divide-gray-100 dark:divide-slate-800 p-4 space-y-3">
+      <div className="divide-y divide-gray-100 dark:divide-slate-800 px-4 py-1">
         {Array.from({ length: rows }).map((_, rIdx) => (
-          <div key={rIdx} className="grid gap-3 pt-2 first:pt-0" style={{ gridTemplateColumns: `repeat(${cols}, minmax(0, 1fr))` }}>
+          <div key={rIdx} className="grid gap-3 py-2.5" style={{ gridTemplateColumns: `repeat(${cols}, minmax(0, 1fr))` }}>
             {Array.from({ length: cols }).map((__, cIdx) => (
               <div
                 key={cIdx}

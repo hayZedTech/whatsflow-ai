@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useCallback, useEffect, useMemo, useState } from "react";
+import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import AccountSettingsModal from "../../components/AccountSettingsModal";
 import { emitPopupAlert, emitToastAlert } from "../../components/AlertSystem";
 import {
@@ -128,7 +128,15 @@ export default function BusinessOwnerPortalPage() {
   const [activeTab, setActiveTab] = useState<"stores" | "roles" | "config" | "support">("stores");
   const [loadingBusinesses, setLoadingBusinesses] = useState(false);
   const [loadingStores, setLoadingStores] = useState(false);
+  const [loadingCoOwners, setLoadingCoOwners] = useState(false);
   const [loadingHelp, setLoadingHelp] = useState(false);
+  const selectedSlugRef = useRef<string>("");
+  const portalReqEpochRef = useRef<number>(0);
+  const childrenEpochRef = useRef<number>(0);
+
+  useEffect(() => {
+    selectedSlugRef.current = selectedSlug;
+  }, [selectedSlug]);
 
   // Business Roles & AI Disclosure Permissions
   const [bizRolesCatalog, setBizRolesCatalog] = useState<Array<{ key: string; label: string; desc: string }>>([]);
@@ -219,6 +227,7 @@ export default function BusinessOwnerPortalPage() {
   const [cfgKnowledgeHookUrl, setCfgKnowledgeHookUrl] = useState("");
   const [vaultKnowledgeSources, setVaultKnowledgeSources] = useState<VaultKnowledgeSource[]>([]);
   const [loadingVaultKnowledge, setLoadingVaultKnowledge] = useState(false);
+  const [vaultKnowledgeLoaded, setVaultKnowledgeLoaded] = useState(false);
   const [testingHook, setTestingHook] = useState(false);
   const [hookTestPreview, setHookTestPreview] = useState<{
     ok: boolean;
@@ -230,7 +239,9 @@ export default function BusinessOwnerPortalPage() {
   const [vaultPdfFile, setVaultPdfFile] = useState<File | null>(null);
   const [vaultWebUrl, setVaultWebUrl] = useState("");
   const [vaultWebFollow, setVaultWebFollow] = useState(true);
-  const [savingVaultKnowledge, setSavingVaultKnowledge] = useState(false);
+  const [uploadingVaultPdf, setUploadingVaultPdf] = useState(false);
+  const [importingVaultUrl, setImportingVaultUrl] = useState(false);
+  const [savingVaultFaq, setSavingVaultFaq] = useState(false);
   const [deletingKnowledgeName, setDeletingKnowledgeName] = useState<string | null>(null);
 
   // Register new Business modal
@@ -352,6 +363,7 @@ export default function BusinessOwnerPortalPage() {
   }, [bizRolePerms, savedBizRolePerms]);
 
   const loadBizChildren = useCallback(async (slug: string) => {
+    const reqEpoch = ++childrenEpochRef.current;
     if (!slug) {
       setStores([]);
       setCoOwners([]);
@@ -362,6 +374,7 @@ export default function BusinessOwnerPortalPage() {
       return;
     }
     setLoadingStores(true);
+    setLoadingCoOwners(true);
     setLoadingHelp(true);
     setLoadingBizRoles(true);
     try {
@@ -371,9 +384,14 @@ export default function BusinessOwnerPortalPage() {
         apiFetch(`/api/v1/business-portal/businesses/${encodeURIComponent(slug)}/co-owners`),
         apiFetch(`/api/v1/business-portal/businesses/${encodeURIComponent(slug)}/roles`),
       ]);
+      if (reqEpoch !== childrenEpochRef.current) return;
+      const errors: string[] = [];
       if (sRes.ok) setStores(await sRes.json());
+      else errors.push("stores");
       if (hRes.ok) setHelpRequests(await hRes.json());
+      else errors.push("support tickets");
       if (cRes.ok) setCoOwners(await cRes.json());
+      else errors.push("co-owners");
       if (rRes.ok) {
         const rData = await rRes.json();
         setBizRolesCatalog(Array.isArray(rData.catalog) ? rData.catalog : []);
@@ -381,21 +399,35 @@ export default function BusinessOwnerPortalPage() {
         setBizRolePerms(cloned);
         setSavedBizRolePerms(cloneRolesMap(cloned));
         setBizCustomRules(Array.isArray(rData.custom_permissions) ? rData.custom_permissions : []);
+      } else {
+        errors.push("role permissions");
+      }
+      if (errors.length > 0) {
+        setErrorMsg(`Could not load ${errors.join(", ")} for this Business. Please refresh or try again.`);
+      }
+    } catch {
+      if (reqEpoch === childrenEpochRef.current) {
+        setErrorMsg("Network error loading Business details. Please retry.");
       }
     } finally {
-      setLoadingStores(false);
-      setLoadingHelp(false);
-      setLoadingBizRoles(false);
+      if (reqEpoch === childrenEpochRef.current) {
+        setLoadingStores(false);
+        setLoadingCoOwners(false);
+        setLoadingHelp(false);
+        setLoadingBizRoles(false);
+      }
     }
   }, []);
 
   const loadPortalData = useCallback(
     async (preferredSlug?: string) => {
+      const reqEpoch = ++portalReqEpochRef.current;
       setErrorMsg("");
       setLoadingBusinesses(true);
       try {
         const stRes = await apiFetch("/api/v1/auth/status");
         const stData: AuthStatus = await stRes.json();
+        if (reqEpoch !== portalReqEpochRef.current) return;
         setAuthStatus(stData);
         if (!stData.authenticated) {
           setAuthenticated(false);
@@ -408,30 +440,87 @@ export default function BusinessOwnerPortalPage() {
           throw new Error(err.detail || "Could not load Business Owner portal.");
         }
         const list: BusinessPortalPlatform[] = await res.json();
+        if (reqEpoch !== portalReqEpochRef.current) return;
         setBusinesses(list);
+        const curSlug = selectedSlugRef.current;
         const nextSlug =
           preferredSlug && list.some((b) => b.slug === preferredSlug)
             ? preferredSlug
-            : selectedSlug && list.some((b) => b.slug === selectedSlug)
-            ? selectedSlug
+            : curSlug && list.some((b) => b.slug === curSlug)
+            ? curSlug
             : list[0]?.slug || "";
+        selectedSlugRef.current = nextSlug;
         setSelectedSlug(nextSlug);
         const chosen = list.find((b) => b.slug === nextSlug) || list[0] || null;
         populateConfigForm(chosen);
         if (nextSlug) await loadBizChildren(nextSlug);
       } catch (err) {
-        setErrorMsg(err instanceof Error ? err.message : "Failed loading Business Owner Console.");
+        if (reqEpoch === portalReqEpochRef.current) {
+          setErrorMsg(err instanceof Error ? err.message : "Failed loading Business Owner Console.");
+        }
       } finally {
-        setLoadingBusinesses(false);
-        setAuthChecked(true);
+        if (reqEpoch === portalReqEpochRef.current) {
+          setLoadingBusinesses(false);
+          setAuthChecked(true);
+        }
       }
     },
-    [loadBizChildren, populateConfigForm, selectedSlug]
+    [loadBizChildren, populateConfigForm]
   );
 
   useEffect(() => {
     void loadPortalData();
   }, [loadPortalData]);
+
+  useEffect(() => {
+    if (typeof window === "undefined") return;
+    function onExpired() {
+      setAuthChecked(true);
+      setAuthenticated(false);
+      setBusinesses([]);
+      setStores([]);
+      setCoOwners([]);
+      setUnlockedVaultPin("");
+      setVaultKnowledgeSources([]);
+      setVaultKnowledgeLoaded(false);
+      emitPopupAlert({
+        variant: "warning",
+        title: "Session Expired",
+        message: "Your session has expired. Please sign in again to continue.",
+      });
+    }
+    window.addEventListener("whatsflow:session-expired", onExpired);
+    return () => window.removeEventListener("whatsflow:session-expired", onExpired);
+  }, []);
+
+  useEffect(() => {
+    const anyModalOpen =
+      Boolean(confirmState) || Boolean(editingOwner) || showRegisterModal || showEscalateModal;
+    if (!anyModalOpen) return;
+    function onKey(e: KeyboardEvent) {
+      if (e.key !== "Escape") return;
+      if (confirmState && !confirmBusy) {
+        setConfirmState(null);
+      } else if (editingOwner && !savingOwnerEdit) {
+        setEditingOwner(null);
+      } else if (showRegisterModal && !registeringBiz) {
+        setShowRegisterModal(false);
+      } else if (showEscalateModal && !sendingEscalation) {
+        setShowEscalateModal(false);
+      }
+    }
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [
+    confirmState,
+    confirmBusy,
+    editingOwner,
+    savingOwnerEdit,
+    showRegisterModal,
+    registeringBiz,
+    showEscalateModal,
+    sendingEscalation,
+  ]);
 
   useEffect(() => {
     if (!openStoreMenu) return;
@@ -448,6 +537,7 @@ export default function BusinessOwnerPortalPage() {
     if (!slug) {
       setVaultKnowledgeSources([]);
       setCfgKnowledgeHookUrl("");
+      setVaultKnowledgeLoaded(false);
       return;
     }
     setLoadingVaultKnowledge(true);
@@ -462,6 +552,11 @@ export default function BusinessOwnerPortalPage() {
         const data = await res.json();
         setCfgKnowledgeHookUrl(data.public_knowledge_api_url || "");
         setVaultKnowledgeSources(Array.isArray(data.sources) ? data.sources : []);
+        setVaultKnowledgeLoaded(true);
+      } else {
+        const err = await res.json().catch(() => ({}));
+        setVaultKnowledgeLoaded(false);
+        setErrorMsg(err.detail || "Could not load Vault knowledge sources.");
       }
     } finally {
       setLoadingVaultKnowledge(false);
@@ -469,12 +564,14 @@ export default function BusinessOwnerPortalPage() {
   }, []);
 
   async function handleSelectBusiness(nextSlug: string) {
+    selectedSlugRef.current = nextSlug;
     setSelectedSlug(nextSlug);
     setStorePage(1);
     setOpenStoreMenu(null);
     setUnlockedVaultPin("");
     setVaultPinInput("");
     setVaultKnowledgeSources([]);
+    setVaultKnowledgeLoaded(false);
     setCfgKnowledgeHookUrl("");
     setHookTestPreview(null);
     const chosen = businesses.find((b) => b.slug === nextSlug) || null;
@@ -625,7 +722,7 @@ export default function BusinessOwnerPortalPage() {
             api_base_url: cfgApiBase.trim(),
             tenants_sync_url: cfgTenantsUrl.trim(),
             public_directory_url: cfgDirUrl.trim(),
-            public_knowledge_api_url: cfgKnowledgeHookUrl.trim(),
+            public_knowledge_api_url: vaultKnowledgeLoaded ? cfgKnowledgeHookUrl.trim() : undefined,
             webhook_url: cfgWebhookUrl.trim(),
             webhook_secret: cfgWebhookSecret.trim() || undefined,
             vault_pin: unlockedVaultPin || undefined,
@@ -637,7 +734,7 @@ export default function BusinessOwnerPortalPage() {
       setCfgPhoneId("");
       setCfgWebhookSecret("");
       setNotice(`Sensitive API, AI Knowledge Hook, Webhook & Meta WhatsApp settings updated cleanly for ${data.name}.`);
-      await loadPortalData(activeBiz.slug);
+      setBusinesses((prev) => prev.map((b) => (b.slug === activeBiz.slug ? { ...b, ...data } : b)));
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : "Save failed.");
     } finally {
@@ -668,8 +765,8 @@ export default function BusinessOwnerPortalPage() {
       if (!res.ok) throw new Error(data.detail || "Could not save field.");
       if (clearAfter?.includes("phoneId")) setCfgPhoneId("");
       if (clearAfter?.includes("webhookSecret")) setCfgWebhookSecret("");
+      setBusinesses((prev) => prev.map((b) => (b.slug === activeBiz.slug ? { ...b, ...data } : b)));
       setNotice(successMsg);
-      await loadPortalData(activeBiz.slug);
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : "Save failed.");
     } finally {
@@ -731,7 +828,6 @@ export default function BusinessOwnerPortalPage() {
       });
       const msg = `Saved AI disclosure permissions (${keysToSave.length} role${keysToSave.length > 1 ? "s" : ""}).`;
       setNotice(msg);
-      emitToastAlert({ variant: "success", title: "Permissions Saved", message: msg });
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : "Failed saving role changes.");
     } finally {
@@ -842,6 +938,26 @@ export default function BusinessOwnerPortalPage() {
         throw new Error(err.detail || "Could not delete custom rule.");
       }
       setBizCustomRules((prev) => prev.filter((r) => r.perm_key !== permKey));
+      setBizRolePerms((prev) => {
+        const next: typeof prev = {};
+        for (const [k, v] of Object.entries(prev)) {
+          next[k] = {
+            ...v,
+            permissions: (v.permissions || []).filter((p) => p !== permKey),
+          };
+        }
+        return next;
+      });
+      setSavedBizRolePerms((prev) => {
+        const next: typeof prev = {};
+        for (const [k, v] of Object.entries(prev)) {
+          next[k] = {
+            ...v,
+            permissions: (v.permissions || []).filter((p) => p !== permKey),
+          };
+        }
+        return next;
+      });
       setNotice(`Removed custom rule "${label}".`);
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : "Delete failed.");
@@ -968,8 +1084,8 @@ export default function BusinessOwnerPortalPage() {
 
   async function handleUploadVaultFaq(e: React.FormEvent) {
     e.preventDefault();
-    if (!activeBiz || vaultFaqText.trim().length < 10 || savingVaultKnowledge) return;
-    setSavingVaultKnowledge(true);
+    if (!activeBiz || vaultFaqText.trim().length < 10 || savingVaultFaq) return;
+    setSavingVaultFaq(true);
     setErrorMsg("");
     setNotice("");
     try {
@@ -996,14 +1112,14 @@ export default function BusinessOwnerPortalPage() {
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : "Failed indexing FAQ.");
     } finally {
-      setSavingVaultKnowledge(false);
+      setSavingVaultFaq(false);
     }
   }
 
   async function handleUploadVaultPdf(e: React.FormEvent) {
     e.preventDefault();
-    if (!activeBiz || !vaultPdfFile || savingVaultKnowledge) return;
-    setSavingVaultKnowledge(true);
+    if (!activeBiz || !vaultPdfFile || uploadingVaultPdf) return;
+    setUploadingVaultPdf(true);
     setErrorMsg("");
     setNotice("");
     try {
@@ -1026,14 +1142,14 @@ export default function BusinessOwnerPortalPage() {
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : "PDF upload failed.");
     } finally {
-      setSavingVaultKnowledge(false);
+      setUploadingVaultPdf(false);
     }
   }
 
   async function handleImportVaultUrl(e: React.FormEvent) {
     e.preventDefault();
-    if (!activeBiz || !vaultWebUrl.trim() || savingVaultKnowledge) return;
-    setSavingVaultKnowledge(true);
+    if (!activeBiz || !vaultWebUrl.trim() || importingVaultUrl) return;
+    setImportingVaultUrl(true);
     setErrorMsg("");
     setNotice("");
     try {
@@ -1060,7 +1176,7 @@ export default function BusinessOwnerPortalPage() {
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : "Website import failed.");
     } finally {
-      setSavingVaultKnowledge(false);
+      setImportingVaultUrl(false);
     }
   }
 
@@ -1299,10 +1415,17 @@ export default function BusinessOwnerPortalPage() {
     });
   }, [stores, storeSearch, storeFilter]);
 
+  const totalStorePages = Math.max(1, Math.ceil(filteredStores.length / storePageSize));
+  const safeStorePage = Math.min(Math.max(1, storePage), totalStorePages);
+
+  useEffect(() => {
+    if (storePage !== safeStorePage) setStorePage(safeStorePage);
+  }, [storePage, safeStorePage]);
+
   const pagedStores = useMemo(() => {
-    const start = (storePage - 1) * storePageSize;
+    const start = (safeStorePage - 1) * storePageSize;
     return filteredStores.slice(start, start + storePageSize);
-  }, [filteredStores, storePage, storePageSize]);
+  }, [filteredStores, safeStorePage, storePageSize]);
 
   if (!authChecked) {
     return (
@@ -1371,12 +1494,16 @@ export default function BusinessOwnerPortalPage() {
                   const next = e.target.value;
                   if (!next || next === activeBiz?.slug) return;
                   const target = businesses.find((b) => b.slug === next);
+                  const dirtyWarn =
+                    dirtyBizRoleKeys.length > 0
+                      ? ` You have unsaved role permission changes (${dirtyBizRoleKeys.length} role${dirtyBizRoleKeys.length > 1 ? "s" : ""}) that will be discarded.`
+                      : "";
                   setConfirmNotes("");
                   setConfirmState({
                     title: "Switch Business?",
-                    message: `Switch from "${activeBiz?.name}" to "${target?.name || next}"?`,
+                    message: `Switch from "${activeBiz?.name}" to "${target?.name || next}"?${dirtyWarn}`,
                     confirmLabel: "Switch Business",
-                    tone: "indigo",
+                    tone: dirtyBizRoleKeys.length > 0 ? "amber" : "indigo",
                     onConfirm: async () => handleSelectBusiness(next),
                   });
                 }}
@@ -1515,13 +1642,25 @@ export default function BusinessOwnerPortalPage() {
               <strong className="text-emerald-900 dark:text-emerald-100">
                 API Integration Secret for {revealedSecretCreds.name} ({revealedSecretCreds.slug})
               </strong>
-              <button
-                type="button"
-                onClick={() => setRevealedSecretCreds(null)}
-                className="font-bold text-emerald-700 dark:text-emerald-300 cursor-pointer"
-              >
-                Dismiss
-              </button>
+              <div className="flex items-center gap-2 shrink-0">
+                <button
+                  type="button"
+                  onClick={() => {
+                    void navigator.clipboard?.writeText(revealedSecretCreds.sync_secret);
+                    setNotice("API Sync Secret copied to clipboard!");
+                  }}
+                  className="px-2.5 py-1 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white font-bold cursor-pointer"
+                >
+                  Copy Secret
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setRevealedSecretCreds(null)}
+                  className="font-bold text-emerald-700 dark:text-emerald-300 cursor-pointer"
+                >
+                  Dismiss
+                </button>
+              </div>
             </div>
             <div className="bg-white dark:bg-slate-900 border border-emerald-200 dark:border-emerald-500/30 rounded-xl p-3 font-mono text-[11px] space-y-1 overflow-x-auto">
               <div>PARTNER_SLUG={revealedSecretCreds.slug}</div>
@@ -1723,7 +1862,32 @@ export default function BusinessOwnerPortalPage() {
                                       onClick: () => copyUpgradeReminder(s),
                                     },
                                   ]
-                                : []),
+                                : [
+                                    {
+                                      label: s.status === "active" ? "Pause Store AI" : "Resume Store AI",
+                                      variant: "warning" as const,
+                                      onClick: () => {
+                                        const pausing = s.status === "active";
+                                        setConfirmNotes("");
+                                        setConfirmState({
+                                          title: pausing ? `Pause AI for "${s.name}"?` : `Resume AI for "${s.name}"?`,
+                                          message: pausing
+                                            ? "Temporarily pause WhatsApp AI replies for this store?"
+                                            : "Re-enable WhatsApp AI replies for this store?",
+                                          confirmLabel: pausing ? "Yes, Pause AI" : "Yes, Resume AI",
+                                          tone: pausing ? "amber" : "emerald",
+                                          onConfirm: async () => handleToggleStoreAi(s),
+                                        });
+                                      },
+                                    },
+                                    {
+                                      label: "Open Store",
+                                      variant: "primary" as const,
+                                      onClick: () => {
+                                        window.location.href = `/?biz=${s.id}`;
+                                      },
+                                    },
+                                  ]),
                               ...(s.owner_user_id
                                 ? [
                                     {
@@ -1824,12 +1988,17 @@ export default function BusinessOwnerPortalPage() {
                                       disabled={busyStoreId === s.id}
                                       onClick={(e) => {
                                         const rect = e.currentTarget.getBoundingClientRect();
+                                        const menuHeight = 250;
+                                        const top =
+                                          rect.bottom + menuHeight > window.innerHeight
+                                            ? Math.max(12, rect.top - menuHeight - 6)
+                                            : Math.max(12, rect.bottom + 6);
                                         setOpenStoreMenu((prev) =>
                                           prev?.store.id === s.id
                                             ? null
                                             : {
                                                 store: s,
-                                                top: Math.min(rect.bottom + 6, window.innerHeight - 230),
+                                                top,
                                                 right: Math.max(window.innerWidth - rect.right, 12),
                                               }
                                         );
@@ -1846,12 +2015,18 @@ export default function BusinessOwnerPortalPage() {
                           </tbody>
                         </table>
                       </div>
+                    </div>
+
+                    <div className="bg-white dark:bg-slate-900 rounded-2xl border border-gray-200 dark:border-slate-800 overflow-hidden">
                       <Pagination
-                        currentPage={storePage}
+                        currentPage={safeStorePage}
                         totalItems={filteredStores.length}
                         pageSize={storePageSize}
                         onPageChange={setStorePage}
-                        onPageSizeChange={setStorePageSize}
+                        onPageSizeChange={(sz) => {
+                          setStorePageSize(sz);
+                          setStorePage(1);
+                        }}
                         itemName="stores"
                       />
                     </div>
@@ -2519,7 +2694,10 @@ export default function BusinessOwnerPortalPage() {
                 <div className="bg-white dark:bg-slate-900 rounded-2xl border border-gray-200 dark:border-slate-800 p-4 sm:p-5 space-y-3">
                   <div className="flex flex-wrap items-center justify-between gap-2">
                     <div>
-                      <h3 className="text-sm font-extrabold">Business Owners &amp; Co-Owners ({coOwners.length})</h3>
+                      <div className="flex items-center gap-2">
+                        <h3 className="text-sm font-extrabold">Business Owners &amp; Co-Owners ({coOwners.length})</h3>
+                        <SectionSyncBadge busy={loadingCoOwners} label="Loading..." />
+                      </div>
                       <p className="text-xs text-gray-500 dark:text-slate-400">
                         {activeBiz.is_primary_owner
                           ? "As Primary Owner, you can add or remove partners/co-owners anytime. Share the Security Vault Passcode separately only with co-owners who should edit APIs."
@@ -2626,6 +2804,7 @@ export default function BusinessOwnerPortalPage() {
                         onClick={() => {
                           setUnlockedVaultPin("");
                           setVaultKnowledgeSources([]);
+                          setVaultKnowledgeLoaded(false);
                           setCfgKnowledgeHookUrl("");
                           setHookTestPreview(null);
                         }}
@@ -2710,7 +2889,7 @@ export default function BusinessOwnerPortalPage() {
                             setConfirmNotes("");
                             setConfirmState({
                               title: "Request Security Vault Passcode Reset?",
-                              message: `Notify Super Admin to generate a new Security Vault Passcode and email it strictly to the Primary Owner's Gmail (${activeBiz.primary_owner_email || "primary owner email"})?`,
+                              message: `Notify Super Admin to generate a new Security Vault Passcode and email it strictly to the Primary Owner's email (${activeBiz.primary_owner_email || "primary owner email"})?`,
                               confirmLabel: "Request Passcode Reset",
                               tone: "amber",
                               onConfirm: async () => handleRequestVaultReset(),
@@ -3048,7 +3227,7 @@ export default function BusinessOwnerPortalPage() {
                                 accept=".pdf"
                                 file={vaultPdfFile}
                                 onFileSelect={setVaultPdfFile}
-                                disabled={savingVaultKnowledge}
+                                disabled={uploadingVaultPdf}
                                 title="Click to choose PDF or drag & drop here"
                                 subtitle="Accepted: .pdf public knowledge guide"
                               />
@@ -3056,10 +3235,10 @@ export default function BusinessOwnerPortalPage() {
                             <div className="flex justify-end">
                               <button
                                 type="submit"
-                                disabled={savingVaultKnowledge || !vaultPdfFile}
+                                disabled={uploadingVaultPdf || !vaultPdfFile}
                                 className="px-4 py-2 rounded-xl bg-sky-600 hover:bg-sky-700 text-white text-xs font-extrabold cursor-pointer disabled:opacity-50"
                               >
-                                <ButtonLoader busy={savingVaultKnowledge} busyText="Uploading..." idleText="Upload & Index PDF" />
+                                <ButtonLoader busy={uploadingVaultPdf} busyText="Uploading..." idleText="Upload & Index PDF" />
                               </button>
                             </div>
                           </form>
@@ -3078,10 +3257,10 @@ export default function BusinessOwnerPortalPage() {
                               />
                               <button
                                 type="submit"
-                                disabled={savingVaultKnowledge || !vaultWebUrl.trim()}
+                                disabled={importingVaultUrl || !vaultWebUrl.trim()}
                                 className="px-3 py-1.5 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-extrabold cursor-pointer disabled:opacity-50 shrink-0"
                               >
-                                <ButtonLoader busy={savingVaultKnowledge} busyText="Scanning..." idleText="Import URL" />
+                                <ButtonLoader busy={importingVaultUrl} busyText="Scanning..." idleText="Import URL" />
                               </button>
                             </div>
                             <label className="inline-flex items-center gap-1.5 text-[11px] text-gray-500 dark:text-slate-400 cursor-pointer">
@@ -3120,10 +3299,10 @@ export default function BusinessOwnerPortalPage() {
                           />
                           <button
                             type="submit"
-                            disabled={savingVaultKnowledge || vaultFaqText.trim().length < 10}
+                            disabled={savingVaultFaq || vaultFaqText.trim().length < 10}
                             className="px-4 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-extrabold cursor-pointer disabled:opacity-50"
                           >
-                            <ButtonLoader busy={savingVaultKnowledge} busyText="Indexing..." idleText="Save & Index FAQ" />
+                            <ButtonLoader busy={savingVaultFaq} busyText="Indexing..." idleText="Save & Index FAQ" />
                           </button>
                         </form>
 
@@ -3567,10 +3746,16 @@ export default function BusinessOwnerPortalPage() {
 
       {/* EDIT STORE OWNER MODAL */}
       {editingOwner && (
-        <div className="fixed inset-0 z-50 bg-black/60 backdrop-blur-[2px] flex items-center justify-center p-4">
+        <div
+          className="fixed inset-0 z-50 bg-black/60 backdrop-blur-[2px] flex items-center justify-center p-4"
+          onClick={() => {
+            if (!savingOwnerEdit) setEditingOwner(null);
+          }}
+        >
           <form
             onSubmit={handleSaveOwnerEdit}
-            className="bg-white dark:bg-slate-900 rounded-2xl border border-gray-200 dark:border-slate-700 w-full max-w-md p-5 space-y-3"
+            onClick={(e) => e.stopPropagation()}
+            className="bg-white dark:bg-slate-900 rounded-2xl border border-gray-200 dark:border-slate-700 w-full max-w-md max-h-[90vh] overflow-y-auto p-5 space-y-3"
           >
             <div className="flex items-center justify-between">
               <h3 className="text-sm font-extrabold">Help Update Store Owner ({editingOwner.storeName})</h3>
@@ -3635,10 +3820,16 @@ export default function BusinessOwnerPortalPage() {
 
       {/* REGISTER NEW BUSINESS MODAL */}
       {showRegisterModal && (
-        <div className="fixed inset-0 z-50 bg-black/60 backdrop-blur-[2px] flex items-center justify-center p-4">
+        <div
+          className="fixed inset-0 z-50 bg-black/60 backdrop-blur-[2px] flex items-center justify-center p-4"
+          onClick={() => {
+            if (!registeringBiz) setShowRegisterModal(false);
+          }}
+        >
           <form
             onSubmit={handleRegisterBusiness}
-            className="bg-white dark:bg-slate-900 rounded-2xl border border-gray-200 dark:border-slate-700 w-full max-w-md p-5 space-y-3"
+            onClick={(e) => e.stopPropagation()}
+            className="bg-white dark:bg-slate-900 rounded-2xl border border-gray-200 dark:border-slate-700 w-full max-w-md max-h-[90vh] overflow-y-auto p-5 space-y-3"
           >
             <div className="flex items-center justify-between">
               <h3 className="text-sm font-extrabold">Register New Business (SaaS / Platform App)</h3>
@@ -3651,7 +3842,7 @@ export default function BusinessOwnerPortalPage() {
               </button>
             </div>
             <p className="text-[11px] text-gray-500">
-              Register a Business (for example, Kidaf) to connect your own store database APIs and give all your subscribers one unified AI assistant. New Businesses start Pending until Super Admin approves them.
+              Register a Business (for example, Acme Commerce) to connect your own store database APIs and give all your subscribers one unified AI assistant. New Businesses start Pending until Super Admin approves them.
             </p>
             <div>
               <label className="block text-[11px] font-bold mb-1">Business Name *</label>
@@ -3660,7 +3851,7 @@ export default function BusinessOwnerPortalPage() {
                 minLength={2}
                 value={newBizName}
                 onChange={(e) => setNewBizName(e.target.value)}
-                placeholder="e.g. Kidaf E-Commerce"
+                placeholder="e.g. Acme Commerce"
                 className="w-full bg-gray-50 dark:bg-slate-800 border border-gray-300 dark:border-slate-700 rounded-xl px-3 py-2 text-xs"
               />
             </div>
@@ -3670,7 +3861,7 @@ export default function BusinessOwnerPortalPage() {
                 <input
                   value={newBizSlug}
                   onChange={(e) => setNewBizSlug(e.target.value.toLowerCase().replace(/[^a-z0-9-]/g, ""))}
-                  placeholder="kidaf"
+                  placeholder="acme"
                   className="w-full bg-gray-50 dark:bg-slate-800 border border-gray-300 dark:border-slate-700 rounded-xl px-3 py-2 text-xs font-mono"
                 />
               </div>
@@ -3689,7 +3880,7 @@ export default function BusinessOwnerPortalPage() {
               <input
                 value={newBizApiBase}
                 onChange={(e) => setNewBizApiBase(e.target.value)}
-                placeholder="https://kidaf.com"
+                placeholder="https://acme-commerce.example"
                 className="w-full bg-gray-50 dark:bg-slate-800 border border-gray-300 dark:border-slate-700 rounded-xl px-3 py-2 text-xs font-mono"
               />
             </div>
@@ -3698,7 +3889,7 @@ export default function BusinessOwnerPortalPage() {
               <input
                 value={newBizTenantsUrl}
                 onChange={(e) => setNewBizTenantsUrl(e.target.value)}
-                placeholder="https://kidaf.com/api/whatsflow/tenants"
+                placeholder="https://acme-commerce.example/api/whatsflow/tenants"
                 className="w-full bg-gray-50 dark:bg-slate-800 border border-gray-300 dark:border-slate-700 rounded-xl px-3 py-2 text-xs font-mono"
               />
             </div>
@@ -3733,10 +3924,16 @@ export default function BusinessOwnerPortalPage() {
 
       {/* ESCALATE TO SUPER ADMIN MODAL */}
       {showEscalateModal && activeBiz && (
-        <div className="fixed inset-0 z-50 bg-black/60 backdrop-blur-[2px] flex items-center justify-center p-4">
+        <div
+          className="fixed inset-0 z-50 bg-black/60 backdrop-blur-[2px] flex items-center justify-center p-4"
+          onClick={() => {
+            if (!sendingEscalation) setShowEscalateModal(false);
+          }}
+        >
           <form
             onSubmit={handleDirectEscalate}
-            className="bg-white dark:bg-slate-900 rounded-2xl border border-gray-200 dark:border-slate-700 w-full max-w-md p-5 space-y-3"
+            onClick={(e) => e.stopPropagation()}
+            className="bg-white dark:bg-slate-900 rounded-2xl border border-gray-200 dark:border-slate-700 w-full max-w-md max-h-[90vh] overflow-y-auto p-5 space-y-3"
           >
             <div className="flex items-center justify-between">
               <h3 className="text-sm font-extrabold">Escalate Critical Issue ({activeBiz.name})</h3>
@@ -3795,8 +3992,18 @@ export default function BusinessOwnerPortalPage() {
 
       {/* CONFIRMATION DIALOG */}
       {confirmState && (
-        <div className="fixed inset-0 z-50 bg-black/60 backdrop-blur-[2px] flex items-center justify-center p-4">
-          <div className="bg-white dark:bg-slate-900 rounded-2xl border border-gray-200 dark:border-slate-700 w-full max-w-sm p-5 space-y-3 shadow-2xl">
+        <div
+          className="fixed inset-0 z-[80] bg-black/60 backdrop-blur-[2px] flex items-center justify-center p-4"
+          onClick={() => {
+            if (!confirmBusy) setConfirmState(null);
+          }}
+        >
+          <div
+            role="alertdialog"
+            aria-modal="true"
+            onClick={(e) => e.stopPropagation()}
+            className="bg-white dark:bg-slate-900 rounded-2xl border border-gray-200 dark:border-slate-700 w-full max-w-sm max-h-[90vh] overflow-y-auto p-5 space-y-3 shadow-2xl"
+          >
             <h3 className="text-sm font-extrabold">{confirmState.title}</h3>
             <p className="text-xs text-gray-600 dark:text-slate-300">{confirmState.message}</p>
             {confirmState.withNotes && (

@@ -242,12 +242,24 @@ def send_business_approved_email(to_email: str, full_name: str, business_name: s
     return send_brevo_email(to_email, f"Business approved: {business_name}", html, to_name=full_name)
 
 
+def _sanitize_email_paragraph(raw_html: str) -> str:
+    """Allow only harmless formatting tags (strong, code, br) while escaping all arbitrary HTML/scripts."""
+    import re as _re
+    escaped = html_escape(str(raw_html or ""))
+    # Restore only explicit safe inline tags produced by trusted internal templates
+    for tag in ("strong", "code"):
+        escaped = escaped.replace(f"&lt;{tag}&gt;", f"<{tag}>").replace(f"&lt;/{tag}&gt;", f"</{tag}>")
+    escaped = _re.sub(r"&lt;br\s*/?&gt;", "<br/>", escaped, flags=_re.IGNORECASE)
+    return escaped
+
+
 def send_admin_notification_email(to_email: str, admin_name: str, subject: str, headline: str, details: list[str]) -> dict:
     cfg = _brevo_config()
+    safe_details = [_sanitize_email_paragraph(d) for d in details]
     html = _build_html_shell(
         headline,
         f"Hi {admin_name or 'Admin'},",
-        details,
+        safe_details,
         cta_label="Open Admin Console",
         cta_url=f"{cfg['app_url']}/admin",
     )
@@ -259,7 +271,7 @@ def send_account_activity_email(to_email: str, full_name: str, subject: str, hea
     html = _build_html_shell(
         headline,
         f"Hi {full_name or 'there'},",
-        [message],
+        [_sanitize_email_paragraph(message)],
         cta_label="Open Account Settings",
         cta_url=cfg["app_url"],
         note="You can toggle notification preferences anytime inside My Account -> Email Notifications.",
@@ -276,12 +288,14 @@ def send_vault_passcode_email(
 ) -> dict:
     cfg = _brevo_config()
     actor_text = "WhatsFlow Administration" if reset_by_admin else "your Primary Business Owner account"
+    safe_biz = html_escape(business_name or "your Business")
+    safe_code = html_escape(new_passcode or "")
     html = _build_html_shell(
         f"New Security Vault Passcode for {business_name}",
         f"Hi {full_name or 'there'},",
         [
-            f"A new Security Vault Passcode was generated for <strong>{business_name}</strong> by {actor_text}.",
-            f"Your new Vault Passcode is: <strong style='font-size:16px;letter-spacing:1px'>{new_passcode}</strong>",
+            f"A new Security Vault Passcode was generated for <strong>{safe_biz}</strong> by {actor_text}.",
+            f"Your new Vault Passcode is: <strong style='font-size:16px;letter-spacing:1px'>{safe_code}</strong>",
             "Use this passcode inside Business Owner Console -> Unified AI & Business APIs to unlock Meta WhatsApp Phone IDs, Sync URLs, Webhooks, and Widget controls. Please keep it confidential and only share it with trusted co-owners.",
         ],
         cta_label="Open Business Console",
@@ -309,11 +323,13 @@ def send_co_owner_invite_email(
         if reset_token
         else "Sign in to WhatsFlow AI anytime and switch into the Business Owner Console."
     )
+    safe_inviter = html_escape(invited_by_name or "A Business Owner")
+    safe_biz = html_escape(business_name or "your Business")
     html = _build_html_shell(
         f"Co-Owner Access Granted: {business_name}",
         f"Hi {full_name or 'there'},",
         [
-            f"<strong>{invited_by_name}</strong> added your account as a Co-Owner for <strong>{business_name}</strong> on WhatsFlow AI.",
+            f"<strong>{safe_inviter}</strong> added your account as a Co-Owner for <strong>{safe_biz}</strong> on WhatsFlow AI.",
             "As a Co-Owner, you can manage synced stores, send upgrade invites, assist store owners, and adjust Unified AI Name, brand tone, and greetings.",
             extra,
         ],

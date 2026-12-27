@@ -37,7 +37,8 @@ export default function AccountSettingsModal({ open, onClose, onUpdated }: Accou
   const [tab, setTab] = useState<"profile" | "security" | "notifications">("profile");
   const [loading, setLoading] = useState(false);
   const [savingSection, setSavingSection] = useState<"profile" | "email" | "password" | null>(null);
-  const [savingPrefKey, setSavingPrefKey] = useState<string | null>(null);
+  const [savingPrefKeys, setSavingPrefKeys] = useState<Set<string>>(() => new Set());
+  const [avatarFailed, setAvatarFailed] = useState(false);
   const [notice, setNotice] = useState("");
   const [error, setError] = useState("");
 
@@ -74,8 +75,24 @@ export default function AccountSettingsModal({ open, onClose, onUpdated }: Accou
   const [prefs, setPrefs] = useState<NotificationPrefs>(DEFAULT_PREFS);
 
   useEffect(() => {
-    if (!open) return;
+    setAvatarFailed(false);
+  }, [avatarUrl]);
+
+  useEffect(() => {
+    if (!open) {
+      setNewEmail("");
+      setEmailCurrentPassword("");
+      setCurrentPassword("");
+      setNewPassword("");
+      setConfirmPassword("");
+      setConfirmRemoveAvatar(false);
+      return;
+    }
     let active = true;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") onClose();
+    };
+    window.addEventListener("keydown", onKey);
     setLoading(true);
     setNotice("");
     setError("");
@@ -92,6 +109,7 @@ export default function AccountSettingsModal({ open, onClose, onUpdated }: Accou
         setPhone(d.phone || "");
         setRole(d.role || "");
         setAvatarUrl(d.avatar_url || null);
+        setAvatarFailed(false);
         setEmailVerified(Boolean(d.email_verified));
         setIsMaster(Boolean(d.is_master));
         if (d.notification_prefs) setPrefs({ ...DEFAULT_PREFS, ...d.notification_prefs });
@@ -104,8 +122,9 @@ export default function AccountSettingsModal({ open, onClose, onUpdated }: Accou
       });
     return () => {
       active = false;
+      window.removeEventListener("keydown", onKey);
     };
-  }, [open]);
+  }, [open, onClose]);
 
   if (!open) return null;
 
@@ -152,6 +171,7 @@ export default function AccountSettingsModal({ open, onClose, onUpdated }: Accou
 
   async function saveProfile(e: React.FormEvent) {
     e.preventDefault();
+    if (savingSection) return;
     setSavingSection("profile");
     setNotice("");
     setError("");
@@ -161,7 +181,7 @@ export default function AccountSettingsModal({ open, onClose, onUpdated }: Accou
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ full_name: fullName.trim(), phone: phone.trim() }),
       });
-      const data = await res.json();
+      const data = await res.json().catch(() => ({}));
       if (!res.ok) throw new Error(data.detail || "Failed saving profile.");
       setNotice("Profile details updated cleanly.");
       if (onUpdated) await onUpdated();
@@ -174,6 +194,7 @@ export default function AccountSettingsModal({ open, onClose, onUpdated }: Accou
 
   async function requestEmailChange(e: React.FormEvent) {
     e.preventDefault();
+    if (savingSection) return;
     setSavingSection("email");
     setNotice("");
     setError("");
@@ -183,7 +204,7 @@ export default function AccountSettingsModal({ open, onClose, onUpdated }: Accou
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ new_email: newEmail.trim(), current_password: emailCurrentPassword }),
       });
-      const data = await res.json();
+      const data = await res.json().catch(() => ({}));
       if (!res.ok) throw new Error(data.detail || "Email change request failed.");
       setPendingEmail(data.pending_email);
       setNewEmail("");
@@ -198,6 +219,7 @@ export default function AccountSettingsModal({ open, onClose, onUpdated }: Accou
 
   async function savePassword(e: React.FormEvent) {
     e.preventDefault();
+    if (savingSection) return;
     if (newPassword !== confirmPassword) {
       setError("New Password and Confirm Password do not match.");
       return;
@@ -215,7 +237,7 @@ export default function AccountSettingsModal({ open, onClose, onUpdated }: Accou
           confirm_password: confirmPassword,
         }),
       });
-      const data = await res.json();
+      const data = await res.json().catch(() => ({}));
       if (!res.ok) throw new Error(data.detail || "Failed changing password.");
       if (data.token) setOwnerToken(data.token);
       setCurrentPassword("");
@@ -230,10 +252,10 @@ export default function AccountSettingsModal({ open, onClose, onUpdated }: Accou
   }
 
   async function togglePref(key: keyof NotificationPrefs) {
+    if (savingPrefKeys.has(key)) return;
     const nextVal = !prefs[key];
-    const nextPrefs = { ...prefs, [key]: nextVal };
-    setPrefs(nextPrefs);
-    setSavingPrefKey(key);
+    setPrefs((prev) => ({ ...prev, [key]: nextVal }));
+    setSavingPrefKeys((prev) => new Set(prev).add(key));
     setNotice("");
     setError("");
     try {
@@ -242,16 +264,20 @@ export default function AccountSettingsModal({ open, onClose, onUpdated }: Accou
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ [key]: nextVal }),
       });
-      const data = await res.json();
+      const data = await res.json().catch(() => ({}));
       if (!res.ok) throw new Error(data.detail || "Could not update preference.");
       if (data.notification_prefs) setPrefs({ ...DEFAULT_PREFS, ...data.notification_prefs });
       setNotice("Notification preference saved.");
       if (onUpdated) await onUpdated();
     } catch (err) {
-      setPrefs(prefs);
+      setPrefs((prev) => ({ ...prev, [key]: !nextVal }));
       setError(err instanceof Error ? err.message : "Update failed");
     } finally {
-      setSavingPrefKey(null);
+      setSavingPrefKeys((prev) => {
+        const next = new Set(prev);
+        next.delete(key);
+        return next;
+      });
     }
   }
 
@@ -266,7 +292,7 @@ export default function AccountSettingsModal({ open, onClose, onUpdated }: Accou
             <div className="flex items-center gap-2 flex-wrap">
               <h2 className="text-base font-extrabold text-gray-900 dark:text-white">My Account &amp; Email Alerts</h2>
               <span className="px-2 py-0.5 rounded-full text-[10px] font-bold uppercase bg-indigo-50 text-indigo-700 border border-indigo-200 dark:bg-indigo-500/20 dark:text-indigo-200 dark:border-indigo-500/40">
-                {role.replace("_", " ") || "Account"}
+                {role.replace(/_/g, " ") || "Account"}
               </span>
               <span
                 className={`px-2 py-0.5 rounded-full text-[10px] font-bold border ${
@@ -324,10 +350,11 @@ export default function AccountSettingsModal({ open, onClose, onUpdated }: Accou
           <form onSubmit={saveProfile} className="space-y-3.5">
             <div className="flex items-center gap-3.5 p-3 rounded-2xl border border-gray-200 dark:border-slate-800 bg-gray-50/70 dark:bg-slate-800/40">
               <div className="relative w-14 h-14 shrink-0">
-                {avatarUrl ? (
+                {avatarUrl && !avatarFailed ? (
                   <img
                     src={avatarUrl}
                     alt={fullName || email}
+                    onError={() => setAvatarFailed(true)}
                     className="w-14 h-14 rounded-full object-cover border-2 border-emerald-500/40"
                   />
                 ) : (
@@ -528,10 +555,11 @@ export default function AccountSettingsModal({ open, onClose, onUpdated }: Accou
         ) : (
           <div className="space-y-2.5">
             <p className="text-[11px] text-gray-500 dark:text-slate-400">
-              Choose which Brevo email notifications you receive. Verification and password reset emails stay active for account security.
+              Choose which platform email notifications you receive. Verification and password reset emails stay active for account security.
             </p>
             {PREF_ITEMS.map((item) => {
               const on = prefs[item.key];
+              const prefBusy = savingPrefKeys.has(item.key);
               return (
                 <div
                   key={item.key}
@@ -542,12 +570,12 @@ export default function AccountSettingsModal({ open, onClose, onUpdated }: Accou
                     <div className="text-[11px] text-gray-500 dark:text-slate-400">{item.desc}</div>
                   </div>
                   <div className="flex items-center gap-2 shrink-0">
-                    {savingPrefKey === item.key && (
+                    {prefBusy && (
                       <Spinner size="xs" className="text-emerald-600 dark:text-emerald-400" />
                     )}
                     <button
                       type="button"
-                      disabled={savingPrefKey === item.key}
+                      disabled={prefBusy}
                       onClick={() => void togglePref(item.key)}
                       aria-pressed={on}
                       className={`relative inline-flex h-6 w-11 shrink-0 items-center rounded-full transition-colors duration-200 cursor-pointer disabled:opacity-60 ${

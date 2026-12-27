@@ -2354,15 +2354,19 @@ def test_multi_tenant_saas_isolation_plan_gating_and_shared_routing(monkeypatch)
         assert t_res.json()[0]["store_code"] == "JIMMAROF"
         assert t_res.json()[0]["directory_visible"] is True
 
-        monkeypatch.setenv("QIDVENT_SYNC_SECRET", "sync_secret_99")
+        qid_partner_row = (
+            1, "qidvent", "Qidvent", "https://qidvent.com", "", "", "sync_secret_99",
+            26, "+2348072178062", "active", None,
+        )
         mock_cur.fetchone.side_effect = [
+            qid_partner_row,  # _resolve_partner_config
             None,   # user lookup -> create
             (15,),  # INSERT INTO whatsflow_users RETURNING id
             None,   # existing business by external_store_id
             (12, "NEWSHOP12", "professional", True, "active", True),  # INSERT business
         ]
         sync_res = client.post(
-            "/api/v1/internal/qidvent-sync",
+            "/api/v1/partners/qidvent/sync",
             json={
                 "external_store_id": "44",
                 "store_name": "New Shop",
@@ -2370,11 +2374,17 @@ def test_multi_tenant_saas_isolation_plan_gating_and_shared_routing(monkeypatch)
                 "owner_name": "New Owner",
                 "plan_tier": "professional",
             },
-            headers={"X-Qidvent-Sync-Secret": "sync_secret_99"},
+            headers={"X-Partner-Secret": "sync_secret_99"},
         )
         assert sync_res.status_code == 200
         assert sync_res.json()["business_id"] == 12
         assert sync_res.json()["ai_enabled"] is True
+        # Legacy hardcoded /api/v1/internal/qidvent-sync must remain removed (404)
+        legacy_sync = client.post(
+            "/api/v1/internal/qidvent-sync",
+            json={"external_store_id": "44", "store_name": "New Shop"},
+        )
+        assert legacy_sync.status_code == 404
 
         # 5. Shared-number WhatsApp router switches by #STORECODE and platform slug/name
         mock_cur.fetchone.side_effect = [(3,)]
@@ -2385,40 +2395,43 @@ def test_multi_tenant_saas_isolation_plan_gating_and_shared_routing(monkeypatch)
 
         mock_cur.fetchone.side_effect = [(1,)]
         routed_plat = api_mod._resolve_shared_whatsapp_business(
-            mock_cur, 1, True, "+2348099991111", "switch to qidvent"
+            mock_cur, 1, True, "+2348099991111", "switch to acme"
         )
         assert routed_plat == 1
 
         # 6. Multi-store switch prompt when staff/owner phone belongs to 2+ active stores
-        mock_cur.fetchone.side_effect = [None, ("Qidvent", "QIDVENT")]
+        mock_cur.fetchone.side_effect = [None, ("Acme Platform", "ACME")]
         mock_cur.fetchall.return_value = [(3, "Jim Marof", "JIMMAROF", "10"), (4, "Jim Fancy", "JIMFANCY", "11")]
         picker = api_mod._check_multi_store_switch_prompt(mock_cur, True, "+2348099991111", "Hello")
         assert picker is not None
-        assert "#JIMMAROF" in picker and "#JIMFANCY" in picker and "#QIDVENT" in picker
+        assert "#JIMMAROF" in picker and "#JIMFANCY" in picker and "#ACME" in picker
 
-        # 6b. Non-Qidvent direct clinic workspaces NEVER show #QIDVENT in picker
+        # 6b. Direct clinic workspaces NEVER show partner bot in picker
         mock_cur.fetchone.side_effect = [None]
         mock_cur.fetchall.return_value = [(25, "Apex Clinic Ikeja", "APEXIK", ""), (26, "Apex Clinic Lekki", "APEXLK", "")]
         direct_picker = api_mod._check_multi_store_switch_prompt(mock_cur, True, "+2348012345678", "Hello")
         assert direct_picker is not None
-        assert "#APEXIK" in direct_picker and "#APEXLK" in direct_picker and "QIDVENT" not in direct_picker
+        assert "#APEXIK" in direct_picker and "#APEXLK" in direct_picker and "ACME" not in direct_picker
 
-        # 7. Qidvent SSO ticket exchanges cleanly for Store Owner JWT (and blocks Starter/locked stores)
+        # 7. Generic Partner SSO ticket exchanges cleanly for Store Owner JWT
         import base64
         import time as _time
         claims = {"email": "owner@store.com", "external_store_id": "44", "exp": int(_time.time()) + 300}
         b64 = base64.urlsafe_b64encode(json.dumps(claims).encode("utf-8")).decode("ascii").rstrip("=")
         sig = hmac.new(b"sync_secret_99", b64.encode("ascii"), hashlib.sha256).hexdigest()
         mock_cur.fetchone.side_effect = [
+            qid_partner_row,
             (11, "owner@store.com", "Ada Owner", "store_owner", "active"),
             (1, "active"),
             (12,),
         ]
         mock_cur.fetchall.return_value = [(12, "New Shop", "professional", True, "active", "NEWSHOP12", 11)]
-        sso_res = client.post("/api/v1/auth/qidvent-sso", json={"token": f"{b64}.{sig}"})
+        sso_res = client.post("/api/v1/partners/qidvent/sso", json={"token": f"{b64}.{sig}"})
         assert sso_res.status_code == 200
         assert sso_res.json()["target_business_id"] == 12
         assert sso_res.json()["user"]["email"] == "owner@store.com"
+        # Legacy hardcoded /api/v1/auth/qidvent-sso must remain removed (404)
+        assert client.post("/api/v1/auth/qidvent-sso", json={"token": f"{b64}.{sig}"}).status_code == 404
 
 
 def test_widget_chat_endpoint_and_escalation_phone_limit(monkeypatch):
@@ -2439,7 +2452,7 @@ def test_widget_chat_endpoint_and_escalation_phone_limit(monkeypatch):
                 "reply": "Professional plan unlocks WhatsFlow AI!",
                 "assistant_name": "Lina",
                 "business_name": "Platform General AI",
-                "store_code": "QIDVENT",
+                "store_code": "PLATFORM",
             },
         ) as mock_w:
             w_res = client.post("/api/v1/widget/chat", json={"message": "Which plan has AI?"})
@@ -2447,18 +2460,34 @@ def test_widget_chat_endpoint_and_escalation_phone_limit(monkeypatch):
         assert w_res.json()["whatsapp_number"] == "2348072178062"
         mock_w.assert_called_once_with(1, "Which plan has AI?", [], "customer")
 
-        # 3. Store mode without X-Qidvent-Sync-Secret is rejected (403)
-        monkeypatch.setenv("QIDVENT_SYNC_SECRET", "sync_secret_99")
-        bad_store = client.post(
+        # 3. Store mode without partner_slug is rejected (400), and partner Store mode without X-Partner-Secret is rejected (403)
+        missing_partner = client.post(
             "/api/v1/widget/chat",
+            json={"message": "How many bulbs?", "mode": "store", "external_store_id": "44"},
+        )
+        assert missing_partner.status_code == 400
+
+        acme_partner_row = (
+            5, "acme", "Acme", "https://acme.example", "", "", "sync_secret_99",
+            70, "+2348072178062", "active", None,
+        )
+        mock_cur.fetchone.side_effect = [
+            acme_partner_row,
+            acme_partner_row,
+            (70, "Lina", "Acme Platform AI", "+2348072178062"),
+        ]
+        bad_store = client.post(
+            "/api/v1/partners/acme/widget/chat",
             json={"message": "How many bulbs?", "mode": "store", "external_store_id": "44"},
         )
         assert bad_store.status_code == 403
 
-        # 4. Store mode with valid secret works cleanly
+        # 4. Store mode with valid X-Partner-Secret works cleanly
         mock_cur.fetchone.side_effect = [
-            (1, "Lina", "Platform General AI", "+2348072178062"),
-            (12, "active", True),
+            acme_partner_row,
+            acme_partner_row,
+            (70, "Lina", "Acme Platform AI", "+2348072178062"),
+            (12, "active", True, ""),
         ]
         with patch(
             "api.handle_widget_chat",
@@ -2470,9 +2499,9 @@ def test_widget_chat_endpoint_and_escalation_phone_limit(monkeypatch):
             },
         ) as mock_ws:
             ok_store = client.post(
-                "/api/v1/widget/chat",
+                "/api/v1/partners/acme/widget/chat",
                 json={"message": "How many bulbs?", "mode": "store", "external_store_id": "44"},
-                headers={"X-Qidvent-Sync-Secret": "sync_secret_99"},
+                headers={"X-Partner-Secret": "sync_secret_99"},
             )
         assert ok_store.status_code == 200
         assert ok_store.json()["store_code"] == "NEWSHOP12"
@@ -2496,10 +2525,7 @@ def test_widget_chat_endpoint_and_escalation_phone_limit(monkeypatch):
 def test_qidvent_all_plan_sync_and_store_directory_privacy(monkeypatch):
     import sales_agent
 
-    monkeypatch.setenv("QIDVENT_SYNC_SECRET", "sync_secret_99")
-    monkeypatch.setenv("QIDVENT_API_URL", "https://qidvent.com")
-
-    class _FakeQidventResp:
+    class _FakePartnerResp:
         status_code = 200
 
         @staticmethod
@@ -2530,23 +2556,28 @@ def test_qidvent_all_plan_sync_and_store_directory_privacy(monkeypatch):
                 ],
             }
 
-    admin_tok = __import__("auth").create_user_token(1, "quadri@qidvent.com", "super_admin", "Quadri")
+    admin_tok = __import__("auth").create_user_token(1, "admin@whatsflow.ai", "super_admin", "Super Admin")
+    saasx_partner_row = (
+        9, "saasx", "SaaS X", "https://saasx.example", "", "", "sync_secret_99", 50, "", "active", None,
+    )
     with patch("api.ensure_schema_updates"), \
-         patch("api.httpx.get", return_value=_FakeQidventResp()), \
+         patch("api.httpx.get", return_value=_FakePartnerResp()), \
          patch("api.get_conn") as mock_conn:
         mock_cur = mock_conn.return_value.__enter__.return_value.cursor.return_value.__enter__.return_value
         mock_cur.fetchone.side_effect = [
+            saasx_partner_row,
             None, (51,), None, (101, "STARTER21", "starter", False, "active", True),
             None, (52,), None, (102, "SECRET22", "enterprise", True, "active", False),
         ]
         sync_res = client.post(
-            "/api/v1/admin/sync-qidvent",
+            "/api/v1/admin/partners/saasx/sync",
             headers={"Authorization": f"Bearer {admin_tok}"},
         )
     assert sync_res.status_code == 200
     assert sync_res.json()["synced"] == 2
+    assert client.post("/api/v1/admin/sync-qidvent", headers={"Authorization": f"Bearer {admin_tok}"}).status_code == 404
 
-    # Platform AI store directory tool hides directory_visible=False names and exposes hidden_count
+    # Generic Partner store directory helper hides directory_visible=False names and exposes hidden_count
     with patch("sales_agent.get_conn") as mock_sa_conn:
         mock_sa_cur = mock_sa_conn.return_value.__enter__.return_value.cursor.return_value.__enter__.return_value
         mock_sa_cur.fetchall.return_value = [
@@ -2554,7 +2585,7 @@ def test_qidvent_all_plan_sync_and_store_directory_privacy(monkeypatch):
             ("Secret Vault Shop", "SECRET22", True, False),
             ("Jim Marof", "JIMMAROF", True, True),
         ]
-        directory = sales_agent.list_registered_qidvent_stores()
+        directory = sales_agent._query_public_partner_stores("saasx")
 
     assert directory["public_count"] == 2
     assert directory["hidden_count"] == 1
@@ -3022,7 +3053,7 @@ def test_multi_partner_saas_connectors_no_env_isolation(monkeypatch):
     assert rot_res.json()["sync_secret"].startswith("wf_part_")
     assert rot_res.json()["sync_secret"] != partner_secret
 
-    # 6. Legacy /api/v1/widget/chat (mode=store) works via DB partner connector 'qidvent' with ZERO Render .env variables
+    # 6. Partner widget chat (mode=store) works via DB partner connector 'qidvent' with ZERO Render .env variables
     qid_row = (
         6, "qidvent", "Qidvent", "https://qidvent.com", "", "", "wf_part_qid_db_99", 71, "+2348072178062", "active", None
     )
@@ -3032,16 +3063,18 @@ def test_multi_partner_saas_connectors_no_env_isolation(monkeypatch):
     ):
         mock_cur = mock_conn.return_value.__enter__.return_value.cursor.return_value.__enter__.return_value
         mock_cur.fetchone.side_effect = [
-            (71, "Lina", "Qidvent Platform AI", "+2348072178062"),
             qid_row,
-            (3, "active", True),
+            qid_row,
+            (71, "Lina", "Qidvent Platform AI", "+2348072178062"),
+            (3, "active", True, ""),
         ]
         qid_db_chat = client.post(
-            "/api/v1/widget/chat",
+            "/api/v1/partners/qidvent/widget/chat",
             json={"message": "Stock check?", "mode": "store", "external_store_id": "3"},
-            headers={"X-Qidvent-Sync-Secret": "wf_part_qid_db_99"},
+            headers={"X-Partner-Secret": "wf_part_qid_db_99"},
         )
     assert qid_db_chat.status_code == 200
+    assert qid_db_chat.json()["partner_slug"] == "qidvent"
     assert qid_db_chat.json()["store_code"] == "JIMMAROF"
 
     # 7. Creating partner 'qidvent' reuses existing legacy Qidvent Platform Bot row (no UniqueViolation on store_code='QIDVENT')
@@ -3194,15 +3227,17 @@ def test_live_staff_promotion_auto_refresh_and_owner_phone_sync(monkeypatch):
     import api as api_mod
     import sales_agent
 
-    monkeypatch.setenv("QIDVENT_SYNC_SECRET", "sync_secret_99")
-    # 1. Partner store sync stores plan_expires_at and registers owner phone into whatsflow_staff
+    # 1. Generic partner store sync stores plan_expires_at and registers owner phone into whatsflow_staff
+    az_partner_row = (
+        11, "azpos", "AZ POS", "https://azpos.example", "", "", "sync_secret_99", 60, "", "active", None,
+    )
     with patch("api.ensure_schema_updates"), patch("api.get_conn") as mock_conn:
         mock_cur = mock_conn.return_value.__enter__.return_value.cursor.return_value.__enter__.return_value
         mock_cur.fetchone.side_effect = [
-            None, (88,), None, (70, "AZGROUP", "enterprise", True, "active", True),
+            az_partner_row, None, (88,), None, (70, "AZGROUP", "enterprise", True, "active", True),
         ]
         sync_res = client.post(
-            "/api/v1/internal/qidvent-sync",
+            "/api/v1/partners/azpos/sync",
             json={
                 "external_store_id": "70",
                 "store_name": "AZ Group of Company",
@@ -3212,7 +3247,7 @@ def test_live_staff_promotion_auto_refresh_and_owner_phone_sync(monkeypatch):
                 "plan_tier": "enterprise",
                 "plan_expires_at": "2027-01-10T00:00:00Z",
             },
-            headers={"X-Qidvent-Sync-Secret": "sync_secret_99"},
+            headers={"X-Partner-Secret": "sync_secret_99"},
         )
     assert sync_res.status_code == 200
     sql_calls = [(c[0][0], c[0][1] if len(c[0]) > 1 else None) for c in mock_cur.execute.call_args_list]
@@ -3464,7 +3499,8 @@ def test_public_store_products_browse_sanitization_and_partner_sync_sources():
     detail = body["detail"]
     assert "404" not in detail and "gemini-" not in detail and "secret stack" not in detail
     assert "Chat on WhatsApp" in detail
-    assert "404 NOT_FOUND" in (body.get("debug_error") or "")
+    assert "debug_error" not in body
+    assert "404" not in str(body) and "secret stack" not in str(body)
 
 
 def test_widget_rag_dict_formatting_owner_context_and_url_importer():
@@ -4896,6 +4932,103 @@ def test_business_portal_stores_sql_params_and_cors_500_safeguard():
     assert err_res.headers.get("access-control-allow-origin") == "*"
     assert "Something went wrong" in err_res.json().get("detail", "")
     assert "RuntimeError" not in err_res.text
+
+
+def test_phase1_to_3_security_rag_global_multi_turn_and_widget_hardening(monkeypatch):
+    """Regression coverage for Phase 1-3 fixes: global multi-turn KeyError, SSRF/PDF guards, webhook fail-closed, GCal HMAC state & widget disclosure."""
+    import auth as auth_mod
+    import catalog_rag
+    import sales_agent as sa
+
+    # 1. Global Mode 2nd+ turn reads m['content'] without crashing with KeyError('text')
+    global_hats = [
+        {
+            "business_id": 70,
+            "name": "Acme Platform AI",
+            "store_code": "ACME",
+            "is_platform_bot": True,
+            "is_super_admin": True,
+            "is_business_owner": False,
+            "partner_slug": "acme",
+            "role": "super_admin",
+            "preferred_ai_tone": "developer_technical",
+            "full_name": "Ada Dev",
+            "first_name": "Ada",
+            "branch_name": "",
+            "external_store_id": "",
+            "industry": "software_saas",
+        }
+    ]
+    fake_client = type(
+        "FakeClient",
+        (),
+        {
+            "models": type(
+                "FakeModels",
+                (),
+                {"generate_content": staticmethod(lambda **kw: type("R", (), {"text": "Turn 2 reply ready."})())},
+            )()
+        },
+    )()
+    fake_primary_biz = {"id": 70, "name": "Acme Platform AI", "industry": "software_saas"}
+    with patch("sales_agent.get_chat_context", return_value=(fake_primary_biz, [{"role": "user", "content": "Hi"}, {"role": "assistant", "content": "Hello Ada"}], [])), \
+         patch("sales_agent.client", fake_client), \
+         patch("sales_agent.save_conversation_turn", return_value="2026-12-27T10:00:00+00:00"):
+        g_out = sa.handle_global_whatsapp_message(70, "+2348012345678", "Show overview", global_hats)
+    assert g_out["global_mode"] is True
+    assert "Turn 2 reply ready." in g_out["reply"]
+
+    # 2. SSRF DNS rebinding protection rejects host resolving to loopback/metadata IPs
+    with patch("catalog_rag.socket.getaddrinfo", return_value=[(2, 1, 6, "", ("169.254.169.254", 0))]):
+        with pytest.raises(ValueError, match="private"):
+            catalog_rag._validate_public_http_url("https://metadata.attacker.com/latest")
+
+    # 3. Signed OAuth state & public voice call_token tampering rejected
+    signed = auth_mod.create_signed_state("gcal_oauth", {"business_id": 25}, ttl_seconds=600)
+    assert auth_mod.verify_signed_state(signed, "gcal_oauth") == {"business_id": 25}
+    assert auth_mod.verify_signed_state(signed, "wrong_purpose") is None
+    assert auth_mod.verify_signed_state(signed + "tamper", "gcal_oauth") is None
+
+    # 4. Fail-closed Twilio & Voice Worker webhooks when secrets are unset and not mocked inside request check
+    monkeypatch.setenv("TWILIO_AUTH_TOKEN", "")
+    monkeypatch.setenv("VOICE_WORKER_SECRET", "")
+    # Under PYTEST_CURRENT_TEST clear env bypass check via direct signature helper only when unset
+    monkeypatch.delenv("PYTEST_CURRENT_TEST", raising=False)
+    tw_blocked = client.post("/webhook/twilio", data={"From": "+2348011112222", "Body": "Hi"})
+    assert tw_blocked.status_code == 503
+    vw_blocked = client.post("/api/v1/voice/worker/call-complete", json={"business_id": 1, "call_id": 1})
+    assert vw_blocked.status_code == 503
+    monkeypatch.setenv("VOICE_WORKER_SECRET", "worker_secret_99")
+    vw_bad = client.post(
+        "/api/v1/voice/worker/call-complete",
+        json={"business_id": 1, "call_id": 1},
+        headers={"X-Voice-Worker-Key": "wrong_secret"},
+    )
+    assert vw_bad.status_code == 403
+
+    # 5. Widget config hides public_stores and whatsapp_number when disclosure policy disables them
+    with patch("api.ensure_schema_updates"), \
+         patch("api.get_conn") as mock_conn, \
+         patch("api._load_platform_bot_policy", return_value={"allowed_perms": {"share_onboarding_links"}, "hidden_rules": [], "ai_tone": "formal"}):
+        cur = mock_conn.return_value.__enter__.return_value.cursor.return_value.__enter__.return_value
+        cur.fetchone.side_effect = [
+            (1, "Lina", "Acme Platform AI", "+2348012345678", "ACME", "acme"),
+            ("", "", "Acme Platform AI", ""),
+        ]
+        cfg_hidden = client.get("/api/v1/widget/config")
+    assert cfg_hidden.status_code == 200
+    assert cfg_hidden.json()["public_stores"] == []
+    assert cfg_hidden.json()["whatsapp_number"] is None
+    assert cfg_hidden.json()["can_share_plans"] is False
+    assert cfg_hidden.json()["can_share_links"] is True
+
+    # 6. /embed/widget.js mounts safely on DOMContentLoaded and uses DOM APIs instead of innerHTML for WA picker
+    embed_body = client.get("/embed/widget.js").text
+    assert "aMain.innerHTML" not in embed_body
+    assert "DOMContentLoaded" in embed_body
+    assert "sendingByTab" in embed_body
+    assert "AbortController" in embed_body
+    assert 'data.widget_enabled === false' in embed_body
 
 
 

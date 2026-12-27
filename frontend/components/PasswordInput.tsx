@@ -13,40 +13,33 @@ export default function PasswordInput({
   disabled,
   preventAutofill = false,
   autoComplete,
-  readOnly,
-  onFocus,
-  onPointerDown,
+  style,
   ...props
 }: PasswordInputProps) {
   const [visible, setVisible] = useState(false);
-  const [armed, setArmed] = useState(!preventAutofill);
+
+  const maskStyle =
+    preventAutofill && !visible
+      ? ({ ...style, WebkitTextSecurity: "disc" } as React.CSSProperties)
+      : style;
 
   return (
     <div className={`relative ${wrapperClassName}`}>
       <input
         {...props}
-        type={visible ? "text" : "password"}
+        type={preventAutofill || visible ? "text" : "password"}
         disabled={disabled}
-        readOnly={readOnly ?? (preventAutofill && !armed)}
         autoComplete={preventAutofill ? autoComplete || "one-time-code" : autoComplete}
         data-lpignore={preventAutofill ? "true" : undefined}
         data-1p-ignore={preventAutofill ? "true" : undefined}
         data-bwignore={preventAutofill ? "true" : undefined}
         data-form-type={preventAutofill ? "other" : undefined}
-        onPointerDown={(e) => {
-          if (preventAutofill && !armed) setArmed(true);
-          onPointerDown?.(e);
-        }}
-        onFocus={(e) => {
-          if (preventAutofill && !armed) setArmed(true);
-          onFocus?.(e);
-        }}
+        style={maskStyle}
         className={`${className} pr-10`}
       />
       <button
         type="button"
         disabled={disabled}
-        tabIndex={-1}
         onClick={() => setVisible((prev) => !prev)}
         aria-label={visible ? "Hide value" : "Show value"}
         title={visible ? "Hide" : "Show"}

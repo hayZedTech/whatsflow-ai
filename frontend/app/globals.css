@@ -75,3 +75,14 @@ body {
   background-size: 200% 100%;
   animation: wf-shimmer 1.35s infinite linear;
 }
+
+@media (prefers-reduced-motion: reduce) {
+  body {
+    transition: none;
+  }
+  .animate-toast-in,
+  .animate-modal-pop,
+  .wf-shimmer {
+    animation: none;
+  }
+}

@@ -1086,6 +1086,10 @@ export default function SuperAdminPage() {
 
   async function handleCreateUser(e: React.FormEvent) {
     e.preventDefault();
+    if (newOwnerPhone.replace(/\D/g, "").length < 7) {
+      setErrorMsg("A valid WhatsApp phone number is required so WhatsFlow AI can recognize this user.");
+      return;
+    }
     setCreatingUser(true);
     setNotice("");
     setErrorMsg("");
@@ -1096,7 +1100,7 @@ export default function SuperAdminPage() {
         body: JSON.stringify({
           email: newOwnerEmail.trim(),
           full_name: newOwnerName.trim(),
-          phone: newOwnerPhone.trim() || undefined,
+          phone: newOwnerPhone.trim(),
           password: newOwnerPassword,
           role: newOwnerRole,
         }),
@@ -4847,7 +4851,7 @@ export default function SuperAdminPage() {
             </div>
 
             <div>
-              <label className="block text-[11px] font-bold mb-1">Phone Number (Optional)</label>
+              <label className="block text-[11px] font-bold mb-1">WhatsApp Phone Number *</label>
               <PhoneInput
                 value={newOwnerPhone}
                 onChange={(val) => setNewOwnerPhone(val)}
@@ -4855,6 +4859,9 @@ export default function SuperAdminPage() {
                 inputClassName="bg-gray-50 dark:bg-slate-800 border border-gray-300 dark:border-slate-700 rounded-xl px-3 py-2 text-xs"
                 selectClassName="bg-gray-50 dark:bg-slate-800 border border-gray-300 dark:border-slate-700 rounded-xl px-2 py-2 text-xs font-semibold shrink-0"
               />
+              <p className="mt-1 text-[10px] text-gray-500 dark:text-slate-400">
+                Required for WhatsApp AI recognition across all stores and businesses linked to this user.
+              </p>
             </div>
 
             <div className="grid sm:grid-cols-2 gap-3">

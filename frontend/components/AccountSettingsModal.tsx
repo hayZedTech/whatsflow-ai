@@ -64,6 +64,8 @@ export default function AccountSettingsModal({ open, onClose, onUpdated }: Accou
   const [pendingEmail, setPendingEmail] = useState<string | null>(null);
   const [fullName, setFullName] = useState("");
   const [phone, setPhone] = useState("");
+  const [initialPhone, setInitialPhone] = useState("");
+  const [extraPhones, setExtraPhones] = useState<string[]>([]);
   const [role, setRole] = useState("");
   const [avatarUrl, setAvatarUrl] = useState<string | null>(null);
   const [uploadingAvatar, setUploadingAvatar] = useState(false);
@@ -79,6 +81,7 @@ export default function AccountSettingsModal({ open, onClose, onUpdated }: Accou
   const [confirmPassword, setConfirmPassword] = useState("");
 
   const [prefs, setPrefs] = useState<NotificationPrefs>(DEFAULT_PREFS);
+  const [savedPrefs, setSavedPrefs] = useState<NotificationPrefs>(DEFAULT_PREFS);
 
   useEffect(() => {
     setAvatarFailed(false);
@@ -112,7 +115,14 @@ export default function AccountSettingsModal({ open, onClose, onUpdated }: Accou
         setEmail(d.email || "");
         setPendingEmail(d.pending_email || null);
         setFullName(d.full_name || "");
-        setPhone(d.phone || "");
+        const loadedPhone = d.phone || "";
+        setPhone(loadedPhone);
+        setInitialPhone(loadedPhone);
+        setExtraPhones(
+          Array.isArray(d.extra_phones)
+            ? d.extra_phones.filter((p: unknown): p is string => typeof p === "string" && p.trim().length > 0)
+            : []
+        );
         setRole(d.role || "");
         setAvatarUrl(d.avatar_url || null);
         setAvatarFailed(false);
@@ -179,9 +189,16 @@ export default function AccountSettingsModal({ open, onClose, onUpdated }: Accou
     }
   }
 
-  async function saveProfile(e: React.FormEvent) {
-    e.preventDefault();
+  async function performSaveProfile() {
     if (savingSection) return;
+    const primaryDigits = phone.replace(/\D/g, "");
+    const cleanExtras = Array.from(
+      new Set(
+        extraPhones
+          .map((p) => p.trim())
+          .filter((p) => p.replace(/\D/g, "").length >= 7 && p.replace(/\D/g, "") !== primaryDigits)
+      )
+    ).slice(0, 5);
     setSavingSection("profile");
     setNotice("");
     setError("");
@@ -189,10 +206,16 @@ export default function AccountSettingsModal({ open, onClose, onUpdated }: Accou
       const res = await apiFetch("/api/v1/account/profile", {
         method: "PATCH",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ full_name: fullName.trim(), phone: phone.trim() }),
+        body: JSON.stringify({
+          full_name: fullName.trim(),
+          phone: phone.trim(),
+          extra_phones: cleanExtras,
+        }),
       });
       const data = await res.json().catch(() => ({}));
       if (!res.ok) throw new Error(data.detail || "Failed saving profile.");
+      setInitialPhone(data.phone || phone.trim());
+      if (Array.isArray(data.extra_phones)) setExtraPhones(data.extra_phones);
       setNotice("Profile details updated cleanly.");
       if (onUpdated) await onUpdated();
     } catch (err) {
@@ -200,6 +223,29 @@ export default function AccountSettingsModal({ open, onClose, onUpdated }: Accou
     } finally {
       setSavingSection(null);
     }
+  }
+
+  async function saveProfile(e: React.FormEvent) {
+    e.preventDefault();
+    if (savingSection) return;
+    const primaryDigits = phone.replace(/\D/g, "");
+    if (primaryDigits.length < 7) {
+      setError("A valid primary WhatsApp phone number is required so WhatsFlow AI can recognize you.");
+      return;
+    }
+    const prevDigits = initialPhone.replace(/\D/g, "");
+    if (prevDigits && primaryDigits !== prevDigits) {
+      setConfirmDialog({
+        variant: "warning",
+        title: "Change Primary WhatsApp Number?",
+        message:
+          "Your WhatsApp phone number is what links your account, stores, businesses, and role to WhatsFlow's WhatsApp AI Brain. Changing your primary number will move AI recognition to the new number unless you keep the old number in Additional Phone Numbers below.",
+        confirmLabel: "Yes, Update Number",
+        onConfirm: performSaveProfile,
+      });
+      return;
+    }
+    await performSaveProfile();
   }
 
   async function requestEmailChange(e: React.FormEvent) {
@@ -261,7 +307,6 @@ export default function AccountSettingsModal({ open, onClose, onUpdated }: Accou
     }
   }
 
-  const [savedPrefs, setSavedPrefs] = useState<NotificationPrefs>(DEFAULT_PREFS);
   const prefsDirty = PREF_ITEMS.some((item) => Boolean(prefs[item.key]) !== Boolean(savedPrefs[item.key]));
 
   function togglePref(key: keyof NotificationPrefs) {
@@ -475,8 +520,13 @@ export default function AccountSettingsModal({ open, onClose, onUpdated }: Accou
                 className="w-full bg-gray-50 dark:bg-slate-800 border border-gray-300 dark:border-slate-700 rounded-xl px-3.5 py-2 text-sm text-gray-900 dark:text-white"
               />
             </div>
+            <div className="rounded-xl border border-amber-200 dark:border-amber-800/60 bg-amber-50/80 dark:bg-amber-950/30 p-3 text-[11px] leading-relaxed text-amber-900 dark:text-amber-200">
+              <span className="font-extrabold">WhatsApp AI Brain Recognition:</span> Your primary and additional WhatsApp phone numbers link your identity, roles, and all stores/businesses to the WhatsApp AI. Think carefully before changing an existing number.
+            </div>
             <div>
-              <label className="block text-xs font-bold text-gray-700 dark:text-slate-200 mb-1">Phone Number</label>
+              <label className="block text-xs font-bold text-gray-700 dark:text-slate-200 mb-1">
+                Primary WhatsApp Phone Number <span className="text-red-500">*</span>
+              </label>
               <PhoneInput
                 value={phone}
                 onChange={(val) => setPhone(val)}
@@ -484,6 +534,52 @@ export default function AccountSettingsModal({ open, onClose, onUpdated }: Accou
                 inputClassName="bg-gray-50 dark:bg-slate-800 border border-gray-300 dark:border-slate-700 rounded-xl px-3.5 py-2 text-sm text-gray-900 dark:text-white"
                 selectClassName="bg-gray-50 dark:bg-slate-800 border border-gray-300 dark:border-slate-700 rounded-xl px-2 py-2 text-xs font-semibold text-gray-900 dark:text-white shrink-0"
               />
+            </div>
+            <div className="space-y-2">
+              <div className="flex items-center justify-between gap-2">
+                <label className="block text-xs font-bold text-gray-700 dark:text-slate-200">
+                  Additional WhatsApp Phone Numbers (Optional, up to 5)
+                </label>
+                {extraPhones.length < 5 && (
+                  <button
+                    type="button"
+                    onClick={() => setExtraPhones((prev) => [...prev, ""])}
+                    className="text-[11px] font-extrabold text-emerald-700 dark:text-emerald-400 hover:underline cursor-pointer"
+                  >
+                    + Add Phone Number
+                  </button>
+                )}
+              </div>
+              {extraPhones.length === 0 ? (
+                <p className="text-[11px] text-gray-500 dark:text-slate-400">
+                  Add extra phone numbers if you message the WhatsApp AI from multiple lines.
+                </p>
+              ) : (
+                <div className="space-y-2">
+                  {extraPhones.map((ep, idx) => (
+                    <div key={idx} className="flex items-center gap-2">
+                      <div className="flex-1 min-w-0">
+                        <PhoneInput
+                          value={ep}
+                          onChange={(val) =>
+                            setExtraPhones((prev) => prev.map((item, i) => (i === idx ? val : item)))
+                          }
+                          placeholder="8012345678"
+                          inputClassName="bg-gray-50 dark:bg-slate-800 border border-gray-300 dark:border-slate-700 rounded-xl px-3 py-1.5 text-sm text-gray-900 dark:text-white"
+                          selectClassName="bg-gray-50 dark:bg-slate-800 border border-gray-300 dark:border-slate-700 rounded-xl px-2 py-1.5 text-xs font-semibold text-gray-900 dark:text-white shrink-0"
+                        />
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => setExtraPhones((prev) => prev.filter((_, i) => i !== idx))}
+                        className="px-2.5 py-1.5 rounded-lg text-[11px] font-bold text-red-600 dark:text-red-400 bg-red-50 dark:bg-red-950/30 hover:bg-red-100 dark:hover:bg-red-900/40 shrink-0 cursor-pointer"
+                      >
+                        Remove
+                      </button>
+                    </div>
+                  ))}
+                </div>
+              )}
             </div>
             <button
               type="submit"
@@ -660,7 +756,7 @@ export default function AccountSettingsModal({ open, onClose, onUpdated }: Accou
       </div>
       <ConfirmAlertModal
         dialog={confirmDialog}
-        busy={savingPrefs}
+        busy={savingPrefs || savingSection === "profile"}
         onClose={() => setConfirmDialog(null)}
         onConfirm={async () => {
           if (!confirmDialog) return;

@@ -713,22 +713,32 @@ def get_phone_workspace_hats(cur, phone: str, scoped_gateway_biz_id: int | None 
         cur.execute(
             """
             SELECT id, COALESCE(full_name, ''), COALESCE(phone, ''), LOWER(TRIM(COALESCE(role, 'store_owner'))),
-                   COALESCE(status, 'active'), COALESCE(preferred_ai_tone, '')
+                   COALESCE(status, 'active'), COALESCE(preferred_ai_tone, ''), COALESCE(extra_phones, '[]')
             FROM whatsflow_users
-            WHERE COALESCE(phone, '') <> ''
-              AND (phone = %s OR phone LIKE %s)
+            WHERE (COALESCE(phone, '') <> '' AND (phone = %s OR phone LIKE %s))
+               OR (COALESCE(extra_phones, '[]') <> '[]' AND extra_phones LIKE %s)
             ORDER BY id ASC
             """,
-            (norm, tail_pattern),
+            (norm, tail_pattern, tail_pattern),
         )
         user_rows = cur.fetchall() or []
     except Exception:
         user_rows = []
 
-    matched_users = [
-        u for u in user_rows
-        if normalize_phone(u[2]) == norm and (u[4] or "active").strip().lower() in ("active", "approved")
-    ]
+    def _user_matches_phone(row) -> bool:
+        if (row[4] or "active").strip().lower() not in ("active", "approved"):
+            return False
+        if normalize_phone(row[2]) == norm:
+            return True
+        try:
+            extras = json.loads((row[6] if len(row) > 6 else "[]") or "[]")
+            if isinstance(extras, list):
+                return any(normalize_phone(str(ep)) == norm for ep in extras if str(ep).strip())
+        except Exception:
+            pass
+        return False
+
+    matched_users = [u for u in user_rows if _user_matches_phone(u)]
     default_plat_row = None
     if any(u[3] in ("super_admin", "developer") for u in matched_users):
         try:
@@ -5179,7 +5189,8 @@ def handle_global_whatsapp_message(
         f"{hats_text}\n"
         f"{tone_rule}\n"
         "RULES:\n"
-        "1) Answer direct questions smoothly in Global Mode across platform-level admin questions (ONLY when get_platform_admin_overview is available) AND any stores listed under their managed stores (via list_my_managed_stores / query_my_managed_store).\n"
+        "1) Answer direct questions smoothly in Global Mode across platform-level admin questions (ONLY when get_platform_admin_overview is available) AND any stores listed under their personal managed stores (via list_my_managed_stores / query_my_managed_store).\n"
+        "1b) CLEARLY SEPARATE PERSONAL STORES VS PLATFORM STORES: When asked 'how many stores do I have', 'my stores', or 'what stores do I own', NEVER mix the user's personal owned/linked stores (list_my_managed_stores) with all client stores registered across WhatsFlow or partner platforms (get_platform_admin_overview / list_registered_partner_stores). List ONLY their personal owned/linked stores as 'Your Personal Stores', and if they are a Super Admin/Developer, explicitly offer the choice between checking their personal stores OR all platform-wide/client businesses and stores under WhatsFlow.\n"
         f"{biz_owner_rule}\n"
         "2) NEVER access or leak private sales, staff, or revenue data of any store that is NOT in the user's managed stores.\n"
         "3) If the user asks about public stores or partial store names (like 'AZ store' or 'stores on the platform'), use list_registered_partner_stores or search_public_stores.\n"

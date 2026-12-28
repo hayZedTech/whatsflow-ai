@@ -429,6 +429,7 @@ def _run_schema_ddl(conn) -> None:
         cur.execute("ALTER TABLE whatsflow_users ADD COLUMN IF NOT EXISTS created_by_user_id INTEGER DEFAULT NULL")
         cur.execute("ALTER TABLE whatsflow_users ADD COLUMN IF NOT EXISTS allowed_store_limit INTEGER NOT NULL DEFAULT 1")
         cur.execute("ALTER TABLE whatsflow_users ADD COLUMN IF NOT EXISTS phone TEXT DEFAULT ''")
+        cur.execute("ALTER TABLE whatsflow_users ADD COLUMN IF NOT EXISTS extra_phones TEXT DEFAULT '[]'")
         cur.execute("ALTER TABLE whatsflow_users ADD COLUMN IF NOT EXISTS email_verified BOOLEAN NOT NULL DEFAULT TRUE")
         cur.execute("ALTER TABLE whatsflow_users ADD COLUMN IF NOT EXISTS email_verify_token_hash TEXT DEFAULT NULL")
         cur.execute("ALTER TABLE whatsflow_users ADD COLUMN IF NOT EXISTS email_verify_expires_at TIMESTAMPTZ DEFAULT NULL")

@@ -186,6 +186,9 @@ export default function LockScreen({ isModal = false, onUnlocked, onCloseModal, 
         }
         void onUnlocked({ isSuperAdmin: Boolean(data.is_super_admin) });
       } else if (view === "signup") {
+        if (phone.replace(/\D/g, "").length < 7) {
+          throw new Error("A valid WhatsApp phone number is required so WhatsFlow AI can recognize you.");
+        }
         if (password !== confirmPassword) {
           throw new Error("Password and Confirm Password do not match.");
         }
@@ -393,7 +396,9 @@ export default function LockScreen({ isModal = false, onUnlocked, onCloseModal, 
 
         {view === "signup" && (
           <div>
-            <label className="block text-xs font-bold text-gray-700 dark:text-slate-100 mb-1">Phone Number</label>
+            <label className="block text-xs font-bold text-gray-700 dark:text-slate-100 mb-1">
+              WhatsApp Phone Number <span className="text-red-500">*</span>
+            </label>
             <PhoneInput
               value={phone}
               onChange={(val) => setPhone(val)}
@@ -401,6 +406,9 @@ export default function LockScreen({ isModal = false, onUnlocked, onCloseModal, 
               inputClassName="bg-gray-50 dark:bg-slate-800 border border-gray-300 dark:border-slate-700 text-gray-900 dark:text-white rounded-xl px-3.5 py-2.5 text-sm"
               selectClassName="bg-gray-50 dark:bg-slate-800 border border-gray-300 dark:border-slate-700 text-gray-900 dark:text-white rounded-xl px-2.5 py-2.5 text-xs font-semibold shrink-0"
             />
+            <p className="mt-1 text-[11px] text-gray-500 dark:text-slate-400">
+              Essential for WhatsFlow AI: this number links your account, roles, and all stores/businesses on WhatsApp.
+            </p>
           </div>
         )}
 

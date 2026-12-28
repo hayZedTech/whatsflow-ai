@@ -353,6 +353,7 @@ class ResetPasswordRequest(BaseModel):
 class AccountProfileUpdateRequest(BaseModel):
     full_name: str = Field(..., min_length=2)
     phone: str = Field(default="")
+    extra_phones: List[str] = Field(default_factory=list)
 
 
 class AccountEmailChangeRequest(BaseModel):
@@ -1407,6 +1408,11 @@ def register_user(payload: UserRegisterRequest, request: Request) -> dict:
     pw_hash = auth.hash_password(payload.password)
     clean_name = payload.full_name.strip() or clean_email.split("@", 1)[0]
     clean_phone = normalize_phone(payload.phone) if (payload.phone or "").strip() else ""
+    if not clean_phone or len(re.sub(r"\D", "", clean_phone)) < 7:
+        raise HTTPException(
+            status_code=400,
+            detail="A valid WhatsApp phone number is required so WhatsFlow AI can recognize your account and linked stores.",
+        )
     raw_verify_token = auth.generate_url_token()
     verify_hash = auth.hash_url_token(raw_verify_token)
     created_business = None
@@ -1795,7 +1801,7 @@ def get_my_account(actor: dict = Depends(auth.get_auth_actor)) -> dict:
             SELECT id, email, COALESCE(full_name, ''), COALESCE(phone, ''), role,
                    COALESCE(email_verified, TRUE), COALESCE(status, 'active'),
                    COALESCE(pending_email, ''), COALESCE(notification_prefs, '{}'),
-                   COALESCE(avatar_url, '')
+                   COALESCE(avatar_url, ''), COALESCE(extra_phones, '[]')
             FROM whatsflow_users WHERE id = %s
             """,
             (uid,),
@@ -1803,11 +1809,18 @@ def get_my_account(actor: dict = Depends(auth.get_auth_actor)) -> dict:
         row = cur.fetchone()
     if not row:
         raise HTTPException(status_code=404, detail="Account not found.")
+    try:
+        raw_extras = json.loads((row[10] if len(row) > 10 else "[]") or "[]")
+        if not isinstance(raw_extras, list):
+            raw_extras = []
+    except Exception:
+        raw_extras = []
     return {
         "id": row[0],
         "email": row[1],
         "full_name": row[2],
         "phone": row[3],
+        "extra_phones": [str(p) for p in raw_extras if str(p).strip()],
         "role": row[4],
         "email_verified": bool(row[5]),
         "status": row[6],
@@ -1826,19 +1839,41 @@ def update_my_profile(payload: AccountProfileUpdateRequest, actor: dict = Depend
     ensure_schema_updates()
     clean_name = payload.full_name.strip()
     clean_phone = normalize_phone(payload.phone) if (payload.phone or "").strip() else ""
+    if not clean_phone or len(re.sub(r"\D", "", clean_phone)) < 7:
+        raise HTTPException(
+            status_code=400,
+            detail="A valid primary WhatsApp phone number is required so WhatsFlow AI can recognize you.",
+        )
+    primary_digits = re.sub(r"\D", "", clean_phone)
+    clean_extras: List[str] = []
+    seen_digits = {primary_digits}
+    for raw_extra in payload.extra_phones or []:
+        if not isinstance(raw_extra, str) or not raw_extra.strip():
+            continue
+        norm_extra = normalize_phone(raw_extra.strip())
+        extra_digits = re.sub(r"\D", "", norm_extra)
+        if len(extra_digits) >= 7 and extra_digits not in seen_digits:
+            seen_digits.add(extra_digits)
+            clean_extras.append(norm_extra)
+            if len(clean_extras) >= 5:
+                break
     with get_conn() as conn, conn.cursor() as cur:
         cur.execute(
             """
             UPDATE whatsflow_users
-            SET full_name = %s, phone = %s
+            SET full_name = %s, phone = %s, extra_phones = %s
             WHERE id = %s
-            RETURNING email, full_name, phone, COALESCE(notification_prefs, '{}'), COALESCE(role, 'store_owner')
+            RETURNING email, full_name, phone, COALESCE(notification_prefs, '{}'), COALESCE(role, 'store_owner'), COALESCE(extra_phones, '[]')
             """,
-            (clean_name, clean_phone, uid),
+            (clean_name, clean_phone, json.dumps(clean_extras), uid),
         )
         row = cur.fetchone()
     if not row:
         raise HTTPException(status_code=404, detail="Account not found.")
+    try:
+        saved_extras = json.loads((row[5] if len(row) > 5 else "[]") or "[]")
+    except Exception:
+        saved_extras = clean_extras
     prefs = auth.parse_notification_prefs(row[3], role=row[4] if len(row) > 4 else "store_owner")
     if prefs.get("notify_account_security", False):
         email_service.send_account_activity_email(
@@ -1846,9 +1881,9 @@ def update_my_profile(payload: AccountProfileUpdateRequest, actor: dict = Depend
             row[1],
             "WhatsFlow AI profile updated",
             "Account Profile Updated",
-            f"Your profile details were updated cleanly (Name: {row[1]}, Phone: {row[2] or 'None'}).",
+            f"Your profile details were updated cleanly (Name: {row[1]}, Primary Phone: {row[2] or 'None'}, Additional Phones: {len(saved_extras)}).",
         )
-    return {"full_name": row[1], "phone": row[2], "email": row[0]}
+    return {"full_name": row[1], "phone": row[2], "extra_phones": saved_extras, "email": row[0]}
 
 
 @app.post("/api/v1/account/email-change", tags=["Account"], dependencies=[Depends(auth.require_owner)])
@@ -4765,6 +4800,11 @@ def create_admin_provisioned_user(
     pw_hash = auth.hash_password(payload.password)
     creator_id = actor.get("user_id")
     clean_phone = normalize_phone(payload.phone) if (payload.phone or "").strip() else ""
+    if not clean_phone or len(re.sub(r"\D", "", clean_phone)) < 7:
+        raise HTTPException(
+            status_code=400,
+            detail="A valid WhatsApp phone number is required when creating a user so WhatsFlow AI can recognize them.",
+        )
     created_store = None
     with get_conn() as conn, conn.cursor() as cur:
         cur.execute("SELECT id FROM whatsflow_users WHERE email = %s", (clean_email,))

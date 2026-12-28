@@ -885,7 +885,7 @@ def test_user_register_login_and_team_member(monkeypatch):
         ]
         reg_res = client.post(
             "/api/v1/auth/register",
-            json={"email": "owner@store.com", "password": "secret123", "full_name": "Ada Owner"},
+            json={"email": "owner@store.com", "password": "secret123", "full_name": "Ada Owner", "phone": "+2348012345678"},
         )
         assert reg_res.status_code == 200
         reg_body = reg_res.json()
@@ -2655,6 +2655,7 @@ def test_direct_non_qidvent_business_onboarding_and_isolation(monkeypatch):
                 "email": "hello@lagosrealty.ng",
                 "password": "password123",
                 "full_name": "Lagos Realty",
+                "phone": "+2348098765432",
                 "business_name": "Lagos Realty Group",
                 "industry": "real_estate",
             },

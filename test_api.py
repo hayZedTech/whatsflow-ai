@@ -5129,6 +5129,28 @@ def test_widget_developer_inquiry_lead_escalation():
     assert mock_wa.call_args[0][1] == "+2348072178062"
     assert "8091112233" in mock_wa.call_args[0][2]
 
+    # 4. Asking visitor to drop their phone number returns empty suggestions (no 'Enter my phone number' pill),
+    # while normal developer intro keeps suggestions
+    txt_no_pills, pills_empty = sa._extract_and_build_widget_suggestions(
+        "Yes, contact developer",
+        "Please drop your phone number and our development team will get back to you as soon as possible.\n[SUGGESTIONS: Enter my phone number | Contact support]",
+        True,
+        True,
+        "Qidvent",
+    )
+    assert pills_empty == []
+    assert "[SUGGESTIONS:" not in txt_no_pills
+
+    txt_with_pills, pills_dev = sa._extract_and_build_widget_suggestions(
+        "who is the developer?",
+        "Azeez Ololade Musa built the AI software. Would you like to contact the development team?\n[SUGGESTIONS: Yes, contact developer | Explore Qidvent plans]",
+        True,
+        True,
+        "Qidvent",
+    )
+    assert pills_dev == ["Yes, contact developer", "Explore Qidvent plans"]
+    assert "Azeez Ololade Musa" in txt_with_pills
+
 
 
 

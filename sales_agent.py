@@ -218,11 +218,18 @@ def _extract_and_build_widget_suggestions(
     if marker:
         parsed = _filter_pills([p.strip() for p in marker.group(1).split("|") if p.strip()])
         clean_reply = clean_reply[: marker.start()].strip()
+
+    rep_l = clean_reply.lower()
+    if re.search(
+        r"\b(?:drop|share|enter|provide|send|give)\b[^.?!\n]{0,45}\b(?:valid\s+)?(?:phone|whatsapp)\s*(?:number)?\b",
+        rep_l,
+    ):
+        return clean_reply, []
+
     if len(parsed) >= 2:
         return clean_reply, parsed[:3]
 
     msg_l = (incoming_text or "").lower().strip()
-    rep_l = clean_reply.lower()
     is_greeting = bool(
         re.fullmatch(
             r"(?i)\s*(hi|hello|hey|good\s+(morning|afternoon|evening)|hola|greetings|yo|sup|howdy)[!.\s]*",
@@ -5120,7 +5127,7 @@ def handle_widget_chat(
     dev_contact_rule = (
         f"DEVELOPER CONTACT & LEAD ESCALATION RULE:\n"
         f"- When a visitor asks who built the AI/software or asks about the developer ({dev_name_clean}), share ONLY {dev_name_clean} (never reveal personal email, phone, or private details) and immediately ask: \"Would you like to contact the development team?\" (include \"Yes, contact developer\" in your [SUGGESTIONS: ...]).\n"
-        "- If they say yes or ask to contact him / the development team WITHOUT having dropped their phone number yet, NEVER share the developer's phone number or email. Instead reply cleanly: \"Please drop your phone number and our development team will get back to you as soon as possible.\"\n"
+        "- If they say yes or ask to contact him / the development team WITHOUT having dropped their phone number yet, NEVER share the developer's phone number or email. Instead reply cleanly: \"Please drop your phone number and our development team will get back to you as soon as possible.\" Do NOT include [SUGGESTIONS: ...] on this phone-request reply.\n"
         "- As soon as the visitor provides their phone number in the chat, IMMEDIATELY call escalate_developer_lead(visitor_phone=..., reason_summary=..., visitor_name=...) so their phone number and inquiry are escalated to the developer on WhatsApp right away, then thank them and confirm our development team will reach out shortly.\n"
         if can_escalate_dev_lead
         else ""

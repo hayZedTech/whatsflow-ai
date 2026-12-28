@@ -920,6 +920,35 @@ def test_user_register_login_and_team_member(monkeypatch):
         assert mem_res.json()["email"] == "agent@store.com"
 
 
+def test_account_profile_multi_phone_update():
+    import auth
+
+    tok = auth.create_user_token(1, "azeez@test.com", "super_admin", "Azeez")
+    with patch("api.ensure_schema_updates"), patch("api.get_conn") as mock_conn:
+        mock_cur = mock_conn.return_value.__enter__.return_value.cursor.return_value.__enter__.return_value
+        mock_cur.fetchone.return_value = (
+            "azeez@test.com",
+            "Azeez",
+            "+2348012345678",
+            "{}",
+            "super_admin",
+            '["+2348099999999"]',
+        )
+        res = client.patch(
+            "/api/v1/account/profile",
+            json={
+                "full_name": "Azeez",
+                "phone": "+234 801 234 5678",
+                "extra_phones": ["+234 809 999 9999", "+234 801 234 5678"],
+            },
+            headers={"Authorization": f"Bearer {tok}"},
+        )
+        assert res.status_code == 200
+        body = res.json()
+        assert body["phone"] == "+2348012345678"
+        assert body["extra_phones"] == ["+2348099999999"]
+
+
 def test_live_business_api_isolation_and_test_endpoint():
     import sales_agent
 

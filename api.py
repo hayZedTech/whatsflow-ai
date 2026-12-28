@@ -353,7 +353,7 @@ class ResetPasswordRequest(BaseModel):
 class AccountProfileUpdateRequest(BaseModel):
     full_name: str = Field(..., min_length=2)
     phone: str = Field(default="")
-    extra_phones: List[str] = Field(default_factory=list)
+    extra_phones: list[str] = Field(default_factory=list)
 
 
 class AccountEmailChangeRequest(BaseModel):
@@ -1845,7 +1845,7 @@ def update_my_profile(payload: AccountProfileUpdateRequest, actor: dict = Depend
             detail="A valid primary WhatsApp phone number is required so WhatsFlow AI can recognize you.",
         )
     primary_digits = re.sub(r"\D", "", clean_phone)
-    clean_extras: List[str] = []
+    clean_extras: list[str] = []
     seen_digits = {primary_digits}
     for raw_extra in payload.extra_phones or []:
         if not isinstance(raw_extra, str) or not raw_extra.strip():

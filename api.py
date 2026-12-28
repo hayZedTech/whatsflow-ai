@@ -2366,6 +2366,7 @@ async def partner_widget_chat_reply(
     partner_slug: str,
     payload: WidgetChatRequest,
     request: Request,
+    background_tasks: BackgroundTasks = None,
     x_partner_secret: Optional[str] = Header(default=None),
 ) -> dict:
     """Handle dual-mode (Platform AI / logged-in tenant Store AI) chat widget requests for ANY Partner SaaS."""
@@ -2433,6 +2434,13 @@ async def partner_widget_chat_reply(
             exc,
             "I'm having a quick connection hiccup right now. Please try again in a moment or click 'Chat on WhatsApp' below for instant help.",
         )
+
+    esc_alert = out.pop("escalation_alert", None)
+    if esc_alert:
+        if background_tasks is not None:
+            background_tasks.add_task(_dispatch_escalation_whatsapp, {"escalation_alert": esc_alert})
+        else:
+            _dispatch_escalation_whatsapp({"escalation_alert": esc_alert})
 
     return {
         **out,
@@ -2588,6 +2596,7 @@ def get_public_widget_config(
 async def widget_chat_reply(
     payload: WidgetChatRequest,
     request: Request,
+    background_tasks: BackgroundTasks = None,
     x_partner_secret: Optional[str] = Header(default=None),
 ) -> dict:
     """Handle embedded web chat widget requests (strictly isolated per business embed key, Store AI, or Platform AI)."""
@@ -2597,6 +2606,7 @@ async def widget_chat_reply(
             payload.partner_slug.strip(),
             payload,
             request,
+            background_tasks=background_tasks,
             x_partner_secret=x_partner_secret,
         )
     client_ip = auth.extract_client_ip(request)
@@ -2682,6 +2692,13 @@ async def widget_chat_reply(
             exc,
             "I'm having a quick connection hiccup right now. Please try again in a moment or click 'Chat on WhatsApp' below for instant help.",
         )
+
+    esc_alert = out.pop("escalation_alert", None)
+    if esc_alert:
+        if background_tasks is not None:
+            background_tasks.add_task(_dispatch_escalation_whatsapp, {"escalation_alert": esc_alert})
+        else:
+            _dispatch_escalation_whatsapp({"escalation_alert": esc_alert})
 
     return {
         **out,

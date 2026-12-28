@@ -5061,6 +5061,75 @@ def test_phase1_to_3_security_rag_global_multi_turn_and_widget_hardening(monkeyp
     assert 'data.widget_enabled === false' in embed_body
 
 
+def test_widget_developer_inquiry_lead_escalation():
+    import sales_agent as sa
+
+    # 1. Invalid phone rejected cleanly
+    bad = sa._create_developer_lead_escalation("Qidvent Desk", "123", "Wants to contact developer")
+    assert bad["ok"] is False
+
+    # 2. Valid visitor phone builds alert for standalone WhatsFlow Platform AI / developer without leaking
+    with patch("sales_agent.get_conn") as mock_sa_conn:
+        cur = mock_sa_conn.return_value.__enter__.return_value.cursor.return_value.__enter__.return_value
+        cur.fetchone.side_effect = [
+            (138, "1555260094339049", "+2348072178062"),
+            (555,),
+        ]
+        good = sa._create_developer_lead_escalation(
+            "Qidvent Desk",
+            "08091112233",
+            "Asked about the developer and requested callback",
+            visitor_name="Tunde",
+        )
+    assert good["ok"] is True
+    assert good["forwarded_to_developer"] is True
+    assert good["visitor_phone"].endswith("8091112233")
+    assert good["escalation_alert"]["target_phones"] == ["+2348072178062"]
+    assert good["escalation_alert"]["whatsapp_phone_id"] == "1555260094339049"
+
+    # 3. Widget HTTP endpoint dispatches escalation alert via WhatsApp and strips escalation_alert from response JSON
+    fake_out = {
+        "reply": "Thank you! Our development team will reach out to +08091112233 as soon as possible.",
+        "assistant_name": "Lina",
+        "business_name": "Qidvent",
+        "chatbox_display_name": "Qidvent Desk",
+        "logo_url": None,
+        "brand_initials": "QD",
+        "suggestions": ["Explore Qidvent plans"],
+        "store_code": "QIDVENT",
+        "escalation_alert": good["escalation_alert"],
+    }
+    with patch("api.ensure_schema_updates"), \
+         patch("api.get_conn") as mock_conn, \
+         patch("api._resolve_partner_config", return_value={"status": "active", "sync_secret": "s", "widget_enabled": True}), \
+         patch("api._resolve_partner_widget_bot", return_value=(26, "Lina", "Qidvent Platform AI", "2349031610338")), \
+         patch("api.handle_widget_chat", return_value=dict(fake_out)), \
+         patch("api.send_whatsapp_cloud_reply", return_value=True) as mock_wa:
+        _ = mock_conn
+        res = client.post(
+            "/api/v1/widget/chat",
+            json={
+                "partner_slug": "qidvent",
+                "mode": "platform",
+                "message": "08091112233",
+                "history": [
+                    {"role": "user", "content": "who is the developer?"},
+                    {"role": "assistant", "content": "Azeez Ololade Musa built the AI software. Would you like to contact the development team?"},
+                    {"role": "user", "content": "Yes"},
+                    {"role": "assistant", "content": "Please drop your phone number and our development team will get back to you as soon as possible."},
+                ],
+            },
+        )
+    assert res.status_code == 200
+    body = res.json()
+    assert "escalation_alert" not in body
+    assert "8091112233" in body["reply"]
+    mock_wa.assert_called_once()
+    assert mock_wa.call_args[0][0] == "1555260094339049"
+    assert mock_wa.call_args[0][1] == "+2348072178062"
+    assert "8091112233" in mock_wa.call_args[0][2]
+
+
 
 
 

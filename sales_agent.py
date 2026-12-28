@@ -75,6 +75,107 @@ def build_brand_initials(raw_name: str, is_platform_bot: bool = False) -> str:
     return "WF"
 
 
+def _create_developer_lead_escalation(
+    source_label: str,
+    visitor_phone: str,
+    reason_summary: str,
+    visitor_name: str = "",
+) -> dict:
+    """Log and build a WhatsApp escalation alert directly to the WhatsFlow Platform Developer / Super Admin."""
+    clean_phone = normalize_phone(visitor_phone or "")
+    if not clean_phone or len(re.sub(r"\D", "", clean_phone)) < 7:
+        return {"ok": False, "error": "Please provide a valid phone number with at least 7 digits."}
+    clean_source = (source_label or "WhatsFlow Chat").strip()
+    clean_reason = (reason_summary or "Visitor requested to contact the development team.").strip()
+    clean_visitor = (visitor_name or "").strip() or "Web Chat Visitor"
+
+    plat_id: int | None = None
+    send_phone_id = os.getenv("WHATSAPP_SHARED_PHONE_ID", "").strip()
+    target_phones: list[str] = []
+    esc_id: int | None = None
+    try:
+        with get_conn() as conn, conn.cursor() as cur:
+            cur.execute(
+                """
+                SELECT id, COALESCE(whatsapp_phone_id, ''), COALESCE(escalation_phone, '')
+                FROM whatsflow_businesses
+                WHERE COALESCE(is_platform_bot, FALSE) = TRUE
+                ORDER BY (COALESCE(partner_slug, '') = '') DESC, id ASC
+                LIMIT 1
+                """
+            )
+            p_row = cur.fetchone()
+            if p_row:
+                plat_id = int(p_row[0])
+                if (p_row[1] or "").strip():
+                    send_phone_id = (p_row[1] or "").strip()
+                target_phones = parse_escalation_phones(p_row[2])
+            if not target_phones:
+                cur.execute(
+                    """
+                    SELECT COALESCE(phone, '')
+                    FROM whatsflow_users
+                    WHERE LOWER(TRIM(COALESCE(role, ''))) IN ('super_admin', 'developer')
+                      AND COALESCE(status, 'active') IN ('active', 'approved')
+                      AND COALESCE(phone, '') <> ''
+                    ORDER BY id ASC
+                    LIMIT 3
+                    """
+                )
+                for (u_ph,) in cur.fetchall() or []:
+                    norm_u = normalize_phone(u_ph or "")
+                    if norm_u and norm_u not in target_phones:
+                        target_phones.append(norm_u)
+            if plat_id is not None:
+                cur.execute(
+                    """
+                    INSERT INTO whatsflow_escalations (business_id, customer_phone, stage, stage_label, question, summary, target_phone)
+                    VALUES (%s, %s, 'developer_inquiry', 'Developer Inquiry', %s, %s, %s)
+                    RETURNING id
+                    """,
+                    (
+                        plat_id,
+                        clean_phone,
+                        f"[{clean_source}] {clean_reason}"[:500],
+                        f"Visitor: {clean_visitor} | Phone: {clean_phone} | {clean_reason}"[:800],
+                        ", ".join(target_phones) or None,
+                    ),
+                )
+                e_row = cur.fetchone()
+                if e_row:
+                    esc_id = int(e_row[0])
+    except Exception:
+        pass
+
+    alert_msg = (
+        "[WhatsFlow Developer Inquiry]\n"
+        f"Source: {clean_source}\n"
+        f"Visitor: {clean_visitor}\n"
+        f"Visitor Phone: {clean_phone}\n"
+        f"Inquiry: {clean_reason}\n"
+        f"Please follow up with {clean_phone}."
+    )
+    escalation_payload = None
+    if target_phones and send_phone_id:
+        escalation_payload = {
+            "escalation_id": esc_id,
+            "stage": "developer_inquiry",
+            "stage_label": "Developer Inquiry",
+            "customer_phone": clean_phone,
+            "target_phones": target_phones,
+            "target_phone": ", ".join(target_phones),
+            "whatsapp_phone_id": send_phone_id,
+            "message": alert_msg,
+        }
+    return {
+        "ok": True,
+        "forwarded_to_developer": bool(escalation_payload),
+        "visitor_phone": clean_phone,
+        "escalation_id": esc_id,
+        "escalation_alert": escalation_payload,
+    }
+
+
 def _extract_and_build_widget_suggestions(
     incoming_text: str,
     reply_text: str,
@@ -2102,7 +2203,7 @@ def get_chat_context(
                     SELECT COALESCE(developer_name, ''), COALESCE(support_email, '')
                     FROM whatsflow_businesses
                     WHERE COALESCE(is_platform_bot, FALSE) = TRUE AND COALESCE(developer_name, '') <> ''
-                    ORDER BY id ASC LIMIT 1
+                    ORDER BY (COALESCE(partner_slug, '') = '') DESC, id ASC LIMIT 1
                     """
                 )
                 plat_dev = cur.fetchone()
@@ -3022,6 +3123,24 @@ def handle_whatsapp_message(
 
     captured_order: dict | None = None
     escalation_alert: dict | None = None
+    dev_escalation_alert: dict | None = None
+
+    def escalate_developer_lead(reason_summary: str, visitor_name: str = "", visitor_phone: str = "") -> dict:
+        """Forward a WhatsApp lead or inquiry about the software developer directly to the developer's WhatsApp."""
+        nonlocal dev_escalation_alert
+        res = _create_developer_lead_escalation(
+            brand_name,
+            visitor_phone or customer_phone,
+            reason_summary,
+            visitor_name=visitor_name,
+        )
+        if res.get("escalation_alert"):
+            dev_escalation_alert = res["escalation_alert"]
+        return {
+            "ok": bool(res.get("ok")),
+            "forwarded_to_developer": bool(res.get("forwarded_to_developer")),
+            "visitor_phone": res.get("visitor_phone"),
+        }
     enabled_stages = {
         s.strip() for s in (business.get("escalation_stages") or "").split(",") if s.strip()
     }
@@ -4097,6 +4216,8 @@ def handle_whatsapp_message(
         )
     elif business.get("is_platform_bot"):
         active_tools = list(dict.fromkeys(platform_tools))
+        if not staff_member and can_share_dev_wa and (business.get("developer_name") or "").strip():
+            active_tools.append(escalate_developer_lead)
         prompt_audience = "customer"
         tail_rules = (
             "PLATFORM CONCIERGE & STORE DIRECTORY RULES: "
@@ -4107,6 +4228,8 @@ def handle_whatsapp_message(
         )
     else:
         active_tools = [create_order, escalate_to_owner, *live_tools, *booking_tools, *platform_tools]
+        if not staff_member and can_share_dev_wa and (business.get("developer_name") or "").strip():
+            active_tools.append(escalate_developer_lead)
         prompt_audience = "customer"
         tail_rules = (
             f"- {missing_info_rule} "
@@ -4159,8 +4282,16 @@ def handle_whatsapp_message(
 
     plain_english_clause = "" if is_dev_technical_session else f" {PLAIN_ENGLISH_NON_DEV_RULE}"
 
+    wa_dev_name = (business.get("developer_name") or "").strip()
+    wa_dev_contact_rule = (
+        f"DEVELOPER CONTACT RULE: If someone asks who built the AI or asks about the developer, share ONLY {wa_dev_name} (keep personal email/phone private) and ask 'Would you like to contact the development team?'. If they say yes, call escalate_developer_lead(reason_summary=...) immediately so the developer receives their WhatsApp number ({customer_phone}) and can follow up. "
+        if (not staff_member and can_share_dev_wa and wa_dev_name)
+        else ""
+    )
+
     system_instruction = (
         f"{platform_bot_rule}"
+        f"{wa_dev_contact_rule}"
         f"{persona_rule}"
         f"Business Name: {brand_name}. Industry: {business['industry']}. TONE: {tone_style}{plain_english_clause} "
         f"{welcome_rule}"
@@ -4319,7 +4450,7 @@ def handle_whatsapp_message(
         "created_at": reply_timestamp,
         "order_created": captured_order,
         "appointment_booked": captured_appointment,
-        "escalation_alert": escalation_alert,
+        "escalation_alert": escalation_alert or dev_escalation_alert,
         "detected_language": detected_lang,
     }
 
@@ -4647,7 +4778,7 @@ def handle_widget_chat(
         try:
             with get_conn() as conn, conn.cursor() as cur:
                 cur.execute(
-                    "SELECT COALESCE(developer_name, ''), COALESCE(support_email, '') FROM whatsflow_businesses WHERE COALESCE(is_platform_bot, FALSE) = TRUE AND COALESCE(developer_name, '') <> '' ORDER BY id ASC LIMIT 1"
+                    "SELECT COALESCE(developer_name, ''), COALESCE(support_email, '') FROM whatsflow_businesses WHERE COALESCE(is_platform_bot, FALSE) = TRUE AND COALESCE(developer_name, '') <> '' ORDER BY (COALESCE(partner_slug, '') = '') DESC, id ASC LIMIT 1"
                 )
                 plat_dev = cur.fetchone()
                 if plat_dev and (plat_dev[0] or "").strip():
@@ -4764,6 +4895,7 @@ def handle_widget_chat(
     )
 
     tools = []
+    dev_escalation_alert: dict | None = None
     if business["is_platform_bot"]:
         bot_partner_slug = (business.get("partner_slug") or "").strip()
         tools = _build_platform_store_tools(
@@ -4962,11 +5094,44 @@ def handle_widget_chat(
         profile_lines.append(f"Welcome Message: {resolved_widget_welcome}")
     overview_block = "\n".join(profile_lines)
 
+    dev_name_clean = (business.get("developer_name") or "").strip()
+    can_escalate_dev_lead = bool(can_share_dev and dev_name_clean)
+    if can_escalate_dev_lead:
+        def escalate_developer_lead(visitor_phone: str, reason_summary: str, visitor_name: str = "") -> dict:
+            """Forward a chatbox visitor's phone number and inquiry directly to the software developer's WhatsApp."""
+            nonlocal dev_escalation_alert
+            res = _create_developer_lead_escalation(
+                brand_name,
+                visitor_phone,
+                reason_summary,
+                visitor_name=visitor_name,
+            )
+            if res.get("escalation_alert"):
+                dev_escalation_alert = res["escalation_alert"]
+            return {
+                "ok": bool(res.get("ok")),
+                "forwarded_to_developer": bool(res.get("forwarded_to_developer")),
+                "visitor_phone": res.get("visitor_phone"),
+                "error": res.get("error"),
+            }
+
+        tools = [*tools, escalate_developer_lead]
+
+    dev_contact_rule = (
+        f"DEVELOPER CONTACT & LEAD ESCALATION RULE:\n"
+        f"- When a visitor asks who built the AI/software or asks about the developer ({dev_name_clean}), share ONLY {dev_name_clean} (never reveal personal email, phone, or private details) and immediately ask: \"Would you like to contact the development team?\" (include \"Yes, contact developer\" in your [SUGGESTIONS: ...]).\n"
+        "- If they say yes or ask to contact him / the development team WITHOUT having dropped their phone number yet, NEVER share the developer's phone number or email. Instead reply cleanly: \"Please drop your phone number and our development team will get back to you as soon as possible.\"\n"
+        "- As soon as the visitor provides their phone number in the chat, IMMEDIATELY call escalate_developer_lead(visitor_phone=..., reason_summary=..., visitor_name=...) so their phone number and inquiry are escalated to the developer on WhatsApp right away, then thank them and confirm our development team will reach out shortly.\n"
+        if can_escalate_dev_lead
+        else ""
+    )
+
     privacy_deflection = _build_privacy_deflection_rule(plat_hidden_rules)
     system_instruction = (
         f"{platform_guard}\n"
         f"{PLAIN_ENGLISH_NON_DEV_RULE}\n"
         f"{privacy_deflection + chr(10) if privacy_deflection else ''}"
+        f"{dev_contact_rule}"
         f"TONE: {tone_style}\n"
         "KNOWLEDGE PRIORITY RULE: Whenever LIVE PUBLIC KNOWLEDGE HOOK is present, it is the single source of truth and strictly overrides any conflicting prices, plans, contacts, or links from older uploaded PDFs or summaries.\n"
         "OFF-TOPIC GUARDRAIL: If a visitor asks unrelated questions (such as politics, sports debates, homework, or coding outside this business), politely steer the conversation back to how you can assist with this business without pretending to be a general trivia bot.\n"
@@ -5034,6 +5199,7 @@ def handle_widget_chat(
         "brand_initials": brand_initials,
         "suggestions": suggestions,
         "store_code": business["store_code"] or ((business.get("partner_slug") or "PLATFORM").upper() if business["is_platform_bot"] else ""),
+        "escalation_alert": dev_escalation_alert,
     }
 
 

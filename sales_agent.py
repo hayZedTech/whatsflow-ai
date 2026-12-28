@@ -77,17 +77,28 @@ def build_brand_initials(raw_name: str, is_platform_bot: bool = False) -> str:
 
 def _create_developer_lead_escalation(
     source_label: str,
-    visitor_phone: str,
-    reason_summary: str,
+    visitor_phone: str = "",
+    reason_summary: str = "",
     visitor_name: str = "",
+    visitor_email: str = "",
 ) -> dict:
     """Log and build a WhatsApp escalation alert directly to the WhatsFlow Platform Developer / Super Admin."""
-    clean_phone = normalize_phone(visitor_phone or "")
-    if not clean_phone or len(re.sub(r"\D", "", clean_phone)) < 7:
-        return {"ok": False, "error": "Please provide a valid phone number with at least 7 digits."}
+    raw_contact = (visitor_phone or "").strip()
+    raw_email = (visitor_email or "").strip().lower()
+    if not raw_email and "@" in raw_contact:
+        raw_email = raw_contact.lower()
+        raw_contact = ""
+
+    clean_phone = re.sub(r"\s+", " ", raw_contact).strip() if raw_contact else ""
+    has_valid_phone = bool(clean_phone and len(re.sub(r"\D", "", clean_phone)) >= 7)
+    has_valid_email = bool(raw_email and "@" in raw_email and "." in raw_email.split("@", 1)[-1])
+    if not has_valid_phone and not has_valid_email:
+        return {"ok": False, "error": "Please provide a valid phone/WhatsApp number or email address."}
+
     clean_source = (source_label or "WhatsFlow Chat").strip()
     clean_reason = (reason_summary or "Visitor requested to contact the development team.").strip()
     clean_visitor = (visitor_name or "").strip() or "Web Chat Visitor"
+    contact_identifier = clean_phone if has_valid_phone else raw_email
 
     plat_id: int | None = None
     send_phone_id = os.getenv("WHATSAPP_SHARED_PHONE_ID", "").strip()
@@ -127,6 +138,11 @@ def _create_developer_lead_escalation(
                     if norm_u and norm_u not in target_phones:
                         target_phones.append(norm_u)
             if plat_id is not None:
+                contact_parts = []
+                if has_valid_phone:
+                    contact_parts.append(f"Phone: {clean_phone}")
+                if has_valid_email:
+                    contact_parts.append(f"Email: {raw_email}")
                 cur.execute(
                     """
                     INSERT INTO whatsflow_escalations (business_id, customer_phone, stage, stage_label, question, summary, target_phone)
@@ -135,9 +151,9 @@ def _create_developer_lead_escalation(
                     """,
                     (
                         plat_id,
-                        clean_phone,
+                        contact_identifier,
                         f"[{clean_source}] {clean_reason}"[:500],
-                        f"Visitor: {clean_visitor} | Phone: {clean_phone} | {clean_reason}"[:800],
+                        f"Visitor: {clean_visitor} | {' | '.join(contact_parts)} | {clean_reason}"[:800],
                         ", ".join(target_phones) or None,
                     ),
                 )
@@ -147,13 +163,18 @@ def _create_developer_lead_escalation(
     except Exception:
         pass
 
+    contact_lines = []
+    if has_valid_phone:
+        contact_lines.append(f"Visitor Phone/WhatsApp: {clean_phone}")
+    if has_valid_email:
+        contact_lines.append(f"Visitor Email: {raw_email}")
     alert_msg = (
         "[WhatsFlow Developer Inquiry]\n"
         f"Source: {clean_source}\n"
         f"Visitor: {clean_visitor}\n"
-        f"Visitor Phone: {clean_phone}\n"
+        + "\n".join(contact_lines) + "\n"
         f"Inquiry: {clean_reason}\n"
-        f"Please follow up with {clean_phone}."
+        f"Please follow up with {contact_identifier}."
     )
     escalation_payload = None
     if target_phones and send_phone_id:
@@ -161,7 +182,7 @@ def _create_developer_lead_escalation(
             "escalation_id": esc_id,
             "stage": "developer_inquiry",
             "stage_label": "Developer Inquiry",
-            "customer_phone": clean_phone,
+            "customer_phone": contact_identifier,
             "target_phones": target_phones,
             "target_phone": ", ".join(target_phones),
             "whatsapp_phone_id": send_phone_id,
@@ -170,7 +191,8 @@ def _create_developer_lead_escalation(
     return {
         "ok": True,
         "forwarded_to_developer": bool(escalation_payload),
-        "visitor_phone": clean_phone,
+        "visitor_phone": clean_phone if has_valid_phone else "",
+        "visitor_email": raw_email if has_valid_email else "",
         "escalation_id": esc_id,
         "escalation_alert": escalation_payload,
     }
@@ -221,7 +243,7 @@ def _extract_and_build_widget_suggestions(
 
     rep_l = clean_reply.lower()
     if re.search(
-        r"\b(?:drop|share|enter|provide|send|give)\b[^.?!\n]{0,45}\b(?:valid\s+)?(?:phone|whatsapp)\s*(?:number)?\b",
+        r"\b(?:drop|share|enter|provide|send|give)\b[^.?!\n]{0,65}\b(?:(?:valid\s+)?(?:phone|whatsapp)\s*(?:number)?|email(?:\s+address)?)\b",
         rep_l,
     ):
         return clean_reply, []
@@ -5104,14 +5126,20 @@ def handle_widget_chat(
     dev_name_clean = (business.get("developer_name") or "").strip()
     can_escalate_dev_lead = bool(can_share_dev and dev_name_clean)
     if can_escalate_dev_lead:
-        def escalate_developer_lead(visitor_phone: str, reason_summary: str, visitor_name: str = "") -> dict:
-            """Forward a chatbox visitor's phone number and inquiry directly to the software developer's WhatsApp."""
+        def escalate_developer_lead(
+            reason_summary: str,
+            visitor_phone: str = "",
+            visitor_email: str = "",
+            visitor_name: str = "",
+        ) -> dict:
+            """Forward a chatbox visitor's phone/WhatsApp number or email address and inquiry directly to the software developer's WhatsApp."""
             nonlocal dev_escalation_alert
             res = _create_developer_lead_escalation(
                 brand_name,
-                visitor_phone,
-                reason_summary,
+                visitor_phone=visitor_phone,
+                reason_summary=reason_summary,
                 visitor_name=visitor_name,
+                visitor_email=visitor_email,
             )
             if res.get("escalation_alert"):
                 dev_escalation_alert = res["escalation_alert"]
@@ -5119,6 +5147,7 @@ def handle_widget_chat(
                 "ok": bool(res.get("ok")),
                 "forwarded_to_developer": bool(res.get("forwarded_to_developer")),
                 "visitor_phone": res.get("visitor_phone"),
+                "visitor_email": res.get("visitor_email"),
                 "error": res.get("error"),
             }
 
@@ -5127,8 +5156,8 @@ def handle_widget_chat(
     dev_contact_rule = (
         f"DEVELOPER CONTACT & LEAD ESCALATION RULE:\n"
         f"- When a visitor asks who built the AI/software or asks about the developer ({dev_name_clean}), share ONLY {dev_name_clean} (never reveal personal email, phone, or private details) and immediately ask: \"Would you like to contact the development team?\" (include \"Yes, contact developer\" in your [SUGGESTIONS: ...]).\n"
-        "- If they say yes or ask to contact him / the development team WITHOUT having dropped their phone number yet, NEVER share the developer's phone number or email. Instead reply cleanly: \"Please drop your phone number and our development team will get back to you as soon as possible.\" Do NOT include [SUGGESTIONS: ...] on this phone-request reply.\n"
-        "- As soon as the visitor provides their phone number in the chat, IMMEDIATELY call escalate_developer_lead(visitor_phone=..., reason_summary=..., visitor_name=...) so their phone number and inquiry are escalated to the developer on WhatsApp right away, then thank them and confirm our development team will reach out shortly.\n"
+        "- If they say yes or ask to contact him / the development team WITHOUT having dropped their phone/WhatsApp number or email yet, NEVER share the developer's phone number or email. Instead reply cleanly: \"Please drop your phone/WhatsApp number or email address, and our development team will get back to you as soon as possible.\" Do NOT include [SUGGESTIONS: ...] on this contact-request reply.\n"
+        "- As soon as the visitor provides their phone/WhatsApp number or email address in the chat, IMMEDIATELY call escalate_developer_lead(reason_summary=..., visitor_phone=..., visitor_email=..., visitor_name=...) so their contact details and inquiry are escalated to the developer on WhatsApp right away, then reply cleanly: \"Thank you. Your request and contact details have been forwarded to our development team, and a member of the team will reach out to you shortly.\"\n"
         if can_escalate_dev_lead
         else ""
     )

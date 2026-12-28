@@ -5083,13 +5083,13 @@ def test_widget_developer_inquiry_lead_escalation():
         )
     assert good["ok"] is True
     assert good["forwarded_to_developer"] is True
-    assert good["visitor_phone"].endswith("8091112233")
+    assert good["visitor_phone"] == "08091112233"
     assert good["escalation_alert"]["target_phones"] == ["+2348072178062"]
     assert good["escalation_alert"]["whatsapp_phone_id"] == "1555260094339049"
 
     # 3. Widget HTTP endpoint dispatches escalation alert via WhatsApp and strips escalation_alert from response JSON
     fake_out = {
-        "reply": "Thank you! Our development team will reach out to +08091112233 as soon as possible.",
+        "reply": "Thank you. Your request and contact details have been forwarded to our development team, and a member of the team will reach out to you shortly.",
         "assistant_name": "Lina",
         "business_name": "Qidvent",
         "chatbox_display_name": "Qidvent Desk",
@@ -5123,23 +5123,39 @@ def test_widget_developer_inquiry_lead_escalation():
     assert res.status_code == 200
     body = res.json()
     assert "escalation_alert" not in body
-    assert "8091112233" in body["reply"]
+    assert "forwarded to our development team" in body["reply"]
     mock_wa.assert_called_once()
     assert mock_wa.call_args[0][0] == "1555260094339049"
     assert mock_wa.call_args[0][1] == "+2348072178062"
     assert "8091112233" in mock_wa.call_args[0][2]
 
-    # 4. Asking visitor to drop their phone number returns empty suggestions (no 'Enter my phone number' pill),
+    # 4. Asking visitor to drop their phone/WhatsApp or email returns empty suggestions,
     # while normal developer intro keeps suggestions
     txt_no_pills, pills_empty = sa._extract_and_build_widget_suggestions(
         "Yes, contact developer",
-        "Please drop your phone number and our development team will get back to you as soon as possible.\n[SUGGESTIONS: Enter my phone number | Contact support]",
+        "Please drop your phone/WhatsApp number or email address, and our development team will get back to you as soon as possible.\n[SUGGESTIONS: Enter my phone number | Contact support]",
         True,
         True,
         "Qidvent",
     )
     assert pills_empty == []
     assert "[SUGGESTIONS:" not in txt_no_pills
+
+    # 5. Email-only visitor inquiry also escalates cleanly to developer WhatsApp
+    with patch("sales_agent.get_conn") as mock_sa_conn2:
+        cur2 = mock_sa_conn2.return_value.__enter__.return_value.cursor.return_value.__enter__.return_value
+        cur2.fetchone.side_effect = [
+            (138, "1555260094339049", "+2348072178062"),
+            (556,),
+        ]
+        email_lead = sa._create_developer_lead_escalation(
+            "Qidvent Desk",
+            reason_summary="Company partnership inquiry",
+            visitor_email="ceo@company.com",
+        )
+    assert email_lead["ok"] is True
+    assert email_lead["visitor_email"] == "ceo@company.com"
+    assert "ceo@company.com" in email_lead["escalation_alert"]["message"]
 
     txt_with_pills, pills_dev = sa._extract_and_build_widget_suggestions(
         "who is the developer?",

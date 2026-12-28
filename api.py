@@ -2223,7 +2223,7 @@ def _resolve_widget_whatsapp_digits(cur, return_meta: bool = False) -> tuple:
                COALESCE((SELECT p.widget_enabled FROM whatsflow_partner_platforms p WHERE LOWER(p.slug) = LOWER(COALESCE(b.partner_slug, '')) LIMIT 1), TRUE)
         FROM whatsflow_businesses b
         WHERE COALESCE(b.is_platform_bot, FALSE) = TRUE
-        ORDER BY (COALESCE(b.partner_slug, '') <> '') DESC, b.id ASC
+        ORDER BY (COALESCE(b.partner_slug, '') = '') DESC, b.id ASC
         LIMIT 1
         """
     )
@@ -4431,10 +4431,67 @@ def get_admin_overview(actor: dict = Depends(auth.get_auth_actor)) -> dict:
                    COALESCE(share_developer_in_ai, TRUE)
             FROM whatsflow_businesses
             WHERE COALESCE(is_platform_bot, FALSE) = TRUE
+              AND COALESCE(partner_slug, '') = ''
             ORDER BY id ASC
             """
         )
         plat_rows = cur.fetchall()
+        if not plat_rows and not os.getenv("PYTEST_CURRENT_TEST"):
+            cur.execute(
+                """
+                INSERT INTO whatsflow_businesses (
+                    name, industry, welcome_message, ai_tone, assistant_name, business_summary,
+                    owner_name, is_platform_bot, store_code, partner_slug, plan_tier, ai_enabled,
+                    status, monthly_message_limit, developer_name, share_developer_in_ai
+                )
+                VALUES (
+                    'WhatsFlow Platform AI',
+                    'software_saas',
+                    'Hello! Welcome to WhatsFlow AI. Ask me about our multi-tenant WhatsApp & web AI platform, plans, onboarding, or connecting your business.',
+                    'formal',
+                    'WhatsFlow AI',
+                    'WhatsFlow AI is a multi-tenant SaaS platform that powers WhatsApp and web AI sales and customer support assistants for businesses and multi-branch stores. Answer general platform onboarding, plan, and feature inquiries clearly without inventing private merchant or store records.',
+                    'Azeez Ololade Musa',
+                    TRUE,
+                    'WHATSFLOW',
+                    '',
+                    'enterprise',
+                    TRUE,
+                    'active',
+                    50000,
+                    'Azeez Ololade Musa',
+                    TRUE
+                )
+                ON CONFLICT DO NOTHING
+                """
+            )
+            cur.execute(
+                """
+                SELECT id, name, industry, whatsapp_phone_id, welcome_message,
+                       COALESCE(ai_tone, 'friendly_lagos'), escalation_phone,
+                       COALESCE(payment_mode, 'bank_transfer'), bank_details, created_at,
+                       COALESCE(assistant_name, ''), COALESCE(business_summary, ''),
+                       COALESCE(escalation_stages, 'serious_buyer,urgent_or_complaint,human_requested'),
+                       COALESCE(auto_remind_hours, 0),
+                       COALESCE(live_products_url, ''), COALESCE(live_sales_url, ''),
+                       live_api_key, COALESCE(live_api_sources, ''),
+                       staff_pin_hash, developer_pin_hash, COALESCE(owner_name, ''),
+                       COALESCE(store_code, ''), COALESCE(plan_tier, 'enterprise'),
+                       COALESCE(ai_enabled, TRUE), COALESCE(status, 'active'),
+                       COALESCE(is_platform_bot, TRUE), COALESCE(external_store_id, ''),
+                       COALESCE(monthly_message_limit, 50000), COALESCE(whatsapp_display_number, ''),
+                       COALESCE(live_api_auth_type, 'x_api_key'), COALESCE(live_api_auth_header, ''),
+                       COALESCE(webhook_url, ''), COALESCE(webhook_secret, ''),
+                       COALESCE(widget_key, ''), COALESCE(partner_slug, ''),
+                       COALESCE(developer_name, ''), COALESCE(support_email, ''),
+                       COALESCE(share_developer_in_ai, TRUE)
+                FROM whatsflow_businesses
+                WHERE COALESCE(is_platform_bot, FALSE) = TRUE
+                  AND COALESCE(partner_slug, '') = ''
+                ORDER BY id ASC
+                """
+            )
+            plat_rows = cur.fetchall()
         plat_row = plat_rows[0] if plat_rows else None
         cur.execute(
             """
@@ -7789,7 +7846,13 @@ def update_business_settings(
     )
     lock_unified_assistant = (
         bool(ctx.get("is_partner_store"))
-        or (bool(ctx.get("is_platform_bot")) and ctx.get("is_super_admin") and not ctx.get("is_partner_owner") and actor.get("user_id") is not None)
+        or (
+            bool(ctx.get("is_platform_bot"))
+            and bool((ctx.get("partner_slug") or "").strip())
+            and ctx.get("is_super_admin")
+            and not ctx.get("is_partner_owner")
+            and actor.get("user_id") is not None
+        )
     )
 
     if not lock_store_identity and payload.owner_name is not None and len(payload.owner_name.strip()) < 2:
@@ -7883,8 +7946,8 @@ def update_business_settings(
     )
     eff_assistant_name = (
         None
-        if lock_unified_assistant
-        else ((payload.assistant_name or "").strip() or "Lina")
+        if (lock_unified_assistant or payload.assistant_name is None)
+        else ((payload.assistant_name or "").strip() or None)
     )
     try:
         with get_conn() as conn, conn.cursor() as cur:
@@ -11504,8 +11567,8 @@ def _resolve_shared_whatsapp_business(
     )
     token_candidate = (code_match.group(1) if code_match else (switch_match.group(1).strip() if switch_match else "")).strip()
     if token_candidate:
-        if token_candidate.lower() in ("platform", "admin"):
-            cur.execute("SELECT id FROM whatsflow_businesses WHERE COALESCE(is_platform_bot, FALSE) = TRUE ORDER BY id ASC LIMIT 1")
+        if token_candidate.lower() in ("platform", "admin", "whatsflow"):
+            cur.execute("SELECT id FROM whatsflow_businesses WHERE COALESCE(is_platform_bot, FALSE) = TRUE ORDER BY (COALESCE(partner_slug, '') = '') DESC, id ASC LIMIT 1")
             t_row = cur.fetchone()
         else:
             cur.execute(
@@ -12067,7 +12130,7 @@ async def receive_whatsapp_webhook(
                                    COALESCE(external_store_id, '')
                             FROM whatsflow_businesses
                             WHERE whatsapp_phone_id = %s
-                            ORDER BY is_platform_bot DESC, id ASC
+                            ORDER BY is_platform_bot DESC, (COALESCE(partner_slug, '') = '') DESC, id ASC
                             LIMIT 1
                             """,
                             (phone_number_id,),

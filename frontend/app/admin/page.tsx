@@ -577,11 +577,13 @@ export default function SuperAdminPage() {
         setPlatformSupportEmail(ovData.platform_support_email);
         setSavedPlatformSupportEmail(ovData.platform_support_email);
       }
-      const allBots: PlatformBot[] = Array.isArray(ovData.platform_bots)
+      const rawBots: PlatformBot[] = Array.isArray(ovData.platform_bots)
         ? ovData.platform_bots
         : ovData.platform_bot
         ? [ovData.platform_bot]
         : [];
+      const standaloneBots = rawBots.filter((b) => !(b.partner_slug || "").trim());
+      const allBots = standaloneBots.length > 0 ? standaloneBots : rawBots;
       setPlatformBots(allBots);
       const bot: PlatformBot | null = allBots[0] || ovData.platform_bot || null;
       populateBotForm(bot);
@@ -966,15 +968,18 @@ export default function SuperAdminPage() {
         method: "PATCH",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
-          name: botName.trim() || "Platform General AI",
+          name: botName.trim() || "WhatsFlow Platform AI",
+          assistant_name: botAssistant.trim() || "WhatsFlow AI",
           industry: "software_saas",
           ai_tone: platformBot.ai_tone || "formal",
-          welcome_message: botWelcome.trim() || "Hello! Welcome to our platform assistant. How can we help your business today?",
+          welcome_message:
+            botWelcome.trim() ||
+            "Hello! Welcome to WhatsFlow AI. Ask me about multi-tenant WhatsApp & web AI assistants, business plans, onboarding, or connecting your store.",
           escalation_phone: botEscalations.map((s) => s.trim()).filter(Boolean).slice(0, 5).join(", ") || null,
           whatsapp_phone_id: botSharedPhoneId.trim() || null,
           whatsapp_display_number: botDisplayNumber.trim() || "",
           payment_mode: platformBot.payment_mode || "paystack",
-          owner_name: botOwnerName.trim() || "Platform Admin",
+          owner_name: botOwnerName.trim() || "WhatsFlow Admin",
           business_summary: botSummary.trim() || null,
           developer_name: botDeveloperName.trim(),
           support_email: botSupportEmail.trim(),
@@ -3728,58 +3733,47 @@ export default function SuperAdminPage() {
         {/* TAB 5: PLATFORM GENERAL AI */}
         {activeTab === "platform" && platformBot && (
           <div className="space-y-4">
-            {platformBots.length > 1 && (
-              <div className="bg-white dark:bg-slate-900 rounded-2xl border border-gray-200 dark:border-slate-800 p-3 flex flex-wrap items-center gap-2 text-xs">
-                <span className="font-bold text-gray-600 dark:text-slate-300">Configure Assistant:</span>
-                {platformBots.map((pb) => (
-                  <button
-                    key={pb.id}
-                    type="button"
-                    onClick={() => populateBotForm(pb)}
-                    className={`px-3 py-1.5 rounded-xl font-bold cursor-pointer transition ${
-                      platformBot.id === pb.id
-                        ? "bg-indigo-600 text-white"
-                        : "bg-gray-100 dark:bg-slate-800 text-gray-700 dark:text-slate-200"
-                    }`}
-                  >
-                    {pb.name} {pb.partner_slug ? `(${pb.partner_slug})` : ""}
-                  </button>
-                ))}
-              </div>
-            )}
+            <div className="rounded-2xl border border-indigo-200 dark:border-indigo-800/60 bg-indigo-50/70 dark:bg-indigo-950/30 p-3.5 text-xs text-indigo-950 dark:text-indigo-200 leading-relaxed">
+              <span className="font-extrabold">Super Admin Platform AI vs. Business AI:</span> Settings here control <strong>WhatsFlow Platform AI</strong> (general SaaS questions, developer help, and WhatsFlow&apos;s shared WhatsApp gateway). Registered businesses (under <em>Businesses</em>) manage their own AI name and store behavior independently, even while sharing WhatsFlow&apos;s WhatsApp Phone Number ID until they connect their own Meta number.
+            </div>
           <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
             <form
               onSubmit={handleSavePlatformBot}
               className="bg-white dark:bg-slate-900 rounded-2xl border border-gray-200 dark:border-slate-800 p-4 sm:p-5 space-y-3"
             >
               <div>
-                <h2 className="text-sm font-extrabold">Platform General Assistant</h2>
+                <h2 className="text-sm font-extrabold">WhatsFlow Platform General Assistant</h2>
                 <p className="text-xs text-gray-500 dark:text-slate-400">
-                  Answers prospective clients and general inquiries on the shared gateway. Never sees private tenant sales, patients, or customers.
+                  Answers general WhatsFlow platform, onboarding, developer assistance, and prospective SaaS client inquiries. Never overrides a registered business&apos;s own AI name or leaks private store data.
                 </p>
               </div>
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
                 <div>
-                  <label className="block text-[11px] font-semibold mb-1">Bot Name</label>
+                  <label className="block text-[11px] font-semibold mb-1">Platform Bot Name</label>
                   <input
                     value={botName}
                     onChange={(e) => setBotName(e.target.value)}
+                    placeholder="WhatsFlow Platform AI"
                     className="w-full bg-gray-50 dark:bg-slate-800 border border-gray-300 dark:border-slate-700 rounded-xl px-3 py-2 text-xs"
                   />
                 </div>
-                <div className="rounded-xl bg-slate-50 dark:bg-slate-800/70 border border-gray-200 dark:border-slate-700 px-3 py-2">
-                  <div className="text-[10px] font-bold uppercase text-gray-500">Unified Business AI Name</div>
-                  <div className="text-xs font-extrabold text-gray-800 dark:text-slate-100 mt-0.5">
-                    {botAssistant || "Lina"} <span className="font-normal text-[11px] text-gray-500">(Managed by Business Owner)</span>
-                  </div>
+                <div>
+                  <label className="block text-[11px] font-semibold mb-1">WhatsFlow AI Assistant Name</label>
+                  <input
+                    value={botAssistant}
+                    onChange={(e) => setBotAssistant(e.target.value)}
+                    placeholder="WhatsFlow AI"
+                    className="w-full bg-gray-50 dark:bg-slate-800 border border-gray-300 dark:border-slate-700 rounded-xl px-3 py-2 text-xs"
+                  />
                 </div>
               </div>
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
                 <div>
-                  <label className="block text-[11px] font-semibold mb-1">App Owner Name</label>
+                  <label className="block text-[11px] font-semibold mb-1">Platform Owner / Super Admin Name</label>
                   <input
                     value={botOwnerName}
                     onChange={(e) => setBotOwnerName(e.target.value)}
+                    placeholder="Platform Admin"
                     className="w-full bg-gray-50 dark:bg-slate-800 border border-gray-300 dark:border-slate-700 rounded-xl px-3 py-2 text-xs"
                   />
                 </div>
@@ -3921,9 +3915,9 @@ export default function SuperAdminPage() {
                 onSubmit={handleUploadPlatformFaq}
                 className="bg-white dark:bg-slate-900 rounded-2xl border border-gray-200 dark:border-slate-800 p-4 sm:p-5 space-y-3"
               >
-                <h2 className="text-sm font-extrabold">Add Knowledge Text / FAQ ({platformBot.name})</h2>
+                <h2 className="text-sm font-extrabold">Add Platform Knowledge / FAQ ({platformBot.name})</h2>
                 <p className="text-xs text-gray-500 dark:text-slate-400">
-                  Add company leadership, owner bio, pricing plans, POS setup, or policies. Use different Source Names for separate topics.
+                  Add WhatsFlow SaaS overview, plans, onboarding steps, API capabilities, developer bio, or support policies. Use different Source Names for separate topics.
                 </p>
                 <input
                   value={faqFilename}

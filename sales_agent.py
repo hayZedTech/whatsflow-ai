@@ -748,7 +748,7 @@ def get_phone_workspace_hats(cur, phone: str, scoped_gateway_biz_id: int | None 
                     SELECT id, name, COALESCE(store_code, ''), COALESCE(partner_slug, '')
                     FROM whatsflow_businesses
                     WHERE COALESCE(is_platform_bot, FALSE) = TRUE
-                    ORDER BY CASE WHEN id = %s THEN 0 ELSE 1 END, id ASC
+                    ORDER BY CASE WHEN id = %s THEN 0 WHEN COALESCE(partner_slug, '') = '' THEN 1 ELSE 2 END, id ASC
                     LIMIT 1
                     """,
                     (int(scoped_gateway_biz_id),),
@@ -759,7 +759,7 @@ def get_phone_workspace_hats(cur, phone: str, scoped_gateway_biz_id: int | None 
                     SELECT id, name, COALESCE(store_code, ''), COALESCE(partner_slug, '')
                     FROM whatsflow_businesses
                     WHERE COALESCE(is_platform_bot, FALSE) = TRUE
-                    ORDER BY id ASC
+                    ORDER BY (COALESCE(partner_slug, '') = '') DESC, id ASC
                     LIMIT 1
                     """
                 )

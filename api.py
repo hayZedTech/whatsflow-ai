@@ -11688,8 +11688,11 @@ def _resolve_inbound_whatsapp_route(
     is_cross_store_or_identity = any(
         kw in lower_txt
         for kw in (
-            "who am i", "what is my role", "my role", "what are my roles",
+            "who am i", "tell me about myself", "about myself",
+            "what is my role", "my role", "what are my roles",
+            "do i have a store", "do i have any store", "how many stores",
             "which stores do i", "stores do i", "store that i manage", "stores i own",
+            "my stores", "my businesses",
             "stores in ", "stores on ", "registered stores", "list all stores",
             "list out the stores", "switch role", "change role",
         )

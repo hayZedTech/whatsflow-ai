@@ -2195,27 +2195,51 @@ def get_chat_context(
                     "ai_tone": own_tone,
                 }
             elif norm_cp and not business["is_platform_bot"] and not os.getenv("PYTEST_CURRENT_TEST"):
-                # Recognize store owners/members linked via whatsflow_businesses.owner_user_id or whatsflow_business_members
+                # Recognize store owners/members linked via owner_user_id, business_members, store_links, and extra_phones
                 try:
                     tail_pat = f"%{cp_tail10}" if len(cp_tail10) >= 10 else norm_cp
                     cur.execute(
                         """
                         SELECT u.id, COALESCE(u.full_name, ''), COALESCE(u.phone, ''),
-                               COALESCE(m.role, 'owner')
+                               COALESCE(m.role, 'owner'), COALESCE(u.extra_phones, '[]')
                         FROM whatsflow_users u
                         JOIN whatsflow_businesses b ON b.id = %s
                         LEFT JOIN whatsflow_business_members m ON m.business_id = b.id AND m.user_id = u.id
-                        WHERE COALESCE(u.phone, '') <> ''
-                          AND (u.phone = %s OR u.phone LIKE %s)
+                        WHERE (
+                            (COALESCE(u.phone, '') <> '' AND (u.phone = %s OR u.phone LIKE %s))
+                            OR (COALESCE(u.extra_phones, '[]') <> '[]' AND u.extra_phones LIKE %s)
+                        )
                           AND COALESCE(u.status, 'active') IN ('active', 'approved')
-                          AND (b.owner_user_id = u.id OR m.user_id IS NOT NULL)
+                          AND (
+                              b.owner_user_id = u.id
+                              OR m.user_id IS NOT NULL
+                              OR EXISTS (
+                                  SELECT 1
+                                  FROM whatsflow_store_links sl
+                                  JOIN whatsflow_businesses ob ON ob.id IN (sl.store_a_id, sl.store_b_id)
+                                  LEFT JOIN whatsflow_business_members om ON om.business_id = ob.id AND om.user_id = u.id
+                                  WHERE (sl.store_a_id = b.id OR sl.store_b_id = b.id)
+                                    AND (ob.owner_user_id = u.id OR om.user_id IS NOT NULL)
+                              )
+                          )
                         ORDER BY (b.owner_user_id = u.id) DESC, u.id ASC
                         LIMIT 5
                         """,
-                        (business_id, norm_cp, tail_pat),
+                        (business_id, norm_cp, tail_pat, tail_pat),
                     )
-                    for u_id, u_name, u_ph, m_role in cur.fetchall() or []:
-                        if normalize_phone(u_ph) != norm_cp:
+                    for row_u in cur.fetchall() or []:
+                        u_id, u_name, u_ph, m_role = row_u[0], row_u[1], row_u[2], row_u[3]
+                        u_extras_raw = row_u[4] if len(row_u) > 4 else "[]"
+                        phone_ok = normalize_phone(u_ph) == norm_cp
+                        if not phone_ok:
+                            try:
+                                parsed_ex = json.loads(u_extras_raw or "[]")
+                                phone_ok = isinstance(parsed_ex, list) and any(
+                                    normalize_phone(str(ep)) == norm_cp for ep in parsed_ex if str(ep).strip()
+                                )
+                            except Exception:
+                                phone_ok = False
+                        if not phone_ok:
                             continue
                         r_clean = "owner" if (m_role or "").strip().lower() in ("", "owner", "store_owner") else m_role.strip().lower()
                         cur.execute(

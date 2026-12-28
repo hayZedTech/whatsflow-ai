@@ -831,23 +831,37 @@ def get_phone_workspace_hats(cur, phone: str, scoped_gateway_biz_id: int | None 
         except Exception:
             pass
 
-        # 1c. Owned / Managed Stores via whatsflow_business_members or owner_user_id
+        # 1c. Owned / Managed Stores via whatsflow_business_members, owner_user_id, or whatsflow_store_links
         try:
             cur.execute(
                 """
+                WITH direct_owned AS (
+                    SELECT DISTINCT b.id
+                    FROM whatsflow_businesses b
+                    LEFT JOIN whatsflow_business_members m ON m.business_id = b.id AND m.user_id = %s
+                    WHERE COALESCE(b.is_platform_bot, FALSE) = FALSE
+                      AND (b.owner_user_id = %s OR m.user_id IS NOT NULL)
+                ),
+                linked_owned AS (
+                    SELECT id FROM direct_owned
+                    UNION
+                    SELECT sl.store_b_id AS id FROM whatsflow_store_links sl JOIN direct_owned d ON sl.store_a_id = d.id
+                    UNION
+                    SELECT sl.store_a_id AS id FROM whatsflow_store_links sl JOIN direct_owned d ON sl.store_b_id = d.id
+                )
                 SELECT DISTINCT ON (b.id)
                        b.id, b.name, COALESCE(b.store_code, ''), COALESCE(b.partner_slug, ''),
-                       LOWER(TRIM(COALESCE(m.role, 'owner'))), COALESCE(b.external_store_id, ''),
+                       COALESCE(LOWER(TRIM(m.role)), 'owner'), COALESCE(b.external_store_id, ''),
                        COALESCE(b.industry, 'retail')
                 FROM whatsflow_businesses b
+                JOIN linked_owned lo ON lo.id = b.id
                 LEFT JOIN whatsflow_business_members m ON m.business_id = b.id AND m.user_id = %s
                 WHERE COALESCE(b.is_platform_bot, FALSE) = FALSE
                   AND COALESCE(b.status, 'active') = 'active'
                   AND COALESCE(b.ai_enabled, TRUE) = TRUE
-                  AND (b.owner_user_id = %s OR m.user_id IS NOT NULL)
                 ORDER BY b.id ASC
                 """,
-                (uid, uid),
+                (uid, uid, uid),
             )
             for s_bid, s_name, s_code, s_pslug, s_role, s_ext, s_ind in cur.fetchall() or []:
                 hats_by_key[("store", int(s_bid))] = {
@@ -2879,10 +2893,20 @@ def handle_whatsapp_message(
         brand_name = _clean_platform_brand_name(business["name"], bool(business.get("is_platform_bot")))
         welcome_msg = _resolve_welcome_message(business.get("welcome_message") or "", brand_name)
         if not history and staff_info:
-            staff_greeting = (
-                f"Hey {staff_info['first_name']}! Great to hear from you. "
-                f"What would you like to check on {brand_name} today?"
-            )
+            # If this phone holds multiple roles/stores (even when messaging a single store channel),
+            # surface their real options on a standalone greeting instead of guessing sales/branches.
+            try:
+                with get_conn() as conn, conn.cursor() as cur:
+                    multi_hats = get_phone_workspace_hats(cur, customer_phone)
+            except Exception:
+                multi_hats = []
+            if len(multi_hats) > 1:
+                staff_greeting = build_multi_hat_picker_message(multi_hats)
+            else:
+                staff_greeting = (
+                    f"Hey {staff_info['first_name']}! Great to hear from you. "
+                    f"How can I help you with {brand_name} today?"
+                )
             if is_voice_channel:
                 staff_greeting = re.sub(r"[\U0001F300-\U0001FAFF\u2600-\u27BF]+", "", staff_greeting)
                 staff_greeting = re.sub(r"[*_`#]+", "", staff_greeting).strip()
@@ -3763,7 +3787,7 @@ def handle_whatsapp_message(
         welcome_rule = (
             f"STAFF GREETING RULE: You are speaking with team member {staff_member['first_name']} "
             f"(role: {staff_member['role']}), NOT a customer. Never use the customer Welcome Greeting. "
-            f"When they say hello or greet you, greet them back personally by their first name ({staff_member['first_name']}). "
+            f"When they send a simple greeting ('Hi', 'Hello', 'Good morning'), reply with a warm, natural greeting by first name ({staff_member['first_name']}) and ask how you can help, WITHOUT jumping into sales records or branch reports unless they ask. "
         )
     else:
         welcome_rule = (
@@ -5159,9 +5183,9 @@ def handle_global_whatsapp_message(
         f"{'USER' if m.get('role') == 'user' else 'ASSISTANT'}: {m.get('content', '')}" for m in history
     ) or "None yet."
     first_turn_note = (
-        "6) Because this is the start of the conversation and the user manages multiple roles/workspaces, AFTER answering their question cleanly, end with a friendly 1-sentence follow-up asking whether they want to continue broadly across everything they manage OR focus on one specific store #CODE, plus asking a general question."
+        "6) Because this is the start of the conversation and the user manages multiple roles/workspaces, AFTER answering their question cleanly (or if they only sent a greeting, greet them warmly and list their verified options: Personal Stores vs Platform/Admin Overview vs General Questions instead of assuming sales records or branches), end with a friendly 1-sentence follow-up asking whether they want to continue broadly across everything they manage OR focus on one specific store #CODE, plus asking a general question."
         if len(history) == 0
-        else "6) Always end with ONE natural, concise follow-up question or practical next-step option closely tailored to what they just asked (never pushy or generic)."
+        else "6) If they send a standalone greeting ('Hi', 'Hello'), reply with a warm greeting and remind them of their available options without jumping into sales records or branch reports; otherwise end with ONE natural, concise follow-up tailored to what they asked."
     )
     super_admin_hats = [h for h in platform_hats if h.get("role") == "super_admin" or h.get("is_super_admin")]
     selected_dev_tone = (

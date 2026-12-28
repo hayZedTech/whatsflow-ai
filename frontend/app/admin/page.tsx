@@ -10,6 +10,7 @@ import FileUploadDropzone from "../../components/FileUploadDropzone";
 import PasswordInput from "../../components/PasswordInput";
 import PhoneInput from "../../components/PhoneInput";
 import UserProfileMenu from "../../components/UserProfileMenu";
+import MessageLogPanel from "../../components/MessageLogPanel";
 import { StorePasskeyModal } from "../../components/StorePasskeyModal";
 import {
   ButtonLoader,
@@ -179,7 +180,7 @@ export default function SuperAdminPage() {
   const [bootstrapRole, setBootstrapRole] = useState<"super_admin" | "developer">("super_admin");
   const [passcodeInput, setPasscodeInput] = useState("");
 
-  const [activeTab, setActiveTab] = useState<"platform" | "owners" | "tenants" | "partners" | "help" | "roles">("platform");
+  const [activeTab, setActiveTab] = useState<"platform" | "partners" | "tenants" | "owners" | "help" | "messages" | "roles">("platform");
   const [superAdminPerms, setSuperAdminPerms] = useState<Record<string, boolean>>({
     allow_open_any_store: false,
     allow_partner_vault_admin: true,
@@ -231,6 +232,10 @@ export default function SuperAdminPage() {
   const [savingOtpTtl, setSavingOtpTtl] = useState(false);
   const [platformSupportEmail, setPlatformSupportEmail] = useState("");
   const [savedPlatformSupportEmail, setSavedPlatformSupportEmail] = useState("");
+  const [retentionDays, setRetentionDays] = useState<number>(30);
+  const [savedRetentionDays, setSavedRetentionDays] = useState<number>(30);
+  const [savingRetention, setSavingRetention] = useState(false);
+  const [runningRetentionCleanup, setRunningRetentionCleanup] = useState(false);
   const [savingSupportEmail, setSavingSupportEmail] = useState(false);
   const [authStatus, setAuthStatus] = useState<AuthStatus | null>(null);
   const [myAiTone, setMyAiTone] = useState<string>("developer_technical");
@@ -577,6 +582,10 @@ export default function SuperAdminPage() {
         setPlatformSupportEmail(ovData.platform_support_email);
         setSavedPlatformSupportEmail(ovData.platform_support_email);
       }
+      if (typeof ovData.log_retention_days === "number") {
+        setRetentionDays(ovData.log_retention_days);
+        setSavedRetentionDays(ovData.log_retention_days);
+      }
       const rawBots: PlatformBot[] = Array.isArray(ovData.platform_bots)
         ? ovData.platform_bots
         : ovData.platform_bot
@@ -801,6 +810,49 @@ export default function SuperAdminPage() {
       setErrorMsg(err instanceof Error ? err.message : "Failed to save WhatsFlow Support Email");
     } finally {
       setSavingSupportEmail(false);
+    }
+  }
+
+  async function handleSaveRetentionPolicy() {
+    setSavingRetention(true);
+    setNotice("");
+    setErrorMsg("");
+    try {
+      const res = await apiFetch("/api/v1/admin/retention-policy", {
+        method: "PUT",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ retention_days: retentionDays }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(data.detail || "Failed saving retention policy");
+      const saved = typeof data.retention_days === "number" ? data.retention_days : retentionDays;
+      setRetentionDays(saved);
+      setSavedRetentionDays(saved);
+      setNotice(
+        saved === 0
+          ? "Auto-cleanup disabled (logs kept until manually deleted)."
+          : `Auto-cleanup set to ${saved} days for deleted logs and Cloudinary media.`
+      );
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : "Failed saving retention policy");
+    } finally {
+      setSavingRetention(false);
+    }
+  }
+
+  async function handleRunRetentionNow() {
+    setRunningRetentionCleanup(true);
+    setNotice("");
+    setErrorMsg("");
+    try {
+      const res = await apiFetch("/api/v1/admin/retention-policy/run", { method: "POST" });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(data.detail || "Failed running storage cleanup");
+      setNotice(`Storage cleanup completed: purged ${data.purged_count || 0} expired log(s) and cleaned Cloudinary media.`);
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : "Cleanup failed");
+    } finally {
+      setRunningRetentionCleanup(false);
     }
   }
 
@@ -2092,6 +2144,7 @@ export default function SuperAdminPage() {
             { id: "tenants" as const, label: `Stores (${tenants.length})`, badge: tenantCounts.pending_approval },
             { id: "owners" as const, label: `Users & Signups (${users.length})`, badge: userCounts.pending_review },
             { id: "help" as const, label: `Setup Help (${helpRequests.length})`, badge: helpCounts.open },
+            { id: "messages" as const, label: "Message Log", badge: 0 },
             { id: "roles" as const, label: "Roles & Permissions", badge: 0 },
           ].map((t) => (
             <button
@@ -4257,7 +4310,65 @@ export default function SuperAdminPage() {
                 </button>
               </div>
             </div>
+
+            <div className="pt-4 border-t border-gray-200 dark:border-slate-800 space-y-2.5">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div>
+                  <h3 className="text-xs font-extrabold uppercase tracking-wide text-gray-900 dark:text-white">
+                    Log &amp; Cloudinary Storage Auto-Cleanup
+                  </h3>
+                  <p className="text-[11px] text-gray-500 dark:text-slate-400">
+                    Automatically purge deleted message logs and remove their Cloudinary audio/images after the selected number of days.
+                  </p>
+                </div>
+                {retentionDays !== savedRetentionDays && (
+                  <span className="px-2.5 py-0.5 rounded-full bg-amber-100 text-amber-900 border border-amber-300 text-[10px] font-extrabold">
+                    Unsaved Retention
+                  </span>
+                )}
+              </div>
+              <div className="flex flex-wrap items-center gap-2">
+                <select
+                  value={retentionDays}
+                  onChange={(e) => setRetentionDays(Number(e.target.value))}
+                  className="bg-gray-50 dark:bg-slate-800 border border-gray-300 dark:border-slate-700 rounded-xl px-3 py-1.5 text-xs font-semibold text-gray-900 dark:text-white"
+                >
+                  <option value={15}>15 days</option>
+                  <option value={30}>30 days (Default)</option>
+                  <option value={40}>40 days</option>
+                  <option value={50}>50 days</option>
+                  <option value={60}>60 days</option>
+                  <option value={90}>90 days</option>
+                  <option value={0}>Never auto-delete</option>
+                </select>
+                <button
+                  type="button"
+                  disabled={savingRetention || retentionDays === savedRetentionDays}
+                  onClick={() => void handleSaveRetentionPolicy()}
+                  className="px-4 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-extrabold cursor-pointer disabled:opacity-50"
+                >
+                  <ButtonLoader busy={savingRetention} busyText="Saving..." idleText="Save Retention" />
+                </button>
+                <button
+                  type="button"
+                  disabled={runningRetentionCleanup}
+                  onClick={() => void handleRunRetentionNow()}
+                  className="px-4 py-1.5 rounded-xl bg-indigo-50 dark:bg-indigo-950/40 border border-indigo-200 dark:border-indigo-800 text-indigo-700 dark:text-indigo-300 text-xs font-extrabold cursor-pointer disabled:opacity-50"
+                >
+                  <ButtonLoader busy={runningRetentionCleanup} busyText="Cleaning..." idleText="Run Cleanup Now" />
+                </button>
+              </div>
+            </div>
           </div>
+        )}
+
+        {activeTab === "messages" && (
+          <MessageLogPanel
+            listUrl="/api/v1/admin/message-logs"
+            deleteUrl="/api/v1/admin/message-logs/delete"
+            title="WhatsFlow Platform Message Log"
+            subtitle="Direct messages and inquiries sent to WhatsFlow Platform AI via WhatsApp and Web Chatbox."
+          />
         )}
         <footer className="pt-4 pb-2 text-center text-[11px] text-gray-500 dark:text-slate-400">
           WhatsFlow AI &middot; Developed by{" "}

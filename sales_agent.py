@@ -75,6 +75,60 @@ def build_brand_initials(raw_name: str, is_platform_bot: bool = False) -> str:
     return "WF"
 
 
+def record_missed_demand(
+    business_id: int,
+    item_query: str,
+    sample_message: str = "",
+    channel: str = "whatsapp",
+) -> None:
+    """Log an item or topic customers asked for that wasn't found, respecting demand_tracker_enabled."""
+    clean_q = re.sub(r"\s+", " ", (item_query or "").strip())[:120]
+    if not clean_q or len(clean_q) < 2 or os.getenv("PYTEST_CURRENT_TEST"):
+        return
+    clean_sample = re.sub(r"\s+", " ", (sample_message or "").strip())[:300]
+    clean_chan = "chatbox" if (channel or "").strip().lower() == "chatbox" else "whatsapp"
+    try:
+        with get_conn() as conn, conn.cursor() as cur:
+            cur.execute(
+                "SELECT COALESCE(demand_tracker_enabled, TRUE) FROM whatsflow_businesses WHERE id = %s LIMIT 1",
+                (int(business_id),),
+            )
+            b_row = cur.fetchone()
+            if b_row is not None and not bool(b_row[0]):
+                return
+            cur.execute(
+                """
+                SELECT id FROM whatsflow_missed_demands
+                WHERE business_id = %s AND COALESCE(resolved, FALSE) = FALSE
+                  AND LOWER(item_query) = LOWER(%s)
+                LIMIT 1
+                """,
+                (int(business_id), clean_q),
+            )
+            existing = cur.fetchone()
+            if existing:
+                cur.execute(
+                    """
+                    UPDATE whatsflow_missed_demands
+                    SET ask_count = ask_count + 1,
+                        sample_message = COALESCE(NULLIF(%s, ''), sample_message),
+                        last_asked_at = NOW()
+                    WHERE id = %s
+                    """,
+                    (clean_sample, int(existing[0])),
+                )
+            else:
+                cur.execute(
+                    """
+                    INSERT INTO whatsflow_missed_demands (business_id, item_query, sample_message, channel)
+                    VALUES (%s, %s, %s, %s)
+                    """,
+                    (int(business_id), clean_q, clean_sample, clean_chan),
+                )
+    except Exception:
+        pass
+
+
 def _create_developer_lead_escalation(
     source_label: str,
     visitor_phone: str = "",
@@ -2548,6 +2602,7 @@ def get_chat_context(
             SELECT role, content, created_at
             FROM whatsflow_messages
             WHERE business_id = %s AND customer_phone = %s AND deleted_at IS NULL
+              AND COALESCE(channel, 'whatsapp') = 'whatsapp'
             ORDER BY created_at DESC, id DESC
             LIMIT %s
             """,
@@ -2594,12 +2649,16 @@ def save_message(
     media_mime: str | None = None,
     media_url: str | None = None,
     media_name: str | None = None,
+    channel: str = "whatsapp",
+    sender_name: str = "",
+    message_type: str = "text",
 ) -> str | None:
     ensure_schema_updates()
-    norm_phone = normalize_phone(customer_phone)
+    clean_chan = (channel or "whatsapp").strip().lower() or "whatsapp"
+    norm_phone = customer_phone.strip() if str(customer_phone or "").startswith("chatbox:") else normalize_phone(customer_phone)
     sql = """
-        INSERT INTO whatsflow_messages (business_id, customer_phone, role, content, media_data, media_mime, media_url, media_name)
-        VALUES (%s, %s, %s, %s, %s, %s, %s, %s)
+        INSERT INTO whatsflow_messages (business_id, customer_phone, role, content, media_data, media_mime, media_url, media_name, channel, sender_name, message_type)
+        VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
         RETURNING created_at
     """
     keep_bytes = media_data if (media_data and not media_url) else None
@@ -2615,6 +2674,9 @@ def save_message(
                 media_mime if (media_data or media_url) else None,
                 media_url,
                 media_name,
+                clean_chan,
+                (sender_name or "").strip()[:120],
+                (message_type or "text").strip().lower()[:32] or "text",
             ),
         )
         row = cur.fetchone()
@@ -2630,13 +2692,19 @@ def save_conversation_turn(
     media_mime: str | None = None,
     media_url: str | None = None,
     media_name: str | None = None,
+    channel: str = "whatsapp",
+    sender_name: str = "",
+    message_type: str = "text",
 ) -> str | None:
     """Save both user and assistant messages in one pooled DB roundtrip."""
     ensure_schema_updates()
-    norm_phone = normalize_phone(customer_phone)
+    clean_chan = (channel or "whatsapp").strip().lower() or "whatsapp"
+    clean_sender = (sender_name or "").strip()[:120]
+    clean_mtype = (message_type or "text").strip().lower()[:32] or "text"
+    norm_phone = customer_phone.strip() if str(customer_phone or "").startswith("chatbox:") else normalize_phone(customer_phone)
     sql = """
-        INSERT INTO whatsflow_messages (business_id, customer_phone, role, content, media_data, media_mime, media_url, media_name)
-        VALUES (%s, %s, %s, %s, %s, %s, %s, %s)
+        INSERT INTO whatsflow_messages (business_id, customer_phone, role, content, media_data, media_mime, media_url, media_name, channel, sender_name, message_type)
+        VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
         RETURNING id, created_at
     """
     keep_bytes = media_data if (media_data and not media_url) else None
@@ -2652,9 +2720,12 @@ def save_conversation_turn(
                 media_mime if (media_data or media_url) else None,
                 media_url,
                 media_name,
+                clean_chan,
+                clean_sender,
+                clean_mtype,
             ),
         )
-        cur.execute(sql, (business_id, norm_phone, "assistant", assistant_text, None, None, None, None))
+        cur.execute(sql, (business_id, norm_phone, "assistant", assistant_text, None, None, None, None, clean_chan, clean_sender, "text"))
         row = cur.fetchone()
     return row[1].isoformat() if row and row[1] else None
 
@@ -2684,9 +2755,10 @@ def _is_transient_ai_error(exc: Exception) -> bool:
 
 
 def transcribe_whatsapp_audio(audio_bytes: bytes, mime_type: str = "audio/ogg") -> str:
-    """Transcribe an incoming WhatsApp voice note using Gemini multimodal audio."""
+    """Transcribe an incoming WhatsApp or Chatbox voice note using Gemini multimodal audio."""
+    clean_mime = (mime_type or "audio/ogg").split(";")[0].strip().lower() or "audio/ogg"
     candidate_models = [m for m in [GEN_MODEL, *FALLBACK_MODELS] if m]
-    part = types.Part.from_bytes(data=audio_bytes, mime_type=mime_type or "audio/ogg")
+    part = types.Part.from_bytes(data=audio_bytes, mime_type=clean_mime)
     last_err: Exception | None = None
     for idx, model_name in enumerate(candidate_models):
         try:
@@ -3089,6 +3161,8 @@ def handle_whatsapp_message(
     voice_language: str | None = None,
     visual_bytes: bytes | None = None,
     force_public_customer: bool = False,
+    sender_name: str = "",
+    message_type: str = "text",
 ) -> dict:
     is_voice_channel = (channel or "whatsapp").strip().lower() == "voice"
     customer_phone = normalize_phone(customer_phone)
@@ -3264,6 +3338,9 @@ def handle_whatsapp_message(
                 return {"triggered": False, "reason": f"Stage '{clean_stage}' is disabled by owner."}
 
         question_text = (customer_question or "").strip() or _resolve_customer_question(incoming_text, history)
+        if clean_stage == "unknown_info" and question_text:
+            record_missed_demand(business_id, question_text[:100], incoming_text, channel="whatsapp")
+
         target_phones = parse_escalation_phones(business.get("escalation_phone"))
         target_phone = ", ".join(target_phones)
         label = stage_labels.get(clean_stage, clean_stage)
@@ -3605,7 +3682,7 @@ def handle_whatsapp_message(
                     """
                     SELECT COUNT(*), COUNT(DISTINCT customer_phone)
                     FROM whatsflow_messages
-                    WHERE business_id = %s AND deleted_at IS NULL AND created_at::date = CURRENT_DATE
+                    WHERE business_id = %s AND deleted_at IS NULL AND COALESCE(channel, 'whatsapp') = 'whatsapp' AND created_at::date = CURRENT_DATE
                     """,
                     (business_id,),
                 )
@@ -3639,7 +3716,7 @@ def handle_whatsapp_message(
                     FROM whatsflow_messages m
                     LEFT JOIN whatsflow_chat_states cs
                       ON cs.business_id = m.business_id AND cs.customer_phone = m.customer_phone
-                    WHERE m.business_id = %s AND m.deleted_at IS NULL AND m.created_at::date = CURRENT_DATE
+                    WHERE m.business_id = %s AND m.deleted_at IS NULL AND COALESCE(m.channel, 'whatsapp') = 'whatsapp' AND m.created_at::date = CURRENT_DATE
                     GROUP BY m.customer_phone, cs.customer_name
                     ORDER BY last_at DESC
                     LIMIT 20
@@ -3891,7 +3968,7 @@ def handle_whatsapp_message(
                     if resolved_img:
                         prod["image_url"] = resolved_img
         active_perms = staff_perms if staff_member else customer_perms
-        return _sanitize_live_table_result(
+        sanitized_res = _sanitize_live_table_result(
             clean_table,
             res,
             active_perms,
@@ -3901,6 +3978,14 @@ def handle_whatsapp_message(
             ),
             date_filter=date or "",
         )
+        if (
+            not staff_member
+            and clean_table in ("products", "inventory", "stock", "catalog")
+            and query.strip()
+            and not (sanitized_res.get("items") or [])
+        ):
+            record_missed_demand(business_id, query.strip(), incoming_text, channel="whatsapp")
+        return sanitized_res
 
     live_tools = []
     if live_sources:
@@ -4526,6 +4611,9 @@ def handle_whatsapp_message(
         media_mime=media_mime,
         media_url=media_url,
         media_name=media_name,
+        channel=channel,
+        sender_name=sender_name,
+        message_type=message_type,
     )
 
     return {
@@ -4765,6 +4853,12 @@ def handle_widget_chat(
     history: list[dict] | None = None,
     caller_role: str = "customer",
     explorer_mode: bool = False,
+    visitor_session: str = "",
+    message_type: str = "text",
+    visual_bytes: bytes | None = None,
+    media_url: str | None = None,
+    media_mime: str | None = None,
+    media_name: str | None = None,
 ) -> dict:
     """Stateless embedded web widget chat backed by a real business's catalog, overview, and optional live data."""
     with get_conn() as conn, conn.cursor() as cur:
@@ -5017,12 +5111,20 @@ def handle_widget_chat(
                     auth_header=business["live_api_auth_header"],
                     table_name=matched["name"],
                 )
-                return _sanitize_live_table_result(
+                sanitized_w = _sanitize_live_table_result(
                     clean_t,
                     raw_res,
                     set(widget_cust_perms),
                     is_staff=(caller_role == "owner"),
                 )
+                if (
+                    caller_role != "owner"
+                    and clean_t in ("products", "inventory", "stock", "catalog")
+                    and search.strip()
+                    and not (sanitized_w.get("items") or [])
+                ):
+                    record_missed_demand(business_id, search.strip(), incoming_text, channel="chatbox")
+                return sanitized_w
 
             tools.append(lookup_live_table)
 
@@ -5218,12 +5320,19 @@ def handle_widget_chat(
         else ""
     )
 
+    visual_rule_widget = (
+        "VISUAL PRODUCT MATCH RULE: The visitor uploaded an image. Inspect the image carefully, identify the product or item shown, and compare it against your live products/catalog (using your tools or knowledge base). Tell them clearly whether you carry it and share its price if available.\n"
+        if visual_bytes is not None
+        else ""
+    )
+
     privacy_deflection = _build_privacy_deflection_rule(plat_hidden_rules)
     system_instruction = (
         f"{platform_guard}\n"
         f"{PLAIN_ENGLISH_NON_DEV_RULE}\n"
         f"{privacy_deflection + chr(10) if privacy_deflection else ''}"
         f"{dev_contact_rule}"
+        f"{visual_rule_widget}"
         f"TONE: {tone_style}\n"
         "KNOWLEDGE PRIORITY RULE: Whenever LIVE PUBLIC KNOWLEDGE HOOK is present, it is the single source of truth and strictly overrides any conflicting prices, plans, contacts, or links from older uploaded PDFs or summaries.\n"
         "OFF-TOPIC GUARDRAIL: If a visitor asks unrelated questions (such as politics, sports debates, homework, or coding outside this business), politely steer the conversation back to how you can assist with this business without pretending to be a general trivia bot.\n"
@@ -5241,6 +5350,8 @@ def handle_widget_chat(
         f"USER QUESTION:\n{incoming_text[:600]}"
     )
 
+    gen_contents: object = prompt
+
     candidate_models = [m for m in dict.fromkeys([GEN_MODEL, *FALLBACK_MODELS]) if m]
     response = None
     last_err: Exception | None = None
@@ -5248,7 +5359,7 @@ def handle_widget_chat(
         try:
             response = client.models.generate_content(
                 model=model_name,
-                contents=prompt,
+                contents=gen_contents,
                 config=types.GenerateContentConfig(
                     system_instruction=system_instruction,
                     tools=tools or None,
@@ -5283,6 +5394,24 @@ def handle_widget_chat(
     )
     brand_initials = build_brand_initials(chatbox_display or brand_name, bool(business["is_platform_bot"]))
 
+    if not os.getenv("PYTEST_CURRENT_TEST"):
+        try:
+            sess_key = f"chatbox:{(visitor_session or 'visitor').strip()[:48]}"
+            save_conversation_turn(
+                business_id,
+                sess_key,
+                incoming_text,
+                final_reply,
+                media_mime=media_mime,
+                media_url=media_url,
+                media_name=media_name,
+                channel="chatbox",
+                sender_name="Chatbox Visitor",
+                message_type=message_type or "text",
+            )
+        except Exception:
+            pass
+
     return {
         "reply": final_reply,
         "assistant_name": business["assistant_name"],
@@ -5305,6 +5434,8 @@ def handle_global_whatsapp_message(
     media_mime: str | None = None,
     media_url: str | None = None,
     media_name: str | None = None,
+    sender_name: str = "",
+    message_type: str = "text",
 ) -> dict:
     """Global multi-workspace WhatsApp assistant for developers, super admins, and multi-store owners."""
     customer_phone = normalize_phone(customer_phone)
@@ -5510,6 +5641,8 @@ def handle_global_whatsapp_message(
         f"RECENT CHAT HISTORY:\n{history_text}\n\n"
         f"LATEST MESSAGE:\n{incoming_text}"
     )
+    gen_contents: object = prompt
+
     candidate_models = [m for m in dict.fromkeys([GEN_MODEL, *FALLBACK_MODELS]) if m]
     response = None
     last_err: Exception | None = None
@@ -5517,7 +5650,7 @@ def handle_global_whatsapp_message(
         try:
             response = client.models.generate_content(
                 model=model_name,
-                contents=prompt,
+                contents=gen_contents,
                 config=types.GenerateContentConfig(
                     system_instruction=system_instruction,
                     tools=global_tools,
@@ -5544,6 +5677,9 @@ def handle_global_whatsapp_message(
         media_mime=media_mime,
         media_url=media_url,
         media_name=media_name,
+        channel="whatsapp",
+        sender_name=sender_name,
+        message_type=message_type,
     )
     return {
         "business_id": primary_biz_id,

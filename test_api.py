@@ -305,6 +305,8 @@ def test_whatsapp_voice_note_transcription_and_reply(monkeypatch):
         media_mime="audio/ogg",
         media_url=None,
         media_name="whatsapp_voice.ogg",
+        sender_name="",
+        message_type="voice",
     )
 
 
@@ -344,7 +346,7 @@ def test_whatsapp_webhook_skips_ai_when_paused(monkeypatch):
     assert res.status_code == 200
     assert res.json() == {"status": "accepted"}
     mock_save.assert_called_once_with(
-        1, "+2348072178062", "user", "Hello boss", media_data=None, media_mime=None, media_url=None, media_name=None
+        1, "+2348072178062", "user", "Hello boss", media_data=None, media_mime=None, media_url=None, media_name=None, channel="whatsapp", sender_name="", message_type="text"
     )
     mock_handle.assert_not_called()
 
@@ -2487,7 +2489,8 @@ def test_widget_chat_endpoint_and_escalation_phone_limit(monkeypatch):
             w_res = client.post("/api/v1/widget/chat", json={"message": "Which plan has AI?"})
         assert w_res.status_code == 200
         assert w_res.json()["whatsapp_number"] == "2348072178062"
-        mock_w.assert_called_once_with(1, "Which plan has AI?", [], "customer")
+        mock_w.assert_called_once()
+        assert mock_w.call_args.args == (1, "Which plan has AI?", [], "customer")
 
         # 3. Store mode without partner_slug is rejected (400), and partner Store mode without X-Partner-Secret is rejected (403)
         missing_partner = client.post(
@@ -2534,7 +2537,8 @@ def test_widget_chat_endpoint_and_escalation_phone_limit(monkeypatch):
             )
         assert ok_store.status_code == 200
         assert ok_store.json()["store_code"] == "NEWSHOP12"
-        mock_ws.assert_called_once_with(12, "How many bulbs?", [], "owner")
+        mock_ws.assert_called_once()
+        assert mock_ws.call_args.args == (12, "How many bulbs?", [], "owner")
 
         # 5. Enforcing max 5 escalation phone numbers returns HTTP 422 on 6 numbers
         six_nums = ", ".join(f"+234801111000{i}" for i in range(1, 7))
@@ -3066,7 +3070,8 @@ def test_multi_partner_saas_connectors_no_env_isolation(monkeypatch):
         )
     assert w_chat.status_code == 200
     assert w_chat.json()["partner_slug"] == "acmepos"
-    mock_hwc.assert_called_once_with(95, "Stock check?", [], "owner")
+    mock_hwc.assert_called_once()
+    assert mock_hwc.call_args.args == (95, "Stock check?", [], "owner")
 
     # 5. Super Admin can rotate partner secret cleanly without Render .env changes
     with patch("api.ensure_schema_updates"), patch("api.get_conn") as mock_conn:
@@ -3145,7 +3150,9 @@ def test_public_store_finder_directory_mode_and_privacy():
             json={"message": "Does Jim Marof have branches?", "mode": "directory"},
         )
     assert dir_res.status_code == 200
-    mock_dir_call.assert_called_once_with(26, "Does Jim Marof have branches?", [], "customer", explorer_mode=True)
+    mock_dir_call.assert_called_once()
+    assert mock_dir_call.call_args.args == (26, "Does Jim Marof have branches?", [], "customer")
+    assert mock_dir_call.call_args.kwargs.get("explorer_mode") is True
 
     # 2. Explorer tools expose ONLY directory_visible=TRUE store branches & public products, hiding private stores
     sources_json = json.dumps([
@@ -4562,6 +4569,7 @@ def test_business_chatbox_branding_desk_fallback_logo_and_suggestions():
     mock_conn.cursor.return_value.__exit__ = MagicMock(return_value=False)
     mock_cur.fetchone.side_effect = [
         (1, "qidvent", "Qidvent", "https://qidvent.com", "", "", "sec", 26, "", "active", 33, True, True, "", False, ""),
+        ("",),
     ]
     with patch("api.get_conn", return_value=mock_conn), \
          patch("api.ensure_schema_updates"), \
@@ -5223,3 +5231,110 @@ def test_widget_developer_inquiry_lead_escalation():
 
 
 
+
+
+def test_automation_settings_missed_demands_quick_replies_and_retention_policy():
+    from unittest.mock import MagicMock
+    import api
+    import auth
+
+    class _FakeCursor:
+        def __init__(self):
+            self._one = None
+            self._all = []
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return False
+
+        def execute(self, sql, params=None):
+            s = " ".join(str(sql).split()).lower()
+            if "update whatsflow_businesses" in s and "returning" in s:
+                self._one = (False, "weekly", False, 12, "#2563eb")
+            elif "update whatsflow_missed_demands" in s and "returning" in s:
+                self._one = (7,)
+            elif "from whatsflow_businesses" in s and "digest_enabled" in s:
+                self._one = (True, "daily", True, 6, "#059669")
+            elif "from whatsflow_businesses" in s and "quick_replies" in s:
+                self._one = (json.dumps(["Pickup is open 9am-6pm"]),)
+            elif "from whatsflow_missed_demands" in s:
+                self._all = [(7, "Solar Inverter 5kVA", "Do you sell Solar Inverter 5kVA?", "whatsapp", 3, None)]
+            elif "from whatsflow_platform_settings" in s:
+                self._one = ("30",)
+            else:
+                self._one = None
+                self._all = []
+
+        def fetchone(self):
+            return self._one
+
+        def fetchall(self):
+            return self._all
+
+    class _FakeConn:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return False
+
+        def cursor(self):
+            return _FakeCursor()
+
+        def commit(self):
+            return None
+
+    app.dependency_overrides[api.require_business_access] = lambda: None
+    app.dependency_overrides[api.require_business_owner] = lambda: None
+    app.dependency_overrides[auth.require_super_admin] = lambda: {"role": "super_admin", "user_id": 1}
+    try:
+        with patch("api.ensure_schema_updates"), patch("api.get_conn", return_value=_FakeConn()):
+            r1 = client.get("/api/v1/businesses/1/automation-settings")
+            assert r1.status_code == 200
+            assert r1.json()["digest_enabled"] is True
+            assert r1.json()["widget_brand_color"] == "#059669"
+
+            r2 = client.put(
+                "/api/v1/businesses/1/automation-settings",
+                json={
+                    "digest_enabled": False,
+                    "digest_frequency": "weekly",
+                    "demand_tracker_enabled": False,
+                    "auto_remind_hours": 12,
+                    "widget_brand_color": "#2563eb",
+                },
+            )
+            assert r2.status_code == 200
+            assert r2.json()["digest_enabled"] is False
+            assert r2.json()["widget_brand_color"] == "#2563eb"
+
+            r3 = client.get("/api/v1/businesses/1/missed-demands")
+            assert r3.status_code == 200
+            assert r3.json()["items"][0]["item_query"] == "Solar Inverter 5kVA"
+
+            r4 = client.post("/api/v1/businesses/1/missed-demands/7/resolve")
+            assert r4.status_code == 200
+            assert r4.json()["ok"] is True
+
+            r5 = client.get("/api/v1/businesses/1/quick-replies")
+            assert r5.status_code == 200
+            assert r5.json()["quick_replies"] == ["Pickup is open 9am-6pm"]
+
+            r6 = client.put(
+                "/api/v1/businesses/1/quick-replies",
+                json={"quick_replies": ["Delivery takes 24h", "Payment confirmed"]},
+            )
+            assert r6.status_code == 200
+            assert len(r6.json()["quick_replies"]) == 2
+
+            r7 = client.get("/api/v1/admin/retention-policy")
+            assert r7.status_code == 200
+            assert r7.json()["retention_days"] == 30
+
+            r8 = client.put("/api/v1/admin/retention-policy", json={"retention_days": 50})
+            assert r8.status_code == 200
+            assert r8.json()["retention_days"] == 50
+    finally:
+        app.dependency_overrides.clear()

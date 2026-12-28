@@ -9,6 +9,8 @@ import PasswordInput from "../components/PasswordInput";
 import FileUploadDropzone from "../components/FileUploadDropzone";
 import UserProfileMenu from "../components/UserProfileMenu";
 import VoiceCallsTab from "../components/VoiceCallsTab";
+import MessageLogPanel from "../components/MessageLogPanel";
+import AutomationControlsCard from "../components/AutomationControlsCard";
 import { StorePasskeyModal } from "../components/StorePasskeyModal";
 import {
   ButtonLoader,
@@ -26,7 +28,7 @@ import {
   emitToastAlert,
 } from "../components/AlertSystem";
 
-type TabId = "chat" | "voice" | "orders" | "catalog" | "staff" | "connect";
+type TabId = "chat" | "voice" | "orders" | "catalog" | "staff" | "messages" | "connect";
 
 type AiTone =
   | "friendly_lagos"
@@ -842,6 +844,10 @@ export default function WhatsFlowDashboard() {
     }
   }
   const [chatAttachment, setChatAttachment] = useState<File | null>(null);
+  const [customQuickReplies, setCustomQuickReplies] = useState<string[]>([]);
+  const [editingQuickReplies, setEditingQuickReplies] = useState(false);
+  const [newQuickReplyText, setNewQuickReplyText] = useState("");
+  const [savingQuickReplies, setSavingQuickReplies] = useState(false);
   const [recordingVoice, setRecordingVoice] = useState(false);
   const [recordingSeconds, setRecordingSeconds] = useState(0);
   const chatContainerRef = useRef<HTMLDivElement | null>(null);
@@ -1023,6 +1029,25 @@ export default function WhatsFlowDashboard() {
   }
 
   const isDemoSandbox = authChecked && authStatus ? !authStatus.authenticated && authStatus.app_mode === "demo" : false;
+
+  useEffect(() => {
+    if (!selectedBizId || isDemoSandbox) {
+      setCustomQuickReplies([]);
+      return;
+    }
+    let cancelled = false;
+    apiFetch(`/api/v1/businesses/${selectedBizId}/quick-replies`)
+      .then((res) => (res.ok ? res.json() : null))
+      .then((data) => {
+        if (!cancelled && data && Array.isArray(data.quick_replies)) {
+          setCustomQuickReplies(data.quick_replies);
+        }
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, [selectedBizId, isDemoSandbox]);
 
   const hasValidSelectedBiz = useMemo(
     () => selectedBizId > 0 && businesses.some((b) => b.id === selectedBizId),
@@ -3172,6 +3197,38 @@ export default function WhatsFlowDashboard() {
 
     try {
       if (!isDemoSandbox && attached) {
+        if (composerMode === "human_reply") {
+          const displayAgent = `[Sent Attachment: ${attached.name}]${text ? ` ${text}` : ""}`;
+          appendedOptimisticUser = true;
+          setMessages((prev) => [...prev, { role: "assistant", content: displayAgent, created_at: new Date().toISOString() }]);
+          const formData = new FormData();
+          formData.append("customer_phone", phone);
+          formData.append("caption", text);
+          formData.append("file", attached);
+          const res = await apiFetch(`/api/v1/businesses/${selectedBizId}/messages/manual-media`, {
+            method: "POST",
+            body: formData,
+          });
+          if (!res.ok) {
+            const errBody = await res.json().catch(() => ({}));
+            throw new Error(errBody.detail || `HTTP ${res.status}`);
+          }
+          const data = await res.json();
+          setMessages((prev) => [
+            ...prev.slice(0, -1),
+            {
+              role: "assistant",
+              content: data.content || displayAgent,
+              created_at: data.created_at || new Date().toISOString(),
+              media_url: data.media_url,
+              media_mime: data.media_mime,
+              media_name: data.filename || attached.name,
+            },
+          ]);
+          loadConversations(selectedBizId);
+          loadAnalytics(selectedBizId);
+          return;
+        }
         const displayUser = `[Attached: ${attached.name}]${text ? ` ${text}` : ""}`;
         appendedOptimisticUser = true;
         setMessages((prev) => [...prev, { role: "user", content: displayUser, created_at: new Date().toISOString() }]);
@@ -4110,6 +4167,14 @@ export default function WhatsFlowDashboard() {
                 count: staffList.length,
                 loading: !isDemoSandbox && (loadingBusinesses || loadingStaff),
                 hasCount: true,
+              },
+              {
+                id: "messages" as TabId,
+                mobileLabel: "Logs",
+                label: "Message Log",
+                count: 0,
+                loading: false,
+                hasCount: false,
               },
               {
                 id: "connect" as TabId,
@@ -5176,39 +5241,124 @@ export default function WhatsFlowDashboard() {
                   })()}
 
                   {!isDemoSandbox && composerMode === "human_reply" && (
-                    <div className="flex items-center gap-1.5 overflow-x-auto pb-0.5 text-[11px]">
-                      {[
-                        {
-                          label: "Bank Details",
-                          text: activeBiz?.bank_details?.trim()
-                            ? `Here are our bank transfer details: ${activeBiz.bank_details.trim()}`
-                            : "Please share your preferred payment method or let us know once you are ready to transfer.",
-                        },
-                        {
-                          label: "Payment Confirmed",
-                          text: "Thank you! Your payment has been confirmed and we are processing your order right away.",
-                        },
-                        {
-                          label: "Out for Delivery",
-                          text: "Good news! Your order is out for delivery and our rider will reach out shortly.",
-                        },
-                        {
-                          label: "Following Up",
-                          text: "Thank you for reaching out. I am checking on this for you right now and will update you shortly.",
-                        },
-                      ].map((tpl) => (
+                    <div className="space-y-1.5">
+                      <div className="flex items-center gap-1.5 overflow-x-auto pb-0.5 text-[11px]">
+                        {[
+                          {
+                            label: "Bank Details",
+                            text: activeBiz?.bank_details?.trim()
+                              ? `Here are our bank transfer details: ${activeBiz.bank_details.trim()}`
+                              : "Please share your preferred payment method or let us know once you are ready to transfer.",
+                          },
+                          {
+                            label: "Payment Confirmed",
+                            text: "Thank you! Your payment has been confirmed and we are processing your order right away.",
+                          },
+                          {
+                            label: "Out for Delivery",
+                            text: "Good news! Your order is out for delivery and our rider will reach out shortly.",
+                          },
+                          {
+                            label: "Following Up",
+                            text: "Thank you for reaching out. I am checking on this for you right now and will update you shortly.",
+                          },
+                        ].map((tpl) => (
+                          <button
+                            key={tpl.label}
+                            type="button"
+                            onClick={() => {
+                              setChatInput(tpl.text);
+                              setTimeout(() => chatInputRef.current?.focus(), 30);
+                            }}
+                            className="shrink-0 px-2.5 py-1 rounded-full bg-white dark:bg-slate-800 border border-gray-300 dark:border-slate-700 text-gray-700 dark:text-slate-200 hover:border-emerald-500 hover:text-emerald-700 dark:hover:text-emerald-300 font-semibold cursor-pointer transition"
+                          >
+                            + {tpl.label}
+                          </button>
+                        ))}
+                        {customQuickReplies.map((qr, idx) => (
+                          <div key={`${idx}-${qr.slice(0, 12)}`} className="shrink-0 inline-flex items-center gap-1 rounded-full bg-emerald-50 dark:bg-emerald-950/40 border border-emerald-200 dark:border-emerald-700 px-2.5 py-1">
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setChatInput(qr);
+                                setTimeout(() => chatInputRef.current?.focus(), 30);
+                              }}
+                              className="text-emerald-800 dark:text-emerald-200 font-semibold cursor-pointer max-w-[160px] truncate"
+                              title={qr}
+                            >
+                              + {qr}
+                            </button>
+                            {editingQuickReplies && (
+                              <button
+                                type="button"
+                                disabled={savingQuickReplies}
+                                onClick={async () => {
+                                  const nextList = customQuickReplies.filter((_, i) => i !== idx);
+                                  setSavingQuickReplies(true);
+                                  try {
+                                    const r = await apiFetch(`/api/v1/businesses/${selectedBizId}/quick-replies`, {
+                                      method: "PUT",
+                                      headers: { "Content-Type": "application/json" },
+                                      body: JSON.stringify({ quick_replies: nextList }),
+                                    });
+                                    if (r.ok) setCustomQuickReplies(nextList);
+                                  } finally {
+                                    setSavingQuickReplies(false);
+                                  }
+                                }}
+                                className="text-rose-600 font-black cursor-pointer leading-none"
+                                title="Remove quick reply"
+                              >
+                                &times;
+                              </button>
+                            )}
+                          </div>
+                        ))}
                         <button
-                          key={tpl.label}
                           type="button"
-                          onClick={() => {
-                            setChatInput(tpl.text);
-                            setTimeout(() => chatInputRef.current?.focus(), 30);
-                          }}
-                          className="shrink-0 px-2.5 py-1 rounded-full bg-white dark:bg-slate-800 border border-gray-300 dark:border-slate-700 text-gray-700 dark:text-slate-200 hover:border-emerald-500 hover:text-emerald-700 dark:hover:text-emerald-300 font-semibold cursor-pointer transition"
+                          onClick={() => setEditingQuickReplies((v) => !v)}
+                          className="shrink-0 px-2.5 py-1 rounded-full border border-dashed border-gray-300 dark:border-slate-600 text-gray-500 dark:text-slate-300 hover:text-emerald-600 font-semibold cursor-pointer"
                         >
-                          + {tpl.label}
+                          {editingQuickReplies ? "Done Editing" : "Edit Quick Replies"}
                         </button>
-                      ))}
+                      </div>
+                      {editingQuickReplies && (
+                        <div className="flex items-center gap-1.5">
+                          <input
+                            type="text"
+                            value={newQuickReplyText}
+                            onChange={(e) => setNewQuickReplyText(e.target.value)}
+                            placeholder="Add reusable quick reply (e.g. Pickup is open 9am-6pm Mon-Sat)..."
+                            className="flex-1 px-2.5 py-1.5 rounded-lg border border-gray-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs"
+                          />
+                          <button
+                            type="button"
+                            disabled={savingQuickReplies || !newQuickReplyText.trim()}
+                            onClick={async () => {
+                              const trimmed = newQuickReplyText.trim();
+                              if (!trimmed) return;
+                              const nextList = [...customQuickReplies, trimmed];
+                              setSavingQuickReplies(true);
+                              try {
+                                const r = await apiFetch(`/api/v1/businesses/${selectedBizId}/quick-replies`, {
+                                  method: "PUT",
+                                  headers: { "Content-Type": "application/json" },
+                                  body: JSON.stringify({ quick_replies: nextList }),
+                                });
+                                if (r.ok) {
+                                  setCustomQuickReplies(nextList);
+                                  setNewQuickReplyText("");
+                                }
+                              } finally {
+                                setSavingQuickReplies(false);
+                              }
+                            }}
+                            className="px-3 py-1.5 rounded-lg bg-emerald-600 text-white text-xs font-bold cursor-pointer disabled:opacity-50"
+                          >
+                            {savingQuickReplies ? "Saving..." : "Add"}
+                          </button>
+                        </div>
+                      )}
                     </div>
                   )}
 
@@ -5259,11 +5409,11 @@ export default function WhatsFlowDashboard() {
                           <label
                             title={
                               composerMode === "human_reply"
-                                ? "File attachments are only supported in Customer (AI) simulator mode"
+                                ? "Send image, PDF, or document directly to customer on WhatsApp"
                                 : "Attach image, PDF, or text file for AI to read"
                             }
                             className={`p-2.5 rounded-xl bg-white dark:bg-slate-800 border border-gray-300 dark:border-slate-700 text-gray-600 dark:text-slate-200 hover:text-emerald-600 dark:hover:text-emerald-300 transition shrink-0 ${
-                              !customerPhone || sendingChat || composerMode === "human_reply"
+                              !customerPhone || sendingChat
                                 ? "opacity-40 pointer-events-none"
                                 : "cursor-pointer"
                             }`}
@@ -5274,7 +5424,7 @@ export default function WhatsFlowDashboard() {
                             <input
                               type="file"
                               accept=".png,.jpg,.jpeg,.webp,.pdf,.txt,.csv,.md"
-                              disabled={!customerPhone || sendingChat || composerMode === "human_reply"}
+                              disabled={!customerPhone || sendingChat}
                               onChange={(e) => {
                                 const f = e.target.files?.[0] || null;
                                 e.target.value = "";
@@ -8217,6 +8367,17 @@ export default function WhatsFlowDashboard() {
                 )}
               </div>
             </form>
+
+            {selectedBizId > 0 && (
+              <div className="mt-6">
+                <AutomationControlsCard
+                  settingsUrl={`/api/v1/businesses/${selectedBizId}/automation-settings`}
+                  digestNowUrl={`/api/v1/businesses/${selectedBizId}/digest/send-now`}
+                  missedDemandsUrl={`/api/v1/businesses/${selectedBizId}/missed-demands`}
+                  resolveDemandUrlBase={`/api/v1/businesses/${selectedBizId}/missed-demands`}
+                />
+              </div>
+            )}
           </section>
           ))}
 
@@ -8246,6 +8407,28 @@ export default function WhatsFlowDashboard() {
                 handleSelectConversation(phone);
                 setActiveTab("chat");
               }}
+            />
+          ))}
+
+        {activeTab === "messages" &&
+          (isDemoSandbox ? (
+            <LockedOwnerPanel
+              badge="Owner Protected"
+              title="Store Message Log (WhatsApp & Chatbox)"
+              description="Review incoming WhatsApp messages and Web Chatbox inquiries by day and manage deleted logs in Owner Mode."
+              features={[
+                { title: "Separate WhatsApp & Chatbox Logs", detail: "View WhatsApp sender names, phone numbers, and message types separately from anonymous Web Chatbox inquiries." },
+                { title: "Date Filters & Cleanup", detail: "Filter messages by Today, Yesterday, Past 7 Days, Past 2 Weeks, or All Time and delete unwanted logs." },
+              ]}
+              onTryDemo={() => setActiveTab("chat")}
+              onUnlock={() => setShowUnlockModal(true)}
+            />
+          ) : (
+            <MessageLogPanel
+              listUrl={`/api/v1/businesses/${selectedBizId}/message-logs`}
+              deleteUrl={`/api/v1/businesses/${selectedBizId}/message-logs/delete`}
+              title={`${activeBiz?.name || "Store"} Message Log`}
+              subtitle="Review incoming WhatsApp messages and Web Chatbox inquiries for this store by day."
             />
           ))}
         </>

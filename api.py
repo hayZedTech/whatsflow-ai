@@ -24,7 +24,7 @@ from fastapi.responses import JSONResponse, PlainTextResponse, Response, Streami
 from pydantic import BaseModel, Field
 import auth
 from catalog_rag import _validate_public_http_url, ingest_catalog_pdf, ingest_catalog_text, ingest_catalog_url
-from cloudinary_storage import upload_to_cloudinary
+from cloudinary_storage import delete_from_cloudinary, upload_to_cloudinary
 import email_service
 from db import (
     BUSINESS_DEFAULT_ROLE_PERMISSIONS,
@@ -348,6 +348,10 @@ class ResetPasswordRequest(BaseModel):
     token: str = Field(..., min_length=8)
     new_password: Optional[str] = Field(default=None, min_length=8)
     confirm_password: Optional[str] = None
+
+
+class MessageLogDeleteRequest(BaseModel):
+    message_ids: list[int] = Field(..., min_length=1)
 
 
 class AccountProfileUpdateRequest(BaseModel):
@@ -711,6 +715,39 @@ def send_whatsapp_cloud_reply(phone_number_id: str, to_phone: str, text: str) ->
                 return False
         time.sleep(0.8)
     return False
+
+
+def send_whatsapp_cloud_media(
+    phone_number_id: str,
+    to_phone: str,
+    media_url: str,
+    media_type: str = "image",
+    caption: str = "",
+    filename: str = "",
+) -> bool:
+    """Send an image or document directly to a WhatsApp customer via Meta Cloud API."""
+    token = os.getenv("WHATSAPP_ACCESS_TOKEN", WHATSAPP_ACCESS_TOKEN).strip()
+    if not token or not phone_number_id or not media_url:
+        return False
+    url = f"https://graph.facebook.com/v21.0/{phone_number_id}/messages"
+    headers = {"Authorization": f"Bearer {token}", "Content-Type": "application/json"}
+    kind = "image" if media_type == "image" else "document"
+    media_obj: dict = {"link": media_url}
+    if caption.strip():
+        media_obj["caption"] = caption.strip()[:1024]
+    if kind == "document" and filename.strip():
+        media_obj["filename"] = filename.strip()[:120]
+    payload = {
+        "messaging_product": "whatsapp",
+        "to": to_phone.lstrip("+").strip(),
+        "type": kind,
+        kind: media_obj,
+    }
+    try:
+        res = httpx.post(url, json=payload, headers=headers, timeout=15)
+        return res.status_code in (200, 201)
+    except Exception:
+        return False
 
 
 def mark_whatsapp_message_read(phone_number_id: str, message_id: str) -> bool:
@@ -2062,8 +2099,14 @@ async def upload_my_avatar(
     url = await asyncio.to_thread(upload_to_cloudinary, content, filename=fname, folder="avatars", resource_type="image")
     if not url:
         raise HTTPException(status_code=503, detail="Cloudinary media storage is not configured or upload failed.")
+    old_url = ""
     with get_conn() as conn, conn.cursor() as cur:
+        cur.execute("SELECT COALESCE(avatar_url, '') FROM whatsflow_users WHERE id = %s", (uid,))
+        r_old = cur.fetchone()
+        old_url = (r_old[0] if r_old else "") or ""
         cur.execute("UPDATE whatsflow_users SET avatar_url = %s WHERE id = %s", (url, uid))
+    if old_url and old_url != url and not os.getenv("PYTEST_CURRENT_TEST"):
+        await asyncio.to_thread(delete_from_cloudinary, old_url)
     return {"ok": True, "avatar_url": url}
 
 
@@ -2073,8 +2116,14 @@ def delete_my_avatar(actor: dict = Depends(auth.get_auth_actor)) -> dict:
     if uid is None:
         raise HTTPException(status_code=400, detail="Sign in with your email account first.")
     ensure_schema_updates()
+    old_url = ""
     with get_conn() as conn, conn.cursor() as cur:
+        cur.execute("SELECT COALESCE(avatar_url, '') FROM whatsflow_users WHERE id = %s", (uid,))
+        r_old = cur.fetchone()
+        old_url = (r_old[0] if r_old else "") or ""
         cur.execute("UPDATE whatsflow_users SET avatar_url = '' WHERE id = %s", (uid,))
+    if old_url and not os.getenv("PYTEST_CURRENT_TEST"):
+        delete_from_cloudinary(old_url)
     return {"ok": True, "avatar_url": None}
 
 
@@ -2282,15 +2331,16 @@ def _resolve_partner_widget_bot(cur, partner_slug: str) -> tuple[int, str, str, 
 
 
 def _load_widget_branding(cur, bot_id: int | None, fallback_name: str) -> dict:
-    """Resolve logo_url, brand_initials, widget_key, and '<FirstWord> Desk' chatbox display name safely."""
+    """Resolve logo_url, brand_initials, widget_key, widget_brand_color, and '<FirstWord> Desk' chatbox display name safely."""
     logo_url = ""
     custom_chatbox_name = ""
     widget_key = ""
+    brand_color = "#064e3b"
     raw_name = fallback_name
     if bot_id and not os.getenv("PYTEST_CURRENT_TEST"):
         try:
             cur.execute(
-                "SELECT COALESCE(logo_url, ''), COALESCE(chatbox_display_name, ''), COALESCE(name, ''), COALESCE(widget_key, '') FROM whatsflow_businesses WHERE id = %s LIMIT 1",
+                "SELECT COALESCE(logo_url, ''), COALESCE(chatbox_display_name, ''), COALESCE(name, ''), COALESCE(widget_key, ''), COALESCE(widget_brand_color, '#064e3b') FROM whatsflow_businesses WHERE id = %s LIMIT 1",
                 (int(bot_id),),
             )
             br = cur.fetchone()
@@ -2300,6 +2350,9 @@ def _load_widget_branding(cur, bot_id: int | None, fallback_name: str) -> dict:
                 if (br[2] or "").strip():
                     raw_name = br[2].strip()
                 widget_key = (br[3] or "").strip() if len(br) > 3 else ""
+                c_hex = (br[4] or "").strip() if len(br) > 4 else ""
+                if re.fullmatch(r"#[0-9a-fA-F]{6}", c_hex):
+                    brand_color = c_hex
         except Exception:
             pass
     clean_brand = _clean_brand_display_name(raw_name, True)
@@ -2309,6 +2362,7 @@ def _load_widget_branding(cur, bot_id: int | None, fallback_name: str) -> dict:
         "brand_initials": build_brand_initials(chatbox_display or clean_brand, True),
         "chatbox_display_name": chatbox_display,
         "widget_key": widget_key or None,
+        "widget_brand_color": brand_color,
     }
 
 
@@ -2352,6 +2406,7 @@ def get_partner_widget_config(partner_slug: str) -> dict:
         "logo_url": branding["logo_url"],
         "brand_initials": branding["brand_initials"],
         "widget_key": branding.get("widget_key"),
+        "widget_brand_color": branding.get("widget_brand_color") or "#064e3b",
         "store_code": clean_slug.upper()[:16],
         "whatsapp_number": (wa_digits or None) if can_show_contact else None,
         "can_share_plans": can_show_plans,
@@ -2410,6 +2465,7 @@ async def partner_widget_chat_reply(
                 wa_digits = own_wa
 
     try:
+        vis_sess = hashlib.sha256((client_ip or "visitor").encode("utf-8")).hexdigest()[:12]
         is_dir = payload.mode == "directory" or (payload.mode == "store" and not (payload.external_store_id or "").strip())
         if is_dir:
             out = await asyncio.to_thread(
@@ -2419,6 +2475,7 @@ async def partner_widget_chat_reply(
                 payload.history,
                 caller_role,
                 explorer_mode=True,
+                visitor_session=vis_sess,
             )
         else:
             out = await asyncio.to_thread(
@@ -2427,6 +2484,7 @@ async def partner_widget_chat_reply(
                 payload.message.strip(),
                 payload.history,
                 caller_role,
+                visitor_session=vis_sess,
             )
     except Exception as exc:
         return _ai_error_response(
@@ -2583,6 +2641,7 @@ def get_public_widget_config(
         "logo_url": branding["logo_url"],
         "brand_initials": branding["brand_initials"],
         "widget_key": branding.get("widget_key"),
+        "widget_brand_color": branding.get("widget_brand_color") or "#064e3b",
         "store_code": bot_code,
         "whatsapp_number": (wa_digits or None) if can_def_contact else None,
         "can_share_plans": can_def_plans,
@@ -2662,6 +2721,7 @@ async def widget_chat_reply(
                 )
 
     try:
+        vis_sess = hashlib.sha256((client_ip or "visitor").encode("utf-8")).hexdigest()[:12]
         is_dir = (
             (not clean_wkey or is_wkey_platform_bot)
             and (
@@ -2677,6 +2737,7 @@ async def widget_chat_reply(
                 payload.history,
                 caller_role,
                 explorer_mode=True,
+                visitor_session=vis_sess,
             )
         else:
             out = await asyncio.to_thread(
@@ -2685,6 +2746,7 @@ async def widget_chat_reply(
                 payload.message.strip(),
                 payload.history,
                 caller_role,
+                visitor_session=vis_sess,
             )
     except Exception as exc:
         return _ai_error_response(
@@ -2703,6 +2765,344 @@ async def widget_chat_reply(
     return {
         **out,
         "whatsapp_number": resolved_wa_digits or None,
+    }
+
+
+@app.post("/api/v1/widget/audio", tags=["Web Chat Widget"])
+async def widget_audio_reply(
+    request: Request,
+    background_tasks: BackgroundTasks = None,
+    audio: UploadFile = File(...),
+    partner_slug: str = Form(default=""),
+    widget_key: str = Form(default=""),
+    mode: str = Form(default="platform"),
+    external_store_id: str = Form(default=""),
+    history: str = Form(default="[]"),
+    x_partner_secret: Optional[str] = Header(default=None),
+) -> dict:
+    """Transcribe a browser-recorded Chatbox voice note and reply with text."""
+    ensure_schema_updates()
+    client_ip = auth.extract_client_ip(request)
+    auth.check_public_widget_rate_limit(client_ip)
+
+    audio_bytes = await audio.read()
+    if not audio_bytes:
+        raise HTTPException(status_code=400, detail="Empty audio recording.")
+    if len(audio_bytes) > 5 * 1024 * 1024:
+        raise HTTPException(status_code=413, detail="Voice note is too large (max 5 MB).")
+
+    raw_mime = (audio.content_type or "audio/webm").split(";")[0].strip().lower() or "audio/webm"
+    clean_slug = _normalize_partner_slug(partner_slug) if (partner_slug or "").strip() else ""
+    clean_wkey = (widget_key or "").strip()
+    is_wkey_platform_bot = False
+    target_biz_id: int | None = None
+    caller_role = "customer"
+    wa_digits = ""
+
+    if clean_slug and not clean_wkey:
+        with get_conn() as conn, conn.cursor() as cur:
+            p_cfg = _resolve_partner_config(cur, clean_slug)
+            if not p_cfg or p_cfg.get("status") != "active":
+                raise HTTPException(status_code=404, detail=f"Partner connector '{clean_slug}' not found or inactive.")
+            plat_id, _asst, _bname, wa_digits = _resolve_partner_widget_bot(cur, clean_slug)
+            target_biz_id = plat_id
+            if mode == "store" and (external_store_id or "").strip():
+                expected = (p_cfg.get("sync_secret") or "").strip()
+                provided_secret = (x_partner_secret or "").strip()
+                if not expected or not provided_secret or not hmac.compare_digest(provided_secret, expected):
+                    raise HTTPException(status_code=403, detail="Valid partner secret required for Store AI widget mode.")
+                cur.execute(
+                    """
+                    SELECT id, COALESCE(status, 'active'), COALESCE(ai_enabled, TRUE), COALESCE(whatsapp_display_number, '')
+                    FROM whatsflow_businesses
+                    WHERE external_store_id = %s
+                      AND LOWER(COALESCE(partner_slug, '')) = %s
+                      AND COALESCE(is_platform_bot, FALSE) = FALSE
+                    LIMIT 1
+                    """,
+                    (external_store_id.strip(), clean_slug),
+                )
+                st_row = cur.fetchone()
+                if not st_row:
+                    raise HTTPException(status_code=404, detail="Store is not linked to WhatsFlow AI yet.")
+                if st_row[1] != "active" or not st_row[2]:
+                    raise HTTPException(status_code=403, detail="WhatsFlow AI is paused or not included in this store's plan.")
+                target_biz_id = int(st_row[0])
+                caller_role = "owner"
+                own_wa = "".join(ch for ch in (st_row[3] or "") if ch.isdigit())
+                if own_wa:
+                    wa_digits = own_wa
+    elif clean_wkey:
+        shared_wa = "".join(ch for ch in os.getenv("WHATSAPP_PUBLIC_NUMBER", "").strip() if ch.isdigit())
+        with get_conn() as conn, conn.cursor() as cur:
+            cur.execute(
+                """
+                SELECT id, COALESCE(status, 'active'), COALESCE(ai_enabled, TRUE),
+                       COALESCE(whatsapp_display_number, ''), COALESCE(external_store_id, ''),
+                       COALESCE(is_platform_bot, FALSE), COALESCE(partner_slug, '')
+                FROM whatsflow_businesses
+                WHERE widget_key = %s
+                LIMIT 1
+                """,
+                (clean_wkey,),
+            )
+            w_row = cur.fetchone()
+        if not w_row:
+            raise HTTPException(status_code=404, detail="Widget embed key not found.")
+        if w_row[1] != "active" or not w_row[2]:
+            raise HTTPException(status_code=403, detail="AI assistant is currently paused for this business.")
+        target_biz_id = int(w_row[0])
+        is_shared_tenant = len(w_row) > 4 and bool((w_row[4] or "").strip())
+        is_wkey_platform_bot = len(w_row) > 5 and bool(w_row[5])
+        own_wa = "".join(ch for ch in (w_row[3] or "") if ch.isdigit())
+        wa_digits = (own_wa or shared_wa) if (is_shared_tenant or is_wkey_platform_bot) else own_wa
+    else:
+        with get_conn() as conn, conn.cursor() as cur:
+            plat_id, _asst, _bname, wa_digits = _resolve_widget_whatsapp_digits(cur)
+            target_biz_id = plat_id
+
+    try:
+        parsed_hist = json.loads(history or "[]")
+        if not isinstance(parsed_hist, list):
+            parsed_hist = []
+    except Exception:
+        parsed_hist = []
+
+    try:
+        transcript = await asyncio.to_thread(transcribe_whatsapp_audio, audio_bytes, raw_mime)
+    except Exception as exc:
+        return _ai_error_response(
+            "WIDGET AUDIO TRANSCRIPTION ERROR",
+            exc,
+            "I could not process that voice note right now. Please try again or type your message.",
+        )
+
+    if not (transcript or "").strip():
+        return {
+            "transcript": "",
+            "reply": "I couldn't hear that voice note clearly. Please try recording again or type your message.",
+            "suggestions": [],
+            "whatsapp_number": wa_digits or None,
+        }
+
+    try:
+        vis_sess = hashlib.sha256((client_ip or "visitor").encode("utf-8")).hexdigest()[:12]
+        audio_ext = "m4a" if "mp4" in raw_mime else ("ogg" if "ogg" in raw_mime else "webm")
+        audio_fname = (audio.filename or f"chatbox_voice.{audio_ext}").strip()
+        audio_url = await asyncio.to_thread(
+            upload_to_cloudinary,
+            audio_bytes,
+            filename=audio_fname,
+            folder=f"chatbox_voice/biz_{target_biz_id}",
+            resource_type="video",
+        )
+        is_dir = (
+            (bool(clean_slug) or not clean_wkey or is_wkey_platform_bot)
+            and (mode == "directory" or (mode == "store" and not (external_store_id or "").strip()))
+        )
+        out = await asyncio.to_thread(
+            handle_widget_chat,
+            target_biz_id,
+            f"[Voice Note]: {transcript.strip()}",
+            parsed_hist,
+            caller_role,
+            explorer_mode=is_dir,
+            visitor_session=vis_sess,
+            message_type="voice",
+            media_url=audio_url,
+            media_mime=raw_mime,
+            media_name=audio_fname,
+        )
+    except Exception as exc:
+        return _ai_error_response(
+            "WIDGET AUDIO AI ERROR",
+            exc,
+            "I heard your voice note, but hit a brief delay replying. Please try again in a moment.",
+        )
+
+    esc_alert = out.pop("escalation_alert", None)
+    if esc_alert:
+        if background_tasks is not None:
+            background_tasks.add_task(_dispatch_escalation_whatsapp, {"escalation_alert": esc_alert})
+        else:
+            _dispatch_escalation_whatsapp({"escalation_alert": esc_alert})
+
+    return {
+        **out,
+        "transcript": transcript.strip(),
+        "media_url": audio_url,
+        "whatsapp_number": wa_digits or None,
+    }
+
+
+@app.post("/api/v1/widget/upload", tags=["Web Chat Widget"])
+async def widget_upload_reply(
+    request: Request,
+    background_tasks: BackgroundTasks = None,
+    file: UploadFile = File(...),
+    caption: str = Form(default=""),
+    partner_slug: str = Form(default=""),
+    widget_key: str = Form(default=""),
+    mode: str = Form(default="platform"),
+    external_store_id: str = Form(default=""),
+    history: str = Form(default="[]"),
+    x_partner_secret: Optional[str] = Header(default=None),
+) -> dict:
+    """Upload a product image or document in the Chatbox, analyze it with AI, match against catalog/products, and log it."""
+    ensure_schema_updates()
+    client_ip = auth.extract_client_ip(request)
+    auth.check_public_widget_rate_limit(client_ip)
+
+    file_bytes = await file.read()
+    if not file_bytes:
+        raise HTTPException(status_code=400, detail="Empty file upload.")
+    if len(file_bytes) > 5 * 1024 * 1024:
+        raise HTTPException(status_code=413, detail="File is too large (max 5 MB).")
+
+    fname = (file.filename or "upload").strip()
+    raw_mime = (file.content_type or "application/octet-stream").split(";")[0].strip().lower()
+    is_image = raw_mime.startswith("image/") or fname.lower().endswith((".jpg", ".jpeg", ".png", ".webp", ".gif"))
+    if is_image and not raw_mime.startswith("image/"):
+        raw_mime = "image/jpeg"
+
+    clean_slug = _normalize_partner_slug(partner_slug) if (partner_slug or "").strip() else ""
+    clean_wkey = (widget_key or "").strip()
+    is_wkey_platform_bot = False
+    target_biz_id: int | None = None
+    caller_role = "customer"
+    wa_digits = ""
+
+    if clean_slug and not clean_wkey:
+        with get_conn() as conn, conn.cursor() as cur:
+            p_cfg = _resolve_partner_config(cur, clean_slug)
+            if not p_cfg or p_cfg.get("status") != "active":
+                raise HTTPException(status_code=404, detail=f"Partner connector '{clean_slug}' not found or inactive.")
+            plat_id, _asst, _bname, wa_digits = _resolve_partner_widget_bot(cur, clean_slug)
+            target_biz_id = plat_id
+            if mode == "store" and (external_store_id or "").strip():
+                expected = (p_cfg.get("sync_secret") or "").strip()
+                provided_secret = (x_partner_secret or "").strip()
+                if not expected or not provided_secret or not hmac.compare_digest(provided_secret, expected):
+                    raise HTTPException(status_code=403, detail="Valid partner secret required for Store AI widget mode.")
+                cur.execute(
+                    """
+                    SELECT id, COALESCE(status, 'active'), COALESCE(ai_enabled, TRUE), COALESCE(whatsapp_display_number, '')
+                    FROM whatsflow_businesses
+                    WHERE external_store_id = %s
+                      AND LOWER(COALESCE(partner_slug, '')) = %s
+                      AND COALESCE(is_platform_bot, FALSE) = FALSE
+                    LIMIT 1
+                    """,
+                    (external_store_id.strip(), clean_slug),
+                )
+                st_row = cur.fetchone()
+                if not st_row:
+                    raise HTTPException(status_code=404, detail="Store is not linked to WhatsFlow AI yet.")
+                if st_row[1] != "active" or not st_row[2]:
+                    raise HTTPException(status_code=403, detail="WhatsFlow AI is paused or not included in this store's plan.")
+                target_biz_id = int(st_row[0])
+                caller_role = "owner"
+                own_wa = "".join(ch for ch in (st_row[3] or "") if ch.isdigit())
+                if own_wa:
+                    wa_digits = own_wa
+    elif clean_wkey:
+        shared_wa = "".join(ch for ch in os.getenv("WHATSAPP_PUBLIC_NUMBER", "").strip() if ch.isdigit())
+        with get_conn() as conn, conn.cursor() as cur:
+            cur.execute(
+                """
+                SELECT id, COALESCE(status, 'active'), COALESCE(ai_enabled, TRUE),
+                       COALESCE(whatsapp_display_number, ''), COALESCE(external_store_id, ''),
+                       COALESCE(is_platform_bot, FALSE), COALESCE(partner_slug, '')
+                FROM whatsflow_businesses
+                WHERE widget_key = %s
+                LIMIT 1
+                """,
+                (clean_wkey,),
+            )
+            w_row = cur.fetchone()
+        if not w_row:
+            raise HTTPException(status_code=404, detail="Widget embed key not found.")
+        if w_row[1] != "active" or not w_row[2]:
+            raise HTTPException(status_code=403, detail="AI assistant is currently paused for this business.")
+        target_biz_id = int(w_row[0])
+        is_shared_tenant = len(w_row) > 4 and bool((w_row[4] or "").strip())
+        is_wkey_platform_bot = len(w_row) > 5 and bool(w_row[5])
+        own_wa = "".join(ch for ch in (w_row[3] or "") if ch.isdigit())
+        wa_digits = (own_wa or shared_wa) if (is_shared_tenant or is_wkey_platform_bot) else own_wa
+    else:
+        with get_conn() as conn, conn.cursor() as cur:
+            plat_id, _asst, _bname, wa_digits = _resolve_widget_whatsapp_digits(cur)
+            target_biz_id = plat_id
+
+    try:
+        parsed_hist = json.loads(history or "[]")
+        if not isinstance(parsed_hist, list):
+            parsed_hist = []
+    except Exception:
+        parsed_hist = []
+
+    media_url = await asyncio.to_thread(
+        upload_to_cloudinary,
+        file_bytes,
+        filename=fname,
+        folder=f"chatbox_media/biz_{target_biz_id}",
+        resource_type="auto",
+    )
+    clean_caption = (caption or "").strip()
+    if is_image:
+        user_prompt_txt = clean_caption or f"Uploaded product image ({fname}). Do you have this product?"
+        msg_kind = "image"
+    else:
+        analyzed = await asyncio.to_thread(
+            analyze_whatsapp_attachment,
+            file_bytes,
+            raw_mime,
+            fname,
+            clean_caption,
+            attachment_kind="document",
+        )
+        user_prompt_txt = analyzed or clean_caption or f"Uploaded file: {fname}"
+        msg_kind = "document"
+
+    try:
+        vis_sess = hashlib.sha256((client_ip or "visitor").encode("utf-8")).hexdigest()[:12]
+        is_dir = (
+            (bool(clean_slug) or not clean_wkey or is_wkey_platform_bot)
+            and (mode == "directory" or (mode == "store" and not (external_store_id or "").strip()))
+        )
+        out = await asyncio.to_thread(
+            handle_widget_chat,
+            target_biz_id,
+            user_prompt_txt,
+            parsed_hist,
+            caller_role,
+            explorer_mode=is_dir,
+            visitor_session=vis_sess,
+            message_type=msg_kind,
+            visual_bytes=file_bytes if is_image else None,
+            media_url=media_url,
+            media_mime=raw_mime,
+            media_name=fname,
+        )
+    except Exception as exc:
+        return _ai_error_response(
+            "WIDGET UPLOAD AI ERROR",
+            exc,
+            "I received your file, but hit a brief delay analyzing it. Please try again in a moment.",
+        )
+
+    esc_alert = out.pop("escalation_alert", None)
+    if esc_alert:
+        if background_tasks is not None:
+            background_tasks.add_task(_dispatch_escalation_whatsapp, {"escalation_alert": esc_alert})
+        else:
+            _dispatch_escalation_whatsapp({"escalation_alert": esc_alert})
+
+    return {
+        **out,
+        "media_url": media_url,
+        "media_name": fname,
+        "whatsapp_number": wa_digits or None,
     }
 
 
@@ -2766,7 +3166,11 @@ def serve_universal_widget_script(request: Request) -> Response:
     +     '<input id="wf-wa-search" type="text" placeholder="Search store name or #CODE..." style="width:100%;box-sizing:border-box;background:#fff;border:1px solid #bbf7d0;border-radius:10px;padding:7px 10px;font-size:11.5px;margin-bottom:6px;outline:none;color:#0f172a;" />'
     +     '<div id="wf-wa-list" style="max-height:150px;overflow-y:auto;display:flex;flex-direction:column;gap:5px;"></div>'
     +   '</div>'
-    +   '<form id="wf-form" style="display:flex;align-items:center;gap:8px;margin:0;"><input id="wf-in" placeholder="Enter message here..." style="flex:1;min-width:0;height:38px;box-sizing:border-box;padding:0 12px;background:#f8fafc;border:1px solid #cbd5e1;border-radius:11px;font-size:12.5px;outline:none;color:#0f172a;"/><button id="wf-send" type="submit" style="height:38px;box-sizing:border-box;background:linear-gradient(180deg,#4338ca 0%,#3730a3 100%);color:#fff;border:none;border-radius:11px;padding:0 14px;font-weight:600;font-size:12.5px;cursor:pointer;display:inline-flex;align-items:center;justify-content:center;gap:6px;flex-shrink:0;box-shadow:0 2px 6px rgba(55,48,163,.22);"><span>Send</span><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><line x1="22" y1="2" x2="11" y2="13"/><polygon points="22 2 15 22 11 13 2 9 22 2"/></svg></button></form>'
+    +   '<form id="wf-form" style="display:flex;align-items:center;gap:6px;margin:0;"><input id="wf-file" type="file" accept="image/*,.pdf,.doc,.docx,.txt" style="display:none;"/><button id="wf-attach" type="button" title="Upload image or file" aria-label="Upload image or file" style="height:38px;width:36px;box-sizing:border-box;background:#f1f5f9;color:#334155;border:1px solid #cbd5e1;border-radius:11px;cursor:pointer;display:inline-flex;align-items:center;justify-content:center;flex-shrink:0;"><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><path d="M21.44 11.05l-9.19 9.19a6 6 0 0 1-8.49-8.49l9.19-9.19a4 4 0 0 1 5.66 5.66l-9.2 9.19a2 2 0 0 1-2.83-2.83l8.49-8.48"/></svg></button><input id="wf-in" placeholder="Enter message here..." style="flex:1;min-width:0;height:38px;box-sizing:border-box;padding:0 12px;background:#f8fafc;border:1px solid #cbd5e1;border-radius:11px;font-size:12.5px;outline:none;color:#0f172a;"/><button id="wf-mic" type="button" title="Record voice note" aria-label="Record voice note" style="display:none;height:38px;width:36px;box-sizing:border-box;background:#f1f5f9;color:#334155;border:1px solid #cbd5e1;border-radius:11px;cursor:pointer;align-items:center;justify-content:center;flex-shrink:0;"><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><path d="M12 1a3 3 0 0 0-3 3v8a3 3 0 0 0 6 0V4a3 3 0 0 0-3-3z"/><path d="M19 10v2a7 7 0 0 1-14 0v-2"/><line x1="12" y1="19" x2="12" y2="23"/><line x1="8" y1="23" x2="16" y2="23"/></svg></button><button id="wf-send" type="submit" style="height:38px;box-sizing:border-box;background:linear-gradient(180deg,#4338ca 0%,#3730a3 100%);color:#fff;border:none;border-radius:11px;padding:0 14px;font-weight:600;font-size:12.5px;cursor:pointer;display:inline-flex;align-items:center;justify-content:center;gap:6px;flex-shrink:0;box-shadow:0 2px 6px rgba(55,48,163,.22);"><span>Send</span><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><line x1="22" y1="2" x2="11" y2="13"/><polygon points="22 2 15 22 11 13 2 9 22 2"/></svg></button></form>'
+    +   '<div id="wf-rec-bar" style="display:none;align-items:center;justify-content:space-between;gap:8px;height:38px;box-sizing:border-box;padding:0 10px;background:#fef2f2;border:1px solid #fecaca;border-radius:11px;">'
+    +     '<div style="display:inline-flex;align-items:center;gap:7px;font-size:12px;font-weight:700;color:#991b1b;"><span style="width:8px;height:8px;border-radius:999px;background:#dc2626;animation:wfLivePulse 1s infinite ease-in-out;"></span><span>Recording</span><span id="wf-rec-timer" style="font-variant-numeric:tabular-nums;">0:00</span></div>'
+    +     '<div style="display:inline-flex;align-items:center;gap:6px;"><button id="wf-rec-cancel" type="button" style="height:28px;padding:0 10px;border-radius:8px;border:1px solid #fca5a5;background:#fff;color:#991b1b;font-size:11.5px;font-weight:700;cursor:pointer;">Cancel</button><button id="wf-rec-send" type="button" style="height:28px;padding:0 11px;border-radius:8px;border:none;background:#16a34a;color:#fff;font-size:11.5px;font-weight:700;cursor:pointer;">Send Voice</button></div>'
+    +   '</div>'
     +   '<a id="wf-wa" target="_blank" rel="noopener noreferrer" style="display:flex;align-items:center;justify-content:center;gap:7px;height:38px;box-sizing:border-box;background:linear-gradient(180deg,#15803d 0%,#166534 100%);border:1px solid #14532d;color:#fff;text-decoration:none;font-weight:700;font-size:12.5px;padding:0 12px;border-radius:11px;cursor:pointer;box-shadow:0 2px 6px rgba(20,83,45,.22);"><svg width="15" height="15" viewBox="0 0 24 24" fill="currentColor" style="flex-shrink:0;"><path d="M12.04 2c-5.46 0-9.91 4.45-9.91 9.91 0 1.75.46 3.45 1.32 4.95L2.05 22l5.25-1.38c1.45.79 3.08 1.21 4.74 1.21 5.46 0 9.91-4.45 9.91-9.91 0-2.65-1.03-5.14-2.9-7.01A9.82 9.82 0 0 0 12.04 2zm5.8 14.11c-.25.7-1.44 1.34-2 1.42-.52.08-1.18.11-1.9-.12-.44-.14-1-.33-1.72-.64-3.03-1.31-5-4.38-5.15-4.58-.15-.2-1.23-1.64-1.23-3.13 0-1.49.78-2.22 1.06-2.52.28-.3.6-.38.8-.38h.58c.18 0 .43-.07.67.52.25.6.85 2.07.92 2.22.08.15.13.33.03.53-.1.2-.15.33-.3.5-.15.18-.32.4-.45.53-.15.15-.31.32-.13.63.18.3.78 1.29 1.68 2.09 1.15 1.02 2.12 1.34 2.43 1.49.3.15.48.13.66-.08.18-.2.75-.88.95-1.18.2-.3.4-.25.68-.15.28.1 1.77.83 2.07.98.3.15.5.23.58.35.08.13.08.73-.17 1.43z"/></svg><span id="wf-wa-label">Chat on WhatsApp</span></a>'
     + '</div>';
 
@@ -2797,8 +3201,16 @@ def serve_universal_widget_script(request: Request) -> Response:
   if (document.body) { mountWidget(); } else { document.addEventListener('DOMContentLoaded', mountWidget); }
 
   var msgsEl = box.querySelector('#wf-msgs');
+  var formEl = box.querySelector('#wf-form');
+  var fileEl = box.querySelector('#wf-file');
+  var attachBtn = box.querySelector('#wf-attach');
   var inEl = box.querySelector('#wf-in');
   var sendBtn = box.querySelector('#wf-send');
+  var micBtn = box.querySelector('#wf-mic');
+  var recBarEl = box.querySelector('#wf-rec-bar');
+  var recTimerEl = box.querySelector('#wf-rec-timer');
+  var recCancelBtn = box.querySelector('#wf-rec-cancel');
+  var recSendBtn = box.querySelector('#wf-rec-send');
   var waEl = box.querySelector('#wf-wa');
   var waLabelEl = box.querySelector('#wf-wa-label');
   var titleEl = box.querySelector('#wf-title');
@@ -3057,6 +3469,13 @@ def serve_universal_widget_script(request: Request) -> Response:
       if (subEl) subEl.textContent = hasStores() ? 'Platform Guide & Support' : 'Online';
     }
     if (btnLabelEl) btnLabelEl.textContent = deskName || ('Chat with ' + brandWord);
+    if (cfg.widget_brand_color && /^#[0-9a-fA-F]{6}$/.test(cfg.widget_brand_color)) {
+      var bc = cfg.widget_brand_color;
+      var hdrEl = box.firstElementChild;
+      if (hdrEl) hdrEl.style.background = 'linear-gradient(135deg,' + bc + ' 0%,#1e293b 100%)';
+      if (btn) btn.style.background = 'linear-gradient(135deg,' + bc + ' 0%,#1e293b 100%)';
+      if (sendBtn) sendBtn.style.background = bc;
+    }
     if (hdrAvEl) { hdrAvEl.innerHTML = ''; hdrAvEl.appendChild(makeBrandAvatar(36, true)); }
     if (hasStores()) {
       tabsEl.style.display = 'flex';
@@ -3388,6 +3807,203 @@ def serve_universal_widget_script(request: Request) -> Response:
     if (!text) return;
     if (sendUserText(text)) { inEl.value = ''; }
   };
+
+  var mediaRec = null, mediaStream = null, recChunks = [], recSecs = 0, recInt = null, recCancelled = false;
+  var canRec = typeof navigator !== 'undefined' && navigator.mediaDevices && typeof navigator.mediaDevices.getUserMedia === 'function' && typeof window.MediaRecorder !== 'undefined';
+  if (canRec && micBtn) { micBtn.style.display = 'inline-flex'; }
+  function stopStreamTracks() {
+    if (recInt) { clearInterval(recInt); recInt = null; }
+    if (mediaStream) {
+      try { mediaStream.getTracks().forEach(function(t) { t.stop(); }); } catch (e) {}
+      mediaStream = null;
+    }
+  }
+  function resetRecUi() {
+    if (recBarEl) recBarEl.style.display = 'none';
+    if (formEl) formEl.style.display = 'flex';
+    if (recTimerEl) recTimerEl.textContent = '0:00';
+    recSecs = 0;
+  }
+  function sendAudioBlob(blob, secs) {
+    var activeTabKey = mode;
+    if (!blob || !blob.size || sendingByTab[activeTabKey]) return;
+    var durTxt = Math.floor(secs / 60) + ':' + (secs % 60 < 10 ? '0' : '') + (secs % 60);
+    var userEntry = { role: 'user', text: 'Voice note (' + durTxt + ')...', ts: fmtTime(), suggestions: [] };
+    tabMsgs[activeTabKey].push(userEntry);
+    sendingByTab[activeTabKey] = true;
+    renderMessages('bottom');
+    refreshWaUi();
+
+    var histPayload = tabMsgs[activeTabKey].slice(-8, -1).map(function(m) {
+      return { role: m.role, content: m.text };
+    });
+    var fd = new FormData();
+    var ext = (blob.type || '').indexOf('mp4') !== -1 ? 'm4a' : ((blob.type || '').indexOf('ogg') !== -1 ? 'ogg' : 'webm');
+    fd.append('audio', blob, 'voice_note.' + ext);
+    fd.append('mode', hasStores() ? activeTabKey : 'platform');
+    fd.append('history', JSON.stringify(histPayload));
+    if (key) fd.append('widget_key', key);
+    if (partner) fd.append('partner_slug', partner);
+
+    fetch(base + '/api/v1/widget/audio', {
+      method: 'POST',
+      body: fd
+    }).then(function(r) {
+      return r.json().then(function(d) { return { ok: r.ok, data: d || {} }; }).catch(function() { return { ok: r.ok, data: {} }; });
+    }).then(function(pkg) {
+      var res = pkg.data || {};
+      sendingByTab[activeTabKey] = false;
+      if (res.transcript) {
+        userEntry.text = 'Voice note: "' + res.transcript + '"';
+      }
+      var reply = (res && res.reply) || (res && res.detail) || 'Let me know how else I can help!';
+      var sugs = (res && Array.isArray(res.suggestions)) ? res.suggestions.slice(0, 3) : [];
+      tabMsgs[activeTabKey].push({ role: 'assistant', text: reply, ts: fmtTime(), suggestions: sugs });
+      if (mode === activeTabKey) {
+        updateHeaderAndTabs();
+        renderMessages('replyTop');
+        refreshWaUi();
+      }
+    }).catch(function() {
+      sendingByTab[activeTabKey] = false;
+      tabMsgs[activeTabKey].push({
+        role: 'assistant',
+        text: 'Could not send voice note right now. Please try again or type your message.',
+        ts: fmtTime(),
+        suggestions: []
+      });
+      if (mode === activeTabKey) {
+        renderMessages('replyTop');
+        refreshWaUi();
+      }
+    });
+  }
+  if (micBtn) {
+    micBtn.onclick = function() {
+      if (!canRec || sendingByTab[mode] || mediaRec) return;
+      recCancelled = false;
+      recChunks = [];
+      navigator.mediaDevices.getUserMedia({ audio: true }).then(function(stream) {
+        mediaStream = stream;
+        var mimeChoice = '';
+        var prefs = ['audio/webm;codecs=opus', 'audio/webm', 'audio/mp4', 'audio/ogg;codecs=opus'];
+        if (typeof MediaRecorder.isTypeSupported === 'function') {
+          for (var i = 0; i < prefs.length; i++) {
+            if (MediaRecorder.isTypeSupported(prefs[i])) { mimeChoice = prefs[i]; break; }
+          }
+        }
+        mediaRec = mimeChoice ? new MediaRecorder(stream, { mimeType: mimeChoice }) : new MediaRecorder(stream);
+        mediaRec.ondataavailable = function(ev) { if (ev.data && ev.data.size > 0) recChunks.push(ev.data); };
+        mediaRec.onstop = function() {
+          var finalSecs = recSecs;
+          var finalMime = (mediaRec && mediaRec.mimeType) || mimeChoice || 'audio/webm';
+          var chunksCopy = recChunks.slice();
+          mediaRec = null; recChunks = [];
+          stopStreamTracks();
+          resetRecUi();
+          if (!recCancelled && chunksCopy.length) {
+            sendAudioBlob(new Blob(chunksCopy, { type: finalMime }), Math.max(1, finalSecs));
+          }
+        };
+        if (formEl) formEl.style.display = 'none';
+        if (recBarEl) recBarEl.style.display = 'flex';
+        recSecs = 0;
+        if (recTimerEl) recTimerEl.textContent = '0:00';
+        recInt = setInterval(function() {
+          recSecs++;
+          if (recTimerEl) recTimerEl.textContent = Math.floor(recSecs / 60) + ':' + (recSecs % 60 < 10 ? '0' : '') + (recSecs % 60);
+          if (recSecs >= 60 && mediaRec && mediaRec.state === 'recording') {
+            try { mediaRec.stop(); } catch (e) {}
+          }
+        }, 1000);
+        mediaRec.start();
+      }).catch(function() {
+        stopStreamTracks();
+        resetRecUi();
+        tabMsgs[mode].push({ role: 'assistant', text: 'Microphone access was blocked. Please allow microphone permission or type your message.', ts: fmtTime(), suggestions: [] });
+        renderMessages('bottom');
+      });
+    };
+  }
+  if (recCancelBtn) {
+    recCancelBtn.onclick = function() {
+      recCancelled = true;
+      if (mediaRec && mediaRec.state === 'recording') {
+        try { mediaRec.stop(); } catch (e) {}
+      } else {
+        stopStreamTracks();
+        resetRecUi();
+      }
+    };
+  }
+  if (recSendBtn) {
+    recSendBtn.onclick = function() {
+      recCancelled = false;
+      if (mediaRec && mediaRec.state === 'recording') {
+        try { mediaRec.stop(); } catch (e) {}
+      }
+    };
+  }
+  if (attachBtn && fileEl) {
+    attachBtn.onclick = function() {
+      if (sendingByTab[mode]) return;
+      fileEl.value = '';
+      fileEl.click();
+    };
+    fileEl.onchange = function() {
+      var f = fileEl.files && fileEl.files[0];
+      var activeTabKey = mode;
+      if (!f || sendingByTab[activeTabKey]) return;
+      var captionTxt = (inEl && inEl.value ? inEl.value.trim() : '');
+      if (inEl) inEl.value = '';
+      var labelTxt = captionTxt ? ('Uploaded ' + f.name + ': ' + captionTxt) : ('Uploaded ' + f.name + ' — Do you have this product?');
+      tabMsgs[activeTabKey].push({ role: 'user', text: labelTxt, ts: fmtTime(), suggestions: [] });
+      sendingByTab[activeTabKey] = true;
+      renderMessages('bottom');
+      refreshWaUi();
+
+      var histPayload = tabMsgs[activeTabKey].slice(-8, -1).map(function(m) {
+        return { role: m.role, content: m.text };
+      });
+      var fd = new FormData();
+      fd.append('file', f);
+      fd.append('caption', captionTxt);
+      fd.append('mode', hasStores() ? activeTabKey : 'platform');
+      fd.append('history', JSON.stringify(histPayload));
+      if (key) fd.append('widget_key', key);
+      if (partner) fd.append('partner_slug', partner);
+
+      fetch(base + '/api/v1/widget/upload', { method: 'POST', body: fd })
+        .then(function(r) {
+          return r.json().then(function(d) { return { ok: r.ok, data: d || {} }; }).catch(function() { return { ok: r.ok, data: {} }; });
+        })
+        .then(function(pkg) {
+          var res = pkg.data || {};
+          sendingByTab[activeTabKey] = false;
+          var reply = (res && res.reply) || (res && res.detail) || 'Let me know how else I can help!';
+          var sugs = (res && Array.isArray(res.suggestions)) ? res.suggestions.slice(0, 3) : [];
+          tabMsgs[activeTabKey].push({ role: 'assistant', text: reply, ts: fmtTime(), suggestions: sugs });
+          if (mode === activeTabKey) {
+            updateHeaderAndTabs();
+            renderMessages('replyTop');
+            refreshWaUi();
+          }
+        })
+        .catch(function() {
+          sendingByTab[activeTabKey] = false;
+          tabMsgs[activeTabKey].push({
+            role: 'assistant',
+            text: 'Could not upload that file right now. Please try again or use a smaller image.',
+            ts: fmtTime(),
+            suggestions: []
+          });
+          if (mode === activeTabKey) {
+            renderMessages('replyTop');
+            refreshWaUi();
+          }
+        });
+    };
+  }
 })();"""
     js = js_tpl.replace("__API_ORIGIN__", json.dumps(api_origin))
     return Response(content=js, media_type="application/javascript")
@@ -4560,6 +5176,9 @@ def get_admin_overview(actor: dict = Depends(auth.get_auth_actor)) -> dict:
         sa_perms = _load_super_admin_permissions(cur, uid)
         otp_ttl_minutes = _load_store_otp_ttl_minutes(cur)
         plat_support_email = _load_platform_support_email(cur)
+        log_retention_days = _load_log_retention_days(cur)
+        if log_retention_days > 0 and not os.getenv("PYTEST_CURRENT_TEST"):
+            _maybe_auto_purge_logs(cur, log_retention_days)
         my_businesses: list[dict] = []
         if uid is not None:
             cur.execute(
@@ -4585,6 +5204,7 @@ def get_admin_overview(actor: dict = Depends(auth.get_auth_actor)) -> dict:
         "super_admin_permission_catalog": SUPER_ADMIN_PERMISSION_CATALOG,
         "store_otp_ttl_minutes": otp_ttl_minutes,
         "platform_support_email": plat_support_email,
+        "log_retention_days": log_retention_days,
         "stats": {
             "total_stores": int(stats_row[0] or 0) if stats_row else 0,
             "active_ai_stores": int(stats_row[1] or 0) if stats_row else 0,
@@ -4769,6 +5389,104 @@ def patch_admin_support_settings(payload: AdminSupportSettingsPatch) -> dict:
         )
         conn.commit()
     return {"support_email": clean_em}
+
+
+_LAST_LOG_PURGE_TS = 0.0
+_ALLOWED_RETENTION_DAYS = {0, 15, 30, 40, 50, 60, 90}
+
+
+def _load_log_retention_days(cur) -> int:
+    try:
+        cur.execute(
+            "SELECT setting_value FROM whatsflow_admin_settings WHERE setting_key = 'log_retention_days' LIMIT 1"
+        )
+        row = cur.fetchone()
+        if row and isinstance(row[0], dict):
+            days = int(row[0].get("days", 30))
+            if days in _ALLOWED_RETENTION_DAYS:
+                return days
+    except Exception:
+        pass
+    return 30
+
+
+def _purge_expired_deleted_logs(cur, retention_days: int) -> int:
+    if retention_days <= 0:
+        return 0
+    cur.execute(
+        """
+        SELECT id, COALESCE(media_url, '')
+        FROM whatsflow_messages
+        WHERE deleted_at IS NOT NULL
+          AND deleted_at < NOW() - (%s || ' days')::interval
+        LIMIT 500
+        """,
+        (str(int(retention_days)),),
+    )
+    rows = cur.fetchall() or []
+    if not rows:
+        return 0
+    ids = [int(r[0]) for r in rows]
+    if not os.getenv("PYTEST_CURRENT_TEST"):
+        for _, m_url in rows:
+            if (m_url or "").strip():
+                delete_from_cloudinary(m_url.strip())
+    cur.execute("DELETE FROM whatsflow_messages WHERE id = ANY(%s)", (ids,))
+    return int(cur.rowcount or len(ids))
+
+
+def _maybe_auto_purge_logs(cur, retention_days: int) -> None:
+    global _LAST_LOG_PURGE_TS
+    now = time.time()
+    if now - _LAST_LOG_PURGE_TS < 3600:
+        return
+    _LAST_LOG_PURGE_TS = now
+    try:
+        _purge_expired_deleted_logs(cur, retention_days)
+    except Exception:
+        pass
+
+
+class AdminRetentionPolicyPut(BaseModel):
+    retention_days: int = Field(..., ge=0, le=365)
+
+
+@app.get("/api/v1/admin/retention-policy", tags=["Super Admin"], dependencies=[Depends(auth.require_super_admin)])
+def get_admin_retention_policy() -> dict:
+    ensure_schema_updates()
+    with get_conn() as conn, conn.cursor() as cur:
+        days = _load_log_retention_days(cur)
+    return {"retention_days": days}
+
+
+@app.put("/api/v1/admin/retention-policy", tags=["Super Admin"], dependencies=[Depends(auth.require_super_admin)])
+def put_admin_retention_policy(payload: AdminRetentionPolicyPut) -> dict:
+    ensure_schema_updates()
+    days = int(payload.retention_days)
+    if days not in _ALLOWED_RETENTION_DAYS:
+        days = min(_ALLOWED_RETENTION_DAYS, key=lambda x: abs(x - days))
+    with get_conn() as conn, conn.cursor() as cur:
+        cur.execute(
+            """
+            INSERT INTO whatsflow_admin_settings (setting_key, setting_value, updated_at)
+            VALUES ('log_retention_days', %s::jsonb, NOW())
+            ON CONFLICT (setting_key)
+            DO UPDATE SET setting_value = EXCLUDED.setting_value, updated_at = NOW()
+            """,
+            (json.dumps({"days": days}),),
+        )
+        conn.commit()
+    return {"ok": True, "retention_days": days}
+
+
+@app.post("/api/v1/admin/retention-policy/run", tags=["Super Admin"], dependencies=[Depends(auth.require_super_admin)])
+def run_admin_retention_cleanup_now() -> dict:
+    ensure_schema_updates()
+    with get_conn() as conn, conn.cursor() as cur:
+        days = _load_log_retention_days(cur)
+        purged = _purge_expired_deleted_logs(cur, days if days > 0 else 30)
+        conn.commit()
+    return {"ok": True, "purged_count": purged, "retention_days": days}
 
 
 @app.get("/api/v1/admin/users", tags=["Super Admin"], dependencies=[Depends(auth.require_super_admin)])
@@ -6854,12 +7572,18 @@ async def upload_business_chatbox_logo(
     url = await asyncio.to_thread(upload_to_cloudinary, content, filename=fname, folder="logos", resource_type="image")
     if not url:
         raise HTTPException(status_code=503, detail="Cloudinary media storage is not configured or upload failed.")
+    old_url = ""
     with get_conn() as conn, conn.cursor() as cur:
+        cur.execute("SELECT COALESCE(logo_url, '') FROM whatsflow_businesses WHERE id = %s", (int(plat_id),))
+        r_old = cur.fetchone()
+        old_url = (r_old[0] if r_old else "") or ""
         cur.execute("UPDATE whatsflow_businesses SET logo_url = %s WHERE id = %s", (url, int(plat_id)))
         cur.execute(
             "UPDATE whatsflow_businesses SET logo_url = %s WHERE COALESCE(is_platform_bot, FALSE) = FALSE AND LOWER(COALESCE(partner_slug, '')) = %s",
             (url, p_info["slug"]),
         )
+    if old_url and old_url != url and not os.getenv("PYTEST_CURRENT_TEST"):
+        await asyncio.to_thread(delete_from_cloudinary, old_url)
     return {"ok": True, "logo_url": url}
 
 
@@ -6872,13 +7596,19 @@ def delete_business_chatbox_logo(
     ensure_schema_updates()
     p_info = _require_partner_owner_access(partner_slug, actor)
     plat_id = p_info.get("platform_business_id")
+    old_url = ""
     if plat_id:
         with get_conn() as conn, conn.cursor() as cur:
+            cur.execute("SELECT COALESCE(logo_url, '') FROM whatsflow_businesses WHERE id = %s", (int(plat_id),))
+            r_old = cur.fetchone()
+            old_url = (r_old[0] if r_old else "") or ""
             cur.execute("UPDATE whatsflow_businesses SET logo_url = '' WHERE id = %s", (int(plat_id),))
             cur.execute(
                 "UPDATE whatsflow_businesses SET logo_url = '' WHERE COALESCE(is_platform_bot, FALSE) = FALSE AND LOWER(COALESCE(partner_slug, '')) = %s",
                 (p_info["slug"],),
             )
+    if old_url and not os.getenv("PYTEST_CURRENT_TEST"):
+        delete_from_cloudinary(old_url)
     return {"ok": True, "logo_url": None}
 
 
@@ -8981,6 +9711,7 @@ def list_conversations(business_id: int) -> list[dict]:
             COALESCE((SELECT cs.ai_paused FROM whatsflow_chat_states cs WHERE cs.business_id = m.business_id AND cs.customer_phone = m.customer_phone), FALSE) AS ai_paused
         FROM whatsflow_messages m
         WHERE m.business_id = %s AND m.deleted_at IS NULL
+          AND COALESCE(m.channel, 'whatsapp') = 'whatsapp'
         ORDER BY m.customer_phone, m.created_at DESC, m.id DESC
     """
     with get_conn() as conn, conn.cursor() as cur:
@@ -9336,6 +10067,429 @@ def restore_single_message(business_id: int, message_id: int) -> dict:
     return {"restored_id": row[0]}
 
 
+def _query_message_logs(
+    cur,
+    business_id: int,
+    channel: str = "whatsapp",
+    date_range: str = "last_14_days",
+    message_type: str = "all",
+    search: str = "",
+    limit: int = 120,
+    offset: int = 0,
+) -> dict:
+    clean_chan = "chatbox" if (channel or "").strip().lower() == "chatbox" else "whatsapp"
+    clean_range = (date_range or "last_14_days").strip().lower()
+    clean_type = (message_type or "all").strip().lower()
+    clean_q = (search or "").strip()
+
+    where_parts = [
+        "m.business_id = %s",
+        "m.deleted_at IS NULL",
+        "COALESCE(m.channel, 'whatsapp') = %s",
+    ]
+    params: list = [business_id, clean_chan]
+
+    if clean_range == "today":
+        where_parts.append("(m.created_at AT TIME ZONE 'Africa/Lagos')::date = (NOW() AT TIME ZONE 'Africa/Lagos')::date")
+    elif clean_range == "yesterday":
+        where_parts.append("(m.created_at AT TIME ZONE 'Africa/Lagos')::date = ((NOW() AT TIME ZONE 'Africa/Lagos')::date - INTERVAL '1 day')::date")
+    elif clean_range == "last_7_days":
+        where_parts.append("m.created_at >= NOW() - INTERVAL '7 days'")
+    elif clean_range == "last_14_days":
+        where_parts.append("m.created_at >= NOW() - INTERVAL '14 days'")
+    elif clean_range == "last_30_days":
+        where_parts.append("m.created_at >= NOW() - INTERVAL '30 days'")
+
+    if clean_chan == "whatsapp" and clean_type not in ("", "all"):
+        where_parts.append("LOWER(COALESCE(m.message_type, 'text')) = %s")
+        params.append(clean_type)
+
+    if clean_q:
+        like_q = f"%{clean_q}%"
+        where_parts.append("(m.content ILIKE %s OR m.customer_phone ILIKE %s OR COALESCE(m.sender_name, '') ILIKE %s)")
+        params.extend([like_q, like_q, like_q])
+
+    where_sql = " AND ".join(where_parts)
+    cur.execute(f"SELECT COUNT(*) FROM whatsflow_messages m WHERE {where_sql}", tuple(params))
+    total = int((cur.fetchone() or [0])[0] or 0)
+
+    safe_limit = max(1, min(int(limit or 120), 300))
+    safe_offset = max(0, int(offset or 0))
+    cur.execute(
+        f"""
+        SELECT m.id,
+               m.customer_phone,
+               m.role,
+               m.content,
+               m.created_at,
+               COALESCE(m.channel, 'whatsapp'),
+               COALESCE(m.message_type, 'text'),
+               CASE
+                   WHEN COALESCE(m.channel, 'whatsapp') = 'chatbox' THEN COALESCE(NULLIF(TRIM(m.sender_name), ''), 'Chatbox Visitor')
+                   ELSE COALESCE(
+                       NULLIF(TRIM(m.sender_name), ''),
+                       NULLIF(TRIM((SELECT cs.customer_name FROM whatsflow_chat_states cs WHERE cs.business_id = m.business_id AND cs.customer_phone = m.customer_phone LIMIT 1)), ''),
+                       NULLIF(TRIM((SELECT s.full_name FROM whatsflow_staff s WHERE s.business_id = m.business_id AND s.phone = m.customer_phone LIMIT 1)), ''),
+                       NULLIF(TRIM((SELECT u.full_name FROM whatsflow_users u WHERE u.phone = m.customer_phone LIMIT 1)), ''),
+                       'WhatsApp User'
+                   )
+               END AS resolved_sender_name,
+               COALESCE(m.media_url, ''),
+               COALESCE(m.media_name, '')
+        FROM whatsflow_messages m
+        WHERE {where_sql}
+        ORDER BY m.created_at DESC, m.id DESC
+        LIMIT %s OFFSET %s
+        """,
+        (*params, safe_limit, safe_offset),
+    )
+    rows = cur.fetchall() or []
+    items = []
+    for r in rows:
+        raw_phone = r[1] or ""
+        is_chatbox = (r[5] or "whatsapp") == "chatbox"
+        items.append(
+            {
+                "id": int(r[0]),
+                "sender_phone": "" if is_chatbox else raw_phone,
+                "session_label": raw_phone.replace("chatbox:", "#") if is_chatbox else "",
+                "role": r[2],
+                "content": r[3],
+                "created_at": r[4].isoformat() if r[4] else None,
+                "channel": r[5],
+                "message_type": r[6] or "text",
+                "sender_name": r[7] or ("Chatbox Visitor" if is_chatbox else "WhatsApp User"),
+                "media_url": r[8] or None,
+                "media_name": r[9] or None,
+            }
+        )
+    return {"items": items, "total": total, "channel": clean_chan, "date_range": clean_range}
+
+
+def _delete_message_logs(cur, business_id: int, message_ids: list[int]) -> int:
+    clean_ids = [int(mid) for mid in message_ids if int(mid) > 0]
+    if not clean_ids:
+        return 0
+    cur.execute(
+        """
+        UPDATE whatsflow_messages
+        SET deleted_at = NOW()
+        WHERE business_id = %s AND id = ANY(%s) AND deleted_at IS NULL
+        RETURNING COALESCE(media_url, '')
+        """,
+        (business_id, clean_ids),
+    )
+    rows = cur.fetchall() or []
+    if not os.getenv("PYTEST_CURRENT_TEST"):
+        for (m_url,) in rows:
+            if (m_url or "").strip():
+                delete_from_cloudinary(m_url.strip())
+    return len(rows)
+
+
+@app.get("/api/v1/businesses/{business_id}/message-logs", tags=["Message Logs"], dependencies=[Depends(require_business_access)])
+def list_store_message_logs(
+    business_id: int,
+    channel: str = Query(default="whatsapp"),
+    date_range: str = Query(default="last_14_days"),
+    message_type: str = Query(default="all"),
+    search: str = Query(default=""),
+    limit: int = Query(default=120),
+    offset: int = Query(default=0),
+) -> dict:
+    ensure_schema_updates()
+    with get_conn() as conn, conn.cursor() as cur:
+        return _query_message_logs(cur, business_id, channel, date_range, message_type, search, limit, offset)
+
+
+@app.post("/api/v1/businesses/{business_id}/message-logs/delete", tags=["Message Logs"], dependencies=[Depends(require_business_access)])
+def delete_store_message_logs(business_id: int, payload: MessageLogDeleteRequest) -> dict:
+    ensure_schema_updates()
+    with get_conn() as conn, conn.cursor() as cur:
+        deleted_count = _delete_message_logs(cur, business_id, payload.message_ids)
+    return {"ok": True, "deleted_count": deleted_count}
+
+
+@app.get("/api/v1/business-portal/businesses/{partner_slug}/message-logs", tags=["Message Logs"])
+def list_business_portal_message_logs(
+    partner_slug: str,
+    channel: str = Query(default="whatsapp"),
+    date_range: str = Query(default="last_14_days"),
+    message_type: str = Query(default="all"),
+    search: str = Query(default=""),
+    limit: int = Query(default=120),
+    offset: int = Query(default=0),
+    actor: dict = Depends(auth.get_auth_actor),
+) -> dict:
+    ensure_schema_updates()
+    p_cfg = _assert_partner_owner_access(partner_slug, actor)
+    plat_id = p_cfg.get("platform_business_id")
+    if not plat_id:
+        return {"items": [], "total": 0, "channel": channel, "date_range": date_range}
+    with get_conn() as conn, conn.cursor() as cur:
+        return _query_message_logs(cur, int(plat_id), channel, date_range, message_type, search, limit, offset)
+
+
+@app.post("/api/v1/business-portal/businesses/{partner_slug}/message-logs/delete", tags=["Message Logs"])
+def delete_business_portal_message_logs(
+    partner_slug: str,
+    payload: MessageLogDeleteRequest,
+    actor: dict = Depends(auth.get_auth_actor),
+) -> dict:
+    ensure_schema_updates()
+    p_cfg = _assert_partner_owner_access(partner_slug, actor)
+    plat_id = p_cfg.get("platform_business_id")
+    if not plat_id:
+        return {"ok": True, "deleted_count": 0}
+    with get_conn() as conn, conn.cursor() as cur:
+        deleted_count = _delete_message_logs(cur, int(plat_id), payload.message_ids)
+    return {"ok": True, "deleted_count": deleted_count}
+
+
+@app.get("/api/v1/admin/message-logs", tags=["Message Logs"], dependencies=[Depends(auth.require_super_admin)])
+def list_admin_message_logs(
+    channel: str = Query(default="whatsapp"),
+    date_range: str = Query(default="last_14_days"),
+    message_type: str = Query(default="all"),
+    search: str = Query(default=""),
+    limit: int = Query(default=120),
+    offset: int = Query(default=0),
+) -> dict:
+    ensure_schema_updates()
+    with get_conn() as conn, conn.cursor() as cur:
+        cur.execute(
+            """
+            SELECT id FROM whatsflow_businesses
+            WHERE COALESCE(is_platform_bot, FALSE) = TRUE
+            ORDER BY (COALESCE(partner_slug, '') = '') DESC, id ASC
+            LIMIT 1
+            """
+        )
+        p_row = cur.fetchone()
+        if not p_row:
+            return {"items": [], "total": 0, "channel": channel, "date_range": date_range}
+        return _query_message_logs(cur, int(p_row[0]), channel, date_range, message_type, search, limit, offset)
+
+
+@app.post("/api/v1/admin/message-logs/delete", tags=["Message Logs"], dependencies=[Depends(auth.require_super_admin)])
+def delete_admin_message_logs(payload: MessageLogDeleteRequest) -> dict:
+    ensure_schema_updates()
+    with get_conn() as conn, conn.cursor() as cur:
+        cur.execute(
+            """
+            SELECT id FROM whatsflow_businesses
+            WHERE COALESCE(is_platform_bot, FALSE) = TRUE
+            ORDER BY (COALESCE(partner_slug, '') = '') DESC, id ASC
+            LIMIT 1
+            """
+        )
+        p_row = cur.fetchone()
+        if not p_row:
+            return {"ok": True, "deleted_count": 0}
+        deleted_count = _delete_message_logs(cur, int(p_row[0]), payload.message_ids)
+    return {"ok": True, "deleted_count": deleted_count}
+
+
+class TeachAiFromLogRequest(BaseModel):
+    question: str = Field(..., min_length=2, max_length=1000)
+    better_answer: str = Field(..., min_length=2, max_length=2500)
+
+
+def _teach_ai_from_log_entry(business_id: int, question: str, better_answer: str) -> dict:
+    qa_block = f"Customer Question: {question.strip()}\nPreferred Official Answer: {better_answer.strip()}\n"
+    res = ingest_catalog_text(business_id, "learned_from_logs.txt", qa_block)
+    return {"ok": True, "chunks_indexed": res.get("chunks_indexed", 1)}
+
+
+def _query_unresolved_escalations(cur, business_id: int) -> list[dict]:
+    cur.execute(
+        """
+        SELECT id, customer_phone, stage, COALESCE(stage_label, stage), COALESCE(question, ''),
+               COALESCE(summary, ''), COALESCE(target_phone, ''), COALESCE(whatsapp_sent, FALSE),
+               created_at
+        FROM whatsflow_escalations
+        WHERE business_id = %s AND COALESCE(resolved, FALSE) = FALSE
+        ORDER BY created_at DESC, id DESC
+        LIMIT 120
+        """,
+        (business_id,),
+    )
+    rows = cur.fetchall() or []
+    return [
+        {
+            "id": int(r[0]),
+            "customer_phone": r[1],
+            "stage": r[2],
+            "stage_label": r[3],
+            "question": r[4],
+            "summary": r[5],
+            "target_phone": r[6],
+            "whatsapp_sent": bool(r[7]),
+            "created_at": r[8].isoformat() if r[8] else None,
+        }
+        for r in rows
+    ]
+
+
+@app.post("/api/v1/businesses/{business_id}/message-logs/teach", tags=["Message Logs"], dependencies=[Depends(require_business_access)])
+def teach_store_ai_from_log(business_id: int, payload: TeachAiFromLogRequest) -> dict:
+    ensure_schema_updates()
+    return _teach_ai_from_log_entry(business_id, payload.question, payload.better_answer)
+
+
+@app.get("/api/v1/businesses/{business_id}/message-logs/escalations", tags=["Message Logs"], dependencies=[Depends(require_business_access)])
+def list_store_unresolved_escalations(business_id: int) -> dict:
+    ensure_schema_updates()
+    with get_conn() as conn, conn.cursor() as cur:
+        items = _query_unresolved_escalations(cur, business_id)
+    return {"items": items, "total": len(items)}
+
+
+@app.post("/api/v1/businesses/{business_id}/message-logs/escalations/{esc_id}/resolve", tags=["Message Logs"], dependencies=[Depends(require_business_access)])
+def resolve_store_escalation_from_log(business_id: int, esc_id: int) -> dict:
+    ensure_schema_updates()
+    with get_conn() as conn, conn.cursor() as cur:
+        cur.execute("UPDATE whatsflow_escalations SET resolved = TRUE WHERE id = %s AND business_id = %s RETURNING id", (esc_id, business_id))
+        if not cur.fetchone():
+            raise HTTPException(status_code=404, detail="Escalation not found.")
+    return {"ok": True, "resolved_id": esc_id}
+
+
+@app.delete("/api/v1/businesses/{business_id}/message-logs/escalations/{esc_id}", tags=["Message Logs"], dependencies=[Depends(require_business_access)])
+def delete_store_escalation_from_log(business_id: int, esc_id: int) -> dict:
+    ensure_schema_updates()
+    with get_conn() as conn, conn.cursor() as cur:
+        cur.execute("DELETE FROM whatsflow_escalations WHERE id = %s AND business_id = %s RETURNING id", (esc_id, business_id))
+        if not cur.fetchone():
+            raise HTTPException(status_code=404, detail="Escalation not found.")
+    return {"ok": True, "deleted_id": esc_id}
+
+
+@app.post("/api/v1/business-portal/businesses/{partner_slug}/message-logs/teach", tags=["Message Logs"])
+def teach_business_portal_ai_from_log(
+    partner_slug: str,
+    payload: TeachAiFromLogRequest,
+    actor: dict = Depends(auth.get_auth_actor),
+) -> dict:
+    ensure_schema_updates()
+    p_cfg = _assert_partner_owner_access(partner_slug, actor)
+    plat_id = p_cfg.get("platform_business_id")
+    if not plat_id:
+        raise HTTPException(status_code=404, detail="Business AI workspace not found.")
+    return _teach_ai_from_log_entry(int(plat_id), payload.question, payload.better_answer)
+
+
+@app.get("/api/v1/business-portal/businesses/{partner_slug}/message-logs/escalations", tags=["Message Logs"])
+def list_business_portal_unresolved_escalations(
+    partner_slug: str,
+    actor: dict = Depends(auth.get_auth_actor),
+) -> dict:
+    ensure_schema_updates()
+    p_cfg = _assert_partner_owner_access(partner_slug, actor)
+    plat_id = p_cfg.get("platform_business_id")
+    if not plat_id:
+        return {"items": [], "total": 0}
+    with get_conn() as conn, conn.cursor() as cur:
+        items = _query_unresolved_escalations(cur, int(plat_id))
+    return {"items": items, "total": len(items)}
+
+
+@app.post("/api/v1/business-portal/businesses/{partner_slug}/message-logs/escalations/{esc_id}/resolve", tags=["Message Logs"])
+def resolve_business_portal_escalation_from_log(
+    partner_slug: str,
+    esc_id: int,
+    actor: dict = Depends(auth.get_auth_actor),
+) -> dict:
+    ensure_schema_updates()
+    p_cfg = _assert_partner_owner_access(partner_slug, actor)
+    plat_id = p_cfg.get("platform_business_id")
+    if not plat_id:
+        raise HTTPException(status_code=404, detail="Business AI workspace not found.")
+    with get_conn() as conn, conn.cursor() as cur:
+        cur.execute("UPDATE whatsflow_escalations SET resolved = TRUE WHERE id = %s AND business_id = %s RETURNING id", (esc_id, int(plat_id)))
+        if not cur.fetchone():
+            raise HTTPException(status_code=404, detail="Escalation not found.")
+    return {"ok": True, "resolved_id": esc_id}
+
+
+@app.delete("/api/v1/business-portal/businesses/{partner_slug}/message-logs/escalations/{esc_id}", tags=["Message Logs"])
+def delete_business_portal_escalation_from_log(
+    partner_slug: str,
+    esc_id: int,
+    actor: dict = Depends(auth.get_auth_actor),
+) -> dict:
+    ensure_schema_updates()
+    p_cfg = _assert_partner_owner_access(partner_slug, actor)
+    plat_id = p_cfg.get("platform_business_id")
+    if not plat_id:
+        raise HTTPException(status_code=404, detail="Business AI workspace not found.")
+    with get_conn() as conn, conn.cursor() as cur:
+        cur.execute("DELETE FROM whatsflow_escalations WHERE id = %s AND business_id = %s RETURNING id", (esc_id, int(plat_id)))
+        if not cur.fetchone():
+            raise HTTPException(status_code=404, detail="Escalation not found.")
+    return {"ok": True, "deleted_id": esc_id}
+
+
+def _get_standalone_platform_bot_id(cur) -> int | None:
+    cur.execute(
+        """
+        SELECT id FROM whatsflow_businesses
+        WHERE COALESCE(is_platform_bot, FALSE) = TRUE
+        ORDER BY (COALESCE(partner_slug, '') = '') DESC, id ASC
+        LIMIT 1
+        """
+    )
+    row = cur.fetchone()
+    return int(row[0]) if row else None
+
+
+@app.post("/api/v1/admin/message-logs/teach", tags=["Message Logs"], dependencies=[Depends(auth.require_super_admin)])
+def teach_admin_ai_from_log(payload: TeachAiFromLogRequest) -> dict:
+    ensure_schema_updates()
+    with get_conn() as conn, conn.cursor() as cur:
+        plat_id = _get_standalone_platform_bot_id(cur)
+    if not plat_id:
+        raise HTTPException(status_code=404, detail="WhatsFlow Platform AI not initialized.")
+    return _teach_ai_from_log_entry(plat_id, payload.question, payload.better_answer)
+
+
+@app.get("/api/v1/admin/message-logs/escalations", tags=["Message Logs"], dependencies=[Depends(auth.require_super_admin)])
+def list_admin_unresolved_escalations() -> dict:
+    ensure_schema_updates()
+    with get_conn() as conn, conn.cursor() as cur:
+        plat_id = _get_standalone_platform_bot_id(cur)
+        if not plat_id:
+            return {"items": [], "total": 0}
+        items = _query_unresolved_escalations(cur, plat_id)
+    return {"items": items, "total": len(items)}
+
+
+@app.post("/api/v1/admin/message-logs/escalations/{esc_id}/resolve", tags=["Message Logs"], dependencies=[Depends(auth.require_super_admin)])
+def resolve_admin_escalation_from_log(esc_id: int) -> dict:
+    ensure_schema_updates()
+    with get_conn() as conn, conn.cursor() as cur:
+        plat_id = _get_standalone_platform_bot_id(cur)
+        if not plat_id:
+            raise HTTPException(status_code=404, detail="WhatsFlow Platform AI not initialized.")
+        cur.execute("UPDATE whatsflow_escalations SET resolved = TRUE WHERE id = %s AND business_id = %s RETURNING id", (esc_id, plat_id))
+        if not cur.fetchone():
+            raise HTTPException(status_code=404, detail="Escalation not found.")
+    return {"ok": True, "resolved_id": esc_id}
+
+
+@app.delete("/api/v1/admin/message-logs/escalations/{esc_id}", tags=["Message Logs"], dependencies=[Depends(auth.require_super_admin)])
+def delete_admin_escalation_from_log(esc_id: int) -> dict:
+    ensure_schema_updates()
+    with get_conn() as conn, conn.cursor() as cur:
+        plat_id = _get_standalone_platform_bot_id(cur)
+        if not plat_id:
+            raise HTTPException(status_code=404, detail="WhatsFlow Platform AI not initialized.")
+        cur.execute("DELETE FROM whatsflow_escalations WHERE id = %s AND business_id = %s RETURNING id", (esc_id, plat_id))
+        if not cur.fetchone():
+            raise HTTPException(status_code=404, detail="Escalation not found.")
+    return {"ok": True, "deleted_id": esc_id}
+
+
 @app.get("/api/v1/businesses/{business_id}/trash", tags=["Trash"], dependencies=[Depends(require_business_access)])
 def list_trash(business_id: int) -> dict:
     """List soft-deleted messages and orders so the owner can restore them."""
@@ -9605,8 +10759,6 @@ def run_due_order_reminders(business_id: int | None = None) -> int:
           AND o.deleted_at IS NULL
           AND o.reminded_at IS NULL
           AND COALESCE(b.auto_remind_hours, 0) > 0
-          AND b.whatsapp_phone_id IS NOT NULL
-          AND b.whatsapp_phone_id != ''
           AND o.created_at <= NOW() - (b.auto_remind_hours || ' hours')::interval
           AND o.created_at >= NOW() - INTERVAL '23 hours'
           {biz_filter}
@@ -9617,16 +10769,34 @@ def run_due_order_reminders(business_id: int | None = None) -> int:
     with get_conn() as conn, conn.cursor() as cur:
         cur.execute(sql, params)
         rows = cur.fetchall()
+        fallback_phone_id = os.getenv("WHATSAPP_SHARED_PHONE_ID", "").strip()
+        cur.execute(
+            """
+            SELECT COALESCE(whatsapp_phone_id, '')
+            FROM whatsflow_businesses
+            WHERE COALESCE(is_platform_bot, FALSE) = TRUE AND COALESCE(whatsapp_phone_id, '') <> ''
+            ORDER BY (COALESCE(partner_slug, '') = '') DESC, id ASC
+            LIMIT 1
+            """
+        )
+        p_pid_row = cur.fetchone()
+        if p_pid_row and (p_pid_row[0] or "").strip():
+            fallback_phone_id = (p_pid_row[0] or "").strip()
         if rows:
             claimed_ids = [r[0] for r in rows]
             cur.execute("UPDATE whatsflow_orders SET reminded_at = NOW() WHERE id = ANY(%s)", (claimed_ids,))
     sent_count = 0
     for r in rows:
         order_id, biz_id, cust_phone, cust_name, item_summary, amount_ngn, payment_url, biz_name, phone_id, bank_details = r
+        eff_phone_id = (phone_id or "").strip() or fallback_phone_id
+        if not eff_phone_id:
+            with get_conn() as conn, conn.cursor() as cur:
+                cur.execute("UPDATE whatsflow_orders SET reminded_at = NULL WHERE id = %s", (order_id,))
+            continue
         reminder_text = _build_order_reminder_text(
             cust_name, order_id, item_summary, float(amount_ngn or 0), biz_name, payment_url, bank_details
         )
-        sent = send_whatsapp_cloud_reply(phone_id, cust_phone, reminder_text)
+        sent = send_whatsapp_cloud_reply(eff_phone_id, cust_phone, reminder_text)
         if sent:
             save_message(biz_id, cust_phone, "assistant", reminder_text)
             publish_business_event(biz_id, "inbox_update", {"customer_phone": normalize_phone(cust_phone), "has_order": True})
@@ -9653,8 +10823,387 @@ async def _start_order_reminder_worker() -> None:
                 await asyncio.to_thread(run_due_order_reminders)
             except Exception:
                 pass
+            try:
+                await asyncio.to_thread(run_due_owner_digests)
+            except Exception:
+                pass
 
     asyncio.create_task(_loop())
+
+
+# ============================================================================
+# AUTOMATION SETTINGS, OWNER DIGEST, MISSED DEMANDS, QUICK REPLIES & BRANDING
+# ============================================================================
+
+class BusinessAutomationSettingsPatch(BaseModel):
+    digest_enabled: Optional[bool] = None
+    digest_frequency: Optional[Literal["daily", "weekly"]] = None
+    demand_tracker_enabled: Optional[bool] = None
+    auto_remind_hours: Optional[int] = Field(default=None, ge=0, le=23)
+    widget_brand_color: Optional[str] = Field(default=None, max_length=16)
+
+
+class QuickRepliesPut(BaseModel):
+    quick_replies: list[str] = Field(default_factory=list)
+
+
+DEFAULT_QUICK_REPLIES = [
+    "Payment confirmed, we are processing your order now.",
+    "Please share your delivery address and preferred phone number.",
+    "Let me check stock availability for you right away, please hold on.",
+    "Thank you for reaching out! Our team will follow up shortly.",
+]
+
+
+def _build_digest_summary(cur, business_id: int, days: int = 1) -> tuple[str, dict]:
+    cur.execute(
+        "SELECT name, COALESCE(escalation_phone, ''), COALESCE(whatsapp_phone_id, ''), owner_user_id FROM whatsflow_businesses WHERE id = %s",
+        (business_id,),
+    )
+    b_row = cur.fetchone()
+    if not b_row:
+        return "", {}
+    biz_name, esc_phone, own_pid, owner_uid = b_row
+    cur.execute(
+        """
+        SELECT COUNT(*) FILTER (WHERE COALESCE(channel, 'whatsapp') = 'whatsapp'),
+               COUNT(*) FILTER (WHERE COALESCE(channel, 'whatsapp') = 'chatbox')
+        FROM whatsflow_messages
+        WHERE business_id = %s AND deleted_at IS NULL AND role = 'user'
+          AND created_at >= NOW() - (%s || ' days')::interval
+        """,
+        (business_id, str(days)),
+    )
+    m_counts = cur.fetchone() or (0, 0)
+    cur.execute(
+        """
+        SELECT COUNT(*), COALESCE(SUM(amount_ngn), 0)
+        FROM whatsflow_orders
+        WHERE business_id = %s AND deleted_at IS NULL AND created_at >= NOW() - (%s || ' days')::interval
+        """,
+        (business_id, str(days)),
+    )
+    o_counts = cur.fetchone() or (0, 0)
+    cur.execute(
+        "SELECT COUNT(*) FROM whatsflow_escalations WHERE business_id = %s AND COALESCE(resolved, FALSE) = FALSE",
+        (business_id,),
+    )
+    esc_open = int((cur.fetchone() or [0])[0] or 0)
+    cur.execute(
+        """
+        SELECT item_query, ask_count
+        FROM whatsflow_missed_demands
+        WHERE business_id = %s AND COALESCE(resolved, FALSE) = FALSE
+        ORDER BY ask_count DESC, last_asked_at DESC
+        LIMIT 3
+        """,
+        (business_id,),
+    )
+    top_demands = cur.fetchall() or []
+    period_lbl = "Today's" if days == 1 else "Weekly"
+    lines = [
+        f"[{biz_name} - {period_lbl} WhatsFlow Digest]",
+        f"- WhatsApp Inquiries: {int(m_counts[0] or 0)}",
+        f"- Chatbox Inquiries: {int(m_counts[1] or 0)}",
+        f"- Orders Captured: {int(o_counts[0] or 0)} (NGN {float(o_counts[1] or 0):,.0f})",
+        f"- Unresolved Escalations: {esc_open}",
+    ]
+    if top_demands:
+        lines.append("- Top Requested / Missing Items: " + ", ".join(f"{q} ({c}x)" for q, c in top_demands))
+    return "\n".join(lines), {"esc_phone": esc_phone, "own_pid": own_pid, "owner_uid": owner_uid}
+
+
+def _resolve_digest_target_and_pid(cur, meta: dict) -> tuple[list[str], str]:
+    targets = parse_escalation_phones(meta.get("esc_phone"))
+    if not targets and meta.get("owner_uid"):
+        cur.execute("SELECT COALESCE(phone, '') FROM whatsflow_users WHERE id = %s", (meta["owner_uid"],))
+        u_r = cur.fetchone()
+        if u_r and (u_r[0] or "").strip():
+            targets = [normalize_phone(u_r[0])]
+    pid = (meta.get("own_pid") or "").strip() or os.getenv("WHATSAPP_SHARED_PHONE_ID", "").strip()
+    if not pid:
+        cur.execute(
+            "SELECT COALESCE(whatsapp_phone_id, '') FROM whatsflow_businesses WHERE COALESCE(is_platform_bot, FALSE) = TRUE AND COALESCE(whatsapp_phone_id, '') <> '' ORDER BY (COALESCE(partner_slug, '') = '') DESC, id ASC LIMIT 1"
+        )
+        p_r = cur.fetchone()
+        if p_r and (p_r[0] or "").strip():
+            pid = (p_r[0] or "").strip()
+    return targets, pid
+
+
+def run_due_owner_digests() -> int:
+    """Send scheduled daily (20:00 WAT) or weekly digests for businesses with digest_enabled=TRUE."""
+    if os.getenv("PYTEST_CURRENT_TEST"):
+        return 0
+    wat_now = datetime.now(timezone(timedelta(hours=1)))
+    if wat_now.hour < 19:
+        return 0
+    ensure_schema_updates()
+    sent_total = 0
+    with get_conn() as conn, conn.cursor() as cur:
+        cur.execute(
+            """
+            SELECT id, COALESCE(digest_frequency, 'daily')
+            FROM whatsflow_businesses
+            WHERE COALESCE(digest_enabled, TRUE) = TRUE
+              AND COALESCE(status, 'active') = 'active'
+              AND COALESCE(ai_enabled, TRUE) = TRUE
+              AND (
+                  last_digest_sent_at IS NULL
+                  OR (COALESCE(digest_frequency, 'daily') = 'daily' AND last_digest_sent_at < NOW() - INTERVAL '20 hours')
+                  OR (COALESCE(digest_frequency, 'daily') = 'weekly' AND last_digest_sent_at < NOW() - INTERVAL '6 days')
+              )
+            ORDER BY id ASC
+            LIMIT 25
+            """
+        )
+        due_rows = cur.fetchall() or []
+        for bid, freq in due_rows:
+            days = 7 if freq == "weekly" else 1
+            msg_txt, meta = _build_digest_summary(cur, int(bid), days=days)
+            targets, pid = _resolve_digest_target_and_pid(cur, meta)
+            if msg_txt and targets and pid:
+                if any(send_whatsapp_cloud_reply(pid, t, msg_txt) for t in targets):
+                    cur.execute("UPDATE whatsflow_businesses SET last_digest_sent_at = NOW() WHERE id = %s", (bid,))
+                    sent_total += 1
+    return sent_total
+
+
+@app.get("/api/v1/businesses/{business_id}/automation-settings", tags=["Businesses"], dependencies=[Depends(require_business_access)])
+def get_store_automation_settings(business_id: int) -> dict:
+    ensure_schema_updates()
+    with get_conn() as conn, conn.cursor() as cur:
+        cur.execute(
+            """
+            SELECT COALESCE(digest_enabled, TRUE), COALESCE(digest_frequency, 'daily'),
+                   COALESCE(demand_tracker_enabled, TRUE), COALESCE(auto_remind_hours, 0),
+                   COALESCE(widget_brand_color, '#064e3b')
+            FROM whatsflow_businesses WHERE id = %s
+            """,
+            (business_id,),
+        )
+        row = cur.fetchone()
+    if not row:
+        raise HTTPException(status_code=404, detail="Store not found.")
+    return {
+        "digest_enabled": bool(row[0]),
+        "digest_frequency": row[1] or "daily",
+        "demand_tracker_enabled": bool(row[2]),
+        "auto_remind_hours": int(row[3] or 0),
+        "widget_brand_color": row[4] or "#064e3b",
+    }
+
+
+@app.put("/api/v1/businesses/{business_id}/automation-settings", tags=["Businesses"], dependencies=[Depends(require_business_owner)])
+def update_store_automation_settings(business_id: int, payload: BusinessAutomationSettingsPatch) -> dict:
+    ensure_schema_updates()
+    clean_color = None
+    if payload.widget_brand_color is not None:
+        c_val = payload.widget_brand_color.strip()
+        if c_val and not re.fullmatch(r"#[0-9a-fA-F]{6}", c_val):
+            raise HTTPException(status_code=422, detail="Brand color must be a valid 6-digit hex color like #064e3b.")
+        clean_color = c_val or "#064e3b"
+    with get_conn() as conn, conn.cursor() as cur:
+        cur.execute(
+            """
+            UPDATE whatsflow_businesses
+            SET digest_enabled = COALESCE(%s, digest_enabled),
+                digest_frequency = COALESCE(%s, digest_frequency),
+                demand_tracker_enabled = COALESCE(%s, demand_tracker_enabled),
+                auto_remind_hours = COALESCE(%s, auto_remind_hours),
+                widget_brand_color = COALESCE(%s, widget_brand_color)
+            WHERE id = %s
+            RETURNING COALESCE(digest_enabled, TRUE), COALESCE(digest_frequency, 'daily'),
+                      COALESCE(demand_tracker_enabled, TRUE), COALESCE(auto_remind_hours, 0),
+                      COALESCE(widget_brand_color, '#064e3b')
+            """,
+            (
+                payload.digest_enabled,
+                payload.digest_frequency,
+                payload.demand_tracker_enabled,
+                payload.auto_remind_hours,
+                clean_color,
+                business_id,
+            ),
+        )
+        row = cur.fetchone()
+    if not row:
+        raise HTTPException(status_code=404, detail="Store not found.")
+    return {
+        "ok": True,
+        "digest_enabled": bool(row[0]),
+        "digest_frequency": row[1] or "daily",
+        "demand_tracker_enabled": bool(row[2]),
+        "auto_remind_hours": int(row[3] or 0),
+        "widget_brand_color": row[4] or "#064e3b",
+    }
+
+
+@app.post("/api/v1/businesses/{business_id}/digest/send-now", tags=["Businesses"], dependencies=[Depends(require_business_owner)])
+def send_store_digest_now(business_id: int) -> dict:
+    ensure_schema_updates()
+    with get_conn() as conn, conn.cursor() as cur:
+        cur.execute("SELECT COALESCE(digest_frequency, 'daily') FROM whatsflow_businesses WHERE id = %s", (business_id,))
+        f_row = cur.fetchone()
+        days = 7 if (f_row and f_row[0] == "weekly") else 1
+        msg_txt, meta = _build_digest_summary(cur, business_id, days=days)
+        targets, pid = _resolve_digest_target_and_pid(cur, meta)
+        sent = bool(msg_txt and targets and pid and any(send_whatsapp_cloud_reply(pid, t, msg_txt) for t in targets))
+        if sent:
+            cur.execute("UPDATE whatsflow_businesses SET last_digest_sent_at = NOW() WHERE id = %s", (business_id,))
+    return {"ok": True, "sent": sent, "preview": msg_txt, "targets": targets}
+
+
+@app.get("/api/v1/business-portal/businesses/{partner_slug}/automation-settings", tags=["Business Owner Portal"])
+def get_business_portal_automation_settings(partner_slug: str, actor: dict = Depends(auth.get_auth_actor)) -> dict:
+    ensure_schema_updates()
+    p_cfg = _assert_partner_owner_access(partner_slug, actor)
+    plat_id = p_cfg.get("platform_business_id")
+    if not plat_id:
+        raise HTTPException(status_code=404, detail="Business AI workspace not found.")
+    return get_store_automation_settings(int(plat_id))
+
+
+@app.put("/api/v1/business-portal/businesses/{partner_slug}/automation-settings", tags=["Business Owner Portal"])
+def update_business_portal_automation_settings(
+    partner_slug: str,
+    payload: BusinessAutomationSettingsPatch,
+    actor: dict = Depends(auth.get_auth_actor),
+) -> dict:
+    ensure_schema_updates()
+    p_cfg = _assert_partner_owner_access(partner_slug, actor)
+    plat_id = p_cfg.get("platform_business_id")
+    if not plat_id:
+        raise HTTPException(status_code=404, detail="Business AI workspace not found.")
+    return update_store_automation_settings(int(plat_id), payload)
+
+
+@app.post("/api/v1/business-portal/businesses/{partner_slug}/digest/send-now", tags=["Business Owner Portal"])
+def send_business_portal_digest_now(partner_slug: str, actor: dict = Depends(auth.get_auth_actor)) -> dict:
+    ensure_schema_updates()
+    p_cfg = _assert_partner_owner_access(partner_slug, actor)
+    plat_id = p_cfg.get("platform_business_id")
+    if not plat_id:
+        raise HTTPException(status_code=404, detail="Business AI workspace not found.")
+    return send_store_digest_now(int(plat_id))
+
+
+@app.get("/api/v1/businesses/{business_id}/missed-demands", tags=["Analytics"], dependencies=[Depends(require_business_access)])
+def list_store_missed_demands(business_id: int) -> dict:
+    ensure_schema_updates()
+    with get_conn() as conn, conn.cursor() as cur:
+        cur.execute(
+            """
+            SELECT id, item_query, COALESCE(sample_message, ''), COALESCE(channel, 'whatsapp'),
+                   ask_count, last_asked_at
+            FROM whatsflow_missed_demands
+            WHERE business_id = %s AND COALESCE(resolved, FALSE) = FALSE
+            ORDER BY ask_count DESC, last_asked_at DESC
+            LIMIT 80
+            """,
+            (business_id,),
+        )
+        rows = cur.fetchall() or []
+    return {
+        "items": [
+            {
+                "id": int(r[0]),
+                "item_query": r[1],
+                "sample_message": r[2],
+                "channel": r[3],
+                "ask_count": int(r[4] or 1),
+                "last_asked_at": r[5].isoformat() if r[5] else None,
+            }
+            for r in rows
+        ]
+    }
+
+
+@app.post("/api/v1/businesses/{business_id}/missed-demands/{demand_id}/resolve", tags=["Analytics"], dependencies=[Depends(require_business_access)])
+def resolve_store_missed_demand(business_id: int, demand_id: int) -> dict:
+    ensure_schema_updates()
+    with get_conn() as conn, conn.cursor() as cur:
+        cur.execute(
+            "UPDATE whatsflow_missed_demands SET resolved = TRUE WHERE id = %s AND business_id = %s RETURNING id",
+            (demand_id, business_id),
+        )
+        if not cur.fetchone():
+            raise HTTPException(status_code=404, detail="Demand item not found.")
+    return {"ok": True, "resolved_id": demand_id}
+
+
+@app.get("/api/v1/businesses/{business_id}/quick-replies", tags=["WhatsApp Chat"], dependencies=[Depends(require_business_access)])
+def get_store_quick_replies(business_id: int) -> dict:
+    ensure_schema_updates()
+    with get_conn() as conn, conn.cursor() as cur:
+        cur.execute("SELECT COALESCE(quick_replies, '[]') FROM whatsflow_businesses WHERE id = %s", (business_id,))
+        row = cur.fetchone()
+    try:
+        parsed = json.loads((row[0] if row else "[]") or "[]")
+        if not isinstance(parsed, list) or not parsed:
+            parsed = list(DEFAULT_QUICK_REPLIES)
+    except Exception:
+        parsed = list(DEFAULT_QUICK_REPLIES)
+    return {"quick_replies": [str(x) for x in parsed if str(x).strip()][:12]}
+
+
+@app.put("/api/v1/businesses/{business_id}/quick-replies", tags=["WhatsApp Chat"], dependencies=[Depends(require_business_access)])
+def save_store_quick_replies(business_id: int, payload: QuickRepliesPut) -> dict:
+    ensure_schema_updates()
+    clean = [s.strip() for s in (payload.quick_replies or []) if isinstance(s, str) and s.strip()][:12]
+    with get_conn() as conn, conn.cursor() as cur:
+        cur.execute("UPDATE whatsflow_businesses SET quick_replies = %s WHERE id = %s", (json.dumps(clean), business_id))
+    return {"ok": True, "quick_replies": clean or list(DEFAULT_QUICK_REPLIES)}
+
+
+@app.post("/api/v1/businesses/{business_id}/messages/manual-media", tags=["WhatsApp Chat"], dependencies=[Depends(require_business_access)])
+async def send_manual_whatsapp_media(
+    business_id: int,
+    customer_phone: str = Form(...),
+    caption: str = Form(default=""),
+    file: UploadFile = File(...),
+) -> dict:
+    """Human Takeover: send an image or PDF document directly to a WhatsApp customer."""
+    ensure_schema_updates()
+    file_bytes = await file.read()
+    if not file_bytes or len(file_bytes) > 8 * 1024 * 1024:
+        raise HTTPException(status_code=400, detail="File must be between 1 byte and 8 MB.")
+    fname = (file.filename or "attachment").strip()
+    mime = (file.content_type or "application/octet-stream").split(";")[0].strip().lower()
+    is_img = mime.startswith("image/") or fname.lower().endswith((".jpg", ".jpeg", ".png", ".webp"))
+    media_url = await asyncio.to_thread(
+        upload_to_cloudinary,
+        file_bytes,
+        fname,
+        f"whatsflow-ai/whatsapp_outbound/biz_{business_id}",
+        "auto",
+    )
+    if not media_url:
+        raise HTTPException(status_code=503, detail="Cloudinary upload failed.")
+    norm_phone = normalize_phone(customer_phone)
+    with get_conn() as conn, conn.cursor() as cur:
+        cur.execute("SELECT COALESCE(whatsapp_phone_id, '') FROM whatsflow_businesses WHERE id = %s", (business_id,))
+        b_r = cur.fetchone()
+        pid = (b_r[0] if b_r else "") or os.getenv("WHATSAPP_SHARED_PHONE_ID", "").strip()
+        if not pid:
+            cur.execute("SELECT COALESCE(whatsapp_phone_id, '') FROM whatsflow_businesses WHERE COALESCE(is_platform_bot, FALSE) = TRUE AND COALESCE(whatsapp_phone_id, '') <> '' ORDER BY (COALESCE(partner_slug, '') = '') DESC, id ASC LIMIT 1")
+            pr = cur.fetchone()
+            pid = (pr[0] if pr else "") or ""
+    sent = bool(pid and await asyncio.to_thread(send_whatsapp_cloud_media, pid, norm_phone, media_url, "image" if is_img else "document", caption, fname))
+    msg_txt = caption.strip() or f"[Sent {'Image' if is_img else 'File'}: {fname}]"
+    ts = save_message(
+        business_id,
+        norm_phone,
+        "assistant",
+        msg_txt,
+        media_mime=mime,
+        media_url=media_url,
+        media_name=fname,
+        channel="whatsapp",
+        message_type="image" if is_img else "document",
+    )
+    publish_business_event(business_id, "inbox_update", {"customer_phone": norm_phone})
+    return {"ok": True, "sent_via_whatsapp": sent, "media_url": media_url, "created_at": ts}
 
 
 @app.post("/api/v1/orders/{order_id}/remind", tags=["Orders"], dependencies=[Depends(auth.require_owner)])
@@ -11387,10 +12936,12 @@ def _process_meta_webhook_message(
     global_hats: list[dict] | None = None,
     stripped_text_override: str | None = None,
     force_public_customer: bool = False,
+    sender_name: str = "",
 ) -> None:
     """Run slow media/transcription/LLM work in background so Meta gets HTTP 200 in <200ms."""
     try:
         msg_type = msg.get("type")
+        log_msg_type = "voice" if msg_type == "audio" else (msg_type or "text")
         from_phone = normalize_phone(msg["from"])
         media_data: bytes | None = None
         media_mime: str | None = None
@@ -11415,6 +12966,11 @@ def _process_meta_webhook_message(
             )
             transcript = transcribe_whatsapp_audio(media_data, media_mime)
             if not transcript:
+                send_whatsapp_cloud_reply(
+                    phone_number_id,
+                    from_phone,
+                    "I couldn't hear that voice note clearly. Please try recording again or type your message.",
+                )
                 return
             text_body = f"[Voice Note]: {transcript}"
         elif msg_type in ("image", "document"):
@@ -11468,6 +13024,9 @@ def _process_meta_webhook_message(
                 media_mime=media_mime,
                 media_url=media_url,
                 media_name=media_name,
+                channel="whatsapp",
+                sender_name=sender_name,
+                message_type=log_msg_type,
             )
             publish_business_event(business_id, "inbox_update", {"customer_phone": from_phone})
             return
@@ -11487,6 +13046,8 @@ def _process_meta_webhook_message(
                         media_mime=media_mime,
                         media_url=media_url,
                         media_name=media_name,
+                        sender_name=sender_name,
+                        message_type=log_msg_type,
                     )
                 except Exception as first_exc:
                     print(f"[META WEBHOOK GLOBAL RETRY] {first_exc}")
@@ -11500,6 +13061,8 @@ def _process_meta_webhook_message(
                         media_mime=media_mime,
                         media_url=media_url,
                         media_name=media_name,
+                        sender_name=sender_name,
+                        message_type=log_msg_type,
                     )
             else:
                 try:
@@ -11511,6 +13074,8 @@ def _process_meta_webhook_message(
                         media_mime=media_mime,
                         media_url=media_url,
                         media_name=media_name,
+                        sender_name=sender_name,
+                        message_type=log_msg_type,
                         **extra_kw,
                     )
                 except Exception as first_exc:
@@ -11524,6 +13089,8 @@ def _process_meta_webhook_message(
                         media_mime=media_mime,
                         media_url=media_url,
                         media_name=media_name,
+                        sender_name=sender_name,
+                        message_type=log_msg_type,
                         **extra_kw,
                     )
         finally:
@@ -12127,6 +13694,12 @@ async def receive_whatsapp_webhook(
                 messages = value.get("messages") or []
                 if not messages:
                     continue
+                contact_names: dict[str, str] = {}
+                for ct in (value.get("contacts") or []):
+                    wa_p = normalize_phone(ct.get("wa_id") or "")
+                    prof_n = ((ct.get("profile") or {}).get("name") or "").strip()
+                    if wa_p and prof_n:
+                        contact_names[wa_p] = prof_n
 
                 for msg in messages:
                     msg_type = msg.get("type")
@@ -12207,6 +13780,7 @@ async def receive_whatsapp_webhook(
                         global_hats,
                         stripped_override,
                         is_general_public,
+                        contact_names.get(sender_phone, ""),
                     )
                     accepted_count += 1
                     last_status = {"status": "accepted"}

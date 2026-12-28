@@ -16,6 +16,8 @@ import PasswordInput from "../../components/PasswordInput";
 import PhoneInput from "../../components/PhoneInput";
 import ResponsiveMobileCard from "../../components/ResponsiveMobileCard";
 import UserProfileMenu from "../../components/UserProfileMenu";
+import MessageLogPanel from "../../components/MessageLogPanel";
+import AutomationControlsCard from "../../components/AutomationControlsCard";
 import { StorePasskeyModal } from "../../components/StorePasskeyModal";
 import { API_BASE, AuthStatus, apiFetch, clearOwnerToken } from "../../lib/auth";
 
@@ -127,7 +129,7 @@ export default function BusinessOwnerPortalPage() {
   const [coOwners, setCoOwners] = useState<CoOwnerRow[]>([]);
   const [helpRequests, setHelpRequests] = useState<BusinessHelpRequest[]>([]);
 
-  const [activeTab, setActiveTab] = useState<"stores" | "roles" | "config" | "support">("stores");
+  const [activeTab, setActiveTab] = useState<"stores" | "roles" | "config" | "messages" | "support">("stores");
   const [loadingBusinesses, setLoadingBusinesses] = useState(false);
   const [loadingStores, setLoadingStores] = useState(false);
   const [loadingCoOwners, setLoadingCoOwners] = useState(false);
@@ -1795,6 +1797,7 @@ export default function BusinessOwnerPortalPage() {
                   { id: "stores" as const, label: `Stores & Owners (${stores.length})`, badge: activeBiz.locked_stores },
                   { id: "roles" as const, label: "Roles & Permissions", badge: 0 },
                   { id: "config" as const, label: "Unified AI & Business APIs", badge: 0 },
+                  { id: "messages" as const, label: "Message Log", badge: 0 },
                   {
                     id: "support" as const,
                     label: `Support & Escalations (${helpRequests.length})`,
@@ -3557,6 +3560,13 @@ export default function BusinessOwnerPortalPage() {
                     </div>
                   )}
                 </div>
+
+                <AutomationControlsCard
+                  settingsUrl={`/api/v1/business-portal/businesses/${encodeURIComponent(activeBiz.slug)}/automation-settings`}
+                  digestNowUrl={`/api/v1/business-portal/businesses/${encodeURIComponent(activeBiz.slug)}/digest/send-now`}
+                  title={`${activeBiz.name} Smart Automations, Digest & Chatbox Color`}
+                  subtitle="Configure automated daily/weekly WhatsApp owner digests, missed-demand tracking, unpaid order reminders, and website chatbox accent color for your business."
+                />
               </div>
             )}
 
@@ -3700,6 +3710,15 @@ export default function BusinessOwnerPortalPage() {
                   </div>
                 )}
               </div>
+            )}
+
+            {activeTab === "messages" && (
+              <MessageLogPanel
+                listUrl={`/api/v1/business-portal/businesses/${encodeURIComponent(activeBiz.slug)}/message-logs`}
+                deleteUrl={`/api/v1/business-portal/businesses/${encodeURIComponent(activeBiz.slug)}/message-logs/delete`}
+                title={`${activeBiz.name} Message Log`}
+                subtitle={`Inquiries and messages sent to ${activeBiz.name} via WhatsApp and Web Chatbox.`}
+              />
             )}
           </>
         )}

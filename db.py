@@ -194,6 +194,9 @@ def _run_schema_ddl(conn) -> None:
         cur.execute("ALTER TABLE whatsflow_messages ADD COLUMN IF NOT EXISTS media_url TEXT")
         cur.execute("ALTER TABLE whatsflow_messages ADD COLUMN IF NOT EXISTS media_name TEXT")
         cur.execute("ALTER TABLE whatsflow_messages ADD COLUMN IF NOT EXISTS deleted_at TIMESTAMPTZ DEFAULT NULL")
+        cur.execute("ALTER TABLE whatsflow_messages ADD COLUMN IF NOT EXISTS channel TEXT NOT NULL DEFAULT 'whatsapp'")
+        cur.execute("ALTER TABLE whatsflow_messages ADD COLUMN IF NOT EXISTS sender_name TEXT DEFAULT ''")
+        cur.execute("ALTER TABLE whatsflow_messages ADD COLUMN IF NOT EXISTS message_type TEXT NOT NULL DEFAULT 'text'")
         cur.execute("ALTER TABLE whatsflow_orders ADD COLUMN IF NOT EXISTS deleted_at TIMESTAMPTZ DEFAULT NULL")
         cur.execute("ALTER TABLE whatsflow_orders ADD COLUMN IF NOT EXISTS reminded_at TIMESTAMPTZ DEFAULT NULL")
         cur.execute("ALTER TABLE whatsflow_businesses ADD COLUMN IF NOT EXISTS auto_remind_hours INTEGER NOT NULL DEFAULT 0")
@@ -537,6 +540,12 @@ def _run_schema_ddl(conn) -> None:
         cur.execute("ALTER TABLE whatsflow_businesses ADD COLUMN IF NOT EXISTS claim_passkey TEXT DEFAULT ''")
         cur.execute("ALTER TABLE whatsflow_businesses ADD COLUMN IF NOT EXISTS claim_passkey_updated_at TIMESTAMPTZ DEFAULT NULL")
         cur.execute("ALTER TABLE whatsflow_businesses ADD COLUMN IF NOT EXISTS claim_passkey_expires_at TIMESTAMPTZ DEFAULT NULL")
+        cur.execute("ALTER TABLE whatsflow_businesses ADD COLUMN IF NOT EXISTS digest_enabled BOOLEAN NOT NULL DEFAULT TRUE")
+        cur.execute("ALTER TABLE whatsflow_businesses ADD COLUMN IF NOT EXISTS digest_frequency TEXT NOT NULL DEFAULT 'daily'")
+        cur.execute("ALTER TABLE whatsflow_businesses ADD COLUMN IF NOT EXISTS last_digest_sent_at TIMESTAMPTZ DEFAULT NULL")
+        cur.execute("ALTER TABLE whatsflow_businesses ADD COLUMN IF NOT EXISTS demand_tracker_enabled BOOLEAN NOT NULL DEFAULT TRUE")
+        cur.execute("ALTER TABLE whatsflow_businesses ADD COLUMN IF NOT EXISTS widget_brand_color TEXT NOT NULL DEFAULT '#064e3b'")
+        cur.execute("ALTER TABLE whatsflow_businesses ADD COLUMN IF NOT EXISTS quick_replies TEXT DEFAULT '[]'")
         cur.execute(
             """
             CREATE UNIQUE INDEX IF NOT EXISTS idx_whatsflow_biz_widget_key
@@ -615,6 +624,7 @@ def _run_schema_ddl(conn) -> None:
         for idx_sql in (
             "CREATE INDEX IF NOT EXISTS idx_wf_messages_biz_created ON whatsflow_messages (business_id, created_at DESC) WHERE deleted_at IS NULL",
             "CREATE INDEX IF NOT EXISTS idx_wf_messages_biz_phone_created ON whatsflow_messages (business_id, customer_phone, created_at DESC) WHERE deleted_at IS NULL",
+            "CREATE INDEX IF NOT EXISTS idx_wf_messages_biz_channel_created ON whatsflow_messages (business_id, channel, created_at DESC) WHERE deleted_at IS NULL",
             "CREATE INDEX IF NOT EXISTS idx_wf_orders_biz_created ON whatsflow_orders (business_id, created_at DESC) WHERE deleted_at IS NULL",
             "CREATE INDEX IF NOT EXISTS idx_wf_orders_biz_phone ON whatsflow_orders (business_id, customer_phone) WHERE deleted_at IS NULL",
             "CREATE INDEX IF NOT EXISTS idx_wf_biz_owner_user ON whatsflow_businesses (owner_user_id)",
@@ -672,6 +682,26 @@ def _run_schema_ddl(conn) -> None:
             SET claim_passkey = '', claim_passkey_updated_at = NULL
             WHERE COALESCE(claim_passkey, '') <> '' AND claim_passkey_expires_at IS NULL
             """
+        )
+
+
+        cur.execute(
+            """
+            CREATE TABLE IF NOT EXISTS whatsflow_missed_demands (
+                id SERIAL PRIMARY KEY,
+                business_id INTEGER NOT NULL,
+                item_query TEXT NOT NULL,
+                sample_message TEXT DEFAULT '',
+                channel TEXT NOT NULL DEFAULT 'whatsapp',
+                ask_count INTEGER NOT NULL DEFAULT 1,
+                resolved BOOLEAN NOT NULL DEFAULT FALSE,
+                last_asked_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+                created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+            )
+            """
+        )
+        cur.execute(
+            "CREATE INDEX IF NOT EXISTS idx_wf_missed_demands_biz ON whatsflow_missed_demands (business_id, resolved, ask_count DESC)"
         )
 
 

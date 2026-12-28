@@ -327,29 +327,33 @@ def _query_public_partner_stores(partner_slug: str = "") -> dict:
             if clean_slug:
                 cur.execute(
                     """
-                    SELECT id, name, COALESCE(store_code, ''), COALESCE(ai_enabled, TRUE),
-                           COALESCE(directory_visible, TRUE), COALESCE(industry, 'retail'),
-                           COALESCE(business_summary, ''), COALESCE(whatsapp_display_number, '')
-                    FROM whatsflow_businesses
-                    WHERE COALESCE(is_platform_bot, FALSE) = FALSE
-                      AND COALESCE(status, 'active') = 'active'
-                      AND COALESCE(external_store_id, '') <> ''
-                      AND LOWER(COALESCE(partner_slug, '')) = %s
-                    ORDER BY id ASC
+                    SELECT b.id, b.name, COALESCE(b.store_code, ''), COALESCE(b.ai_enabled, TRUE),
+                           COALESCE(b.directory_visible, TRUE), COALESCE(b.industry, 'retail'),
+                           COALESCE(b.business_summary, ''), COALESCE(b.whatsapp_display_number, ''),
+                           COALESCE(NULLIF(p.name, ''), INITCAP(COALESCE(b.partner_slug, '')))
+                    FROM whatsflow_businesses b
+                    LEFT JOIN whatsflow_partner_platforms p ON LOWER(p.slug) = LOWER(COALESCE(b.partner_slug, ''))
+                    WHERE COALESCE(b.is_platform_bot, FALSE) = FALSE
+                      AND COALESCE(b.status, 'active') = 'active'
+                      AND COALESCE(b.external_store_id, '') <> ''
+                      AND LOWER(COALESCE(b.partner_slug, '')) = %s
+                    ORDER BY b.id ASC
                     """,
                     (clean_slug,),
                 )
             else:
                 cur.execute(
                     """
-                    SELECT id, name, COALESCE(store_code, ''), COALESCE(ai_enabled, TRUE),
-                           COALESCE(directory_visible, TRUE), COALESCE(industry, 'retail'),
-                           COALESCE(business_summary, ''), COALESCE(whatsapp_display_number, '')
-                    FROM whatsflow_businesses
-                    WHERE COALESCE(is_platform_bot, FALSE) = FALSE
-                      AND COALESCE(status, 'active') = 'active'
-                      AND COALESCE(external_store_id, '') <> ''
-                    ORDER BY id ASC
+                    SELECT b.id, b.name, COALESCE(b.store_code, ''), COALESCE(b.ai_enabled, TRUE),
+                           COALESCE(b.directory_visible, TRUE), COALESCE(b.industry, 'retail'),
+                           COALESCE(b.business_summary, ''), COALESCE(b.whatsapp_display_number, ''),
+                           COALESCE(NULLIF(p.name, ''), INITCAP(COALESCE(b.partner_slug, '')))
+                    FROM whatsflow_businesses b
+                    LEFT JOIN whatsflow_partner_platforms p ON LOWER(p.slug) = LOWER(COALESCE(b.partner_slug, ''))
+                    WHERE COALESCE(b.is_platform_bot, FALSE) = FALSE
+                      AND COALESCE(b.status, 'active') = 'active'
+                      AND COALESCE(b.external_store_id, '') <> ''
+                    ORDER BY b.id ASC
                     """
                 )
             rows = cur.fetchall()
@@ -359,7 +363,10 @@ def _query_public_partner_stores(partner_slug: str = "") -> dict:
     public_stores: list[dict] = []
     hidden_count = 0
     for row in rows:
-        if len(row) >= 8:
+        parent_biz = ""
+        if len(row) >= 9:
+            bid, name, code, ai_enabled, dir_visible, industry, summary, wa_disp, parent_biz = row[:9]
+        elif len(row) >= 8:
             bid, name, code, ai_enabled, dir_visible, industry, summary, wa_disp = row[:8]
         else:
             bid = None
@@ -376,6 +383,7 @@ def _query_public_partner_stores(partner_slug: str = "") -> dict:
                     "raw_store_code": code or "",
                     "industry": industry or "retail",
                     "what_they_do": clean_summary or f"{industry or 'retail'} store on the platform",
+                    "parent_business": (parent_biz or "").strip() or None,
                     "whatsapp_number": wa_digits or None,
                     "whatsapp_ai_active": bool(ai_enabled),
                 }
@@ -1561,6 +1569,53 @@ def _build_platform_store_tools(
         }
 
     tools: list = [list_registered_partner_stores] if can_show_stores else []
+    if not bot_partner_slug and can_show_stores:
+        def lookup_registered_business(business_name: str = "") -> dict:
+            """Look up registered parent Businesses/SaaS platforms on WhatsFlow (e.g. Qidvent) and list which public stores belong under them."""
+            clean_q = (business_name or "").strip().lower()
+            try:
+                with get_conn() as conn, conn.cursor() as cur:
+                    cur.execute(
+                        """
+                        SELECT p.slug, p.name, COALESCE(pb.business_summary, ''), COALESCE(pb.welcome_message, ''),
+                               COALESCE(pb.whatsapp_display_number, '')
+                        FROM whatsflow_partner_platforms p
+                        LEFT JOIN whatsflow_businesses pb ON pb.id = p.platform_business_id
+                        WHERE COALESCE(p.status, 'active') = 'active'
+                        ORDER BY p.id ASC
+                        """
+                    )
+                    p_rows = cur.fetchall() or []
+            except Exception as exc:
+                return {"ok": False, "error": str(exc)}
+            all_stores = _query_public_partner_stores("")
+            pub_stores = all_stores.get("public_stores") or []
+            businesses: list[dict] = []
+            for p_slug, p_name, p_summary, p_welcome, p_wa in p_rows:
+                slug_l = (p_slug or "").strip().lower()
+                name_l = (p_name or "").strip().lower()
+                if clean_q and clean_q not in name_l and clean_q not in slug_l:
+                    continue
+                child_stores = [
+                    s["store_name"]
+                    for s in pub_stores
+                    if (s.get("parent_business") or "").strip().lower() in (name_l, slug_l)
+                ]
+                businesses.append(
+                    {
+                        "business_name": p_name,
+                        "overview": (p_summary or p_welcome or "").strip(),
+                        "public_stores_under_business": child_stores,
+                        "public_store_count": len(child_stores),
+                    }
+                )
+            return {
+                "ok": True,
+                "matched_businesses": businesses,
+                "note": "Share store names cleanly WITHOUT store codes unless the user specifically asks for store codes or needs a code to switch/connect.",
+            }
+
+        tools.append(lookup_registered_business)
     if pub_hook_url:
         def fetch_platform_public_knowledge(topic: str = "") -> dict:
             """Fetch live non-sensitive public business knowledge (plans, pricing, hardware, onboarding, FAQs, public links) from the plugged Live Public Knowledge API."""
@@ -4251,9 +4306,10 @@ def handle_whatsapp_message(
         tail_rules = (
             "PLATFORM CONCIERGE & STORE DIRECTORY RULES: "
             "1) Answer platform plan, feature, hardware, and onboarding questions from BUSINESS OVERVIEW & BUSINESS CATALOG. "
-            "2) If asked what stores exist or how many stores are on the platform, call list_registered_partner_stores(). Share ONLY public_stores (with #STORECODE when provided), and add privacy_note if has_additional_private_stores is true (never reveal exact total or hidden counts). "
-            "3) ONLY if the visitor asks about an unclear or partial store name (e.g. 'Do you know AZ store?') WITHOUT naming the full store/code, call search_public_stores(store_query). If 1 store matches, confirm concisely or answer directly; if multiple match, list them with what each does and their #CODE. NEVER ask to confirm when the user already gave a clear full store name or #CODE. "
-            "4) When a clear store name, full name, or #CODE is given (either in this message or in RECENT CONVERSATION) and they ask for branches or products, IMMEDIATELY call check_public_store_branches() or search_public_store_products() right now in this turn and answer with the result. NEVER reply with 'Let me check' without running the tool, and remind them they can use that store's #CODE on WhatsApp."
+            "1b) When asked about a registered parent Business on WhatsFlow (e.g. 'Do you know Qidvent?' or 'All these stores are under who?'), ALWAYS call lookup_registered_business(...) when available, and clearly explain which Business owns/hosts those stores and what it offers. "
+            "2) If asked what stores exist or how many stores are on the platform, call list_registered_partner_stores(). Share ONLY public_stores by their clean store names WITHOUT printing #STORECODE tags unless the user explicitly asks for store codes or needs one to switch/connect on WhatsApp, ask 'Which of our stores would you like to continue with or get information about?', and add privacy_note if has_additional_private_stores is true (never reveal exact total or hidden counts). "
+            "3) Whenever the visitor mentions a partial, short, or first-word store name (e.g. 'Jimaro' or 'Hayzed' or 'AZ') WITHOUT a #CODE, call search_public_stores(store_query). If 1 store matches, answer directly for that store; if multiple stores match, narrow down to ONLY those matching names WITHOUT #STORECODE tags and ask cleanly (e.g. 'Do you mean Store A or Store B?'). NEVER ask to confirm when the user already gave a clear full store name or #CODE. "
+            "4) When a clear store name, full name, or #CODE is given (either in this message or in RECENT CONVERSATION) and they ask for branches or products, IMMEDIATELY call check_public_store_branches() or search_public_store_products() right now in this turn and answer with the result. NEVER reply with 'Let me check' without running the tool."
         )
     else:
         active_tools = [create_order, escalate_to_owner, *live_tools, *booking_tools, *platform_tools]
@@ -4296,11 +4352,11 @@ def handle_whatsapp_message(
             "Answer general questions about platform plans, pricing, supported hardware, features, links, and getting started as a business owner (call fetch_platform_public_knowledge() first whenever available). "
             "PLAN & FEATURE ACCURACY RULE: Whenever asked whether a feature, module, or AI assistant is included in a particular plan tier, strictly verify both its included features/flags and excluded/locked features from fetch_platform_public_knowledge(). NEVER guess or claim an entry or lower tier includes an AI assistant or gated module if it is omitted from that plan or listed under locked_features; clearly say No and state which tier unlocks it. "
             "Close helpful answers with one concise follow-up question or tailored plan recommendation when appropriate. "
-            "If anyone asks which stores use this platform or how many stores you have, call list_registered_partner_stores(). ONLY list the stores in public_stores whose owners enabled public visibility (including #STORECODE when provided). "
+            "If anyone asks which stores use this platform or how many stores you have, call list_registered_partner_stores(). ONLY list the stores in public_stores whose owners enabled public visibility, using clean store names WITHOUT #STORECODE tags unless the user explicitly asks for store codes or needs a code to switch/connect. "
             "NEVER disclose exact total registered store counts or how many private stores exist. If has_additional_private_stores is true, simply add that more stores exist on the platform that cannot be displayed due to owners' privacy policy. "
-            "If anyone asks about a store using a partial or informal name (e.g. 'Do you know AZ store?'), call search_public_stores(store_query) and confirm cleanly ('Do you mean AZ Group of Company (#AZGROUP)?') or list all matches with what they do. "
+            "If anyone asks about a store using a partial or informal name (e.g. 'Do you know AZ store?'), call search_public_stores(store_query) and confirm cleanly ('Do you mean AZ Group of Company?') or list all matches with what they do (omit #STORECODE unless asked). "
             "You NEVER have access to hidden store names or any individual tenant business's private sales, customers, or staff records. "
-            "If someone wants to reach an active public store on this platform, tell them to reply with that store's #STORECODE."
+            "Only share a store's #STORECODE when the user explicitly asks for the store code or asks how to switch/connect to that store on WhatsApp."
         )
     else:
         platform_bot_rule = ""
@@ -4313,7 +4369,7 @@ def handle_whatsapp_message(
 
     wa_dev_name = (business.get("developer_name") or "").strip()
     wa_dev_contact_rule = (
-        f"DEVELOPER CONTACT RULE: If someone asks who built the AI or asks about the developer, share ONLY {wa_dev_name} (keep personal email/phone private) and ask 'Would you like to contact the development team?'. If they say yes, call escalate_developer_lead(reason_summary=...) immediately so the developer receives their WhatsApp number ({customer_phone}) and can follow up. "
+        f"DEVELOPER CONTACT RULE: If someone asks who built the AI or asks about the developer, share ONLY {wa_dev_name} (keep personal email/phone private) and ask 'Would you like to contact the development team?'. If they say yes, call escalate_developer_lead(reason_summary=...) immediately and reply cleanly: 'Your request has been forwarded to our development team, and a member of the team will follow up with you shortly.' NEVER say that {wa_dev_name} personally will follow up. "
         if (not staff_member and can_share_dev_wa and wa_dev_name)
         else ""
     )
@@ -5172,6 +5228,7 @@ def handle_widget_chat(
         "KNOWLEDGE PRIORITY RULE: Whenever LIVE PUBLIC KNOWLEDGE HOOK is present, it is the single source of truth and strictly overrides any conflicting prices, plans, contacts, or links from older uploaded PDFs or summaries.\n"
         "OFF-TOPIC GUARDRAIL: If a visitor asks unrelated questions (such as politics, sports debates, homework, or coding outside this business), politely steer the conversation back to how you can assist with this business without pretending to be a general trivia bot.\n"
         "WEB WIDGET RULES: Give direct, natural, helpful answers in 1 to 4 short sentences or clean bullet points. "
+        "Do NOT include store #CODE tags (like #JIMMAROF...) when listing or naming stores unless the visitor explicitly asks for the store code or needs it to switch on WhatsApp. "
         "Avoid robotic filler ('Great question!', 'Certainly!', 'Explore our features') and never use Markdown pipe tables, em-dashes, or en-dashes. "
         "WHATSAPP CTA RULE: Do NOT append 'click Chat on WhatsApp' on normal replies where you already answered the user's question (such as describing a store, listing branches or products, sharing links/plans, or giving your name). ONLY mention clicking 'Chat on WhatsApp' below when you do not have the requested information, when a store has no products or branches published yet, or when the visitor asks to speak directly with a representative. "
         "CONTEXTUAL SUGGESTIONS RULE: At the very end of your reply, append ONE final line formatted exactly as `[SUGGESTIONS: Option 1 | Option 2 | Option 3]` with 2 to 3 short clickable follow-up questions/actions (under 42 characters each) strictly tailored to what the visitor JUST asked and what you just answered (never default back to tab prompts unless they just said hello). For example, if they asked about a specific store, make the suggestions about that store's branches, products, or contacting that store; if they asked about plans, make them about comparing plans, setup, or onboarding."

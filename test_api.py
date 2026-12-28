@@ -5157,6 +5157,21 @@ def test_widget_developer_inquiry_lead_escalation():
     assert email_lead["visitor_email"] == "ceo@company.com"
     assert "ceo@company.com" in email_lead["escalation_alert"]["message"]
 
+    # 6. Standalone WhatsFlow Platform AI tools include lookup_registered_business and return parent_business
+    with patch("sales_agent.get_conn") as mock_biz_conn:
+        cur_b = mock_biz_conn.return_value.__enter__.return_value.cursor.return_value.__enter__.return_value
+        cur_b.fetchall.side_effect = [
+            [("qidvent", "Qidvent", "Multi-branch POS & inventory SaaS", "", "+2349031610338")],
+            [(51, "Hayzed Venture", "HAYZEDVENTUR5938", True, True, "retail", "", "", "Qidvent")],
+        ]
+        tools = sa._build_platform_store_tools("")
+        lookup_tool = next((t for t in tools if getattr(t, "__name__", "") == "lookup_registered_business"), None)
+        assert lookup_tool is not None
+        b_out = lookup_tool("qidvent")
+    assert b_out["ok"] is True
+    assert b_out["matched_businesses"][0]["business_name"] == "Qidvent"
+    assert b_out["matched_businesses"][0]["public_stores_under_business"] == ["Hayzed Venture"]
+
     txt_with_pills, pills_dev = sa._extract_and_build_widget_suggestions(
         "who is the developer?",
         "Azeez Ololade Musa built the AI software. Would you like to contact the development team?\n[SUGGESTIONS: Yes, contact developer | Explore Qidvent plans]",

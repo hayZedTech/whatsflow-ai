@@ -2949,7 +2949,7 @@ def serve_universal_widget_script(request: Request) -> Response:
     var code = targetStore
       ? (targetStore.uses_shared_gateway !== false && targetStore.store_code ? '#' + targetStore.store_code + ' ' : '')
       : ((cfg.use_code_prefix || cfg.is_platform_bot) && cfg.store_code ? '#' + cfg.store_code + ' ' : '');
-    var msg = code + getActiveLastUserText();
+    var msg = code + (getActiveLastUserText() || (code ? 'Hello' : ''));
     return 'https://wa.me/' + d + '?text=' + encodeURIComponent(msg.slice(0, 350));
   }
   function renderWaPickerList() {
@@ -2968,7 +2968,7 @@ def serve_universal_widget_script(request: Request) -> Response:
       mLeft.style.cssText = 'min-width:0;';
       var mTitle = document.createElement('div');
       mTitle.style.cssText = 'font-weight:800;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;';
-      mTitle.textContent = brandWord + ' Rep' + (cfg.store_code ? ' (#' + cfg.store_code + ')' : '');
+      mTitle.textContent = brandWord + ' Rep';
       var mSub = document.createElement('div');
       mSub.style.cssText = 'font-size:10px;color:#64748b;';
       mSub.textContent = 'General inquiries, setup & support';
@@ -3000,7 +3000,7 @@ def serve_universal_widget_script(request: Request) -> Response:
       left.style.cssText = 'min-width:0;';
       var tDiv = document.createElement('div');
       tDiv.style.cssText = 'font-weight:800;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;';
-      tDiv.textContent = st.store_name + (st.store_code ? ' #' + st.store_code : '');
+      tDiv.textContent = st.store_name;
       var sDiv = document.createElement('div');
       sDiv.style.cssText = 'font-size:10px;color:#475569;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;';
       sDiv.textContent = isMentioned ? 'Discussed in this chat' : (st.what_they_do || st.industry || 'Partner store');

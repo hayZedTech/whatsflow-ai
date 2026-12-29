@@ -5496,3 +5496,19 @@ def test_widget_jfif_webp_upload_cross_store_search_and_ui_controls():
     assert "#HAYZEDVENTUR5938" in sa._strip_unrequested_store_codes(
         "Hayzed Venture (#HAYZEDVENTUR5938)", "What is Hayzed Venture store code?"
     )
+
+    captured_asr: dict = {}
+
+    def _fake_asr(*, model, contents, config):
+        captured_asr["model"] = model
+        captured_asr["prompt"] = contents[1]
+        return type("Resp", (), {"text": "Do you sell hose (H-O-S-E)? Do you understand me at all?"})()
+
+    fake_asr_client = type("FakeClient", (), {"models": type("FakeModels", (), {"generate_content": staticmethod(_fake_asr)})()})()
+    with patch("sales_agent.client", fake_asr_client):
+        tr = sa.transcribe_whatsapp_audio(b"fake-audio", "audio/webm")
+    assert captured_asr["model"] == "gemini-3.6-flash"
+    for bad_bait in ("Yoruba", "Igbo", "Hausa", "Pidgin"):
+        assert bad_bait not in captured_asr["prompt"]
+    assert "hose (H-O-S-E)" in tr
+    assert sa._clean_asr_transcript("Do you sell HOS? Foo Foo Foo ni mi o") == "Do you sell HOS? Foo ni mi o"

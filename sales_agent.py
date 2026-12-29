@@ -3079,10 +3079,21 @@ def _is_transient_ai_error(exc: Exception) -> bool:
     )
 
 
+def _clean_asr_transcript(raw_text: str) -> str:
+    """Trim transcript text and collapse 3+ consecutive repeated-word hallucinations."""
+    txt = (raw_text or "").strip()
+    if not txt:
+        return ""
+    txt = re.sub(r"\b([A-Za-z]{2,})(?:\s+\1){2,}\b", r"\1", txt, flags=re.IGNORECASE)
+    return " ".join(txt.split())
+
+
 def transcribe_whatsapp_audio(audio_bytes: bytes, mime_type: str = "audio/ogg") -> str:
     """Transcribe an incoming WhatsApp or Chatbox voice note using Gemini multimodal audio."""
     clean_mime = (mime_type or "audio/ogg").split(";")[0].strip().lower() or "audio/ogg"
-    candidate_models = [m for m in [GEN_MODEL, *FALLBACK_MODELS] if m]
+    candidate_models = list(
+        dict.fromkeys([m for m in ["gemini-3.6-flash", "gemini-3.8-flash", GEN_MODEL, *FALLBACK_MODELS] if m])
+    )
     part = types.Part.from_bytes(data=audio_bytes, mime_type=clean_mime)
     last_err: Exception | None = None
     for idx, model_name in enumerate(candidate_models):
@@ -3092,15 +3103,16 @@ def transcribe_whatsapp_audio(audio_bytes: bytes, mime_type: str = "audio/ogg") 
                 contents=[
                     part,
                     (
-                        "Listen carefully to this voice audio. Transcribe the exact spoken words cleanly in the caller's language without translating. "
-                        "Preserve exact product names, service terms, numbers, currencies, and local or multilingual phrasing (including English, Nigerian Pidgin, Yoruba, Igbo, Hausa, or other languages spoken). "
-                        "Never guess unrelated random languages on unclear syllables. "
-                        "If it is only a cough, throat clear, breath, or background noise, return an empty string."
+                        "Listen carefully to this audio recording and transcribe ONLY the exact spoken words you genuinely hear, "
+                        "focusing on natural spoken English (including regional pronunciation), product names, numbers, and prices. "
+                        "If the speaker spells a product or word letter by letter (for example 'H O S E'), transcribe the letters clearly and resolve the intended word cleanly (e.g. 'hose (H-O-S-E)'). "
+                        "NEVER repeat words consecutively to fill trailing silence, and NEVER invent or guess unrelated words on breath, clicks, or background noise. "
+                        "If there is no intelligible speech, return an empty string."
                     ),
                 ],
                 config=types.GenerateContentConfig(temperature=0.0),
             )
-            return (resp.text or "").strip()
+            return _clean_asr_transcript(resp.text or "")
         except Exception as exc:
             last_err = exc
             if not _is_transient_ai_error(exc):

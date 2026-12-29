@@ -11185,9 +11185,14 @@ async def trigger_due_order_reminders(business_id: int) -> dict:
 
 @app.on_event("startup")
 async def _start_order_reminder_worker() -> None:
+    try:
+        await asyncio.to_thread(ensure_schema_updates)
+    except Exception:
+        pass
+
     async def _loop() -> None:
         cycle = 0
-        await asyncio.sleep(3)
+        await asyncio.sleep(2)
         while True:
             if cycle % 2 == 0:
                 try:

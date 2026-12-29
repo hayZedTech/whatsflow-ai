@@ -5507,7 +5507,7 @@ def test_widget_jfif_webp_upload_cross_store_search_and_ui_controls():
     fake_asr_client = type("FakeClient", (), {"models": type("FakeModels", (), {"generate_content": staticmethod(_fake_asr)})()})()
     with patch("sales_agent.client", fake_asr_client):
         tr = sa.transcribe_whatsapp_audio(b"fake-audio", "audio/webm")
-    assert captured_asr["model"] == "gemini-3.6-flash"
+    assert captured_asr["model"] == sa.GEN_MODEL
     for bad_bait in ("Yoruba", "Igbo", "Hausa", "Pidgin"):
         assert bad_bait not in captured_asr["prompt"]
     assert "hose (H-O-S-E)" in tr

@@ -36,10 +36,15 @@ from db import (
 from payment_providers import build_payment_options
 
 load_dotenv()
-client = genai.Client()
+client = genai.Client(
+    http_options=types.HttpOptions(
+        timeout=20000,
+        retry_options=types.HttpRetryOptions(attempts=1),
+    )
+)
 _RAW_GEN_MODEL = os.getenv("GEMINI_MODEL", "gemini-3.5-flash-lite").strip() or "gemini-3.5-flash-lite"
-GEN_MODEL = "gemini-3.5-flash-lite" if _RAW_GEN_MODEL == "gemini-2.5-flash-lite" else _RAW_GEN_MODEL
-FALLBACK_MODELS = ["gemini-3.6-flash", "gemini-3.8-flash", "gemini-2.5-flash"]
+GEN_MODEL = "gemini-3.5-flash-lite" if _RAW_GEN_MODEL in ("gemini-2.5-flash-lite", "gemini-2.5-flash") else _RAW_GEN_MODEL
+FALLBACK_MODELS = ["gemini-3.1-flash-lite", "gemini-3.6-flash", "gemini-3.8-flash"]
 
 
 def _clean_platform_brand_name(name: str, is_platform_bot: bool) -> str:
@@ -1654,7 +1659,7 @@ def _visual_compare_product_candidates(
         'matched_product_name (exact Candidate string or null if none match), '
         'confidence ("high", "medium", "low"), and visual_notes (1-2 concise sentences explaining why it matches or differs).'
     )
-    for m in [GEN_MODEL, "gemini-3.8-flash", *FALLBACK_MODELS]:
+    for m in list(dict.fromkeys([GEN_MODEL, *FALLBACK_MODELS])):
         if not m:
             continue
         try:
@@ -3319,7 +3324,7 @@ def transcribe_whatsapp_audio(audio_bytes: bytes, mime_type: str = "audio/ogg") 
     """Transcribe an incoming WhatsApp or Chatbox voice note using Gemini multimodal audio."""
     clean_mime = (mime_type or "audio/ogg").split(";")[0].strip().lower() or "audio/ogg"
     candidate_models = list(
-        dict.fromkeys([m for m in ["gemini-3.6-flash", "gemini-3.8-flash", GEN_MODEL, *FALLBACK_MODELS] if m])
+        dict.fromkeys([m for m in [GEN_MODEL, "gemini-3.1-flash-lite", *FALLBACK_MODELS] if m])
     )
     part = types.Part.from_bytes(data=audio_bytes, mime_type=clean_mime)
     last_err: Exception | None = None
@@ -3479,10 +3484,7 @@ def analyze_whatsapp_attachment(
 
     is_sticker = attachment_kind == "sticker" or clean_mime == "image/webp" or "sticker" in lower_name
     if clean_mime.startswith("image/") or clean_mime == "application/pdf":
-        candidate_models = []
-        for m in [GEN_MODEL, "gemini-3.8-flash", *FALLBACK_MODELS]:
-            if m and m not in candidate_models:
-                candidate_models.append(m)
+        candidate_models = list(dict.fromkeys([m for m in [GEN_MODEL, *FALLBACK_MODELS] if m]))
         part = types.Part.from_bytes(data=file_bytes, mime_type=clean_mime)
         if is_sticker:
             prompt_text = (
@@ -5802,7 +5804,7 @@ def handle_widget_chat(
             f"{brand_name}, STILL answer thoroughly using fetch_platform_public_knowledge(), BUSINESS PROFILE & OVERVIEW, and LIVE PUBLIC KNOWLEDGE HOOK! "
             "PLAN & FEATURE ACCURACY RULE: When asked whether any feature, add-on, or AI assistant is included in a plan tier, strictly verify BOTH its included features/flags AND its excluded `locked_features` from LIVE PUBLIC KNOWLEDGE HOOK / fetch_platform_public_knowledge(). NEVER guess or claim an entry/lower tier includes an AI assistant or gated module when omitted or listed under `locked_features`; state clearly No and which tier unlocks it. "
             "1) If the visitor asks what stores exist or 'How many stores do you have?', ALWAYS call list_registered_partner_stores(). Format the store names cleanly WITHOUT #STORECODE tags (never include # codes unless the visitor explicitly asks for a store code or how to connect on WhatsApp), state clearly these are the publicly listed stores, and if has_additional_private_stores is true, naturally add that there are also more stores on the platform that cannot be displayed due to store owners' privacy policy (never state exact total or hidden counts, and never name private stores). "
-            "2) If the visitor asks generically ('Does a store have branches?' or 'Check if a store sells a product') WITHOUT naming a store yet: call list_registered_partner_stores() first, mention 1 to 2 publicly listed store names cleanly WITHOUT store codes, and politely ask which store name (and product name) they want checked. "
+            "2) If the visitor asks generically about store branches WITHOUT naming a store ('Does a store have branches?'), call list_registered_partner_stores() first, mention 1 to 2 publicly listed store names cleanly WITHOUT store codes, and politely ask which store they want checked. HOWEVER, whenever the visitor asks whether ANY specific product or item is available/sold ('Do you sell hose?', 'How much is LED bulb?', or uploads a product image) WITHOUT naming a store yet, IMMEDIATELY call search_all_public_stores_products(query) in this same turn and answer directly! "
             "3) ONLY if the visitor asks about an unclear or partial store name (e.g. 'Do you know AZ store?') without giving the full store name, call search_public_stores(store_query). If 1 store matches, ask cleanly 'Do you mean <Store Name>?' and briefly state what they do (WITHOUT printing #CODE tags unless asked). If multiple stores match, list all of them cleanly by name WITHOUT #CODE tags. NEVER ask to confirm a store when the visitor already gave the full store name or #CODE! "
             "4) Whenever a clear store name or #CODE is given (in this message OR in RECENT WIDGET CHAT) and the visitor asks for branches or products (or clarifies/follows up on their earlier store question), IMMEDIATELY call check_public_store_branches(store_name_or_code) or search_public_store_products(store_name_or_code, query) in this SAME turn and return the actual result right away. When they just ask to list or sample products without naming a specific item, pass query=\"\". CRITICAL: NEVER say 'Let me check...', 'One moment...', or 'Checking now...' without calling the tool and giving the final answer in this exact message. NEVER mention technical words like 'API', 'endpoint', 'database', 'store details', or 'sync' to customers. If a store has not published its products or locations yet (e.g. live_api_configured is false or products is empty), say warmly that they have not listed them online yet and suggest clicking 'Chat on WhatsApp'."
             "5) MISSING INFORMATION RULE: Only when a specific detail is NOT available (such as a store's founding year, private history, or unlisted facts), NEVER say awkward phrases like 'in my store details', 'in my database', or 'in my profile'. Say naturally: 'I don't have that information at the moment, so you can click \\'Chat on WhatsApp\\' below to ask them directly.' "

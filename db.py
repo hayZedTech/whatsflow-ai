@@ -711,8 +711,11 @@ def _run_schema_ddl(conn) -> None:
         )
 
 
+CURRENT_SCHEMA_VERSION = "2026_12_29_c"
+
+
 def ensure_schema_updates() -> None:
-    """Run idempotent schema migration once per server process."""
+    """Run idempotent schema migration once per server process (fast-path skipped when version matches)."""
     global _schema_updated
     if _schema_updated:
         return
@@ -723,7 +726,30 @@ def ensure_schema_updates() -> None:
             prev_autocommit = conn.autocommit
             conn.autocommit = True
             try:
+                if not os.getenv("PYTEST_CURRENT_TEST"):
+                    try:
+                        with conn.cursor() as cur:
+                            cur.execute(
+                                "SELECT 1 FROM whatsflow_admin_settings WHERE setting_key = 'schema_version' AND setting_value->>'v' = %s LIMIT 1",
+                                (CURRENT_SCHEMA_VERSION,),
+                            )
+                            if cur.fetchone():
+                                _schema_updated = True
+                                return
+                    except Exception:
+                        if not conn.autocommit and not conn.closed:
+                            conn.rollback()
                 _run_schema_ddl(conn)
+                with conn.cursor() as cur:
+                    cur.execute(
+                        """
+                        INSERT INTO whatsflow_admin_settings (setting_key, setting_value, updated_at)
+                        VALUES ('schema_version', %s::jsonb, NOW())
+                        ON CONFLICT (setting_key)
+                        DO UPDATE SET setting_value = EXCLUDED.setting_value, updated_at = NOW()
+                        """,
+                        (f'{{"v": "{CURRENT_SCHEMA_VERSION}"}}',),
+                    )
             finally:
                 if not conn.closed:
                     conn.autocommit = prev_autocommit

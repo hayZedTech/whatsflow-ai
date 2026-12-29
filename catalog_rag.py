@@ -18,7 +18,12 @@ from cloudinary_storage import upload_to_cloudinary
 from db import ensure_schema_updates, get_conn
 
 load_dotenv()
-client = genai.Client()
+client = genai.Client(
+    http_options=types.HttpOptions(
+        timeout=15000,
+        retry_options=types.HttpRetryOptions(attempts=1),
+    )
+)
 EMBED_MODEL = "gemini-embedding-001"
 
 

@@ -5338,3 +5338,67 @@ def test_automation_settings_missed_demands_quick_replies_and_retention_policy()
             assert r8.json()["retention_days"] == 50
     finally:
         app.dependency_overrides.clear()
+
+
+def test_widget_jfif_webp_upload_cross_store_search_and_ui_controls():
+    import api
+    import sales_agent as sa
+
+    raw_b, clean_mime, is_img = api._normalize_widget_image(b"fake-jfif", "application/octet-stream", "bulb2.jfif")
+    assert is_img is True and clean_mime == "image/jpeg" and raw_b == b"fake-jfif"
+
+    raw_w, clean_w_mime, is_w = api._normalize_widget_image(b"fake-webp", "image/webp", "lamp.webp")
+    assert is_w is True and clean_w_mime == "image/webp" and raw_w == b"fake-webp"
+
+    with patch("api.ensure_schema_updates"), \
+         patch("api.get_conn") as mock_conn, \
+         patch("api.upload_to_cloudinary", return_value="https://res.cloudinary.com/demo/image/upload/bulb2.jpg"), \
+         patch(
+             "api.handle_widget_chat",
+             return_value={
+                 "reply": "Jim Marof Automobile Hub carries 04 Bulb (9,100 NGN).",
+                 "assistant_name": "Lina",
+                 "business_name": "Qidvent Desk",
+                 "store_code": "QIDVENT",
+             },
+         ) as mock_hwc:
+        mock_cur = mock_conn.return_value.__enter__.return_value.cursor.return_value.__enter__.return_value
+        mock_cur.fetchone.return_value = (26, "Lina", "Qidvent Platform AI", "+2349031610338")
+        up_res = client.post(
+            "/api/v1/widget/upload",
+            data={"caption": "Do you have this product?", "mode": "directory"},
+            files={"file": ("bulb2.jfif", b"fake-jfif-bytes", "application/octet-stream")},
+        )
+    assert up_res.status_code == 200
+    assert mock_hwc.call_args.kwargs.get("visual_bytes") == b"fake-jfif-bytes"
+    assert mock_hwc.call_args.kwargs.get("media_mime") == "image/jpeg"
+
+    tools = sa._build_platform_store_tools("qidvent")
+    cross_tool = next((t for t in tools if getattr(t, "__name__", "") == "search_all_public_stores_products"), None)
+    assert cross_tool is not None
+
+    with patch(
+        "sales_agent._search_public_partner_stores",
+        return_value=[{
+            "id": 3,
+            "name": "Jim Marof Automobile Hub",
+            "store_code": "JIMMAROFAUTO2883",
+            "live_api_key": "",
+            "live_api_auth_type": "x_api_key",
+            "live_api_auth_header": "",
+            "live_api_sources": [{"name": "products", "url": "https://qidvent.com/api/products", "public_read": True}],
+        }],
+    ), patch(
+        "sales_agent.fetch_live_business_data",
+        return_value={"ok": True, "items": [{"name": "04 Bulb", "price": 9100, "stock": 0}]},
+    ), patch("sales_agent.search_business_catalog", return_value=[]):
+        out = cross_tool("bulb")
+    assert out["found"] is True
+    assert out["matched_stores"][0]["store_name"] == "Jim Marof Automobile Hub"
+    assert out["matched_stores"][0]["products"][0]["name"] == "04 Bulb"
+
+    wjs = client.get("/embed/widget.js")
+    assert wjs.status_code == 200
+    assert "wf-stage-bar" in wjs.text
+    assert "Do you have this product?" in wjs.text
+    assert "Show text" in wjs.text

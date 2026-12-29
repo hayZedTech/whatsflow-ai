@@ -1914,7 +1914,82 @@ def _build_platform_store_tools(
             "note": note,
         }
 
-    tools.extend([search_public_stores, check_public_store_branches, search_public_store_products])
+    def search_all_public_stores_products(query: str) -> dict:
+        """Search across all publicly listed stores under this platform for a product or keyword (never private stores or sales)."""
+        clean_q = (query or "").strip()
+        if not clean_q:
+            return {"found": False, "matches": [], "note": "Please provide a product keyword to search across public stores."}
+        all_public = _search_public_partner_stores("", bot_partner_slug, require_ai_active=True)
+        q_tokens = [t for t in re.sub(r"[^a-zA-Z0-9\s]", " ", clean_q).lower().split() if t]
+        catalog_table_names = (
+            "products", "items", "services", "catalog", "inventory",
+            "menu", "stock", "goods", "listings", "rooms", "courses",
+        )
+        matched_stores: list[dict] = []
+        for st in all_public[:10]:
+            prod_src = next(
+                (
+                    s for s in st["live_api_sources"]
+                    if s["name"].lower() in catalog_table_names
+                    and s["name"].lower() not in SENSITIVE_CUSTOMER_TABLES
+                ),
+                None,
+            ) or next(
+                (
+                    s for s in st["live_api_sources"]
+                    if s.get("public_read")
+                    and s["name"].lower() not in SENSITIVE_CUSTOMER_TABLES
+                    and s["name"].lower() not in FACILITY_SOURCE_NAMES
+                    and s["name"].lower() not in STAFF_SOURCE_NAMES
+                ),
+                None,
+            )
+            found_items: list = []
+            if prod_src:
+                p_res = fetch_live_business_data(
+                    prod_src["url"],
+                    st["live_api_key"],
+                    {"table": prod_src["name"], "search": clean_q, "q": clean_q, "limit": 15},
+                    auth_type=st["live_api_auth_type"],
+                    auth_header=st["live_api_auth_header"],
+                    table_name=prod_src["name"],
+                )
+                if p_res.get("ok") and isinstance(p_res.get("items"), list):
+                    found_items = p_res["items"]
+                    if not found_items and q_tokens:
+                        broad = fetch_live_business_data(
+                            prod_src["url"],
+                            st["live_api_key"],
+                            {"table": prod_src["name"], "limit": 50},
+                            auth_type=st["live_api_auth_type"],
+                            auth_header=st["live_api_auth_header"],
+                            table_name=prod_src["name"],
+                        )
+                        if broad.get("ok") and isinstance(broad.get("items"), list):
+                            found_items = [
+                                row for row in broad["items"]
+                                if any(
+                                    tok in (" ".join(str(v).lower() for v in row.values() if v is not None) if isinstance(row, dict) else str(row).lower())
+                                    for tok in q_tokens
+                                )
+                            ]
+            sanitized = _sanitize_public_catalog_items(found_items[:8])
+            doc_hits = search_business_catalog(st["id"], clean_q, top_k=2)
+            if sanitized or doc_hits:
+                matched_stores.append({
+                    "store_name": st["name"],
+                    "store_code": f"#{st['store_code']}" if st["store_code"] else None,
+                    "products": sanitized,
+                    "catalog_notes": doc_hits,
+                })
+        return {
+            "found": bool(matched_stores),
+            "query": clean_q,
+            "matched_stores": matched_stores,
+            "note": "" if matched_stores else f"No publicly listed stores currently show '{clean_q}' in their online catalog.",
+        }
+
+    tools.extend([search_public_stores, check_public_store_branches, search_public_store_products, search_all_public_stores_products])
     return tools
 
 TONE_INSTRUCTIONS = {
@@ -5342,15 +5417,34 @@ def handle_widget_chat(
         "WHATSAPP CTA RULE: Do NOT append 'click Chat on WhatsApp' on normal replies where you already answered the user's question (such as describing a store, listing branches or products, sharing links/plans, or giving your name). ONLY mention clicking 'Chat on WhatsApp' below when you do not have the requested information, when a store has no products or branches published yet, or when the visitor asks to speak directly with a representative. "
         "CONTEXTUAL SUGGESTIONS RULE: At the very end of your reply, append ONE final line formatted exactly as `[SUGGESTIONS: Option 1 | Option 2 | Option 3]` with 2 to 3 short clickable follow-up questions/actions (under 42 characters each) strictly tailored to what the visitor JUST asked and what you just answered (never default back to tab prompts unless they just said hello). For example, if they asked about a specific store, make the suggestions about that store's branches, products, or contacting that store; if they asked about plans, make them about comparing plans, setup, or onboarding."
     )
+    visual_note = ""
+    if visual_bytes is not None:
+        if business["is_platform_bot"]:
+            visual_note = (
+                "\nIMAGE ATTACHED BY VISITOR: Inspect the attached image carefully. "
+                "If the visitor is asking about a product or whether any store carries it, identify the product name/type/keywords from the image and IMMEDIATELY call `search_all_public_stores_products(query)` (or `search_public_store_products` if they named a store) before replying. Never say the platform does not sell physical products without searching public stores first.\n"
+            )
+        else:
+            visual_note = (
+                "\nIMAGE ATTACHED BY VISITOR: Inspect the attached image carefully. "
+                "If the visitor is asking about a product, identify it and immediately check this store's catalog/live products tool for matching items before replying.\n"
+            )
+
     prompt = (
         f"BUSINESS PROFILE & OVERVIEW:\n{overview_block}\n\n"
         f"{live_hook_block}"
         f"KNOWLEDGE BASE & FAQ MATCHES:\n{catalog_text}\n\n"
         f"RECENT WIDGET CHAT:\n{history_text}\n\n"
+        f"{visual_note}"
         f"USER QUESTION:\n{incoming_text[:600]}"
     )
 
     gen_contents: object = prompt
+    if visual_bytes is not None:
+        clean_vis_mime = ((media_mime or "image/jpeg").split(";")[0].strip().lower() or "image/jpeg")
+        if clean_vis_mime in ("image/jfif", "image/pjpeg", "image/jpg"):
+            clean_vis_mime = "image/jpeg"
+        gen_contents = [types.Part.from_bytes(data=visual_bytes, mime_type=clean_vis_mime), prompt]
 
     candidate_models = [m for m in dict.fromkeys([GEN_MODEL, *FALLBACK_MODELS]) if m]
     response = None

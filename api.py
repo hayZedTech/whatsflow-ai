@@ -2768,11 +2768,44 @@ async def widget_chat_reply(
     }
 
 
+def _normalize_widget_image(file_bytes: bytes, raw_mime: str, fname: str) -> tuple[bytes, str, bool]:
+    """Return (bytes, clean_mime, is_image) normalizing .jfif and converting non-native raster types if possible."""
+    lower_name = (fname or "").lower()
+    mime = (raw_mime or "application/octet-stream").split(";")[0].strip().lower()
+    is_img = mime.startswith("image/") or lower_name.endswith(
+        (".jpg", ".jpeg", ".jfif", ".png", ".webp", ".heic", ".heif", ".gif", ".bmp", ".tiff")
+    )
+    if not is_img:
+        return file_bytes, mime, False
+    if mime in ("image/jfif", "image/pjpeg", "image/jpg", "application/octet-stream") or lower_name.endswith((".jfif", ".jpg", ".jpeg")):
+        mime = "image/jpeg"
+    elif lower_name.endswith(".webp") and mime not in ("image/webp",):
+        mime = "image/webp"
+    elif lower_name.endswith(".png") and mime not in ("image/png",):
+        mime = "image/png"
+    elif lower_name.endswith(".heic"):
+        mime = "image/heic"
+    elif lower_name.endswith(".heif"):
+        mime = "image/heif"
+    if mime not in ("image/jpeg", "image/png", "image/webp", "image/heic", "image/heif"):
+        try:
+            from PIL import Image
+            import io as _io
+            with Image.open(_io.BytesIO(file_bytes)) as im:
+                buf = _io.BytesIO()
+                im.convert("RGB").save(buf, format="PNG")
+                return buf.getvalue(), "image/png", True
+        except Exception:
+            mime = "image/png"
+    return file_bytes, mime, True
+
+
 @app.post("/api/v1/widget/audio", tags=["Web Chat Widget"])
 async def widget_audio_reply(
     request: Request,
     background_tasks: BackgroundTasks = None,
     audio: UploadFile = File(...),
+    attachment: Optional[UploadFile] = File(default=None),
     partner_slug: str = Form(default=""),
     widget_key: str = Form(default=""),
     mode: str = Form(default="platform"),
@@ -2896,6 +2929,20 @@ async def widget_audio_reply(
             folder=f"chatbox_voice/biz_{target_biz_id}",
             resource_type="video",
         )
+        vis_bytes_for_ai: bytes | None = None
+        vis_mime_for_ai: str | None = None
+        if attachment is not None:
+            att_bytes = await attachment.read()
+            if att_bytes and len(att_bytes) <= 5 * 1024 * 1024:
+                norm_bytes, norm_mime, att_is_img = _normalize_widget_image(
+                    att_bytes,
+                    attachment.content_type or "application/octet-stream",
+                    attachment.filename or "attachment",
+                )
+                if att_is_img:
+                    vis_bytes_for_ai = norm_bytes
+                    vis_mime_for_ai = norm_mime
+
         is_dir = (
             (bool(clean_slug) or not clean_wkey or is_wkey_platform_bot)
             and (mode == "directory" or (mode == "store" and not (external_store_id or "").strip()))
@@ -2909,8 +2956,9 @@ async def widget_audio_reply(
             explorer_mode=is_dir,
             visitor_session=vis_sess,
             message_type="voice",
+            visual_bytes=vis_bytes_for_ai,
             media_url=audio_url,
-            media_mime=raw_mime,
+            media_mime=vis_mime_for_ai or raw_mime,
             media_name=audio_fname,
         )
     except Exception as exc:
@@ -2960,10 +3008,11 @@ async def widget_upload_reply(
         raise HTTPException(status_code=413, detail="File is too large (max 5 MB).")
 
     fname = (file.filename or "upload").strip()
-    raw_mime = (file.content_type or "application/octet-stream").split(";")[0].strip().lower()
-    is_image = raw_mime.startswith("image/") or fname.lower().endswith((".jpg", ".jpeg", ".png", ".webp", ".gif"))
-    if is_image and not raw_mime.startswith("image/"):
-        raw_mime = "image/jpeg"
+    file_bytes, raw_mime, is_image = _normalize_widget_image(
+        file_bytes,
+        file.content_type or "application/octet-stream",
+        fname,
+    )
 
     clean_slug = _normalize_partner_slug(partner_slug) if (partner_slug or "").strip() else ""
     clean_wkey = (widget_key or "").strip()
@@ -3166,6 +3215,7 @@ def serve_universal_widget_script(request: Request) -> Response:
     +     '<input id="wf-wa-search" type="text" placeholder="Search store name or #CODE..." style="width:100%;box-sizing:border-box;background:#fff;border:1px solid #bbf7d0;border-radius:10px;padding:7px 10px;font-size:11.5px;margin-bottom:6px;outline:none;color:#0f172a;" />'
     +     '<div id="wf-wa-list" style="max-height:150px;overflow-y:auto;display:flex;flex-direction:column;gap:5px;"></div>'
     +   '</div>'
+    +   '<div id="wf-stage-bar" style="display:none;flex-direction:column;gap:6px;padding:7px 9px;background:#f8fafc;border:1px solid #cbd5e1;border-radius:11px;"></div>'
     +   '<form id="wf-form" style="display:flex;align-items:center;gap:6px;margin:0;"><input id="wf-file" type="file" accept="image/*,.pdf,.doc,.docx,.txt" style="display:none;"/><button id="wf-attach" type="button" title="Upload image or file" aria-label="Upload image or file" style="height:38px;width:36px;box-sizing:border-box;background:#f1f5f9;color:#334155;border:1px solid #cbd5e1;border-radius:11px;cursor:pointer;display:inline-flex;align-items:center;justify-content:center;flex-shrink:0;"><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><path d="M21.44 11.05l-9.19 9.19a6 6 0 0 1-8.49-8.49l9.19-9.19a4 4 0 0 1 5.66 5.66l-9.2 9.19a2 2 0 0 1-2.83-2.83l8.49-8.48"/></svg></button><input id="wf-in" placeholder="Enter message here..." style="flex:1;min-width:0;height:38px;box-sizing:border-box;padding:0 12px;background:#f8fafc;border:1px solid #cbd5e1;border-radius:11px;font-size:12.5px;outline:none;color:#0f172a;"/><button id="wf-mic" type="button" title="Record voice note" aria-label="Record voice note" style="display:none;height:38px;width:36px;box-sizing:border-box;background:#f1f5f9;color:#334155;border:1px solid #cbd5e1;border-radius:11px;cursor:pointer;align-items:center;justify-content:center;flex-shrink:0;"><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><path d="M12 1a3 3 0 0 0-3 3v8a3 3 0 0 0 6 0V4a3 3 0 0 0-3-3z"/><path d="M19 10v2a7 7 0 0 1-14 0v-2"/><line x1="12" y1="19" x2="12" y2="23"/><line x1="8" y1="23" x2="16" y2="23"/></svg></button><button id="wf-send" type="submit" style="height:38px;box-sizing:border-box;background:linear-gradient(180deg,#4338ca 0%,#3730a3 100%);color:#fff;border:none;border-radius:11px;padding:0 14px;font-weight:600;font-size:12.5px;cursor:pointer;display:inline-flex;align-items:center;justify-content:center;gap:6px;flex-shrink:0;box-shadow:0 2px 6px rgba(55,48,163,.22);"><span>Send</span><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><line x1="22" y1="2" x2="11" y2="13"/><polygon points="22 2 15 22 11 13 2 9 22 2"/></svg></button></form>'
     +   '<div id="wf-rec-bar" style="display:none;align-items:center;justify-content:space-between;gap:8px;height:38px;box-sizing:border-box;padding:0 10px;background:#fef2f2;border:1px solid #fecaca;border-radius:11px;">'
     +     '<div style="display:inline-flex;align-items:center;gap:7px;font-size:12px;font-weight:700;color:#991b1b;"><span style="width:8px;height:8px;border-radius:999px;background:#dc2626;animation:wfLivePulse 1s infinite ease-in-out;"></span><span>Recording</span><span id="wf-rec-timer" style="font-variant-numeric:tabular-nums;">0:00</span></div>'
@@ -3201,8 +3251,10 @@ def serve_universal_widget_script(request: Request) -> Response:
   if (document.body) { mountWidget(); } else { document.addEventListener('DOMContentLoaded', mountWidget); }
 
   var msgsEl = box.querySelector('#wf-msgs');
+  var stageBarEl = box.querySelector('#wf-stage-bar');
   var formEl = box.querySelector('#wf-form');
   var fileEl = box.querySelector('#wf-file');
+  var pendingFile = null;
   var attachBtn = box.querySelector('#wf-attach');
   var inEl = box.querySelector('#wf-in');
   var sendBtn = box.querySelector('#wf-send');
@@ -3515,27 +3567,66 @@ def serve_universal_widget_script(request: Request) -> Response:
       }
       var d = document.createElement('div');
       d.style.cssText = 'padding:10px 13px;border-radius:16px;max-width:86%;white-space:pre-wrap;line-height:1.5;font-size:13px;' + (isUser ? 'background:linear-gradient(180deg,#4338ca 0%,#3730a3 100%);color:#fff;border-bottom-right-radius:4px;box-shadow:0 2px 6px rgba(55,48,163,.22);' : 'background:#fff;border:1px solid #e2e8f0;color:#1e293b;border-top-left-radius:4px;box-shadow:0 1px 3px rgba(15,23,42,.04);');
-      var raw = String(item.text || '');
-      var rx = /\[([^\]]+)\]\((https?:\/\/[^\s)]+)\)|(https?:\/\/[^\s<>"')\]]+)/g;
-      var last = 0, m;
-      while ((m = rx.exec(raw)) !== null) {
-        if (m.index > last) appendFormattedText(d, raw.slice(last, m.index));
-        var url = m[2] || m[3] || '';
-        var trail = '';
-        if (!m[1]) {
-          var cm = url.match(/^(.*?)([.,!?;:*]+)$/);
-          if (cm) { url = cm[1]; trail = cm[2]; }
-        }
-        var a = document.createElement('a');
-        a.href = url; a.target = '_blank'; a.rel = 'noopener noreferrer';
-        a.textContent = m[1] || url;
-        a.style.cssText = 'font-weight:600;text-decoration:underline;word-break:break-all;color:' + (isUser ? '#e0e7ff;' : '#4338ca;');
-        d.appendChild(a);
-        d.appendChild(makeCopyBtn(url, isUser, 'Copy'));
-        if (trail) d.appendChild(document.createTextNode(trail));
-        last = rx.lastIndex;
+      if (item.imageUrl) {
+        var imgEl = document.createElement('img');
+        imgEl.src = item.imageUrl;
+        imgEl.alt = item.imageName || 'Uploaded image';
+        imgEl.style.cssText = 'max-width:190px;max-height:150px;border-radius:10px;display:block;margin-bottom:6px;object-fit:cover;border:1px solid rgba(255,255,255,.25);';
+        d.appendChild(imgEl);
       }
-      if (last < raw.length) appendFormattedText(d, raw.slice(last));
+      if (item.audioUrl) {
+        var audWrap = document.createElement('div');
+        audWrap.style.cssText = 'display:flex;flex-direction:column;gap:5px;min-width:195px;';
+        var audEl = document.createElement('audio');
+        audEl.controls = true;
+        audEl.preload = 'metadata';
+        audEl.src = item.audioUrl;
+        audEl.style.cssText = 'width:100%;max-width:225px;height:32px;display:block;';
+        audWrap.appendChild(audEl);
+        if (item.transcript) {
+          var tToggleRow = document.createElement('div');
+          tToggleRow.style.cssText = 'display:flex;align-items:center;justify-content:space-between;gap:6px;';
+          var tToggleBtn = document.createElement('button');
+          tToggleBtn.type = 'button';
+          tToggleBtn.textContent = item.showTranscript ? 'Hide text \u25B4' : 'Show text \u25BE';
+          tToggleBtn.style.cssText = 'background:rgba(255,255,255,.16);color:' + (isUser ? '#fff' : '#334155') + ';border:1px solid ' + (isUser ? 'rgba(255,255,255,.32)' : '#cbd5e1') + ';border-radius:7px;padding:2px 8px;font-size:10.5px;font-weight:700;cursor:pointer;';
+          var tBox = document.createElement('div');
+          tBox.textContent = item.transcript;
+          tBox.style.cssText = 'display:' + (item.showTranscript ? 'block' : 'none') + ';margin-top:2px;padding:6px 8px;border-radius:8px;font-size:11.5px;line-height:1.4;white-space:pre-wrap;background:' + (isUser ? 'rgba(255,255,255,.14)' : '#f8fafc') + ';color:' + (isUser ? '#eef2ff' : '#334155') + ';border:1px solid ' + (isUser ? 'rgba(255,255,255,.22)' : '#e2e8f0') + ';';
+          tToggleBtn.onclick = function() {
+            item.showTranscript = !item.showTranscript;
+            tBox.style.display = item.showTranscript ? 'block' : 'none';
+            tToggleBtn.textContent = item.showTranscript ? 'Hide text \u25B4' : 'Show text \u25BE';
+          };
+          tToggleRow.appendChild(tToggleBtn);
+          audWrap.appendChild(tToggleRow);
+          audWrap.appendChild(tBox);
+        }
+        d.appendChild(audWrap);
+      }
+      var raw = item.audioUrl ? String(item.transcript || '') : String(item.text || '');
+      if (!item.audioUrl) {
+        var rx = /\[([^\]]+)\]\((https?:\/\/[^\s)]+)\)|(https?:\/\/[^\s<>"')\]]+)/g;
+        var last = 0, m;
+        while ((m = rx.exec(raw)) !== null) {
+          if (m.index > last) appendFormattedText(d, raw.slice(last, m.index));
+          var url = m[2] || m[3] || '';
+          var trail = '';
+          if (!m[1]) {
+            var cm = url.match(/^(.*?)([.,!?;:*]+)$/);
+            if (cm) { url = cm[1]; trail = cm[2]; }
+          }
+          var a = document.createElement('a');
+          a.href = url; a.target = '_blank'; a.rel = 'noopener noreferrer';
+          a.textContent = m[1] || url;
+          a.style.cssText = 'font-weight:600;text-decoration:underline;word-break:break-all;color:' + (isUser ? '#e0e7ff;' : '#4338ca;');
+          d.appendChild(a);
+          d.appendChild(makeCopyBtn(url, isUser, 'Copy'));
+          if (trail) d.appendChild(document.createTextNode(trail));
+          last = rx.lastIndex;
+        }
+        if (last < raw.length) appendFormattedText(d, raw.slice(last));
+      }
       if (!isUser && raw) {
         var row = document.createElement('div');
         row.style.cssText = 'margin-top:8px;padding-top:6px;border-top:1px solid #f1f5f9;display:flex;justify-content:flex-end;';
@@ -3804,6 +3895,11 @@ def serve_universal_widget_script(request: Request) -> Response:
     e.preventDefault();
     if (sendingByTab[mode]) return;
     var text = (inEl.value || '').trim();
+    if (pendingFile) {
+      inEl.value = '';
+      sendStagedUpload(text || 'Please analyze this image and check if you have this product.');
+      return;
+    }
     if (!text) return;
     if (sendUserText(text)) { inEl.value = ''; }
   };
@@ -3824,11 +3920,137 @@ def serve_universal_widget_script(request: Request) -> Response:
     if (recTimerEl) recTimerEl.textContent = '0:00';
     recSecs = 0;
   }
+  function clearPendingFile(revokePreview) {
+    if (revokePreview && pendingFile && pendingFile.previewUrl) {
+      try { URL.revokeObjectURL(pendingFile.previewUrl); } catch (e) {}
+    }
+    pendingFile = null;
+    if (stageBarEl) { stageBarEl.innerHTML = ''; stageBarEl.style.display = 'none'; }
+    if (inEl) inEl.placeholder = 'Enter message here...';
+  }
+  function renderStageBar() {
+    if (!stageBarEl) return;
+    stageBarEl.innerHTML = '';
+    if (!pendingFile) { stageBarEl.style.display = 'none'; return; }
+    stageBarEl.style.display = 'flex';
+    var topRow = document.createElement('div');
+    topRow.style.cssText = 'display:flex;align-items:center;justify-content:space-between;gap:8px;';
+    var left = document.createElement('div');
+    left.style.cssText = 'display:flex;align-items:center;gap:8px;min-width:0;';
+    if (pendingFile.previewUrl) {
+      var th = document.createElement('img');
+      th.src = pendingFile.previewUrl;
+      th.alt = pendingFile.file.name;
+      th.style.cssText = 'width:34px;height:34px;border-radius:7px;object-fit:cover;border:1px solid #cbd5e1;flex-shrink:0;';
+      left.appendChild(th);
+    }
+    var fn = document.createElement('span');
+    fn.textContent = pendingFile.file.name;
+    fn.style.cssText = 'font-size:11.5px;font-weight:700;color:#0f172a;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;';
+    left.appendChild(fn);
+    var rm = document.createElement('button');
+    rm.type = 'button';
+    rm.textContent = '\u00D7';
+    rm.title = 'Remove attachment';
+    rm.style.cssText = 'background:#fee2e2;color:#b91c1c;border:1px solid #fecaca;border-radius:999px;width:20px;height:20px;font-size:13px;font-weight:800;line-height:1;cursor:pointer;flex-shrink:0;padding:0;';
+    rm.onclick = function() { clearPendingFile(true); };
+    topRow.appendChild(left);
+    topRow.appendChild(rm);
+    stageBarEl.appendChild(topRow);
+    var helperRow = document.createElement('div');
+    helperRow.style.cssText = 'display:flex;align-items:center;gap:6px;flex-wrap:wrap;';
+    var pill = document.createElement('button');
+    pill.type = 'button';
+    pill.textContent = 'Do you have this product?';
+    pill.style.cssText = 'background:#fff;color:#3730a3;border:1px solid #c7d2fe;border-radius:999px;padding:3px 10px;font-size:11px;font-weight:700;cursor:pointer;';
+    pill.onclick = function() {
+      if (inEl) inEl.value = '';
+      sendStagedUpload('Do you have this product?');
+    };
+    helperRow.appendChild(pill);
+    stageBarEl.appendChild(helperRow);
+    if (inEl) inEl.placeholder = 'Type what to ask about this file, or tap Mic...';
+  }
+  function sendStagedUpload(captionText) {
+    var activeTabKey = mode;
+    if (!pendingFile || sendingByTab[activeTabKey]) return;
+    var staged = pendingFile;
+    clearPendingFile(false);
+    var f = staged.file;
+    var cleanCap = String(captionText || '').trim();
+    var labelTxt = cleanCap || ('Uploaded ' + f.name);
+    tabMsgs[activeTabKey].push({
+      role: 'user',
+      text: labelTxt,
+      imageUrl: staged.previewUrl || '',
+      imageName: f.name,
+      ts: fmtTime(),
+      suggestions: []
+    });
+    sendingByTab[activeTabKey] = true;
+    renderMessages('bottom');
+    refreshWaUi();
+
+    var histPayload = tabMsgs[activeTabKey].slice(-8, -1).map(function(m) {
+      return { role: m.role, content: m.text };
+    });
+    var fd = new FormData();
+    fd.append('file', f);
+    fd.append('caption', cleanCap);
+    fd.append('mode', hasStores() ? activeTabKey : 'platform');
+    fd.append('history', JSON.stringify(histPayload));
+    if (key) fd.append('widget_key', key);
+    if (partner) fd.append('partner_slug', partner);
+
+    fetch(base + '/api/v1/widget/upload', { method: 'POST', body: fd })
+      .then(function(r) {
+        return r.json().then(function(d) { return { ok: r.ok, data: d || {} }; }).catch(function() { return { ok: r.ok, data: {} }; });
+      })
+      .then(function(pkg) {
+        var res = pkg.data || {};
+        sendingByTab[activeTabKey] = false;
+        var reply = (res && res.reply) || (res && res.detail) || 'Let me know how else I can help!';
+        var sugs = (res && Array.isArray(res.suggestions)) ? res.suggestions.slice(0, 3) : [];
+        tabMsgs[activeTabKey].push({ role: 'assistant', text: reply, ts: fmtTime(), suggestions: sugs });
+        if (mode === activeTabKey) {
+          updateHeaderAndTabs();
+          renderMessages('replyTop');
+          refreshWaUi();
+        }
+      })
+      .catch(function() {
+        sendingByTab[activeTabKey] = false;
+        tabMsgs[activeTabKey].push({
+          role: 'assistant',
+          text: 'Could not upload that file right now. Please try again or use a smaller image.',
+          ts: fmtTime(),
+          suggestions: []
+        });
+        if (mode === activeTabKey) {
+          renderMessages('replyTop');
+          refreshWaUi();
+        }
+      });
+  }
   function sendAudioBlob(blob, secs) {
     var activeTabKey = mode;
     if (!blob || !blob.size || sendingByTab[activeTabKey]) return;
+    var staged = pendingFile;
+    if (staged) clearPendingFile(false);
+    var localAudioUrl = '';
+    try { localAudioUrl = URL.createObjectURL(blob); } catch (e) {}
     var durTxt = Math.floor(secs / 60) + ':' + (secs % 60 < 10 ? '0' : '') + (secs % 60);
-    var userEntry = { role: 'user', text: 'Voice note (' + durTxt + ')...', ts: fmtTime(), suggestions: [] };
+    var userEntry = {
+      role: 'user',
+      text: 'Voice note (' + durTxt + ')',
+      audioUrl: localAudioUrl,
+      transcript: '',
+      showTranscript: false,
+      imageUrl: staged && staged.previewUrl ? staged.previewUrl : '',
+      imageName: staged ? staged.file.name : '',
+      ts: fmtTime(),
+      suggestions: []
+    };
     tabMsgs[activeTabKey].push(userEntry);
     sendingByTab[activeTabKey] = true;
     renderMessages('bottom');
@@ -3840,6 +4062,7 @@ def serve_universal_widget_script(request: Request) -> Response:
     var fd = new FormData();
     var ext = (blob.type || '').indexOf('mp4') !== -1 ? 'm4a' : ((blob.type || '').indexOf('ogg') !== -1 ? 'ogg' : 'webm');
     fd.append('audio', blob, 'voice_note.' + ext);
+    if (staged && staged.file) fd.append('attachment', staged.file);
     fd.append('mode', hasStores() ? activeTabKey : 'platform');
     fd.append('history', JSON.stringify(histPayload));
     if (key) fd.append('widget_key', key);
@@ -3854,7 +4077,11 @@ def serve_universal_widget_script(request: Request) -> Response:
       var res = pkg.data || {};
       sendingByTab[activeTabKey] = false;
       if (res.transcript) {
+        userEntry.transcript = res.transcript;
         userEntry.text = 'Voice note: "' + res.transcript + '"';
+      }
+      if (!userEntry.audioUrl && res.media_url) {
+        userEntry.audioUrl = res.media_url;
       }
       var reply = (res && res.reply) || (res && res.detail) || 'Let me know how else I can help!';
       var sugs = (res && Array.isArray(res.suggestions)) ? res.suggestions.slice(0, 3) : [];
@@ -3952,56 +4179,16 @@ def serve_universal_widget_script(request: Request) -> Response:
     };
     fileEl.onchange = function() {
       var f = fileEl.files && fileEl.files[0];
-      var activeTabKey = mode;
-      if (!f || sendingByTab[activeTabKey]) return;
-      var captionTxt = (inEl && inEl.value ? inEl.value.trim() : '');
-      if (inEl) inEl.value = '';
-      var labelTxt = captionTxt ? ('Uploaded ' + f.name + ': ' + captionTxt) : ('Uploaded ' + f.name + ' — Do you have this product?');
-      tabMsgs[activeTabKey].push({ role: 'user', text: labelTxt, ts: fmtTime(), suggestions: [] });
-      sendingByTab[activeTabKey] = true;
-      renderMessages('bottom');
-      refreshWaUi();
-
-      var histPayload = tabMsgs[activeTabKey].slice(-8, -1).map(function(m) {
-        return { role: m.role, content: m.text };
-      });
-      var fd = new FormData();
-      fd.append('file', f);
-      fd.append('caption', captionTxt);
-      fd.append('mode', hasStores() ? activeTabKey : 'platform');
-      fd.append('history', JSON.stringify(histPayload));
-      if (key) fd.append('widget_key', key);
-      if (partner) fd.append('partner_slug', partner);
-
-      fetch(base + '/api/v1/widget/upload', { method: 'POST', body: fd })
-        .then(function(r) {
-          return r.json().then(function(d) { return { ok: r.ok, data: d || {} }; }).catch(function() { return { ok: r.ok, data: {} }; });
-        })
-        .then(function(pkg) {
-          var res = pkg.data || {};
-          sendingByTab[activeTabKey] = false;
-          var reply = (res && res.reply) || (res && res.detail) || 'Let me know how else I can help!';
-          var sugs = (res && Array.isArray(res.suggestions)) ? res.suggestions.slice(0, 3) : [];
-          tabMsgs[activeTabKey].push({ role: 'assistant', text: reply, ts: fmtTime(), suggestions: sugs });
-          if (mode === activeTabKey) {
-            updateHeaderAndTabs();
-            renderMessages('replyTop');
-            refreshWaUi();
-          }
-        })
-        .catch(function() {
-          sendingByTab[activeTabKey] = false;
-          tabMsgs[activeTabKey].push({
-            role: 'assistant',
-            text: 'Could not upload that file right now. Please try again or use a smaller image.',
-            ts: fmtTime(),
-            suggestions: []
-          });
-          if (mode === activeTabKey) {
-            renderMessages('replyTop');
-            refreshWaUi();
-          }
-        });
+      if (!f || sendingByTab[mode]) return;
+      clearPendingFile(true);
+      var isImgFile = (f.type || '').indexOf('image/') === 0 || /\.(png|jpe?g|jfif|webp|gif|heic|heif|bmp)$/i.test(f.name || '');
+      var pUrl = '';
+      if (isImgFile) {
+        try { pUrl = URL.createObjectURL(f); } catch (e) {}
+      }
+      pendingFile = { file: f, previewUrl: pUrl, isImage: isImgFile };
+      renderStageBar();
+      if (inEl) { setTimeout(function() { try { inEl.focus(); } catch (e) {} }, 40); }
     };
   }
 })();"""

@@ -112,7 +112,7 @@ export default function MessageLogPanel({
   showWorkspaceFilter = false,
 }: MessageLogPanelProps) {
   const [subTab, setSubTab] = useState<"whatsapp" | "chatbox" | "escalations">("whatsapp");
-  const [dateRange, setDateRange] = useState<string>("last_14_days");
+  const [dateRange, setDateRange] = useState<string>("today");
   const [messageType, setMessageType] = useState<string>("all");
   const [search, setSearch] = useState<string>("");
   const [debouncedSearch, setDebouncedSearch] = useState<string>("");

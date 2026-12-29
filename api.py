@@ -10447,14 +10447,14 @@ def _query_message_logs(
     cur,
     business_ids: int | list[int],
     channel: str = "whatsapp",
-    date_range: str = "last_14_days",
+    date_range: str = "today",
     message_type: str = "all",
     search: str = "",
     limit: int = 120,
     offset: int = 0,
 ) -> dict:
     clean_chan = "chatbox" if (channel or "").strip().lower() == "chatbox" else "whatsapp"
-    clean_range = (date_range or "last_14_days").strip().lower()
+    clean_range = (date_range or "today").strip().lower()
     clean_type = (message_type or "all").strip().lower()
     clean_q = (search or "").strip()
     id_list = [int(business_ids)] if isinstance(business_ids, int) else [int(x) for x in business_ids if int(x) > 0]
@@ -10619,7 +10619,7 @@ def _resolve_admin_log_scope(cur, scope: str = "all") -> tuple[str, list[int], l
 def list_store_message_logs(
     business_id: int,
     channel: str = Query(default="whatsapp"),
-    date_range: str = Query(default="last_14_days"),
+    date_range: str = Query(default="today"),
     message_type: str = Query(default="all"),
     search: str = Query(default=""),
     limit: int = Query(default=120),
@@ -10642,7 +10642,7 @@ def delete_store_message_logs(business_id: int, payload: MessageLogDeleteRequest
 def list_business_portal_message_logs(
     partner_slug: str,
     channel: str = Query(default="whatsapp"),
-    date_range: str = Query(default="last_14_days"),
+    date_range: str = Query(default="today"),
     message_type: str = Query(default="all"),
     search: str = Query(default=""),
     limit: int = Query(default=120),
@@ -10677,7 +10677,7 @@ def delete_business_portal_message_logs(
 @app.get("/api/v1/admin/message-logs", tags=["Message Logs"], dependencies=[Depends(auth.require_super_admin)])
 def list_admin_message_logs(
     channel: str = Query(default="whatsapp"),
-    date_range: str = Query(default="last_14_days"),
+    date_range: str = Query(default="today"),
     message_type: str = Query(default="all"),
     search: str = Query(default=""),
     scope: str = Query(default="all"),

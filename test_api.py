@@ -5778,6 +5778,7 @@ def test_whatsapp_picker_turn_logged_admin_scope_and_bulk_escalations():
             assert r_all.status_code == 200
             body_all = r_all.json()
             assert body_all["scope"] == "all"
+            assert body_all["date_range"] == "today"
             assert len(body_all["workspaces"]) == 2
             assert body_all["items"][0]["workspace_name"] == "Qidvent Platform AI"
 

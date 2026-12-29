@@ -1282,6 +1282,60 @@ _PUBLIC_BROWSE_TOKENS = frozenset({
     "sample", "samples", "example", "examples", "store", "shop",
 })
 
+_QUERY_NOISE_TOKENS = frozenset({
+    "option", "options", "variety", "varieties", "type", "types",
+    "model", "models", "kind", "kinds", "view", "show", "see",
+    "check", "find", "browse", "explore", "more", "other", "another",
+    "different", "please", "with", "for", "and", "the", "this",
+    "that", "carry", "have", "do", "you",
+})
+
+_CATALOG_TOKEN_SYNONYMS: dict[str, tuple[str, ...]] = {
+    "lighting": ("lighting", "light", "lights", "bulb", "bulbs", "led", "lamp", "lamps"),
+    "lights": ("lights", "light", "lighting", "bulb", "bulbs", "led", "lamp", "lamps"),
+    "light": ("light", "lights", "lighting", "lamp", "lamps", "bulb", "bulbs"),
+    "bulbs": ("bulbs", "bulb", "light", "lights", "lamp"),
+    "bulb": ("bulb", "bulbs"),
+    "lamps": ("lamps", "lamp", "bulb", "bulbs", "light"),
+    "hoses": ("hoses", "hose", "pipe", "pipes"),
+    "hose": ("hose", "hoses"),
+    "pipes": ("pipes", "pipe", "hose", "hoses"),
+    "cables": ("cables", "cable", "wire", "wires"),
+    "batteries": ("batteries", "battery"),
+    "accessories": ("accessories", "accessory"),
+}
+
+
+def _extract_search_tokens(raw_query: str, store_name: str = "") -> tuple[list[str], bool]:
+    """Return (meaningful_tokens, is_browse) after stripping conversational/filler tokens."""
+    clean_q = (raw_query or "").strip()
+    raw_tokens = [t for t in re.sub(r"[^a-zA-Z0-9\s]", " ", clean_q).lower().split() if t]
+    store_name_l = (store_name or "").lower()
+    ignore = _PUBLIC_BROWSE_TOKENS | _QUERY_NOISE_TOKENS
+    is_browse = (not raw_tokens) or all(tok in ignore or (store_name_l and tok in store_name_l) for tok in raw_tokens)
+    meaningful = [] if is_browse else [tok for tok in raw_tokens if tok not in ignore]
+    return meaningful, is_browse
+
+
+def _expand_search_token_variants(tok: str) -> tuple[str, ...]:
+    """Expand a query token with plural/singular forms and domain category aliases."""
+    clean = (tok or "").strip().lower()
+    if not clean:
+        return ()
+    variants: list[str] = [clean]
+    if clean in _CATALOG_TOKEN_SYNONYMS:
+        variants.extend(_CATALOG_TOKEN_SYNONYMS[clean])
+    else:
+        if clean.endswith("ies") and len(clean) > 4:
+            variants.append(clean[:-3] + "y")
+        elif clean.endswith("es") and len(clean) > 4:
+            variants.append(clean[:-2])
+        if clean.endswith("s") and len(clean) > 3:
+            variants.append(clean[:-1])
+        elif len(clean) > 3 and not clean.endswith("s"):
+            variants.append(clean + "s")
+    return tuple(dict.fromkeys(variants))
+
 _HIDDEN_PUBLIC_PRODUCT_KEYS = frozenset({
     "cost_price",
     "unit_profit",
@@ -1654,7 +1708,8 @@ def _visual_compare_product_candidates(
     contents.append(
         "Compare Image 0 visually to the candidate product photos (packaging, shape, brand/logo, wattage/specs, colors, and connector). "
         "Note: a store catalog product title (for example '04 Bulb' or 'Item A') may differ from text printed on the product packaging. "
-        "If Image 0 shows the same product as one of the Candidates, set matched_product_name to that EXACT Candidate string. "
+        "ONLY set matched_product_name if Image 0 clearly shows the SAME product (or direct variant of that same item/packaging). "
+        "If Image 0 shows a completely different product category, design, or form factor (for example an outdoor LED street light vs an automotive headlight bulb, or a different brand/hardware device), set matched_product_name to null! "
         "Return strict JSON with keys: "
         'matched_product_name (exact Candidate string or null if none match), '
         'confidence ("high", "medium", "low"), and visual_notes (1-2 concise sentences explaining why it matches or differs).'
@@ -1959,10 +2014,34 @@ def _extract_row_image_url(row: dict, source_api_url: str | None) -> str | None:
     return _resolve_product_image_url(raw_img, source_api_url)
 
 
+def _variant_match_score(
+    tok: str,
+    variants: tuple[str, ...],
+    name_l: str,
+    full_l: str,
+    name_words: set[str],
+    full_words: set[str],
+) -> int:
+    """Return relevance score for one query token's expanded variants against a catalog row."""
+    best = 0
+    for v in variants:
+        min_sub = 4 if v == tok else 5
+        in_name = (v in name_words) or (len(v) >= min_sub and v in name_l)
+        in_full = in_name or (v in full_words) or (len(v) >= min_sub and v in full_l)
+        if not in_full:
+            continue
+        exact_bonus = 1 if v == tok else 0
+        cand_score = (3 + exact_bonus) if in_name else (1 + exact_bonus)
+        if cand_score > best:
+            best = cand_score
+    return best
+
+
 def _rank_catalog_rows_by_tokens(rows: list, q_tokens: list[str], require_all: bool = False) -> list:
     """Filter and rank product rows descending by token relevance in product name and metadata."""
     if not q_tokens:
         return [r for r in rows if isinstance(r, dict) or r is not None]
+    token_variants = [(tok, _expand_search_token_variants(tok)) for tok in q_tokens if tok]
     scored: list[tuple[int, int, object]] = []
     for idx, row in enumerate(rows):
         if isinstance(row, dict):
@@ -1971,15 +2050,58 @@ def _rank_catalog_rows_by_tokens(rows: list, q_tokens: list[str], require_all: b
         else:
             name_l = str(row).lower()
             full_l = name_l
-        hits = [tok for tok in q_tokens if tok in full_l]
-        if require_all and len(hits) < len(q_tokens):
+        name_words = set(re.findall(r"[a-z0-9]+", name_l))
+        full_words = set(re.findall(r"[a-z0-9]+", full_l))
+        scores = [
+            _variant_match_score(tok, variants, name_l, full_l, name_words, full_words)
+            for tok, variants in token_variants
+        ]
+        if require_all and any(s <= 0 for s in scores):
             continue
-        if not hits:
+        total = sum(scores)
+        if total <= 0:
             continue
-        score = sum(3 if tok in name_l else 1 for tok in hits)
-        scored.append((score, -idx, row))
+        scored.append((total, -idx, row))
     scored.sort(key=lambda t: (-t[0], -t[1]))
     return [t[2] for t in scored]
+
+
+def _collect_visual_candidates_from_rows(
+    priority_rows: list,
+    fallback_rows: list,
+    source_api_url: str | None,
+    store_label: str = "",
+    limit: int = 8,
+) -> tuple[list[dict], list[tuple[str, dict]]]:
+    """Build visual comparison candidates prioritizing ranked matches then remaining store rows with photos."""
+    cands: list[dict] = []
+    row_map: list[tuple[str, dict]] = []
+    seen_ids: set[int] = set()
+    for row in [*(priority_rows or []), *(fallback_rows or [])]:
+        if len(cands) >= limit:
+            break
+        if not isinstance(row, dict) or id(row) in seen_ids:
+            continue
+        seen_ids.add(id(row))
+        resolved_img = _extract_row_image_url(row, source_api_url)
+        if not resolved_img:
+            continue
+        p_name = str(row.get("name") or row.get("product_name") or row.get("title") or "Product").strip()
+        p_price = row.get("selling_price") if row.get("selling_price") is not None else (row.get("price") if row.get("price") is not None else (row.get("amount") or ""))
+        lbl = f"{p_name}" + (f" @ {store_label}" if store_label else "") + (f" ({p_price} NGN)" if str(p_price).strip() != "" else "")
+        row["image_url"] = resolved_img
+        cands.append({"name": lbl, "image_url": resolved_img})
+        row_map.append((lbl, row))
+    return cands, row_map
+
+
+def _is_positive_visual_match(vis_res: dict | None) -> bool:
+    """Return True only when visual comparison returned a concrete candidate match at medium/high confidence."""
+    if not isinstance(vis_res, dict) or not vis_res.get("ok"):
+        return False
+    m_name = str(vis_res.get("matched_product_name") or "").strip()
+    conf = str(vis_res.get("confidence") or "").strip().lower()
+    return bool(m_name and m_name.lower() not in ("null", "none") and conf != "low")
 
 
 _USER_ASKED_STORE_CODE_RE = re.compile(
@@ -2262,10 +2384,10 @@ def _build_platform_store_tools(
             )
 
         clean_q = (query or "").strip()
-        q_tokens = [t for t in re.sub(r"[^a-zA-Z0-9\s]", " ", clean_q).lower().split() if t]
-        store_name_l = (st.get("name") or "").lower()
-        is_browse = (not q_tokens) or all(tok in _PUBLIC_BROWSE_TOKENS or tok in store_name_l for tok in q_tokens)
+        q_tokens, is_browse = _extract_search_tokens(clean_q, store_name=st.get("name") or "")
 
+        all_rows: list = []
+        strict_hits: list = []
         live_items: list = []
         api_error: str | None = None
         if prod_src:
@@ -2281,13 +2403,11 @@ def _build_platform_store_tools(
                 if c_res.get("ok") and isinstance(c_res.get("items"), list):
                     all_rows = c_res["items"]
                     if is_browse:
-                        live_items = all_rows[:12]
+                        strict_hits = list(all_rows[:12])
+                        live_items = list(strict_hits)
                     else:
                         strict_hits = _rank_catalog_rows_by_tokens(all_rows, q_tokens, require_all=True)
-                        fuzzy_hits = strict_hits or _rank_catalog_rows_by_tokens(all_rows, q_tokens, require_all=False)
-                        if not fuzzy_hits and visual_bytes is not None:
-                            fuzzy_hits = [r for r in all_rows if _extract_row_image_url(r, prod_src.get("url"))][:8]
-                        live_items = fuzzy_hits
+                        live_items = strict_hits or _rank_catalog_rows_by_tokens(all_rows, q_tokens, require_all=False)
                 elif not c_res.get("ok"):
                     api_error = c_res.get("error") or "Failed fetching live catalog API."
             else:
@@ -2304,40 +2424,63 @@ def _build_platform_store_tools(
                     table_name=prod_src["name"],
                 )
                 if p_res.get("ok") and isinstance(p_res.get("items"), list):
-                    live_items = p_res["items"]
-                    if not is_browse and q_tokens and (not live_items or not _rank_catalog_rows_by_tokens(live_items, q_tokens, require_all=False)):
-                        broad_res = fetch_live_business_data(
-                            prod_src["url"],
-                            st["live_api_key"],
-                            {"table": prod_src["name"], "limit": 200},
-                            auth_type=st["live_api_auth_type"],
-                            auth_header=st["live_api_auth_header"],
-                            table_name=prod_src["name"],
-                        )
-                        if broad_res.get("ok") and isinstance(broad_res.get("items"), list):
-                            all_rows = broad_res["items"]
-                            strict_hits = _rank_catalog_rows_by_tokens(all_rows, q_tokens, require_all=True)
-                            fuzzy_hits = strict_hits or _rank_catalog_rows_by_tokens(all_rows, q_tokens, require_all=False)
-                            if not fuzzy_hits and visual_bytes is not None:
-                                fuzzy_hits = [r for r in all_rows if _extract_row_image_url(r, prod_src.get("url"))][:8]
-                            live_items = fuzzy_hits
+                    all_rows = p_res["items"]
+                    if is_browse:
+                        strict_hits = list(all_rows)
+                        live_items = list(all_rows)
+                    else:
+                        strict_hits = _rank_catalog_rows_by_tokens(all_rows, q_tokens, require_all=True)
+                        fuzzy_rows = strict_hits or _rank_catalog_rows_by_tokens(all_rows, q_tokens, require_all=False)
+                        if not strict_hits or not all_rows:
+                            broad_res = fetch_live_business_data(
+                                prod_src["url"],
+                                st["live_api_key"],
+                                {"table": prod_src["name"], "limit": 200},
+                                auth_type=st["live_api_auth_type"],
+                                auth_header=st["live_api_auth_header"],
+                                table_name=prod_src["name"],
+                            )
+                            if broad_res.get("ok") and isinstance(broad_res.get("items"), list) and broad_res["items"]:
+                                all_rows = broad_res["items"]
+                                strict_hits = _rank_catalog_rows_by_tokens(all_rows, q_tokens, require_all=True)
+                                fuzzy_rows = strict_hits or _rank_catalog_rows_by_tokens(all_rows, q_tokens, require_all=False)
+                        live_items = fuzzy_rows or (list(all_rows) if not q_tokens else [])
                 elif not p_res.get("ok"):
                     api_error = p_res.get("error") or "Failed fetching live catalog API."
 
         single_vis_match = None
-        if visual_bytes is not None and prod_src and live_items:
-            single_cands: list[dict] = []
-            for row in live_items:
-                if len(single_cands) >= 8:
-                    break
-                r_img = _extract_row_image_url(row, prod_src.get("url"))
-                if r_img and isinstance(row, dict):
-                    p_name = str(row.get("name") or row.get("product_name") or row.get("title") or "Product").strip()
-                    p_price = row.get("selling_price") or row.get("price") or row.get("amount") or ""
-                    lbl = f"{p_name}" + (f" ({p_price} NGN)" if p_price != "" else "")
-                    single_cands.append({"name": lbl, "image_url": r_img})
+        single_vis_row_map: list[tuple[str, dict]] = []
+        visual_status = "none"
+        exact_product_found = bool(strict_hits or is_browse)
+        related_alternatives: list = []
+        if visual_bytes is not None and prod_src and (all_rows or live_items):
+            single_cands, single_vis_row_map = _collect_visual_candidates_from_rows(
+                strict_hits or live_items,
+                all_rows,
+                prod_src.get("url"),
+                limit=8,
+            )
             if single_cands:
                 single_vis_match = _visual_compare_product_candidates(visual_bytes, visual_mime, single_cands)
+            if _is_positive_visual_match(single_vis_match):
+                visual_status = "matched"
+                exact_product_found = True
+                m_lbl = str(single_vis_match.get("matched_product_name") or "").strip().lower()
+                matched_rows = [r for lbl, r in single_vis_row_map if lbl.lower() == m_lbl]
+                if matched_rows:
+                    seen_r = {id(r) for r in matched_rows}
+                    live_items = matched_rows + [r for r in live_items if id(r) not in seen_r]
+            else:
+                strict_had_photos = any(_extract_row_image_url(r, prod_src.get("url")) for r in strict_hits)
+                if strict_hits and not is_browse and not strict_had_photos:
+                    visual_status = "text_match_no_catalog_photos"
+                    exact_product_found = True
+                    live_items = strict_hits
+                elif not is_browse:
+                    exact_product_found = False
+                    visual_status = "not_matched" if (single_vis_match and single_vis_match.get("ok")) else "unverified_no_exact_or_visual_match"
+                    related_alternatives = _sanitize_public_catalog_items(live_items[:5])
+                    live_items = []
 
         sanitized_items = _sanitize_public_catalog_items(live_items[:12])
         doc_hits = search_business_catalog(st["id"], clean_q or st["name"], top_k=3)
@@ -2345,7 +2488,9 @@ def _build_platform_store_tools(
             note = "This store has not published its product catalog online yet."
         elif api_error and not doc_hits:
             note = "This store's product catalog could not be loaded right now."
-        elif sanitized_items or doc_hits or (single_vis_match and single_vis_match.get("matched_product_name")):
+        elif visual_bytes is not None and not exact_product_found:
+            note = "Uploaded product photo did not match any product in this store. State it is not available right now and never invent prices."
+        elif sanitized_items or doc_hits or _is_positive_visual_match(single_vis_match):
             note = ""
         elif is_browse:
             note = "This store has not listed any products online yet."
@@ -2353,13 +2498,16 @@ def _build_platform_store_tools(
             note = f"No items matching '{clean_q}' were found in this store's catalog."
         return {
             "found": True,
+            "exact_product_found": exact_product_found,
             "store_name": st["name"],
             "store_code": f"#{st['store_code']}" if st["store_code"] else None,
             "live_api_configured": bool(prod_src),
             "live_api_error": api_error,
             "products": sanitized_items,
+            "related_category_alternatives": related_alternatives,
             "catalog_notes": doc_hits,
             "visual_match": single_vis_match,
+            "visual_verification_status": visual_status,
             "note": note,
         }
 
@@ -2369,8 +2517,8 @@ def _build_platform_store_tools(
         if not clean_q and visual_bytes is None:
             return {"found": False, "matches": [], "note": "Please provide a product keyword to search across public stores."}
         all_public = _search_public_partner_stores("", bot_partner_slug, require_ai_active=True, list_all=True)
-        q_tokens = [t for t in re.sub(r"[^a-zA-Z0-9\s]", " ", clean_q).lower().split() if t]
-        if all(tok in _PUBLIC_BROWSE_TOKENS for tok in q_tokens):
+        q_tokens, is_browse = _extract_search_tokens(clean_q)
+        if is_browse and visual_bytes is None and not clean_q:
             q_tokens = []
         catalog_table_names = (
             "products", "items", "services", "catalog", "inventory",
@@ -2395,6 +2543,8 @@ def _build_platform_store_tools(
                 ),
                 None,
             )
+            all_broad: list = []
+            strict_items: list = []
             found_items: list = []
             if prod_src:
                 p_res = _fetch_cached_public_catalog_rows(
@@ -2408,26 +2558,26 @@ def _build_platform_store_tools(
                 if p_res.get("ok") and isinstance(p_res.get("items"), list):
                     all_broad = p_res["items"]
                     if q_tokens:
-                        found_items = _rank_catalog_rows_by_tokens(all_broad, q_tokens, require_all=False)
-                        if not found_items and visual_bytes is not None:
-                            found_items = [
-                                r for r in all_broad
-                                if _extract_row_image_url(r, prod_src.get("url"))
-                            ][:8]
+                        strict_items = _rank_catalog_rows_by_tokens(all_broad, q_tokens, require_all=True)
+                        found_items = strict_items or _rank_catalog_rows_by_tokens(all_broad, q_tokens, require_all=False)
                     elif visual_bytes is not None:
                         img_first = [r for r in all_broad if _extract_row_image_url(r, prod_src.get("url"))]
+                        strict_items = list(img_first[:8]) if img_first else list(all_broad[:8])
                         found_items = (img_first or all_broad)[:8]
                     else:
-                        found_items = all_broad[:8]
+                        strict_items = list(all_broad[:8])
+                        found_items = list(all_broad[:8])
             local_vis_cands: list[dict] = []
-            if visual_bytes is not None and prod_src:
-                for row in found_items[:8]:
-                    resolved_img = _extract_row_image_url(row, prod_src.get("url"))
-                    if resolved_img and isinstance(row, dict):
-                        p_name = str(row.get("name") or row.get("product_name") or row.get("title") or "Product").strip()
-                        p_price = row.get("selling_price") or row.get("price") or row.get("amount") or ""
-                        lbl = f"{p_name} @ {st['name']}" + (f" ({p_price} NGN)" if p_price != "" else "")
-                        local_vis_cands.append({"name": lbl, "image_url": resolved_img})
+            local_vis_row_map: list[tuple[str, dict]] = []
+            if visual_bytes is not None and prod_src and all_broad:
+                local_vis_cands, local_vis_row_map = _collect_visual_candidates_from_rows(
+                    strict_items or found_items,
+                    all_broad,
+                    prod_src.get("url"),
+                    store_label=st["name"],
+                    limit=8,
+                )
+            strict_has_photos = bool(prod_src and any(_extract_row_image_url(r, prod_src.get("url")) for r in strict_items))
             sanitized = _sanitize_public_catalog_items(found_items[:12])
             doc_hits = [] if (sanitized or prod_src) else search_business_catalog(st["id"], clean_q or st["name"], top_k=2)
             if not sanitized and not doc_hits and not local_vis_cands:
@@ -2439,10 +2589,14 @@ def _build_platform_store_tools(
                 "price_range": _summarize_product_price_range(sanitized),
                 "catalog_notes": doc_hits,
                 "_vis": local_vis_cands,
+                "_vis_rows": local_vis_row_map,
+                "_has_strict": bool(strict_items) if q_tokens else bool(is_browse and visual_bytes is None),
+                "_strict_sanitized": _sanitize_public_catalog_items(strict_items[:12]) if strict_items else [],
+                "_strict_has_photos": strict_has_photos,
             }
 
         target_stores = all_public[:25]
-        matched_stores: list[dict] = []
+        scanned_entries: list[dict] = []
         visual_candidates: list[dict] = []
         if target_stores:
             with ThreadPoolExecutor(max_workers=min(8, len(target_stores))) as pool:
@@ -2450,25 +2604,85 @@ def _build_platform_store_tools(
             for entry in scanned:
                 if not entry:
                     continue
-                v_cands = entry.pop("_vis", [])
+                v_cands = entry.get("_vis") or []
                 for vc in v_cands:
                     if len(visual_candidates) < 8:
                         visual_candidates.append(vc)
-                if entry.get("products") or entry.get("catalog_notes"):
-                    matched_stores.append(entry)
+                scanned_entries.append(entry)
 
         vis_res = None
         if visual_bytes is not None and visual_candidates:
             vis_res = _visual_compare_product_candidates(visual_bytes, visual_mime, visual_candidates)
+
+        visual_positive = _is_positive_visual_match(vis_res)
+        matched_vis_lbl = str((vis_res or {}).get("matched_product_name") or "").strip().lower()
+        matched_stores: list[dict] = []
+        related_alts: list[dict] = []
+        visual_status = "none"
+
+        for entry in scanned_entries:
+            entry.pop("_vis", None)
+            v_row_map = entry.pop("_vis_rows", [])
+            has_strict = bool(entry.pop("_has_strict", False))
+            strict_sanitized = entry.pop("_strict_sanitized", [])
+            strict_has_photos = bool(entry.pop("_strict_has_photos", False))
+
+            if visual_bytes is not None:
+                if visual_positive:
+                    # Include visually matched item at front if it wasn't already inside text hits
+                    v_hit_rows = [r for lbl, r in v_row_map if lbl.lower() == matched_vis_lbl]
+                    if v_hit_rows:
+                        san_v = _sanitize_public_catalog_items(v_hit_rows)
+                        existing_names = {str(p.get("name") or "") for p in (entry.get("products") or []) if isinstance(p, dict)}
+                        extra_v = [p for p in san_v if isinstance(p, dict) and str(p.get("name") or "") not in existing_names]
+                        if extra_v:
+                            entry["products"] = extra_v + (entry.get("products") or [])
+                            entry["price_range"] = _summarize_product_price_range(entry["products"])
+                    if entry.get("products") or entry.get("catalog_notes"):
+                        matched_stores.append(entry)
+                elif has_strict and not strict_has_photos:
+                    entry["products"] = strict_sanitized or entry.get("products") or []
+                    entry["price_range"] = _summarize_product_price_range(entry["products"])
+                    if entry.get("products"):
+                        matched_stores.append(entry)
+                elif entry.get("products"):
+                    related_alts.append({
+                        "store_name": entry["store_name"],
+                        "sample_other_items": (entry["products"] or [])[:5],
+                    })
+            else:
+                if entry.get("products") or entry.get("catalog_notes"):
+                    matched_stores.append(entry)
+
+        if visual_bytes is not None:
+            if visual_positive:
+                visual_status = "matched"
+            elif matched_stores:
+                visual_status = "text_match_no_catalog_photos"
+            else:
+                visual_status = "not_matched" if (vis_res and vis_res.get("ok")) else "unverified_no_exact_or_visual_match"
+
         all_matched_rows = [p for st_e in matched_stores for p in (st_e.get("products") or [])]
+        is_found = bool(matched_stores) or visual_positive
         return {
-            "found": bool(matched_stores) or bool(vis_res and vis_res.get("matched_product_name")),
+            "found": is_found,
+            "exact_product_found": is_found if visual_bytes is not None else any(True for _ in matched_stores),
             "query": clean_q,
             "variety_count": len(all_matched_rows),
             "price_range": _summarize_product_price_range(all_matched_rows),
             "matched_stores": matched_stores,
+            "related_category_alternatives": related_alts if not is_found else [],
             "visual_match": vis_res,
-            "note": "" if (matched_stores or (vis_res and vis_res.get("matched_product_name"))) else "Product is currently unavailable.",
+            "visual_verification_status": visual_status,
+            "note": (
+                ""
+                if is_found
+                else (
+                    "Uploaded product photo did not match any active catalog product. State clearly that this product is unavailable right now and never invent prices or claim related items match the photo."
+                    if visual_bytes is not None
+                    else "Product is currently unavailable."
+                )
+            ),
         }
 
     tools.extend([search_public_stores, check_public_store_branches, search_public_store_products, search_all_public_stores_products])
@@ -4542,7 +4756,16 @@ def handle_whatsapp_message(
                     table_name=matched["name"],
                 )
                 if broad_res.get("ok") and isinstance(broad_res.get("items"), list):
-                    broad_res["items"] = _filter_items_by_name(broad_res["items"], query)
+                    is_prod_wa = clean_table in ("products", "inventory", "stock", "catalog")
+                    if is_prod_wa:
+                        wa_tokens, wa_browse = _extract_search_tokens(query)
+                        if wa_browse or not wa_tokens:
+                            broad_res["items"] = broad_res["items"][:50]
+                        else:
+                            strict_wa = _rank_catalog_rows_by_tokens(broad_res["items"], wa_tokens, require_all=True)
+                            broad_res["items"] = strict_wa or _rank_catalog_rows_by_tokens(broad_res["items"], wa_tokens, require_all=False)
+                    else:
+                        broad_res["items"] = _filter_items_by_name(broad_res["items"], query)
                     res = broad_res
         if branch_name.strip() and res.get("ok") and isinstance(res.get("items"), list) and res["items"]:
             b_hint = branch_name.strip().lower()
@@ -4908,7 +5131,8 @@ def handle_whatsapp_message(
         "MEDIA, STICKERS & PRODUCT PHOTOS: "
         "- If the message describes a STICKER, MEME, or EMOJI REACTION, respond warmly and naturally in 1-2 short sentences matching the mood; never treat a reaction or sticker as a product order. "
         "- If the message contains a PRODUCT PHOTO or SEARCH_KEYWORDS, call lookup_live_table(table_name='products', query=...) or search_all_public_stores_products(...) using the extracted keywords; if matching products include 'image_url', compare them visually first. "
-        "- Never expose internal/mismatched store SKU names upfront or say stiff phrases like 'partner catalogs' or 'registered stores'. Confirm warmly whether the product is available with its price (or if multiple varieties/sizes exist, state that varieties are available with the price range, and share full specs or store details if asked). If unavailable, simply say it is not available at the moment and invite them to check back later."
+        "- NEVER invent, estimate, or guess any price — quote ONLY exact prices returned by tools in this turn. NEVER confirm a photo is available unless `found` is true (with positive visual match or exact matching product name); if `found` is false or `visual_verification_status` indicates no match, politely say the product is not available at the moment and invite them to check back later. "
+        "- Never expose internal/mismatched store SKU names upfront or say stiff phrases like 'partner catalogs' or 'registered stores'. When confirmed available, confirm warmly with its price (or price range for multiple matching varieties), and use simple category words (like 'lights' or 'bulbs') in any follow-up offer."
     )
     booking_tools = [check_available_slots, book_appointment, *mcp_tool_list, *visual_tools]
 
@@ -5685,8 +5909,10 @@ def handle_widget_chat(
                         "available_tables": [s["name"] for s in allowed_widget_sources],
                     }
                 clean_s = (search or "").strip()
-                s_tokens = [t for t in re.sub(r"[^a-zA-Z0-9\s]", " ", clean_s).lower().split() if t]
+                s_tokens, s_browse = _extract_search_tokens(clean_s, store_name=business["name"])
                 is_prod_table = clean_t in ("products", "inventory", "stock", "catalog")
+                all_w_pool: list = []
+                strict_w: list = []
                 if is_prod_table and not os.getenv("PYTEST_CURRENT_TEST"):
                     c_w = _fetch_cached_public_catalog_rows(
                         matched["url"],
@@ -5698,17 +5924,13 @@ def handle_widget_chat(
                     )
                     raw_res = dict(c_w)
                     if raw_res.get("ok") and isinstance(raw_res.get("items"), list):
-                        all_w = raw_res["items"]
-                        if s_tokens:
-                            ranked_w = _rank_catalog_rows_by_tokens(all_w, s_tokens, require_all=False)
-                            if not ranked_w and visual_bytes is not None:
-                                ranked_w = [r for r in all_w if _extract_row_image_url(r, matched.get("url"))][:8]
-                            raw_res["items"] = ranked_w
-                        elif visual_bytes is not None:
-                            img_first = [r for r in all_w if _extract_row_image_url(r, matched.get("url"))]
-                            raw_res["items"] = (img_first or all_w)[:12]
+                        all_w_pool = raw_res["items"]
+                        if s_browse or not s_tokens:
+                            strict_w = list(all_w_pool[:25])
+                            raw_res["items"] = strict_w
                         else:
-                            raw_res["items"] = all_w[:25]
+                            strict_w = _rank_catalog_rows_by_tokens(all_w_pool, s_tokens, require_all=True)
+                            raw_res["items"] = strict_w or _rank_catalog_rows_by_tokens(all_w_pool, s_tokens, require_all=False)
                 else:
                     raw_res = fetch_live_business_data(
                         matched["url"],
@@ -5720,7 +5942,9 @@ def handle_widget_chat(
                     )
                     if raw_res.get("ok") and isinstance(raw_res.get("items"), list):
                         direct_rows = raw_res["items"]
-                        if s_tokens and (not direct_rows or not _rank_catalog_rows_by_tokens(direct_rows, s_tokens, require_all=False)):
+                        all_w_pool = direct_rows
+                        strict_w = list(direct_rows)
+                        if not s_browse and s_tokens and (not direct_rows or not _rank_catalog_rows_by_tokens(direct_rows, s_tokens, require_all=True)):
                             broad_w = fetch_live_business_data(
                                 matched["url"],
                                 business["live_api_key"],
@@ -5730,25 +5954,40 @@ def handle_widget_chat(
                                 table_name=matched["name"],
                             )
                             if broad_w.get("ok") and isinstance(broad_w.get("items"), list):
-                                all_w = broad_w["items"]
-                                ranked_w = _rank_catalog_rows_by_tokens(all_w, s_tokens, require_all=False)
-                                if not ranked_w and is_prod_table and visual_bytes is not None:
-                                    ranked_w = [r for r in all_w if _extract_row_image_url(r, matched.get("url"))][:8]
-                                raw_res["items"] = ranked_w
+                                all_w_pool = broad_w["items"]
+                                strict_w = _rank_catalog_rows_by_tokens(all_w_pool, s_tokens, require_all=True)
+                                raw_res["items"] = strict_w or _rank_catalog_rows_by_tokens(all_w_pool, s_tokens, require_all=False)
                 store_vis_match = None
+                vis_status_store = "none"
+                exact_found_store = bool(strict_w or s_browse)
                 if is_prod_table and visual_bytes is not None and raw_res.get("ok") and isinstance(raw_res.get("items"), list):
-                    cands: list[dict] = []
-                    for r in raw_res["items"]:
-                        if len(cands) >= 8:
-                            break
-                        r_url = _extract_row_image_url(r, matched.get("url"))
-                        if r_url and isinstance(r, dict):
-                            r["image_url"] = r_url
-                            p_n = str(r.get("name") or r.get("product_name") or r.get("title") or "Product").strip()
-                            p_p = r.get("selling_price") or r.get("price") or r.get("amount") or ""
-                            cands.append({"name": f"{p_n}" + (f" ({p_p} NGN)" if p_p != "" else ""), "image_url": r_url})
+                    cands, cand_map = _collect_visual_candidates_from_rows(
+                        strict_w or raw_res["items"],
+                        all_w_pool,
+                        matched.get("url"),
+                        limit=8,
+                    )
                     if cands:
                         store_vis_match = _visual_compare_product_candidates(visual_bytes, clean_vis_mime_store, cands)
+                    if _is_positive_visual_match(store_vis_match):
+                        vis_status_store = "matched"
+                        exact_found_store = True
+                        m_lbl = str(store_vis_match.get("matched_product_name") or "").strip().lower()
+                        m_rows = [r for lbl, r in cand_map if lbl.lower() == m_lbl]
+                        if m_rows:
+                            seen_m = {id(r) for r in m_rows}
+                            raw_res["items"] = m_rows + [r for r in raw_res["items"] if id(r) not in seen_m]
+                    else:
+                        strict_had_photos = any(_extract_row_image_url(r, matched.get("url")) for r in strict_w)
+                        if strict_w and not s_browse and not strict_had_photos:
+                            vis_status_store = "text_match_no_catalog_photos"
+                            exact_found_store = True
+                            raw_res["items"] = strict_w
+                        elif not s_browse:
+                            vis_status_store = "not_matched" if (store_vis_match and store_vis_match.get("ok")) else "unverified_no_exact_or_visual_match"
+                            exact_found_store = False
+                            raw_res["related_category_alternatives"] = _sanitize_public_catalog_items(raw_res["items"][:5])
+                            raw_res["items"] = []
                 sanitized_w = _sanitize_live_table_result(
                     clean_t,
                     raw_res,
@@ -5758,6 +5997,11 @@ def handle_widget_chat(
                 )
                 if store_vis_match is not None:
                     sanitized_w["visual_match"] = store_vis_match
+                if is_prod_table and visual_bytes is not None:
+                    sanitized_w["exact_product_found"] = exact_found_store
+                    sanitized_w["visual_verification_status"] = vis_status_store
+                    if not exact_found_store:
+                        sanitized_w["related_category_alternatives"] = raw_res.get("related_category_alternatives") or []
                 if (
                     caller_role != "owner"
                     and clean_t in ("products", "inventory", "stock", "catalog")
@@ -5965,11 +6209,13 @@ def handle_widget_chat(
     visual_rule_widget = (
         "VISUAL PRODUCT & NATURAL AVAILABILITY RULE: "
         "1) Never use robotic phrases like 'Based on our partner store catalogs', 'registered partner stores', 'our registered stores', or 'in our catalog'. Speak cleanly like a helpful human sales assistant. "
-        "2) When the visitor uploads a product photo, inspect it and search immediately. Do NOT blurt out internal or mismatched store SKU names (e.g. do not say '04 Bulb' when they showed a Smartvolt LED Bulb) unless they explicitly ask for exact product details, specs, or store/branch names. Simply confirm warmly whether the product is available and give its price (e.g. 'Yes, this product is available for 9,100 NGN.'). "
-        "3) If multiple matching options, sizes, wattages, or varieties are available (e.g. 5W, 10W, 20W), state naturally that varieties/options are available and give the price range (for example: 'Yes, we have varieties of this product available ranging from X NGN to Y NGN.'), then offer to share specific sizes or details if they want them. "
-        "4) If the item is not found/unavailable, keep it short and polite without referencing catalogs or registered stores — e.g. 'Sorry, this product is not available at the moment. Please check back later or let us know if you would like a similar option.'\n"
+        "2) NEVER invent, estimate, or guess a price (making up midpoint prices is strictly forbidden). Quote ONLY exact prices returned verbatim by tool results in this turn. "
+        "3) When the visitor uploads a product photo, inspect it and search immediately. ONLY say 'Yes, this product is available...' when the tool returns `found` / `exact_product_found` = true (verified photo match or exact unphotographed text match). Do NOT blurt out internal or mismatched store SKU names unless explicitly asked for specs or store details. "
+        "4) If `found` / `exact_product_found` is false, or `visual_verification_status` is 'not_matched' / 'unverified_no_exact_or_visual_match', NEVER claim the uploaded product is available and NEVER quote unrelated item prices as matching it. Simply say politely: 'Sorry, this product is not available at the moment. Please check back later or let us know if you would like a similar option.' (Only if `related_category_alternatives` are present and clearly different, e.g. car fog lights/bulbs when they showed a street light, you may offer a truthful suggestion like 'View car bulbs & LEDs' instead of pretending the uploaded item is in stock.) "
+        "5) If multiple genuinely matching options, sizes, wattages, or varieties are available, state naturally that varieties/options are available with the exact returned price range, then offer to share specific sizes or details if they want them. "
+        "6) Make sure any follow-up `[SUGGESTIONS: ...]` pill uses concrete searchable product words from what you found (e.g. 'View LED lights & bulbs') so clicking it returns real items.\n"
         if visual_bytes is not None
-        else "NATURAL AVAILABILITY RULE: Never use stiff phrases like 'Based on our partner store catalogs', 'registered partner stores', or 'our registered stores'. When summarizing multiple matching varieties/sizes of a product, share that varieties are available with their price range first, and share full item details/store names when the visitor asks for specifics.\n"
+        else "NATURAL AVAILABILITY RULE: Never use stiff phrases like 'Based on our partner store catalogs', 'registered partner stores', or 'our registered stores'. Quote ONLY exact prices returned by tools. When summarizing multiple matching varieties/sizes of a product, share that varieties are available with their exact price range first, and share full item details/store names when the visitor asks for specifics. Ensure any `[SUGGESTIONS: ...]` pill uses concrete searchable product words.\n"
     )
 
     privacy_deflection = _build_privacy_deflection_rule(plat_hidden_rules)

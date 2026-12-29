@@ -5522,3 +5522,73 @@ def test_widget_jfif_webp_upload_cross_store_search_and_ui_controls():
     assert compacted[0]["selling_price"] == 9100
     assert compacted[0]["image_url"] == "https://qidvent.com/img/1.jpg"
     assert "cost_price" not in compacted[0] and "stock" not in compacted[0]
+
+
+def test_visual_mismatch_gating_and_lighting_category_search():
+    """Verify non-matching uploaded photos do not claim false availability and category follow-ups find items."""
+    from unittest.mock import patch
+    import sales_agent as sa
+
+    assert sa._extract_search_tokens("View lighting options") == (["lighting"], False)
+    assert sa._extract_search_tokens("List all products") == ([], True)
+
+    sample_catalog = [
+        {"name": "04 Bulb", "category": "Automobile Interior & Exterior", "selling_price": 9100, "image_url": "https://cdn.example/04bulb.jpg"},
+        {"name": "2 eye Led Light", "category": "Automobile Interior & Exterior", "selling_price": 2200},
+        {"name": "20 Led Fog Light", "category": "Automobile Interior & Exterior", "selling_price": 3700},
+        {"name": "Black Hose", "category": "Auto Spare Parts", "selling_price": 550},
+    ]
+    lighting_hits = sa._rank_catalog_rows_by_tokens(sample_catalog, ["lighting"], require_all=True)
+    assert {item["name"] for item in lighting_hits} == {"04 Bulb", "2 eye Led Light", "20 Led Fog Light"}
+
+    store_stub = [{
+        "id": 39,
+        "name": "Jim Marof Automobile Hub",
+        "store_code": "JIMMAROFAUTO2883",
+        "live_api_key": "",
+        "live_api_auth_type": "x_api_key",
+        "live_api_auth_header": "",
+        "live_api_sources": [{"name": "products", "url": "https://qidvent.com/api/products", "public_read": True}],
+    }]
+
+    captured_candidates: list[dict] = []
+
+    def _fake_vis_no_match(img_bytes, img_mime, candidates):
+        captured_candidates.clear()
+        captured_candidates.extend(candidates)
+        return {"ok": True, "compared_count": len(candidates), "matched_product_name": None, "confidence": "high"}
+
+    vis_tools = sa._build_platform_store_tools("qidvent", visual_bytes=b"street-light-webp", visual_mime="image/webp")
+    vis_search = next(t for t in vis_tools if getattr(t, "__name__", "") == "search_all_public_stores_products")
+
+    with patch("sales_agent._search_public_partner_stores", return_value=store_stub), \
+         patch("sales_agent.fetch_live_business_data", return_value={"ok": True, "items": sample_catalog}), \
+         patch("sales_agent._visual_compare_product_candidates", side_effect=_fake_vis_no_match), \
+         patch("sales_agent.search_business_catalog", return_value=[]):
+        # 1) Uploaded LED street light (box.webp) hits car fog lights loosely by 'led'/'light', still checks 04 Bulb photo, and refuses false match
+        mismatch_out = vis_search("LED street light")
+        assert len(captured_candidates) == 1 and "04 Bulb" in captured_candidates[0]["name"]
+        assert mismatch_out["found"] is False
+        assert mismatch_out["exact_product_found"] is False
+        assert mismatch_out["matched_stores"] == []
+        assert mismatch_out["price_range"] is None
+        assert mismatch_out["visual_verification_status"] == "not_matched"
+        assert mismatch_out["related_category_alternatives"]
+
+        # 2) Uploaded photo of an unphotographed exact-match product ('Black Hose') still succeeds conservatively
+        hose_out = vis_search("Black Hose")
+        assert hose_out["found"] is True
+        assert hose_out["exact_product_found"] is True
+        assert hose_out["visual_verification_status"] == "text_match_no_catalog_photos"
+        assert hose_out["matched_stores"][0]["products"][0]["name"] == "Black Hose"
+
+    # 3) Text follow-up 'View lighting options' returns lights & bulbs instead of contradicting with 0 hits
+    text_tools = sa._build_platform_store_tools("qidvent", visual_bytes=None)
+    text_search = next(t for t in text_tools if getattr(t, "__name__", "") == "search_all_public_stores_products")
+    with patch("sales_agent._search_public_partner_stores", return_value=store_stub), \
+         patch("sales_agent.fetch_live_business_data", return_value={"ok": True, "items": sample_catalog}), \
+         patch("sales_agent.search_business_catalog", return_value=[]):
+        lighting_out = text_search("View lighting options")
+    assert lighting_out["found"] is True
+    assert lighting_out["variety_count"] == 3
+    assert lighting_out["price_range"] == {"count": 3, "min_price": 2200.0, "max_price": 9100.0}

@@ -4,6 +4,8 @@ import React, { useCallback, useEffect, useState } from "react";
 import { apiFetch } from "../lib/auth";
 import { emitPopupAlert, emitToastAlert } from "./AlertSystem";
 import { ButtonLoader } from "./Loaders";
+import ExportModal from "./ExportModal";
+import type { ExportDataset } from "../lib/exportUtils";
 
 export interface MissedDemandItem {
   id: number;
@@ -53,6 +55,7 @@ export default function AutomationControlsCard({
   const [demands, setDemands] = useState<MissedDemandItem[]>([]);
   const [loadingDemands, setLoadingDemands] = useState(false);
   const [resolvingId, setResolvingId] = useState<number | null>(null);
+  const [exportDataset, setExportDataset] = useState<ExportDataset | null>(null);
 
   const loadSettings = useCallback(async () => {
     if (!settingsUrl) return;
@@ -364,14 +367,39 @@ export default function AutomationControlsCard({
                 Unmatched product or service queries captured from WhatsApp &amp; Website Chatbox.
               </p>
             </div>
-            <button
-              type="button"
-              onClick={() => void loadDemands()}
-              disabled={loadingDemands}
-              className="px-2.5 py-1 rounded-lg border border-gray-300 dark:border-slate-700 text-[11px] font-bold hover:bg-gray-50 dark:hover:bg-slate-800 cursor-pointer"
-            >
-              {loadingDemands ? "Refreshing..." : "Refresh"}
-            </button>
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                disabled={demands.length === 0}
+                onClick={() =>
+                  setExportDataset({
+                    title: "Customer Missed Demands",
+                    subtitle: "Unmatched product & service requests captured by AI",
+                    filenameBase: "whatsflow_missed_demands",
+                    sheetName: "Missed Demands",
+                    rows: demands,
+                    columns: [
+                      { header: "Requested Item / Query", accessor: (d: MissedDemandItem) => d.item_query, width: 24 },
+                      { header: "Times Asked", accessor: (d: MissedDemandItem) => d.ask_count, width: 10 },
+                      { header: "Channel", accessor: (d: MissedDemandItem) => d.channel, width: 12 },
+                      { header: "Sample Message", accessor: (d: MissedDemandItem) => d.sample_message || "", width: 32 },
+                      { header: "Last Asked", accessor: (d: MissedDemandItem) => d.last_asked_at ? new Date(d.last_asked_at).toLocaleString() : "", width: 18 },
+                    ],
+                  })
+                }
+                className="px-2.5 py-1 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-[11px] font-bold cursor-pointer disabled:opacity-40"
+              >
+                Export
+              </button>
+              <button
+                type="button"
+                onClick={() => void loadDemands()}
+                disabled={loadingDemands}
+                className="px-2.5 py-1 rounded-lg border border-gray-300 dark:border-slate-700 text-[11px] font-bold hover:bg-gray-50 dark:hover:bg-slate-800 cursor-pointer"
+              >
+                {loadingDemands ? "Refreshing..." : "Refresh"}
+              </button>
+            </div>
           </div>
 
           {demands.length === 0 ? (
@@ -419,6 +447,19 @@ export default function AutomationControlsCard({
           )}
         </div>
       )}
+
+      <ExportModal
+        open={Boolean(exportDataset)}
+        dataset={exportDataset}
+        onClose={() => setExportDataset(null)}
+        onExported={(format, count) => {
+          emitToastAlert({
+            variant: "success",
+            title: "Export Downloaded",
+            message: `Exported ${count} missed demand item(s) as ${format.toUpperCase()}.`,
+          });
+        }}
+      />
     </div>
   );
 }

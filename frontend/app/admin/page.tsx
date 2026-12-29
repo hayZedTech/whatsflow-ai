@@ -11,6 +11,8 @@ import PasswordInput from "../../components/PasswordInput";
 import PhoneInput from "../../components/PhoneInput";
 import UserProfileMenu from "../../components/UserProfileMenu";
 import MessageLogPanel from "../../components/MessageLogPanel";
+import ExportModal from "../../components/ExportModal";
+import type { ExportDataset } from "../../lib/exportUtils";
 import { StorePasskeyModal } from "../../components/StorePasskeyModal";
 import {
   ButtonLoader,
@@ -381,6 +383,7 @@ export default function SuperAdminPage() {
   const [newOwnerRole, setNewOwnerRole] = useState<"super_admin" | "developer" | "store_owner">("developer");
   const [creatingUser, setCreatingUser] = useState(false);
   const [togglingBulkNotifs, setTogglingBulkNotifs] = useState(false);
+  const [exportDataset, setExportDataset] = useState<ExportDataset | null>(null);
 
   // Inline Legacy Store Link / Code Edit modal
   const [editingTenant, setEditingTenant] = useState<TenantStore | null>(null);
@@ -405,13 +408,6 @@ export default function SuperAdminPage() {
     right: number;
     openUp: boolean;
   } | null>(null);
-
-  // Direct Standalone Business Registration form
-  const [directBizName, setDirectBizName] = useState("");
-  const [directBizIndustry, setDirectBizIndustry] = useState("retail");
-  const [directBizOwnerId, setDirectBizOwnerId] = useState("");
-  const [directBizCode, setDirectBizCode] = useState("");
-  const [creatingDirectBiz, setCreatingDirectBiz] = useState(false);
 
   const loadBotCatalog = useCallback(async (botId: number) => {
     setLoadingBotCatalog(true);
@@ -631,8 +627,8 @@ export default function SuperAdminPage() {
         : ovData.platform_bot
         ? [ovData.platform_bot]
         : [];
-      const standaloneBots = rawBots.filter((b) => !(b.partner_slug || "").trim());
-      const allBots = standaloneBots.length > 0 ? standaloneBots : rawBots;
+      const platformOnlyBots = rawBots.filter((b) => !(b.partner_slug || "").trim());
+      const allBots = platformOnlyBots.length > 0 ? platformOnlyBots : rawBots;
       setPlatformBots(allBots);
       const bot: PlatformBot | null = allBots[0] || ovData.platform_bot || null;
       populateBotForm(bot);
@@ -705,8 +701,9 @@ export default function SuperAdminPage() {
   }, [filteredUsers, safeUserPage, userPageSize]);
 
   const tenantCounts = useMemo(() => {
-    const counts = { all: tenants.length, pending_approval: 0, escalated: 0, active: 0, paused: 0 };
-    for (const t of tenants) {
+    const businessTenants = tenants.filter((t) => Boolean((t.partner_slug || "").trim()));
+    const counts = { all: businessTenants.length, pending_approval: 0, escalated: 0, active: 0, paused: 0 };
+    for (const t of businessTenants) {
       if (t.status === "pending_approval") counts.pending_approval += 1;
       if (t.approval_escalated && t.status === "pending_approval") counts.escalated += 1;
       if (t.status === "active" && t.ai_enabled) counts.active += 1;
@@ -718,6 +715,7 @@ export default function SuperAdminPage() {
   const filteredTenants = useMemo(() => {
     const q = tenantSearch.trim().toLowerCase();
     return tenants.filter((t) => {
+      if (!(t.partner_slug || "").trim()) return false;
       if (tenantFilter === "pending_approval" && t.status !== "pending_approval") return false;
       if (tenantFilter === "escalated" && !(t.approval_escalated && t.status === "pending_approval")) return false;
       if (tenantFilter === "active" && !(t.status === "active" && t.ai_enabled)) return false;
@@ -771,16 +769,16 @@ export default function SuperAdminPage() {
     const groups = new Map<string, { key: string; businessName: string; isPartner: boolean; stores: TenantStore[] }>();
     for (const t of filteredTenants) {
       const slug = (t.partner_slug || "").trim().toLowerCase();
-      const key = slug || "__direct__";
-      if (!groups.has(key)) {
-        groups.set(key, {
-          key,
-          businessName: slug ? partnerNameMap.get(slug) || slug.toUpperCase() : "Direct / Standalone Stores",
-          isPartner: Boolean(slug),
+      if (!slug) continue;
+      if (!groups.has(slug)) {
+        groups.set(slug, {
+          key: slug,
+          businessName: partnerNameMap.get(slug) || slug.toUpperCase(),
+          isPartner: true,
           stores: [],
         });
       }
-      groups.get(key)!.stores.push(t);
+      groups.get(slug)!.stores.push(t);
     }
     return Array.from(groups.values());
   }, [filteredTenants, partners]);
@@ -1311,39 +1309,6 @@ export default function SuperAdminPage() {
       setErrorMsg(err instanceof Error ? err.message : "Failed updating request");
     } finally {
       setUpdatingHelpId(null);
-    }
-  }
-
-  async function handleCreateDirectBusiness(e: React.FormEvent) {
-    e.preventDefault();
-    if (!directBizName.trim()) return;
-    setCreatingDirectBiz(true);
-    setErrorMsg("");
-    setNotice("");
-    try {
-      const res = await apiFetch("/api/v1/admin/tenants", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          name: directBizName.trim(),
-          industry: directBizIndustry || "retail",
-          owner_user_id: directBizOwnerId ? Number(directBizOwnerId) : null,
-          store_code: directBizCode.trim() || undefined,
-          plan_tier: "growth",
-          ai_enabled: true,
-        }),
-      });
-      const data = await res.json();
-      if (!res.ok) throw new Error(data.detail || "Failed registering direct business");
-      setDirectBizName("");
-      setDirectBizCode("");
-      setDirectBizOwnerId("");
-      setNotice(`Registered direct business "${data.name}" (#${data.store_code}).`);
-      await refreshSection(["tenants", "overview"]);
-    } catch (err) {
-      setErrorMsg(err instanceof Error ? err.message : "Failed registering business");
-    } finally {
-      setCreatingDirectBiz(false);
     }
   }
 
@@ -2237,69 +2202,6 @@ export default function SuperAdminPage() {
               </div>
             )}
 
-            <form
-              onSubmit={handleCreateDirectBusiness}
-              className="bg-white dark:bg-slate-900 rounded-2xl border border-gray-200 dark:border-slate-800 p-4 space-y-2.5"
-            >
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <div>
-                  <h3 className="text-xs font-extrabold uppercase tracking-wide text-gray-800 dark:text-slate-100">
-                    Register New Business Workspace
-                  </h3>
-                  <p className="text-[11px] text-gray-500 dark:text-slate-400">
-                    Onboard clinics, real estate agencies, salons, logistics firms, restaurants, pharmacies, retail shops, or enterprise teams onto WhatsFlow AI. Create the owner first under Users &amp; Admins if needed.
-                  </p>
-                </div>
-              </div>
-              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-2">
-                <input
-                  required
-                  value={directBizName}
-                  onChange={(e) => setDirectBizName(e.target.value)}
-                  placeholder="Business Name *"
-                  className="bg-gray-50 dark:bg-slate-800 border border-gray-300 dark:border-slate-700 rounded-xl px-3 py-2 text-xs"
-                />
-                <select
-                  value={directBizIndustry}
-                  onChange={(e) => setDirectBizIndustry(e.target.value)}
-                  className="bg-gray-50 dark:bg-slate-800 border border-gray-300 dark:border-slate-700 rounded-xl px-3 py-2 text-xs"
-                >
-                  <option value="retail">Retail &amp; E-Commerce</option>
-                  <option value="healthcare">Healthcare &amp; Clinics</option>
-                  <option value="real_estate">Real Estate &amp; Property</option>
-                  <option value="logistics">Logistics &amp; Delivery</option>
-                  <option value="finance">Banks, Fintech &amp; Insurance</option>
-                  <option value="food">Restaurants &amp; Hospitality</option>
-                  <option value="services">Professional Services</option>
-                </select>
-                <select
-                  value={directBizOwnerId}
-                  onChange={(e) => setDirectBizOwnerId(e.target.value)}
-                  className="bg-gray-50 dark:bg-slate-800 border border-gray-300 dark:border-slate-700 rounded-xl px-3 py-2 text-xs"
-                >
-                  <option value="">Assign Owner (Optional)</option>
-                  {users.map((u) => (
-                    <option key={u.id} value={u.id}>
-                      {u.full_name || u.email} ({u.email})
-                    </option>
-                  ))}
-                </select>
-                <input
-                  value={directBizCode}
-                  onChange={(e) => setDirectBizCode(e.target.value.toUpperCase().replace(/[^A-Z0-9]/g, ""))}
-                  placeholder="#CODE (auto if blank)"
-                  className="bg-gray-50 dark:bg-slate-800 border border-gray-300 dark:border-slate-700 rounded-xl px-3 py-2 text-xs font-mono"
-                />
-                <button
-                  type="submit"
-                  disabled={creatingDirectBiz}
-                  className="bg-emerald-600 hover:bg-emerald-700 text-white rounded-xl px-4 py-2 text-xs font-extrabold cursor-pointer disabled:opacity-60"
-                >
-                  <ButtonLoader busy={creatingDirectBiz} busyText="Registering..." idleText="+ Register Business" />
-                </button>
-              </div>
-            </form>
-
             {/* Search + Interactive Status Filter Chips */}
             <div className="bg-white dark:bg-slate-900 rounded-2xl border border-gray-200 dark:border-slate-800 p-3.5 space-y-3">
               <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
@@ -2309,10 +2211,43 @@ export default function SuperAdminPage() {
                     setTenantSearch(e.target.value);
                     setTenantPage(1);
                   }}
-                  placeholder="Search businesses by name, #code, owner email, or industry..."
+                  placeholder="Search stores by name, #code, owner email, or industry..."
                   className="flex-1 bg-gray-50 dark:bg-slate-800 border border-gray-300 dark:border-slate-700 rounded-xl px-3.5 py-2 text-xs text-gray-900 dark:text-white"
                 />
-                <SectionSyncBadge busy={loadingTenants && tenants.length > 0} label="Updating businesses..." />
+                <div className="flex items-center gap-2 shrink-0">
+                  <SectionSyncBadge busy={loadingTenants && tenants.length > 0} label="Updating stores..." />
+                  <button
+                    type="button"
+                    disabled={filteredTenants.length === 0}
+                    onClick={() =>
+                      setExportDataset({
+                        title: "Registered Stores Directory",
+                        subtitle: "Stores grouped under registered WhatsFlow Businesses",
+                        filenameBase: "whatsflow_admin_stores",
+                        sheetName: "Stores",
+                        rows: filteredTenants,
+                        columns: [
+                          { header: "ID", accessor: (t: TenantStore) => `#${t.id}`, width: 6 },
+                          { header: "Store Name", accessor: (t: TenantStore) => t.name, width: 22 },
+                          { header: "Store Code", accessor: (t: TenantStore) => `#${t.store_code}`, width: 15 },
+                          { header: "Business", accessor: (t: TenantStore) => (t.partner_slug || "").toUpperCase(), width: 14 },
+                          { header: "Industry", accessor: (t: TenantStore) => t.industry || "", width: 14 },
+                          { header: "Owner Name", accessor: (t: TenantStore) => t.owner_name || "Unclaimed", width: 18 },
+                          { header: "Owner Email", accessor: (t: TenantStore) => t.owner_email || "", width: 22 },
+                          { header: "Plan", accessor: (t: TenantStore) => t.plan_tier, width: 12 },
+                          { header: "Status", accessor: (t: TenantStore) => t.status, width: 14 },
+                          { header: "AI Active", accessor: (t: TenantStore) => t.ai_enabled, width: 10 },
+                          { header: "Directory", accessor: (t: TenantStore) => (t.directory_visible ? "Public" : "Private"), width: 10 },
+                          { header: "Messages (Mo)", accessor: (t: TenantStore) => t.messages_this_month, width: 12 },
+                          { header: "Staff", accessor: (t: TenantStore) => t.staff_count, width: 8 },
+                        ],
+                      })
+                    }
+                    className="px-3.5 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-extrabold cursor-pointer disabled:opacity-40 whitespace-nowrap"
+                  >
+                    Export
+                  </button>
+                </div>
               </div>
               <div className="flex flex-wrap gap-2">
                 {[
@@ -2373,7 +2308,7 @@ export default function SuperAdminPage() {
                       badge={badge}
                       rows={[
                         { label: "Owner", value: t.owner_name || t.owner_email || "Unclaimed" },
-                        { label: "Plan / Source", value: `${t.plan_tier} (${isSyncedPartner ? t.partner_slug || "partner" : "Direct"})` },
+                        { label: "Plan / Source", value: `${t.plan_tier} (${t.partner_slug || "Business"})` },
                         { label: "Usage (Month)", value: `${t.messages_this_month} msgs · ${t.staff_count} staff` },
                       ]}
                       extraActions={[
@@ -2526,14 +2461,8 @@ export default function SuperAdminPage() {
                             <span className="text-xs font-extrabold text-gray-900 dark:text-white">
                               {grp.businessName}
                             </span>
-                            <span
-                              className={`px-2 py-0.5 rounded-full text-[10px] font-bold uppercase ${
-                                grp.isPartner
-                                  ? "bg-indigo-100 text-indigo-800 dark:bg-indigo-950/60 dark:text-indigo-200"
-                                  : "bg-teal-100 text-teal-800 dark:bg-teal-950/60 dark:text-teal-200"
-                              }`}
-                            >
-                              {grp.isPartner ? "Business" : "Direct"}
+                            <span className="px-2 py-0.5 rounded-full text-[10px] font-bold uppercase bg-indigo-100 text-indigo-800 dark:bg-indigo-950/60 dark:text-indigo-200">
+                              Business
                             </span>
                             <span className="px-2 py-0.5 rounded-full bg-slate-200/80 dark:bg-slate-700 text-[10px] font-bold text-slate-700 dark:text-slate-200">
                               {grp.stores.length} store(s)
@@ -2587,14 +2516,8 @@ export default function SuperAdminPage() {
                                       </td>
                                       <td className="p-3">
                                         <div className="flex flex-wrap items-center gap-1">
-                                          <span
-                                            className={`px-2 py-0.5 rounded-full text-[10px] font-bold uppercase ${
-                                              isSyncedPartner
-                                                ? "bg-indigo-100 text-indigo-800 dark:bg-indigo-950/60 dark:text-indigo-200"
-                                                : "bg-teal-100 text-teal-800 dark:bg-teal-950/60 dark:text-teal-200"
-                                            }`}
-                                          >
-                                            {isSyncedPartner ? partnerBadge : "Direct"}
+                                          <span className="px-2 py-0.5 rounded-full text-[10px] font-bold uppercase bg-indigo-100 text-indigo-800 dark:bg-indigo-950/60 dark:text-indigo-200">
+                                            {partnerBadge}
                                           </span>
                                           <span className="px-2 py-0.5 rounded-full bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-200 uppercase text-[10px] font-bold">
                                             {t.plan_tier}
@@ -2881,6 +2804,33 @@ export default function SuperAdminPage() {
                         )}
                       </div>
 
+                      <button
+                        type="button"
+                        disabled={filteredUsers.length === 0}
+                        onClick={() =>
+                          setExportDataset({
+                            title: "Platform Users & Signups",
+                            filenameBase: "whatsflow_admin_users",
+                            sheetName: "Users",
+                            rows: filteredUsers,
+                            columns: [
+                              { header: "ID", accessor: (u: AdminUser) => `#${u.id}`, width: 6 },
+                              { header: "Full Name", accessor: (u: AdminUser) => u.full_name || "", width: 18 },
+                              { header: "Email", accessor: (u: AdminUser) => u.email, width: 24 },
+                              { header: "Phone", accessor: (u: AdminUser) => u.phone || "", width: 15 },
+                              { header: "Role", accessor: (u: AdminUser) => u.role, width: 12 },
+                              { header: "Status", accessor: (u: AdminUser) => u.status, width: 12 },
+                              { header: "Email Verified", accessor: (u: AdminUser) => Boolean(u.email_verified), width: 10 },
+                              { header: "Email Alerts", accessor: (u: AdminUser) => Boolean(u.notifications_enabled), width: 10 },
+                              { header: "Owned Stores", accessor: (u: AdminUser) => u.owned_store_count, width: 10 },
+                              { header: "Created At", accessor: (u: AdminUser) => (u.created_at ? new Date(u.created_at).toLocaleString() : ""), width: 18 },
+                            ],
+                          })
+                        }
+                        className="px-3.5 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-extrabold cursor-pointer disabled:opacity-40 whitespace-nowrap"
+                      >
+                        Export
+                      </button>
                       <button
                         type="button"
                         onClick={() => setShowAddUserModal(true)}
@@ -3285,7 +3235,36 @@ export default function SuperAdminPage() {
                   placeholder="Search help requests by store, requester email, topic, or message..."
                   className="flex-1 bg-gray-50 dark:bg-slate-800 border border-gray-300 dark:border-slate-700 rounded-xl px-3.5 py-2 text-xs text-gray-900 dark:text-white"
                 />
-                <SectionSyncBadge busy={loadingHelp && helpRequests.length > 0} label="Updating requests..." />
+                <div className="flex items-center gap-2 shrink-0">
+                  <SectionSyncBadge busy={loadingHelp && helpRequests.length > 0} label="Updating requests..." />
+                  <button
+                    type="button"
+                    disabled={filteredHelp.length === 0}
+                    onClick={() =>
+                      setExportDataset({
+                        title: "Setup Help Requests",
+                        filenameBase: "whatsflow_setup_help_requests",
+                        sheetName: "Setup Help",
+                        rows: filteredHelp,
+                        columns: [
+                          { header: "ID", accessor: (r: SetupHelpRequest) => `#${r.id}`, width: 6 },
+                          { header: "Store Name", accessor: (r: SetupHelpRequest) => r.business_name, width: 18 },
+                          { header: "Store Code", accessor: (r: SetupHelpRequest) => (r.store_code ? `#${r.store_code}` : ""), width: 14 },
+                          { header: "Topic", accessor: (r: SetupHelpRequest) => r.topic, width: 14 },
+                          { header: "Requester Name", accessor: (r: SetupHelpRequest) => r.requester_name || "", width: 16 },
+                          { header: "Requester Email", accessor: (r: SetupHelpRequest) => r.requester_email, width: 22 },
+                          { header: "Message", accessor: (r: SetupHelpRequest) => r.message, width: 32 },
+                          { header: "Status", accessor: (r: SetupHelpRequest) => r.status, width: 12 },
+                          { header: "Escalated", accessor: (r: SetupHelpRequest) => Boolean(r.escalated_to_super_admin), width: 10 },
+                          { header: "Created At", accessor: (r: SetupHelpRequest) => (r.created_at ? new Date(r.created_at).toLocaleString() : ""), width: 18 },
+                        ],
+                      })
+                    }
+                    className="px-3.5 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-extrabold cursor-pointer disabled:opacity-40 whitespace-nowrap"
+                  >
+                    Export
+                  </button>
+                </div>
               </div>
               <div className="flex flex-wrap gap-2">
                 {[
@@ -3624,17 +3603,46 @@ export default function SuperAdminPage() {
                   selectClassName="bg-gray-50 dark:bg-slate-800 border border-gray-300 dark:border-slate-700 rounded-xl px-1.5 py-2 text-[11px] font-semibold shrink-0"
                 />
               </div>
-              <button
-                type="submit"
-                disabled={creatingPartner}
-                className="bg-indigo-600 hover:bg-indigo-700 text-white rounded-xl px-4 py-2 text-xs font-extrabold cursor-pointer disabled:opacity-60"
-              >
-                <ButtonLoader
-                  busy={creatingPartner}
-                  busyText="Adding Business..."
-                  idleText="+ Add Business"
-                />
-              </button>
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <button
+                  type="submit"
+                  disabled={creatingPartner}
+                  className="bg-indigo-600 hover:bg-indigo-700 text-white rounded-xl px-4 py-2 text-xs font-extrabold cursor-pointer disabled:opacity-60"
+                >
+                  <ButtonLoader
+                    busy={creatingPartner}
+                    busyText="Adding Business..."
+                    idleText="+ Add Business"
+                  />
+                </button>
+                <button
+                  type="button"
+                  disabled={partners.length === 0}
+                  onClick={() =>
+                    setExportDataset({
+                      title: "Registered Businesses",
+                      filenameBase: "whatsflow_businesses",
+                      sheetName: "Businesses",
+                      rows: partners,
+                      columns: [
+                        { header: "ID", accessor: (p: PartnerConnector) => `#${p.id}`, width: 6 },
+                        { header: "Business Name", accessor: (p: PartnerConnector) => p.name, width: 20 },
+                        { header: "Slug", accessor: (p: PartnerConnector) => p.slug, width: 12 },
+                        { header: "Primary Owner", accessor: (p: PartnerConnector) => p.primary_owner_name || "", width: 18 },
+                        { header: "Owner Email", accessor: (p: PartnerConnector) => p.primary_owner_email || "", width: 22 },
+                        { header: "WhatsApp", accessor: (p: PartnerConnector) => p.whatsapp_number || "", width: 15 },
+                        { header: "Stores Count", accessor: (p: PartnerConnector) => p.tenant_count, width: 10 },
+                        { header: "Status", accessor: (p: PartnerConnector) => p.status, width: 12 },
+                        { header: "Widget Enabled", accessor: (p: PartnerConnector) => Boolean(p.widget_enabled), width: 10 },
+                        { header: "Created At", accessor: (p: PartnerConnector) => (p.created_at ? new Date(p.created_at).toLocaleString() : ""), width: 18 },
+                      ],
+                    })
+                  }
+                  className="px-3.5 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-extrabold cursor-pointer disabled:opacity-40"
+                >
+                  Export Businesses
+                </button>
+              </div>
             </form>
 
             {/* Mobile (< 768px): 3-Tier Cards */}
@@ -5698,6 +5706,19 @@ export default function SuperAdminPage() {
         onSuccess={() => {
           setClaimStoreTarget(null);
           void refreshSection(["tenants"]);
+        }}
+      />
+
+      <ExportModal
+        open={Boolean(exportDataset)}
+        dataset={exportDataset}
+        onClose={() => setExportDataset(null)}
+        onExported={(format, count) => {
+          emitToastAlert({
+            variant: "success",
+            title: "Export Downloaded",
+            message: `Exported ${count} record(s) as ${format.toUpperCase()}.`,
+          });
         }}
       />
     </div>

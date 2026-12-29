@@ -12,6 +12,8 @@ import VoiceCallsTab from "../components/VoiceCallsTab";
 import MessageLogPanel from "../components/MessageLogPanel";
 import AutomationControlsCard from "../components/AutomationControlsCard";
 import { StorePasskeyModal } from "../components/StorePasskeyModal";
+import ExportModal from "../components/ExportModal";
+import type { ExportDataset } from "../lib/exportUtils";
 import {
   ButtonLoader,
   CardGridSkeleton,
@@ -709,18 +711,7 @@ export default function WhatsFlowDashboard() {
   const [sendingHelp, setSendingHelp] = useState(false);
   const [confirmDialog, setConfirmDialog] = useState<ConfirmDialogOptions | null>(null);
   const [confirmBusy, setConfirmBusy] = useState(false);
-
-  // New Business Modal
-  const [showNewBiz, setShowNewBiz] = useState(false);
-  const [newBizName, setNewBizName] = useState("");
-  const [newBizAssistantName, setNewBizAssistantName] = useState("Lina");
-  const [newBizOwnerName, setNewBizOwnerName] = useState("");
-  const [newBizOwnerCountryCode, setNewBizOwnerCountryCode] = useState("+234");
-  const [newBizOwnerPhone, setNewBizOwnerPhone] = useState("");
-  const [newBizIndustry, setNewBizIndustry] = useState("retail");
-  const [industryQuery, setIndustryQuery] = useState("Retail & Supermarkets");
-  const [newBizPhoneId, setNewBizPhoneId] = useState("");
-  const [creatingBiz, setCreatingBiz] = useState(false);
+  const [exportDataset, setExportDataset] = useState<ExportDataset | null>(null);
 
   // Tab 1: WhatsApp Inbox & Simulator
   const [conversations, setConversations] = useState<ConversationSummary[]>([]);
@@ -2277,7 +2268,6 @@ export default function WhatsFlowDashboard() {
 
   useEffect(() => {
     const anyModal =
-      showNewBiz ||
       Boolean(selectedOrder) ||
       showPlatformHelpModal ||
       showHelpModal ||
@@ -2295,13 +2285,10 @@ export default function WhatsFlowDashboard() {
       else if (showHelpModal && !sendingHelp) setShowHelpModal(false);
       else if (showPlatformHelpModal) setShowPlatformHelpModal(false);
       else if (selectedOrder) setSelectedOrder(null);
-      else if (showNewBiz && !creatingBiz) setShowNewBiz(false);
     }
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
   }, [
-    showNewBiz,
-    creatingBiz,
     selectedOrder,
     showPlatformHelpModal,
     showHelpModal,
@@ -2998,71 +2985,6 @@ export default function WhatsFlowDashboard() {
     }
   }, [messages, loadingMessages, sendingChat, activeTab]);
 
-  async function handleCreateBusiness(e: React.FormEvent) {
-    e.preventDefault();
-    if (!newBizName.trim()) return;
-    if (newBizOwnerName.trim().length < 2) {
-      notifyError("Business Owner Name is required (at least 2 characters).");
-      return;
-    }
-    const matchedOpt = INDUSTRY_OPTIONS.find(
-      (opt) => opt.label.toLowerCase() === industryQuery.trim().toLowerCase() || opt.value === newBizIndustry
-    );
-    const resolvedIndustry =
-      industryQuery.trim() && (!matchedOpt || matchedOpt.label.toLowerCase() !== industryQuery.trim().toLowerCase())
-        ? industryQuery.trim()
-        : newBizIndustry.trim() || "retail";
-    setCreatingBiz(true);
-    try {
-      const res = await apiFetch("/api/v1/businesses", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          name: newBizName.trim(),
-          assistant_name: newBizAssistantName.trim() || "Lina",
-          owner_name: newBizOwnerName.trim(),
-          owner_phone: formatPhoneWithDialCode(newBizOwnerPhone, newBizOwnerCountryCode) || null,
-          industry: resolvedIndustry,
-          whatsapp_phone_id: newBizPhoneId.trim() || null,
-        }),
-      });
-      if (!res.ok) {
-        const errBody = await res.json().catch(() => ({}));
-        throw new Error(errBody.detail || "Failed to create business");
-      }
-      const created: Business = await res.json();
-      setOrders([]);
-      setCatalogSources([]);
-      setConversations([]);
-      setMessages([]);
-      setAnalytics(null);
-      setCustomerPhone("");
-      setBusinesses((prev) => [...prev, created]);
-      setSelectedBizId(created.id);
-      setNewBizName("");
-      setNewBizAssistantName("Lina");
-      setNewBizOwnerName("");
-      setNewBizOwnerCountryCode("+234");
-      setNewBizOwnerPhone("");
-      setNewBizIndustry("retail");
-      setIndustryQuery("Retail & Supermarkets");
-      setNewBizPhoneId("");
-      setShowNewBiz(false);
-      if (created.status === "pending_approval") {
-        notify(
-          `Business "${created.name}" created and submitted for Super Admin approval. You can fast-track it from the banner below.`,
-          "Pending Approval"
-        );
-      } else {
-        notify(`Business "${created.name}" onboarded successfully.`);
-      }
-    } catch (err) {
-      notifyError(err instanceof Error ? err.message : "Error creating business");
-    } finally {
-      setCreatingBiz(false);
-    }
-  }
-
   async function handleEscalateApproval() {
     if (!selectedBizId || escalatingApproval) return;
     setEscalatingApproval(true);
@@ -3649,28 +3571,24 @@ export default function WhatsFlowDashboard() {
     });
   }
 
-  function handleExportCsv() {
+  function handleOpenOrdersExport() {
     if (filteredOrders.length === 0) return;
-    const headers = ["Order ID", "Customer Name", "Phone", "Items", "Amount (NGN)", "Payment Method", "Status", "Created At"];
-    const rows = filteredOrders.map((o) => [
-      `#${o.id}`,
-      `"${(o.customer_name || "Unknown").replace(/"/g, '""')}"`,
-      `"${o.customer_phone}"`,
-      `"${o.item_summary.replace(/"/g, '""')}"`,
-      o.amount_ngn,
-      `"${formatPaymentMethod(o.payment_method)}"`,
-      o.payment_status,
-      `"${formatDateTime(o.created_at)}"`,
-    ]);
-    const csv = [headers.join(","), ...rows.map((r) => r.join(","))].join("\n");
-    const blob = new Blob([csv], { type: "text/csv;charset=utf-8;" });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement("a");
-    a.href = url;
-    a.download = `whatsflow-orders-biz-${selectedBizId}.csv`;
-    a.click();
-    URL.revokeObjectURL(url);
-    notify(`Exported ${filteredOrders.length} orders to CSV.`);
+    setExportDataset({
+      title: `${activeBiz?.name || "Store"} — Customer Orders`,
+      filenameBase: `whatsflow_orders_biz_${selectedBizId}`,
+      sheetName: "Customer Orders",
+      rows: filteredOrders,
+      columns: [
+        { header: "Order ID", accessor: (o: Order) => `#${o.id}`, width: 8 },
+        { header: "Customer Name", accessor: (o: Order) => o.customer_name || "Unknown", width: 18 },
+        { header: "Phone", accessor: (o: Order) => o.customer_phone, width: 15 },
+        { header: "Items", accessor: (o: Order) => o.item_summary, width: 28 },
+        { header: "Amount (NGN)", accessor: (o: Order) => o.amount_ngn, width: 12 },
+        { header: "Payment Method", accessor: (o: Order) => formatPaymentMethod(o.payment_method), width: 16 },
+        { header: "Status", accessor: (o: Order) => o.payment_status, width: 12 },
+        { header: "Created At", accessor: (o: Order) => formatDateTime(o.created_at), width: 18 },
+      ],
+    });
   }
 
   function buildWhatsAppFollowUpUrl(order: Order): string {
@@ -3840,13 +3758,12 @@ export default function WhatsFlowDashboard() {
               ) : (
                 <>
                   {(authStatus?.is_super_admin || authStatus?.user?.can_create_store) && !authStatus?.user?.has_only_locked_stores && (
-                    <button
-                      type="button"
-                      onClick={() => setShowNewBiz(true)}
+                    <a
+                      href="/business?register=1"
                       className="inline-flex items-center gap-1 bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-semibold px-2.5 py-2 rounded-xl shadow-xs cursor-pointer whitespace-nowrap"
                     >
                       + Business
-                    </button>
+                    </a>
                   )}
                   {authStatus?.user ? (
                     <UserProfileMenu
@@ -4070,13 +3987,12 @@ export default function WhatsFlowDashboard() {
                   </button>
                 )}
                 {(authStatus?.is_super_admin || authStatus?.user?.can_create_store) && !authStatus?.user?.has_only_locked_stores && (
-                  <button
-                    type="button"
-                    onClick={() => setShowNewBiz(true)}
+                  <a
+                    href="/business?register=1"
                     className="hidden sm:inline-flex items-center gap-1 bg-emerald-600 hover:bg-emerald-700 text-white text-xs sm:text-sm font-semibold px-3.5 py-2 rounded-xl shadow-xs transition cursor-pointer shrink-0 whitespace-nowrap"
                   >
                     + New Business
-                  </button>
+                  </a>
                 )}
                 <button
                   type="button"
@@ -4465,22 +4381,15 @@ export default function WhatsFlowDashboard() {
                 Register Your First Business
               </h2>
               <p className="text-xs sm:text-sm text-gray-600 dark:text-slate-200 leading-relaxed">
-                Your account is verified and approved. Register a multi-store SaaS Business (such as your marketplace or ERP platform) to connect APIs and manage store owners, or create a standalone business workspace.
+                Your account is verified and approved. Register your Business on WhatsFlow first to connect your store database APIs, manage stores under your Business, and launch your AI assistant.
               </p>
               <div className="flex flex-wrap items-center justify-center gap-2.5">
                 <a
-                  href="/business"
+                  href="/business?register=1"
                   className="inline-flex items-center justify-center bg-sky-600 hover:bg-sky-700 text-white text-sm font-bold px-5 py-2.5 rounded-xl shadow-xs cursor-pointer"
                 >
-                  + Register SaaS Business
+                  + Register Business
                 </a>
-                <button
-                  type="button"
-                  onClick={() => setShowNewBiz(true)}
-                  className="inline-flex items-center justify-center bg-emerald-600 hover:bg-emerald-700 text-white text-sm font-bold px-5 py-2.5 rounded-xl shadow-xs cursor-pointer"
-                >
-                  + Standalone Workspace
-                </button>
                 {authStatus?.user && (
                   <button
                     type="button"
@@ -4919,6 +4828,32 @@ export default function WhatsFlowDashboard() {
                         </button>
                       );
                     })()}
+                    {!isDemoSandbox && (
+                      <button
+                        type="button"
+                        disabled={messages.length === 0}
+                        onClick={() => {
+                          if (!messages.length) return;
+                          setExportDataset({
+                            title: `Chat Transcript — ${customerPhone || "Customer"}`,
+                            subtitle: activeBiz?.name || "WhatsFlow Store",
+                            filenameBase: `whatsflow_chat_${(customerPhone || "thread").replace(/\W+/g, "_")}`,
+                            sheetName: "Chat Transcript",
+                            rows: messages,
+                            columns: [
+                              { header: "Role", accessor: (m: ChatMessage) => m.role === "user" ? "Customer" : "AI / Staff", width: 12 },
+                              { header: "Message", accessor: (m: ChatMessage) => m.content, width: 42 },
+                              { header: "Attachment", accessor: (m: ChatMessage) => m.media_url || m.media_name || "", width: 22 },
+                              { header: "Timestamp", accessor: (m: ChatMessage) => m.created_at ? formatDateTime(m.created_at) : "", width: 18 },
+                            ],
+                          });
+                        }}
+                        className="text-[11px] bg-white/15 hover:bg-white/25 text-white px-2.5 py-1.5 rounded-lg font-semibold cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed shrink-0 transition"
+                        title="Export this customer conversation"
+                      >
+                        Export Chat
+                      </button>
+                    )}
                     <button
                       type="button"
                       disabled={clearingChat || (!isDemoSandbox && messages.length === 0)}
@@ -5583,11 +5518,11 @@ export default function WhatsFlowDashboard() {
                   </button>
                   <button
                     type="button"
-                    onClick={handleExportCsv}
+                    onClick={handleOpenOrdersExport}
                     disabled={filteredOrders.length === 0}
                     className="px-3.5 py-2 text-xs font-semibold bg-emerald-600 hover:bg-emerald-700 text-white rounded-xl disabled:opacity-40 cursor-pointer"
                   >
-                    Export CSV
+                    Export
                   </button>
                 </div>
               </div>
@@ -6022,7 +5957,31 @@ export default function WhatsFlowDashboard() {
                 <h3 className="text-sm font-bold text-gray-900 dark:text-white">
                   Indexed Knowledge Sources ({catalogSources.length})
                 </h3>
-                <SectionSyncBadge busy={(loadingBusinesses || loadingCatalog) && catalogSources.length > 0} label="Syncing sources..." />
+                <div className="flex items-center gap-2">
+                  <SectionSyncBadge busy={(loadingBusinesses || loadingCatalog) && catalogSources.length > 0} label="Syncing sources..." />
+                  <button
+                    type="button"
+                    disabled={catalogSources.length === 0}
+                    onClick={() =>
+                      setExportDataset({
+                        title: `${activeBiz?.name || "Store"} — Knowledge Base Sources`,
+                        filenameBase: `whatsflow_knowledge_biz_${selectedBizId}`,
+                        sheetName: "Knowledge Sources",
+                        rows: catalogSources,
+                        columns: [
+                          { header: "Source File", accessor: (s: CatalogSource) => s.filename, width: 22 },
+                          { header: "Chunks", accessor: (s: CatalogSource) => s.chunk_count, width: 10 },
+                          { header: "Preview", accessor: (s: CatalogSource) => s.preview, width: 34 },
+                          { header: "Cloud URL", accessor: (s: CatalogSource) => s.source_url || "", width: 24 },
+                          { header: "Updated At", accessor: (s: CatalogSource) => formatDateTime(s.updated_at), width: 18 },
+                        ],
+                      })
+                    }
+                    className="px-3 py-1.5 text-xs font-bold bg-emerald-600 hover:bg-emerald-700 text-white rounded-xl disabled:opacity-40 cursor-pointer"
+                  >
+                    Export
+                  </button>
+                </div>
               </div>
 
               {/* Mobile Cards */}
@@ -7236,7 +7195,31 @@ export default function WhatsFlowDashboard() {
                   <h3 className="text-xs font-bold uppercase tracking-wide text-gray-500 dark:text-slate-300">
                     Registered Staff ({filteredStaff.length} of {staffList.length})
                   </h3>
-                  <SectionSyncBadge busy={(loadingBusinesses || loadingStaff) && staffList.length > 0} label="Syncing staff..." />
+                  <div className="flex items-center gap-2">
+                    <SectionSyncBadge busy={(loadingBusinesses || loadingStaff) && staffList.length > 0} label="Syncing staff..." />
+                    <button
+                      type="button"
+                      disabled={filteredStaff.length === 0}
+                      onClick={() =>
+                        setExportDataset({
+                          title: `${activeBiz?.name || "Store"} — Registered Staff`,
+                          filenameBase: `whatsflow_staff_biz_${selectedBizId}`,
+                          sheetName: "Staff Directory",
+                          rows: filteredStaff,
+                          columns: [
+                            { header: "Full Name", accessor: (s: StaffMember) => s.full_name, width: 20 },
+                            { header: "Phone", accessor: (s: StaffMember) => s.phone, width: 15 },
+                            { header: "Role", accessor: (s: StaffMember) => s.role, width: 14 },
+                            { header: "Branch", accessor: (s: StaffMember) => s.branch_name || "", width: 18 },
+                            { header: "Added At", accessor: (s: StaffMember) => formatDateTime(s.created_at), width: 18 },
+                          ],
+                        })
+                      }
+                      className="px-3 py-1.5 text-xs font-bold bg-emerald-600 hover:bg-emerald-700 text-white rounded-xl disabled:opacity-40 cursor-pointer"
+                    >
+                      Export
+                    </button>
+                  </div>
                 </div>
                 {staffList.length > 0 && (
                   <div className="flex flex-wrap items-center gap-2">
@@ -8503,137 +8486,6 @@ export default function WhatsFlowDashboard() {
         </footer>
       </main>
 
-      {/* NEW BUSINESS MODAL */}
-      {showNewBiz && (
-        <div
-          className="fixed inset-0 z-50 bg-black/65 backdrop-blur-[2px] flex items-center justify-center p-4"
-          onClick={() => !creatingBiz && setShowNewBiz(false)}
-        >
-          <div
-            onClick={(e) => e.stopPropagation()}
-            className="bg-white dark:bg-slate-900 rounded-2xl border border-gray-200 dark:border-slate-700/80 shadow-xl w-full max-w-md max-h-[90vh] overflow-y-auto p-5 space-y-4"
-          >
-            <div className="flex items-center justify-between">
-              <h2 className="font-bold text-base text-gray-900 dark:text-white">Onboard New Business Workspace</h2>
-              <button
-                type="button"
-                onClick={() => setShowNewBiz(false)}
-                className="text-gray-400 hover:text-gray-700 dark:hover:text-white font-bold text-sm cursor-pointer"
-              >
-                Close
-              </button>
-            </div>
-            <form onSubmit={handleCreateBusiness} className="space-y-3">
-              <div>
-                <label className="block text-xs font-semibold text-gray-700 dark:text-slate-100 mb-1">Business Name *</label>
-                <input
-                  value={newBizName}
-                  onChange={(e) => setNewBizName(e.target.value)}
-                  placeholder="e.g. Lekki Fashion Hub"
-                  className="w-full bg-gray-50 dark:bg-slate-800 border border-gray-300 dark:border-slate-700 text-gray-900 dark:text-white placeholder-gray-400 dark:placeholder-slate-300 rounded-xl px-3 py-2 text-sm"
-                  required
-                />
-              </div>
-              <div>
-                <label className="block text-xs font-semibold text-gray-700 dark:text-slate-100 mb-1">
-                  AI Assistant Name
-                </label>
-                <input
-                  value={newBizAssistantName}
-                  onChange={(e) => setNewBizAssistantName(e.target.value)}
-                  placeholder="Lina"
-                  className="w-full bg-gray-50 dark:bg-slate-800 border border-gray-300 dark:border-slate-700 text-gray-900 dark:text-white placeholder-gray-400 dark:placeholder-slate-300 rounded-xl px-3 py-2 text-sm"
-                />
-                <p className="text-[11px] text-gray-500 dark:text-slate-300 mt-1">
-                  Defaults to <strong>Lina</strong> — you can change this name now or anytime later in Settings.
-                </p>
-              </div>
-              <div>
-                <label className="block text-xs font-semibold text-gray-700 dark:text-slate-100 mb-1">
-                  Business Owner Name *
-                </label>
-                <input
-                  value={newBizOwnerName}
-                  onChange={(e) => setNewBizOwnerName(e.target.value)}
-                  placeholder="e.g. Azeez, Chief, Mrs. Ade"
-                  className="w-full bg-gray-50 dark:bg-slate-800 border border-gray-300 dark:border-slate-700 text-gray-900 dark:text-white placeholder-gray-400 dark:placeholder-slate-300 rounded-xl px-3 py-2 text-sm"
-                  required
-                  minLength={2}
-                />
-              </div>
-              <div>
-                <label className="block text-xs font-semibold text-gray-700 dark:text-slate-100 mb-1">
-                  Owner Phone / WhatsApp (Optional)
-                </label>
-                <div className="flex items-center gap-1.5 min-w-0">
-                  <select
-                    value={newBizOwnerCountryCode}
-                    onChange={(e) => setNewBizOwnerCountryCode(e.target.value)}
-                    aria-label="Owner country dial code"
-                    className="bg-gray-50 dark:bg-slate-800 border border-gray-300 dark:border-slate-700 text-gray-900 dark:text-white rounded-xl px-2 py-2 text-xs font-semibold focus:outline-none focus:ring-2 focus:ring-emerald-500 shrink-0"
-                  >
-                    {COUNTRY_DIAL_CODES.map((c) => (
-                      <option key={c.label} value={c.code}>
-                        {c.label}
-                      </option>
-                    ))}
-                  </select>
-                  <input
-                    value={newBizOwnerPhone}
-                    onChange={(e) => setNewBizOwnerPhone(e.target.value)}
-                    placeholder={
-                      newBizOwnerCountryCode
-                        ? "Phone number (can add later)"
-                        : "Full number (e.g. +2348000000000)"
-                    }
-                    className="flex-1 min-w-0 w-full bg-gray-50 dark:bg-slate-800 border border-gray-300 dark:border-slate-700 text-gray-900 dark:text-white placeholder-gray-400 dark:placeholder-slate-300 rounded-xl px-3 py-2 text-sm"
-                  />
-                </div>
-                <p className="text-[11px] text-gray-500 dark:text-slate-300 mt-1">
-                  Automatically adds the owner under Staff &amp; Roles so you can edit details anytime.
-                </p>
-              </div>
-              <div>
-                <label className="block text-xs font-semibold text-gray-700 dark:text-slate-100 mb-1">Industry</label>
-                <IndustryCombobox
-                  value={newBizIndustry}
-                  query={industryQuery}
-                  onChangeValue={setNewBizIndustry}
-                  onChangeQuery={setIndustryQuery}
-                />
-              </div>
-              <div>
-                <label className="block text-xs font-semibold text-gray-700 dark:text-slate-100 mb-1">
-                  Meta WhatsApp Phone Number ID (Optional)
-                </label>
-                <input
-                  value={newBizPhoneId}
-                  onChange={(e) => setNewBizPhoneId(e.target.value)}
-                  placeholder="Paste later when connecting WhatsApp Cloud API"
-                  className="w-full bg-gray-50 dark:bg-slate-800 border border-gray-300 dark:border-slate-700 text-gray-900 dark:text-white placeholder-gray-400 dark:placeholder-slate-300 rounded-xl px-3 py-2 text-sm"
-                />
-              </div>
-              <div className="flex justify-end gap-2 pt-2">
-                <button
-                  type="button"
-                  onClick={() => setShowNewBiz(false)}
-                  className="px-4 py-2 rounded-xl text-xs font-semibold bg-gray-100 dark:bg-slate-800 text-gray-700 dark:text-slate-200 cursor-pointer"
-                >
-                  Cancel
-                </button>
-                <button
-                  type="submit"
-                  disabled={creatingBiz}
-                  className="px-4 py-2 rounded-xl text-xs font-bold bg-emerald-600 hover:bg-emerald-700 text-white disabled:opacity-50 cursor-pointer"
-                >
-                  {creatingBiz ? "Creating..." : "Create Business"}
-                </button>
-              </div>
-            </form>
-          </div>
-        </div>
-      )}
-
       {/* ORDER DETAIL & WHATSAPP FOLLOW-UP MODAL */}
       {selectedOrder && (
         <div
@@ -9254,6 +9106,15 @@ export default function WhatsFlowDashboard() {
         onSuccess={() => {
           setShowUnlinkStoreModal(false);
           void loadBusinesses();
+        }}
+      />
+
+      <ExportModal
+        open={Boolean(exportDataset)}
+        dataset={exportDataset}
+        onClose={() => setExportDataset(null)}
+        onExported={(format, count) => {
+          notify(`Exported ${count} record(s) as ${format.toUpperCase()}.`, "Export Ready");
         }}
       />
     </div>

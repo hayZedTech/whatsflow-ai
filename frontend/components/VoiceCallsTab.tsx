@@ -6,6 +6,8 @@ import type { AlertVariant } from "./AlertSystem";
 import FileUploadDropzone from "./FileUploadDropzone";
 import { ButtonLoader, FormSkeleton } from "./Loaders";
 import PhoneInput from "./PhoneInput";
+import ExportModal from "./ExportModal";
+import type { ExportDataset } from "../lib/exportUtils";
 
 interface VoiceCapabilities {
   livekit_configured: boolean;
@@ -182,6 +184,7 @@ export default function VoiceCallsTab({
   const [loadingCalls, setLoadingCalls] = useState(false);
   const [outcomeFilter, setOutcomeFilter] = useState<string>("all");
   const [callSearch, setCallSearch] = useState("");
+  const [exportDataset, setExportDataset] = useState<ExportDataset | null>(null);
   const [selectedCallDetail, setSelectedCallDetail] = useState<
     (VoiceCallItem & { transcript: VoiceTurn[] }) | null
   >(null);
@@ -1556,6 +1559,31 @@ export default function VoiceCallsTab({
             </select>
             <button
               type="button"
+              disabled={filteredCalls.length === 0}
+              onClick={() =>
+                setExportDataset({
+                  title: `Voice Calls — ${businessName}`,
+                  filenameBase: `whatsflow_voice_calls_${businessId}`,
+                  sheetName: "Voice Calls",
+                  rows: filteredCalls,
+                  columns: [
+                    { header: "Caller", accessor: (c: VoiceCallItem) => c.caller_name || "Unknown", width: 16 },
+                    { header: "Phone", accessor: (c: VoiceCallItem) => c.caller_phone, width: 15 },
+                    { header: "Role", accessor: (c: VoiceCallItem) => c.caller_role, width: 10 },
+                    { header: "Language", accessor: (c: VoiceCallItem) => c.language_detected, width: 12 },
+                    { header: "Outcome", accessor: (c: VoiceCallItem) => c.outcome.replace(/_/g, " "), width: 14 },
+                    { header: "Duration", accessor: (c: VoiceCallItem) => formatDuration(c.duration_seconds), width: 10 },
+                    { header: "Summary", accessor: (c: VoiceCallItem) => c.summary || "", width: 32 },
+                    { header: "Started At", accessor: (c: VoiceCallItem) => c.started_at ? new Date(c.started_at).toLocaleString() : "", width: 18 },
+                  ],
+                })
+              }
+              className="px-3 py-1.5 rounded-xl text-xs font-bold bg-emerald-600 hover:bg-emerald-700 text-white cursor-pointer disabled:opacity-40"
+            >
+              Export
+            </button>
+            <button
+              type="button"
               onClick={loadVoiceData}
               disabled={loadingCalls}
               className="px-3 py-1.5 rounded-xl text-xs font-semibold bg-gray-100 dark:bg-slate-800 text-gray-800 dark:text-white cursor-pointer disabled:opacity-60"
@@ -1625,9 +1653,35 @@ export default function VoiceCallsTab({
                 Ask the voice or WhatsApp AI to check open slots and book an appointment (syncs to Google Calendar when connected).
               </p>
             </div>
-            <span className="text-[11px] font-semibold px-2.5 py-1 rounded-full bg-gray-100 dark:bg-slate-800 text-gray-700 dark:text-slate-300">
-              {caps?.google_calendar_connected ? "Google Calendar Synced" : "Built-In Calendar Ledger Active"}
-            </span>
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                disabled={appointments.length === 0}
+                onClick={() =>
+                  setExportDataset({
+                    title: `Appointments & Bookings — ${businessName}`,
+                    filenameBase: `whatsflow_appointments_${businessId}`,
+                    sheetName: "Appointments",
+                    rows: appointments,
+                    columns: [
+                      { header: "Customer", accessor: (a: AppointmentItem) => a.customer_name || "Unknown", width: 16 },
+                      { header: "Phone", accessor: (a: AppointmentItem) => a.customer_phone, width: 15 },
+                      { header: "Date", accessor: (a: AppointmentItem) => a.appointment_date, width: 12 },
+                      { header: "Time", accessor: (a: AppointmentItem) => a.appointment_time, width: 10 },
+                      { header: "Service / Reason", accessor: (a: AppointmentItem) => a.service_or_reason, width: 28 },
+                      { header: "Status", accessor: (a: AppointmentItem) => a.status, width: 12 },
+                      { header: "Channel", accessor: (a: AppointmentItem) => a.source_channel || "", width: 12 },
+                    ],
+                  })
+                }
+                className="px-3 py-1.5 rounded-xl text-xs font-bold bg-emerald-600 hover:bg-emerald-700 text-white cursor-pointer disabled:opacity-40"
+              >
+                Export
+              </button>
+              <span className="text-[11px] font-semibold px-2.5 py-1 rounded-full bg-gray-100 dark:bg-slate-800 text-gray-700 dark:text-slate-300">
+                {caps?.google_calendar_connected ? "Google Calendar Synced" : "Built-In Calendar Ledger Active"}
+              </span>
+            </div>
           </div>
           {appointments.length === 0 ? (
             <div className="text-center py-8 text-xs text-gray-500 dark:text-slate-400">
@@ -1688,13 +1742,38 @@ export default function VoiceCallsTab({
       {/* Outbound Scheduled Follow-Up & Reminder Calls */}
       {voiceSubTab === "outbound" && (
         <div className="bg-white dark:bg-slate-900 rounded-2xl border border-gray-200 dark:border-slate-800 p-4 sm:p-5 space-y-4">
-          <div>
-            <h3 className="text-sm font-extrabold text-gray-900 dark:text-white">
-              Outbound Lead Follow-Up &amp; Reminder Calls
-            </h3>
-            <p className="text-xs text-gray-500 dark:text-slate-400">
-              Paste contacts (`+23480..., Name, Reason` one per line) to queue AI follow-up or appointment reminder calls.
-            </p>
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <h3 className="text-sm font-extrabold text-gray-900 dark:text-white">
+                Outbound Lead Follow-Up &amp; Reminder Calls
+              </h3>
+              <p className="text-xs text-gray-500 dark:text-slate-400">
+                Paste contacts (`+23480..., Name, Reason` one per line) to queue AI follow-up or appointment reminder calls.
+              </p>
+            </div>
+            <button
+              type="button"
+              disabled={outboundCalls.length === 0}
+              onClick={() =>
+                setExportDataset({
+                  title: `Outbound Follow-Up Queue — ${businessName}`,
+                  filenameBase: `whatsflow_outbound_calls_${businessId}`,
+                  sheetName: "Outbound Queue",
+                  rows: outboundCalls,
+                  columns: [
+                    { header: "Contact Name", accessor: (ob: OutboundCallItem) => ob.target_name || "Unknown", width: 16 },
+                    { header: "Phone", accessor: (ob: OutboundCallItem) => ob.target_phone, width: 15 },
+                    { header: "Purpose", accessor: (ob: OutboundCallItem) => ob.purpose, width: 28 },
+                    { header: "Status", accessor: (ob: OutboundCallItem) => ob.status, width: 12 },
+                    { header: "Scheduled For", accessor: (ob: OutboundCallItem) => ob.scheduled_for || "Immediate", width: 16 },
+                    { header: "Last Error", accessor: (ob: OutboundCallItem) => ob.last_error || "", width: 22 },
+                  ],
+                })
+              }
+              className="px-3 py-1.5 rounded-xl text-xs font-bold bg-emerald-600 hover:bg-emerald-700 text-white cursor-pointer disabled:opacity-40"
+            >
+              Export Queue
+            </button>
           </div>
           <form onSubmit={handleScheduleOutboundBulk} className="space-y-2.5">
             <input
@@ -2033,6 +2112,14 @@ export default function VoiceCallsTab({
           </div>
         </div>
       )}
+      <ExportModal
+        open={Boolean(exportDataset)}
+        dataset={exportDataset}
+        onClose={() => setExportDataset(null)}
+        onExported={(format, count) => {
+          onToast("success", "Export Downloaded", `Exported ${count} record(s) as ${format.toUpperCase()}.`);
+        }}
+      />
     </div>
   );
 }

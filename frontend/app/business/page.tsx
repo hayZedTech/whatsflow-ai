@@ -19,6 +19,8 @@ import UserProfileMenu from "../../components/UserProfileMenu";
 import MessageLogPanel from "../../components/MessageLogPanel";
 import AutomationControlsCard from "../../components/AutomationControlsCard";
 import { StorePasskeyModal } from "../../components/StorePasskeyModal";
+import ExportModal from "../../components/ExportModal";
+import type { ExportDataset } from "../../lib/exportUtils";
 import { API_BASE, AuthStatus, apiFetch, clearOwnerToken, getOwnerToken } from "../../lib/auth";
 
 interface BusinessPortalPlatform {
@@ -238,6 +240,7 @@ export default function BusinessOwnerPortalPage() {
   const [loadingVaultKnowledge, setLoadingVaultKnowledge] = useState(false);
   const [vaultKnowledgeLoaded, setVaultKnowledgeLoaded] = useState(false);
   const [testingHook, setTestingHook] = useState(false);
+  const [exportDataset, setExportDataset] = useState<ExportDataset | null>(null);
   const [hookTestPreview, setHookTestPreview] = useState<{
     ok: boolean;
     sections?: string[];
@@ -542,7 +545,17 @@ export default function BusinessOwnerPortalPage() {
   );
 
   useEffect(() => {
+    let timer: ReturnType<typeof setTimeout> | null = null;
+    if (typeof window !== "undefined") {
+      const params = new URLSearchParams(window.location.search);
+      if (params.get("register") === "1") {
+        timer = setTimeout(() => setShowRegisterModal(true), 0);
+      }
+    }
     void loadPortalData();
+    return () => {
+      if (timer) clearTimeout(timer);
+    };
   }, [loadPortalData]);
 
   useEffect(() => {
@@ -1926,7 +1939,37 @@ export default function BusinessOwnerPortalPage() {
                       </option>
                     </select>
                   </div>
-                  <SectionSyncBadge busy={loadingStores && stores.length > 0} label="Refreshing stores..." />
+                  <div className="flex items-center gap-2 shrink-0">
+                    <SectionSyncBadge busy={loadingStores && stores.length > 0} label="Refreshing stores..." />
+                    <button
+                      type="button"
+                      disabled={filteredStores.length === 0}
+                      onClick={() =>
+                        setExportDataset({
+                          title: `${activeBiz.name} Synced Stores`,
+                          filenameBase: `whatsflow_${activeBiz.slug}_stores`,
+                          sheetName: "Synced Stores",
+                          rows: filteredStores,
+                          columns: [
+                            { header: "Store Name", accessor: (s: BusinessStoreRow) => s.name, width: 22 },
+                            { header: "Store Code", accessor: (s: BusinessStoreRow) => `#${s.store_code}`, width: 15 },
+                            { header: "Owner", accessor: (s: BusinessStoreRow) => s.owner_name || "Unassigned", width: 18 },
+                            { header: "Owner Email", accessor: (s: BusinessStoreRow) => s.owner_email || "", width: 22 },
+                            { header: "Owner Phone", accessor: (s: BusinessStoreRow) => s.owner_phone || "", width: 15 },
+                            { header: "Plan", accessor: (s: BusinessStoreRow) => s.plan_tier, width: 12 },
+                            { header: "Status", accessor: (s: BusinessStoreRow) => s.status, width: 12 },
+                            { header: "AI Active", accessor: (s: BusinessStoreRow) => s.ai_enabled, width: 10 },
+                            { header: "Directory", accessor: (s: BusinessStoreRow) => (s.directory_visible ? "Public" : "Private"), width: 10 },
+                            { header: "Messages (Mo)", accessor: (s: BusinessStoreRow) => s.messages_this_month, width: 12 },
+                            { header: "Staff", accessor: (s: BusinessStoreRow) => s.staff_count, width: 8 },
+                          ],
+                        })
+                      }
+                      className="px-3.5 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-extrabold cursor-pointer disabled:opacity-40"
+                    >
+                      Export
+                    </button>
+                  </div>
                 </div>
 
                 {loadingStores && stores.length === 0 ? (
@@ -3632,13 +3675,42 @@ export default function BusinessOwnerPortalPage() {
                       Handle support requests from {activeBiz.name} store owners, or escalate critical platform/technical issues straight to the Super Admin / Developer.
                     </p>
                   </div>
-                  <button
-                    type="button"
-                    onClick={() => setShowEscalateModal(true)}
-                    className="px-4 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-extrabold cursor-pointer"
-                  >
-                    Escalate Issue to Super Admin
-                  </button>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <button
+                      type="button"
+                      disabled={helpRequests.length === 0}
+                      onClick={() =>
+                        setExportDataset({
+                          title: `${activeBiz.name} Support Tickets`,
+                          filenameBase: `whatsflow_${activeBiz.slug}_support_tickets`,
+                          sheetName: "Support Tickets",
+                          rows: helpRequests,
+                          columns: [
+                            { header: "ID", accessor: (hr: BusinessHelpRequest) => `#${hr.id}`, width: 6 },
+                            { header: "Store Name", accessor: (hr: BusinessHelpRequest) => hr.business_name, width: 18 },
+                            { header: "Store Code", accessor: (hr: BusinessHelpRequest) => (hr.store_code ? `#${hr.store_code}` : ""), width: 14 },
+                            { header: "Requester", accessor: (hr: BusinessHelpRequest) => hr.requester_name || "", width: 16 },
+                            { header: "Email", accessor: (hr: BusinessHelpRequest) => hr.requester_email, width: 22 },
+                            { header: "Topic", accessor: (hr: BusinessHelpRequest) => hr.topic, width: 14 },
+                            { header: "Message", accessor: (hr: BusinessHelpRequest) => hr.message, width: 32 },
+                            { header: "Status", accessor: (hr: BusinessHelpRequest) => hr.status, width: 12 },
+                            { header: "Escalated", accessor: (hr: BusinessHelpRequest) => hr.escalated_to_super_admin, width: 10 },
+                            { header: "Created At", accessor: (hr: BusinessHelpRequest) => (hr.created_at ? new Date(hr.created_at).toLocaleString() : ""), width: 18 },
+                          ],
+                        })
+                      }
+                      className="px-3.5 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-extrabold cursor-pointer disabled:opacity-40"
+                    >
+                      Export Tickets
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setShowEscalateModal(true)}
+                      className="px-4 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-extrabold cursor-pointer"
+                    >
+                      Escalate Issue to Super Admin
+                    </button>
+                  </div>
                 </div>
 
                 {loadingHelp && helpRequests.length === 0 ? (
@@ -4260,6 +4332,19 @@ export default function BusinessOwnerPortalPage() {
           } else if (activeBiz?.slug) {
             void loadBizChildren(activeBiz.slug);
           }
+        }}
+      />
+
+      <ExportModal
+        open={Boolean(exportDataset)}
+        dataset={exportDataset}
+        onClose={() => setExportDataset(null)}
+        onExported={(format, count) => {
+          emitToastAlert({
+            variant: "success",
+            title: "Export Downloaded",
+            message: `Exported ${count} record(s) as ${format.toUpperCase()}.`,
+          });
         }}
       />
     </div>

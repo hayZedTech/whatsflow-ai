@@ -9,6 +9,8 @@ import {
   emitToastAlert,
 } from "./AlertSystem";
 import { ButtonLoader } from "./Loaders";
+import ExportModal from "./ExportModal";
+import type { ExportDataset } from "../lib/exportUtils";
 
 export interface MessageLogItem {
   id: number;
@@ -99,11 +101,6 @@ function typeBadgeClass(mtype: string): string {
   return "bg-emerald-100 text-emerald-800 dark:bg-emerald-900/40 dark:text-emerald-200";
 }
 
-function csvCell(val: unknown): string {
-  const s = String(val ?? "").replace(/\r?\n/g, " ");
-  return `"${s.replace(/"/g, '""')}"`;
-}
-
 export default function MessageLogPanel({
   listUrl,
   deleteUrl,
@@ -136,6 +133,7 @@ export default function MessageLogPanel({
   const [loadingEsc, setLoadingEsc] = useState<boolean>(false);
   const [selectedEscIds, setSelectedEscIds] = useState<number[]>([]);
   const [escBusy, setEscBusy] = useState<boolean>(false);
+  const [exportDataset, setExportDataset] = useState<ExportDataset | null>(null);
 
   useEffect(() => {
     const t = setTimeout(() => setDebouncedSearch(search.trim()), 280);
@@ -374,40 +372,53 @@ export default function MessageLogPanel({
     }
   }
 
-  function handleExportCsv() {
+  function openExportModal() {
+    if (subTab === "escalations") {
+      if (!escalations.length) return;
+      setExportDataset({
+        title: "Unresolved Escalations",
+        subtitle: title,
+        filenameBase: "whatsflow_unresolved_escalations",
+        sheetName: "Escalations",
+        rows: escalations,
+        columns: [
+          { header: "ID", accessor: (e: UnresolvedEscalationItem) => `#${e.id}`, width: 6 },
+          ...(showWorkspaceFilter
+            ? [{ header: "Workspace", accessor: (e: UnresolvedEscalationItem) => e.workspace_name || "", width: 16 }]
+            : []),
+          { header: "Customer Phone", accessor: (e: UnresolvedEscalationItem) => e.customer_phone, width: 15 },
+          { header: "Stage", accessor: (e: UnresolvedEscalationItem) => e.stage_label || e.stage, width: 14 },
+          { header: "Question", accessor: (e: UnresolvedEscalationItem) => e.question || "", width: 28 },
+          { header: "Summary", accessor: (e: UnresolvedEscalationItem) => e.summary || "", width: 32 },
+          { header: "Target Phone", accessor: (e: UnresolvedEscalationItem) => e.target_phone || "", width: 15 },
+          { header: "WhatsApp Sent", accessor: (e: UnresolvedEscalationItem) => e.whatsapp_sent, width: 10 },
+          { header: "Created At", accessor: (e: UnresolvedEscalationItem) => formatLogTime(e.created_at), width: 18 },
+        ],
+      });
+      return;
+    }
     if (!items.length) return;
-    const headers = [
-      "ID",
-      ...(showWorkspaceFilter ? ["Workspace"] : []),
-      "Channel",
-      "Sender Name",
-      "Phone / Session",
-      "Role",
-      "Message Type",
-      "Message Content",
-      "Media URL",
-      "Timestamp",
-    ];
-    const rows = items.map((it) => [
-      csvCell(it.id),
-      ...(showWorkspaceFilter ? [csvCell(it.workspace_name || "")] : []),
-      csvCell(it.channel),
-      csvCell(it.sender_name),
-      csvCell(it.sender_phone || it.session_label),
-      csvCell(it.role),
-      csvCell(it.message_type),
-      csvCell(it.content),
-      csvCell(it.media_url || ""),
-      csvCell(it.created_at || ""),
-    ]);
-    const csv = [headers.join(","), ...rows.map((r) => r.join(","))].join("\n");
-    const blob = new Blob([csv], { type: "text/csv;charset=utf-8;" });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement("a");
-    a.href = url;
-    a.download = `whatsflow_logs_${subTab}_${new Date().toISOString().slice(0, 10)}.csv`;
-    a.click();
-    URL.revokeObjectURL(url);
+    setExportDataset({
+      title: subTab === "whatsapp" ? "WhatsApp Message Log" : "Web Chatbox Inquiries",
+      subtitle: title,
+      filenameBase: `whatsflow_logs_${subTab}`,
+      sheetName: subTab === "whatsapp" ? "WhatsApp Logs" : "Chatbox Logs",
+      rows: items,
+      columns: [
+        { header: "ID", accessor: (it: MessageLogItem) => `#${it.id}`, width: 6 },
+        ...(showWorkspaceFilter
+          ? [{ header: "Workspace", accessor: (it: MessageLogItem) => it.workspace_name || "", width: 16 }]
+          : []),
+        { header: "Channel", accessor: (it: MessageLogItem) => it.channel, width: 10 },
+        { header: "Sender Name", accessor: (it: MessageLogItem) => it.sender_name || "Visitor", width: 16 },
+        { header: "Phone / Session", accessor: (it: MessageLogItem) => it.sender_phone || it.session_label, width: 16 },
+        { header: "Role", accessor: (it: MessageLogItem) => it.role, width: 10 },
+        { header: "Type", accessor: (it: MessageLogItem) => it.message_type, width: 10 },
+        { header: "Message Content", accessor: (it: MessageLogItem) => it.content, width: 36 },
+        { header: "Media URL", accessor: (it: MessageLogItem) => it.media_url || "", width: 24 },
+        { header: "Timestamp", accessor: (it: MessageLogItem) => formatLogTime(it.created_at), width: 18 },
+      ],
+    });
   }
 
   const allSelected = items.length > 0 && selectedIds.length === items.length;
@@ -437,20 +448,18 @@ export default function MessageLogPanel({
         </div>
         <div className="flex flex-wrap items-center gap-2">
           {subTab !== "escalations" && (
-            <>
-              <span className="px-2.5 py-1 rounded-full bg-gray-100 dark:bg-slate-800 text-[11px] font-bold text-gray-700 dark:text-slate-200">
-                {total} {total === 1 ? "message" : "messages"}
-              </span>
-              <button
-                type="button"
-                disabled={items.length === 0}
-                onClick={handleExportCsv}
-                className="px-3 py-1.5 rounded-xl bg-emerald-50 dark:bg-emerald-950/30 border border-emerald-200 dark:border-emerald-800 text-emerald-700 dark:text-emerald-300 text-xs font-bold cursor-pointer disabled:opacity-50"
-              >
-                Export CSV
-              </button>
-            </>
+            <span className="px-2.5 py-1 rounded-full bg-gray-100 dark:bg-slate-800 text-[11px] font-bold text-gray-700 dark:text-slate-200">
+              {total} {total === 1 ? "message" : "messages"}
+            </span>
           )}
+          <button
+            type="button"
+            disabled={subTab === "escalations" ? escalations.length === 0 : items.length === 0}
+            onClick={openExportModal}
+            className="px-3 py-1.5 rounded-xl bg-emerald-50 dark:bg-emerald-950/30 border border-emerald-200 dark:border-emerald-800 text-emerald-700 dark:text-emerald-300 text-xs font-bold cursor-pointer disabled:opacity-50"
+          >
+            Export
+          </button>
           <button
             type="button"
             onClick={handleRefreshAll}
@@ -1195,6 +1204,19 @@ export default function MessageLogPanel({
           if (!confirmDialog) return;
           await confirmDialog.onConfirm();
           setConfirmDialog(null);
+        }}
+      />
+
+      <ExportModal
+        open={Boolean(exportDataset)}
+        dataset={exportDataset}
+        onClose={() => setExportDataset(null)}
+        onExported={(format, count) => {
+          emitToastAlert({
+            variant: "success",
+            title: "Export Downloaded",
+            message: `Exported ${count} record(s) as ${format.toUpperCase()}.`,
+          });
         }}
       />
     </div>

@@ -477,12 +477,13 @@ def _search_public_partner_stores(
     store_query: str,
     partner_slug: str = "",
     require_ai_active: bool = False,
+    list_all: bool = False,
 ) -> list[dict]:
     """Search publicly visible (directory_visible=TRUE) stores with partial-name and summary matching."""
     clean_q = re.sub(r"^[#]+", "", (store_query or "").strip())
-    if not clean_q:
+    if not clean_q and not list_all:
         return []
-    tokens = _extract_store_search_tokens(clean_q)
+    tokens = _extract_store_search_tokens(clean_q) if clean_q else []
     clean_slug = (partner_slug or "").strip().lower()
     try:
         with get_conn() as conn, conn.cursor() as cur:
@@ -526,23 +527,24 @@ def _search_public_partner_stores(
         code_l = bcode.lower()
         summary_txt = " ".join(str(r[10] or "").split()) if len(r) > 10 else ""
         summary_l = summary_txt.lower()
-        score = 0
-        if code_l and code_l == q_lower:
-            score = 100
-        elif name_l == q_lower:
-            score = 95
-        elif name_l.startswith(q_lower) or q_lower in name_l:
-            score = 80
-        elif tokens:
-            name_hits = sum(1 for tok in tokens if tok in name_l or (code_l and tok in code_l))
-            if name_hits == len(tokens):
-                score = 70
-            elif name_hits > 0:
-                score = 45 + name_hits * 5
-            else:
-                sum_hits = sum(1 for tok in tokens if tok in summary_l)
-                if sum_hits > 0:
-                    score = 25 + sum_hits * 5
+        score = 50 if (not clean_q and list_all) else 0
+        if clean_q:
+            if code_l and code_l == q_lower:
+                score = 100
+            elif name_l == q_lower:
+                score = 95
+            elif name_l.startswith(q_lower) or q_lower in name_l:
+                score = 80
+            elif tokens:
+                name_hits = sum(1 for tok in tokens if tok in name_l or (code_l and tok in code_l))
+                if name_hits == len(tokens):
+                    score = 70
+                elif name_hits > 0:
+                    score = 45 + name_hits * 5
+                else:
+                    sum_hits = sum(1 for tok in tokens if tok in summary_l)
+                    if sum_hits > 0:
+                        score = 25 + sum_hits * 5
         if score <= 0:
             continue
         wa_digits = "".join(ch for ch in str(r[12] if len(r) > 12 else "") if ch.isdigit())
@@ -1975,7 +1977,7 @@ def _build_platform_store_tools(
         clean_q = (query or "").strip()
         if not clean_q:
             return {"found": False, "matches": [], "note": "Please provide a product keyword to search across public stores."}
-        all_public = _search_public_partner_stores("", bot_partner_slug, require_ai_active=True)
+        all_public = _search_public_partner_stores("", bot_partner_slug, require_ai_active=True, list_all=True)
         q_tokens = [t for t in re.sub(r"[^a-zA-Z0-9\s]", " ", clean_q).lower().split() if t]
         catalog_table_names = (
             "products", "items", "services", "catalog", "inventory",

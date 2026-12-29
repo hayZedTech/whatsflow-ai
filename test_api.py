@@ -5414,3 +5414,19 @@ def test_widget_jfif_webp_upload_cross_store_search_and_ui_controls():
     )
     assert bad_img.status_code == 415
     assert "Unsupported image format" in bad_img.json()["detail"]
+
+    from unittest.mock import MagicMock
+    mock_sa_cur = MagicMock()
+    mock_sa_conn = MagicMock()
+    mock_sa_conn.__enter__ = MagicMock(return_value=mock_sa_conn)
+    mock_sa_conn.__exit__ = MagicMock(return_value=False)
+    mock_sa_conn.cursor.return_value.__enter__ = MagicMock(return_value=mock_sa_cur)
+    mock_sa_conn.cursor.return_value.__exit__ = MagicMock(return_value=False)
+    mock_sa_cur.fetchall.return_value = [
+        (3, "Jim Marof Automobile Hub", "JIMMAROFAUTO2883", "https://qidvent.com/api/products", "", "", "", "x_api_key", "", "retail", "Auto parts & bulbs", True, "2348011112222"),
+    ]
+    with patch("sales_agent.get_conn", return_value=mock_sa_conn):
+        listed = sa._search_public_partner_stores("", "qidvent", require_ai_active=True, list_all=True)
+        assert len(listed) == 1
+        assert listed[0]["name"] == "Jim Marof Automobile Hub"
+        assert sa._search_public_partner_stores("", "qidvent", require_ai_active=True) == []

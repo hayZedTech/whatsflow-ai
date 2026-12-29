@@ -1725,15 +1725,17 @@ def _visual_compare_product_candidates(
         name_lookup[orig_name.lower()] = orig_name
 
     contents.append(
-        "Compare ONLY the visual pixels of Image 0 against each Candidate image above (product shape, packaging artwork, "
-        "brand/logo text printed on the item or box, colors, wattage markings, and hardware design). "
-        "Do NOT assume or guess based on filenames or external context. "
-        "If Image 0 shows the same product or packaging/model (whether shown boxed, unboxed/standalone, or at a slightly different angle, lighting, or crop) "
-        "as one of the Candidate images, set matched_candidate to that exact label (for example 'Candidate 1'). "
-        "If Image 0 shows a completely different product category, shape, or hardware (for example an outdoor street light vs an LED bulb), set matched_candidate to null. "
+        "Inspect Image 0 and each Candidate image strictly by visual appearance.\n"
+        "First describe what concrete physical object/brand/packaging is visible in Image 0 (`image_0_summary`), "
+        "and what concrete object/brand/packaging is visible in the closest Candidate (`closest_candidate_summary`).\n"
+        "ONLY set matched_candidate to 'Candidate N' if BOTH images show the SAME real physical product/type "
+        "(same brand/model packaging, OR clearly the same product style/design boxed or unboxed). "
+        "NEVER match an illustration/icon to a real product photo, and NEVER match two different product types "
+        "(for example an outdoor street light, flood light, or pole fixture vs a household/auto bulb).\n"
         "Return strict JSON with keys: "
+        'image_0_summary, closest_candidate_summary, '
         'matched_candidate (exact label like "Candidate 1" or null if none match), '
-        'confidence ("high", "medium", "low"), and visual_notes (1-2 concise visual sentences explaining why it matches or differs).'
+        'confidence ("high", "medium", "low"), and visual_notes (1-2 concise visual sentences).'
     )
     for m in list(dict.fromkeys([GEN_MODEL, *FALLBACK_MODELS])):
         if not m:

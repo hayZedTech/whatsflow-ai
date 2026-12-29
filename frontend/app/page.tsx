@@ -19,7 +19,7 @@ import {
   Spinner,
   TableSectionSkeleton,
 } from "../components/Loaders";
-import { API_BASE, AuthStatus, apiFetch, clearOwnerToken, setOwnerToken } from "../lib/auth";
+import { API_BASE, AuthStatus, apiFetch, clearOwnerToken, getOwnerToken, setOwnerToken } from "../lib/auth";
 import {
   AlertVariant,
   ConfirmAlertModal,
@@ -1055,9 +1055,55 @@ export default function WhatsFlowDashboard() {
   );
 
   async function loadBusinesses() {
-    setLoadingBusinesses(true);
+    let hadWarmBoot = false;
+    const urlBizId =
+      typeof window !== "undefined"
+        ? Number(new URLSearchParams(window.location.search).get("biz") || 0)
+        : 0;
+    const tok = getOwnerToken();
+    if (typeof window !== "undefined" && tok) {
+      try {
+        const cachedRaw = window.sessionStorage.getItem("whatsflow_boot_v1");
+        if (cachedRaw) {
+          const parsed = JSON.parse(cachedRaw) as {
+            authStatus?: AuthStatus;
+            businesses?: Business[];
+            ts?: number;
+          };
+          if (
+            parsed?.authStatus?.authenticated &&
+            Array.isArray(parsed?.businesses) &&
+            Date.now() - Number(parsed.ts || 0) < 180_000
+          ) {
+            hadWarmBoot = true;
+            setAuthStatus(parsed.authStatus);
+            setBusinesses(parsed.businesses);
+            setAuthChecked(true);
+            const warmTargetId =
+              urlBizId && parsed.businesses.some((b) => b.id === urlBizId)
+                ? urlBizId
+                : !parsed.businesses.some((b) => b.id === selectedBizId)
+                ? (parsed.businesses[0]?.id || 0)
+                : selectedBizId;
+            if (warmTargetId && warmTargetId !== selectedBizId) {
+              setSelectedBizId(warmTargetId);
+            }
+          }
+        }
+      } catch {
+        // ignore malformed cache
+      }
+    }
+    if (!hadWarmBoot) setLoadingBusinesses(true);
     try {
-      const authRes = await apiFetch("/api/v1/auth/status");
+      const bizListUrl =
+        urlBizId > 0
+          ? `/api/v1/businesses?include_biz_id=${encodeURIComponent(String(urlBizId))}`
+          : "/api/v1/businesses";
+      const [authRes, bizRes] = await Promise.all([
+        apiFetch("/api/v1/auth/status"),
+        tok ? apiFetch(bizListUrl) : Promise.resolve(null),
+      ]);
       if (!authRes.ok) throw new Error(`HTTP ${authRes.status}`);
       const statusData: AuthStatus = await authRes.json();
 
@@ -1072,15 +1118,7 @@ export default function WhatsFlowDashboard() {
         return;
       }
 
-      const urlBizId =
-        typeof window !== "undefined"
-          ? Number(new URLSearchParams(window.location.search).get("biz") || 0)
-          : 0;
-      const bizListUrl =
-        urlBizId > 0
-          ? `/api/v1/businesses?include_biz_id=${encodeURIComponent(String(urlBizId))}`
-          : "/api/v1/businesses";
-      const res = await apiFetch(bizListUrl);
+      const res = bizRes ?? (await apiFetch(bizListUrl));
       if (res.status === 401) {
         clearOwnerToken();
         setAuthStatus({ ...statusData, authenticated: false });
@@ -1092,6 +1130,16 @@ export default function WhatsFlowDashboard() {
       const data: Business[] = await res.json();
       setAuthStatus(statusData);
       setBusinesses(data);
+      if (typeof window !== "undefined") {
+        try {
+          window.sessionStorage.setItem(
+            "whatsflow_boot_v1",
+            JSON.stringify({ authStatus: statusData, businesses: data, ts: Date.now() })
+          );
+        } catch {
+          // ignore quota error
+        }
+      }
       if (data.length === 0) {
         setSelectedBizId(0);
         setOrders([]);
@@ -1115,10 +1163,12 @@ export default function WhatsFlowDashboard() {
         setSelectedBizId(targetBizId);
       }
     } catch {
-      notifyError(
-        "Could not connect to WhatsFlow API. Make sure FastAPI is running.",
-        "Backend Offline"
-      );
+      if (!hadWarmBoot) {
+        notifyError(
+          "Could not connect to WhatsFlow API. Make sure FastAPI is running.",
+          "Backend Offline"
+        );
+      }
     } finally {
       setLoadingBusinesses(false);
       setAuthChecked(true);
@@ -2109,23 +2159,24 @@ export default function WhatsFlowDashboard() {
     setSyncingBusiness(true);
     setLoadingAnalytics(true);
     setLoadingConversations(true);
-    setLoadingOrders(true);
-    setLoadingCatalog(true);
-    setLoadingStaff(true);
     try {
+      // Prioritise active Inbox view first so the screen unlocks without waiting on secondary tabs
       await Promise.all([
         loadAnalytics(bizId),
         loadConversations(bizId),
         loadMessages(bizId, customerPhone),
-        loadOrders(bizId),
-        loadCatalogSources(bizId),
         loadEscalations(bizId),
-        loadTeamMembers(bizId),
-        loadStaffAndRoles(bizId),
       ]);
     } finally {
       setSyncingBusiness(false);
     }
+    // Load secondary tabs quietly in background after primary Inbox is ready
+    void Promise.all([
+      loadOrders(bizId),
+      loadCatalogSources(bizId),
+      loadTeamMembers(bizId),
+      loadStaffAndRoles(bizId),
+    ]);
   }
 
   useEffect(() => {

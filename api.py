@@ -20,6 +20,7 @@ _ORIG_HTTPX_GET = httpx.get
 from dotenv import load_dotenv
 from fastapi import BackgroundTasks, Depends, FastAPI, File, Form, Header, HTTPException, Query, Request, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.middleware.gzip import GZipMiddleware
 from fastapi.responses import JSONResponse, PlainTextResponse, Response, StreamingResponse
 from pydantic import BaseModel, Field
 import auth
@@ -146,6 +147,7 @@ class _SafeJsonErrorMiddleware:
 
 
 # Registered first so CORSMiddleware wraps outside it (Starlette insert(0, ...) stacks last-added outermost).
+app.add_middleware(GZipMiddleware, minimum_size=800)
 app.add_middleware(_SafeJsonErrorMiddleware)
 app.add_middleware(
     CORSMiddleware,
@@ -955,14 +957,12 @@ def _serialize_business_row(r) -> dict:
     }
 
 
-def _load_owned_partners_for_user(uid: int | None) -> list[dict]:
+def _load_owned_partners_for_user(uid: int | None, cur=None) -> list[dict]:
     """Return partner Businesses owned by this user (safe against legacy mocked test cursors)."""
     if uid is None:
         return []
     try:
-        with get_conn() as conn, conn.cursor() as cur:
-            cur.execute(
-                """
+        sql = """
                 SELECT '__partner__', p.id, p.slug, p.name, COALESCE(p.status, 'active'), p.platform_business_id
                 FROM whatsflow_partner_platforms p
                 WHERE p.owner_user_id = %s
@@ -971,10 +971,14 @@ def _load_owned_partners_for_user(uid: int | None) -> list[dict]:
                        WHERE po.partner_id = p.id AND po.user_id = %s
                    )
                 ORDER BY p.id ASC
-                """,
-                (uid, uid),
-            )
+                """
+        if cur is not None:
+            cur.execute(sql, (uid, uid))
             rows = cur.fetchall() or []
+        else:
+            with get_conn() as conn, conn.cursor() as own_cur:
+                own_cur.execute(sql, (uid, uid))
+                rows = own_cur.fetchall() or []
         return [
             {
                 "id": int(r[1]),
@@ -1129,13 +1133,11 @@ def _require_record_business_access(kind: str, record_id: int, actor: dict, not_
     return biz_id
 
 
-def _load_accessible_stores_summary(uid: int) -> dict:
-    with get_conn() as conn, conn.cursor() as cur:
-        cur.execute("SELECT COALESCE(allowed_store_limit, 1), COALESCE(status, 'active') FROM whatsflow_users WHERE id = %s", (uid,))
-        u_row = cur.fetchone()
-        allowed_limit = int(u_row[0] or 1) if u_row else 1
-        user_status = (u_row[1] or "active") if u_row else "active"
-        cur.execute(
+def _load_accessible_stores_summary(uid: int, cur=None) -> dict:
+    def _run_queries(q_cur):
+        q_cur.execute("SELECT COALESCE(allowed_store_limit, 1), COALESCE(status, 'active') FROM whatsflow_users WHERE id = %s", (uid,))
+        u_row_local = q_cur.fetchone()
+        q_cur.execute(
             """
             SELECT b.id, b.name, COALESCE(b.plan_tier, 'growth'), COALESCE(b.ai_enabled, TRUE),
                    COALESCE(b.status, 'active'), COALESCE(b.store_code, ''), b.owner_user_id,
@@ -1149,7 +1151,15 @@ def _load_accessible_stores_summary(uid: int) -> dict:
             """,
             (uid, uid),
         )
-        rows = cur.fetchall()
+        return u_row_local, q_cur.fetchall()
+
+    if cur is not None:
+        u_row, rows = _run_queries(cur)
+    else:
+        with get_conn() as conn, conn.cursor() as own_cur:
+            u_row, rows = _run_queries(own_cur)
+    allowed_limit = int(u_row[0] or 1) if u_row else 1
+    user_status = (u_row[1] or "active") if u_row else "active"
     all_stores = [
         {
             "id": r[0],
@@ -1325,6 +1335,10 @@ def _notify_user_event(user_id: int | None, pref_key: str, subject: str, headlin
         pass
 
 
+_AUTH_PLATFORM_CACHE: dict[str, tuple[float, tuple]] = {}
+_AUTH_PLATFORM_LOCK = threading.Lock()
+
+
 @app.get("/api/v1/auth/status", tags=["Auth"])
 def get_auth_status(authorization: Optional[str] = Header(default=None)) -> dict:
     mode = auth.get_app_mode()
@@ -1334,17 +1348,68 @@ def get_auth_status(authorization: Optional[str] = Header(default=None)) -> dict
     admin_wa = ""
     has_super_admin = True
     platform_info = _load_platform_developer_info()
-    if not os.getenv("PYTEST_CURRENT_TEST"):
-        try:
-            with get_conn() as conn, conn.cursor() as cur:
-                admin_wa = _get_admin_whatsapp_contact(cur)
-                platform_info = _load_platform_developer_info(cur, admin_wa=admin_wa)
-                cur.execute("SELECT COUNT(*) FROM whatsflow_users WHERE role IN ('super_admin', 'developer')")
-                has_super_admin = int((cur.fetchone() or [0])[0] or 0) > 0
-        except Exception:
-            pass
     owned_partners: list[dict] = []
-    if uid is not None:
+    if not os.getenv("PYTEST_CURRENT_TEST"):
+        now_ts = time.time()
+        cached_meta = None
+        with _AUTH_PLATFORM_LOCK:
+            hit = _AUTH_PLATFORM_CACHE.get("meta")
+            if hit and (now_ts - hit[0]) < 60.0:
+                cached_meta = hit[1]
+        if cached_meta and uid is None:
+            admin_wa, platform_info, has_super_admin = cached_meta
+        else:
+            try:
+                with get_conn() as conn, conn.cursor() as cur:
+                    if cached_meta:
+                        admin_wa, platform_info, has_super_admin = cached_meta
+                    else:
+                        admin_wa = _get_admin_whatsapp_contact(cur)
+                        platform_info = _load_platform_developer_info(cur, admin_wa=admin_wa)
+                        cur.execute("SELECT COUNT(*) FROM whatsflow_users WHERE role IN ('super_admin', 'developer')")
+                        has_super_admin = int((cur.fetchone() or [0])[0] or 0) > 0
+                        with _AUTH_PLATFORM_LOCK:
+                            _AUTH_PLATFORM_CACHE["meta"] = (now_ts, (admin_wa, platform_info, has_super_admin))
+                    if uid is not None:
+                        owned_partners = _load_owned_partners_for_user(uid, cur=cur)
+                        try:
+                            summary = _load_accessible_stores_summary(uid, cur=cur)
+                            cur.execute(
+                                """
+                                SELECT COALESCE(email_verified, TRUE), COALESCE(phone, ''),
+                                       COALESCE(notification_prefs, '{}'), COALESCE(status, 'active'),
+                                       COALESCE(avatar_url, ''), COALESCE(preferred_ai_tone, '')
+                                FROM whatsflow_users WHERE id = %s
+                                """,
+                                (uid,),
+                            )
+                            u_extra = cur.fetchone()
+                            default_tone = "developer_technical" if auth.is_super_admin_actor(actor) else "friendly_lagos"
+                            saved_tone = (u_extra[5] or "").strip() if (u_extra and len(u_extra) > 5) else ""
+                            store_meta = {
+                                "allowed_store_limit": summary["allowed_store_limit"],
+                                "owned_store_count": summary["owned_store_count"],
+                                "can_create_store": summary["can_create_store"],
+                                "active_ai_store_count": len(summary["active_ai_stores"]),
+                                "has_only_locked_stores": summary["has_only_locked_stores"],
+                                "upgrade_required_business": summary["upgrade_required_business"],
+                                "is_business_owner": bool(owned_partners),
+                                "owned_partners": owned_partners,
+                                "email_verified": bool(u_extra[0]) if u_extra else True,
+                                "phone": (u_extra[1] or "") if u_extra else "",
+                                "notification_prefs": auth.parse_notification_prefs(
+                                    u_extra[2] if u_extra else "{}",
+                                    role=str(actor.get("role") or "store_owner"),
+                                ),
+                                "status": (u_extra[3] or "active") if u_extra else "active",
+                                "avatar_url": (u_extra[4] or None) if (u_extra and len(u_extra) > 4) else None,
+                                "preferred_ai_tone": saved_tone or default_tone,
+                            }
+                        except Exception:
+                            store_meta = None
+            except Exception:
+                pass
+    elif uid is not None:
         owned_partners = _load_owned_partners_for_user(uid)
         try:
             summary = _load_accessible_stores_summary(uid)
@@ -2909,9 +2974,21 @@ async def widget_audio_reply(
     except Exception:
         parsed_hist = []
 
+    audio_ext = "m4a" if "mp4" in raw_mime else ("ogg" if "ogg" in raw_mime else "webm")
+    audio_fname = (audio.filename or f"chatbox_voice.{audio_ext}").strip()
+    audio_upload_task = asyncio.create_task(
+        asyncio.to_thread(
+            upload_to_cloudinary,
+            audio_bytes,
+            filename=audio_fname,
+            folder=f"chatbox_voice/biz_{target_biz_id}",
+            resource_type="video",
+        )
+    )
     try:
         transcript = await asyncio.to_thread(transcribe_whatsapp_audio, audio_bytes, raw_mime)
     except Exception as exc:
+        audio_upload_task.cancel()
         return _ai_error_response(
             "WIDGET AUDIO TRANSCRIPTION ERROR",
             exc,
@@ -2919,6 +2996,7 @@ async def widget_audio_reply(
         )
 
     if not (transcript or "").strip():
+        audio_upload_task.cancel()
         return {
             "transcript": "",
             "reply": "I couldn't hear that voice note clearly. Please try recording again or type your message.",
@@ -2928,15 +3006,7 @@ async def widget_audio_reply(
 
     try:
         vis_sess = hashlib.sha256((client_ip or "visitor").encode("utf-8")).hexdigest()[:12]
-        audio_ext = "m4a" if "mp4" in raw_mime else ("ogg" if "ogg" in raw_mime else "webm")
-        audio_fname = (audio.filename or f"chatbox_voice.{audio_ext}").strip()
-        audio_url = await asyncio.to_thread(
-            upload_to_cloudinary,
-            audio_bytes,
-            filename=audio_fname,
-            folder=f"chatbox_voice/biz_{target_biz_id}",
-            resource_type="video",
-        )
+        audio_url = await audio_upload_task
         vis_bytes_for_ai: bytes | None = None
         vis_mime_for_ai: str | None = None
         if attachment is not None:
@@ -3098,14 +3168,16 @@ async def widget_upload_reply(
     except Exception:
         parsed_hist = []
 
-    media_url = await asyncio.to_thread(
-        upload_to_cloudinary,
-        file_bytes,
-        filename=fname,
-        folder=f"chatbox_media/biz_{target_biz_id}",
-        resource_type="auto",
-    )
     clean_caption = (caption or "").strip()
+    upload_task = asyncio.create_task(
+        asyncio.to_thread(
+            upload_to_cloudinary,
+            file_bytes,
+            filename=fname,
+            folder=f"chatbox_media/biz_{target_biz_id}",
+            resource_type="auto",
+        )
+    )
     if is_image:
         user_prompt_txt = clean_caption or f"Uploaded product image ({fname}). Do you have this product?"
         msg_kind = "image"
@@ -3121,27 +3193,52 @@ async def widget_upload_reply(
         user_prompt_txt = analyzed or clean_caption or f"Uploaded file: {fname}"
         msg_kind = "document"
 
+    media_url = None
     try:
         vis_sess = hashlib.sha256((client_ip or "visitor").encode("utf-8")).hexdigest()[:12]
         is_dir = (
             (bool(clean_slug) or not clean_wkey or is_wkey_platform_bot)
             and (mode == "directory" or (mode == "store" and not (external_store_id or "").strip()))
         )
-        out = await asyncio.to_thread(
-            handle_widget_chat,
-            target_biz_id,
-            user_prompt_txt,
-            parsed_hist,
-            caller_role,
-            explorer_mode=is_dir,
-            visitor_session=vis_sess,
-            message_type=msg_kind,
-            visual_bytes=file_bytes if is_image else None,
-            media_url=media_url,
-            media_mime=raw_mime,
-            media_name=fname,
+        media_url, out = await asyncio.gather(
+            upload_task,
+            asyncio.to_thread(
+                handle_widget_chat,
+                target_biz_id,
+                user_prompt_txt,
+                parsed_hist,
+                caller_role,
+                explorer_mode=is_dir,
+                visitor_session=vis_sess,
+                message_type=msg_kind,
+                visual_bytes=file_bytes if is_image else None,
+                media_url=None,
+                media_mime=raw_mime,
+                media_name=fname,
+            ),
         )
+        if media_url and not os.getenv("PYTEST_CURRENT_TEST"):
+            try:
+                vis_phone = f"chatbox_{vis_sess}" if vis_sess else "chatbox_visitor"
+                with get_conn() as conn, conn.cursor() as cur:
+                    cur.execute(
+                        """
+                        UPDATE whatsflow_messages
+                        SET media_url = %s
+                        WHERE id = (
+                            SELECT id FROM whatsflow_messages
+                            WHERE business_id = %s AND customer_phone = %s AND role = 'user'
+                              AND COALESCE(media_url, '') = ''
+                            ORDER BY id DESC LIMIT 1
+                        )
+                        """,
+                        (media_url, target_biz_id, vis_phone),
+                    )
+            except Exception:
+                pass
     except Exception as exc:
+        if not upload_task.done():
+            upload_task.cancel()
         return _ai_error_response(
             "WIDGET UPLOAD AI ERROR",
             exc,

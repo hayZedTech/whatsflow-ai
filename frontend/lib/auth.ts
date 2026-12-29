@@ -76,6 +76,13 @@ export function setOwnerToken(token: string): void {
 export function clearOwnerToken(): void {
   if (typeof window === "undefined") return;
   window.localStorage.removeItem(OWNER_TOKEN_KEY);
+  try {
+    window.sessionStorage.removeItem("whatsflow_boot_v1");
+    window.sessionStorage.removeItem("whatsflow_biz_boot_v1");
+    window.sessionStorage.removeItem("whatsflow_admin_boot_v1");
+  } catch {
+    // ignore storage errors
+  }
 }
 
 export async function apiFetch(path: string, init: RequestInit = {}): Promise<Response> {

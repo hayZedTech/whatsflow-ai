@@ -19,7 +19,7 @@ import UserProfileMenu from "../../components/UserProfileMenu";
 import MessageLogPanel from "../../components/MessageLogPanel";
 import AutomationControlsCard from "../../components/AutomationControlsCard";
 import { StorePasskeyModal } from "../../components/StorePasskeyModal";
-import { API_BASE, AuthStatus, apiFetch, clearOwnerToken } from "../../lib/auth";
+import { API_BASE, AuthStatus, apiFetch, clearOwnerToken, getOwnerToken } from "../../lib/auth";
 
 interface BusinessPortalPlatform {
   id: number;
@@ -432,9 +432,51 @@ export default function BusinessOwnerPortalPage() {
     async (preferredSlug?: string) => {
       const reqEpoch = ++portalReqEpochRef.current;
       setErrorMsg("");
-      setLoadingBusinesses(true);
+      let hadWarmBoot = false;
+      const tok = getOwnerToken();
+      if (typeof window !== "undefined" && tok) {
+        try {
+          const cachedRaw = window.sessionStorage.getItem("whatsflow_biz_boot_v1");
+          if (cachedRaw) {
+            const parsed = JSON.parse(cachedRaw) as {
+              authStatus?: AuthStatus;
+              businesses?: BusinessPortalPlatform[];
+              ts?: number;
+            };
+            if (
+              parsed?.authStatus?.authenticated &&
+              Array.isArray(parsed?.businesses) &&
+              Date.now() - Number(parsed.ts || 0) < 180_000
+            ) {
+              hadWarmBoot = true;
+              setAuthStatus(parsed.authStatus);
+              setAuthenticated(true);
+              setBusinesses(parsed.businesses);
+              setAuthChecked(true);
+              const curSlug = selectedSlugRef.current;
+              const warmSlug =
+                preferredSlug && parsed.businesses.some((b) => b.slug === preferredSlug)
+                  ? preferredSlug
+                  : curSlug && parsed.businesses.some((b) => b.slug === curSlug)
+                  ? curSlug
+                  : parsed.businesses[0]?.slug || "";
+              if (warmSlug) {
+                selectedSlugRef.current = warmSlug;
+                setSelectedSlug(warmSlug);
+                populateConfigForm(parsed.businesses.find((b) => b.slug === warmSlug) || parsed.businesses[0] || null);
+              }
+            }
+          }
+        } catch {
+          // ignore cache error
+        }
+      }
+      if (!hadWarmBoot) setLoadingBusinesses(true);
       try {
-        const stRes = await apiFetch("/api/v1/auth/status");
+        const [stRes, bizListRes] = await Promise.all([
+          apiFetch("/api/v1/auth/status"),
+          tok ? apiFetch("/api/v1/business-portal/businesses") : Promise.resolve(null),
+        ]);
         const stData: AuthStatus = await stRes.json();
         if (reqEpoch !== portalReqEpochRef.current) return;
         setAuthStatus(stData);
@@ -455,7 +497,7 @@ export default function BusinessOwnerPortalPage() {
         } else {
           setMyPersonalStores([]);
         }
-        const res = await apiFetch("/api/v1/business-portal/businesses");
+        const res = bizListRes ?? (await apiFetch("/api/v1/business-portal/businesses"));
         if (!res.ok) {
           const err = await res.json().catch(() => ({}));
           throw new Error(err.detail || "Could not load Business Owner portal.");
@@ -463,6 +505,16 @@ export default function BusinessOwnerPortalPage() {
         const list: BusinessPortalPlatform[] = await res.json();
         if (reqEpoch !== portalReqEpochRef.current) return;
         setBusinesses(list);
+        if (typeof window !== "undefined") {
+          try {
+            window.sessionStorage.setItem(
+              "whatsflow_biz_boot_v1",
+              JSON.stringify({ authStatus: stData, businesses: list, ts: Date.now() })
+            );
+          } catch {
+            // ignore quota error
+          }
+        }
         const curSlug = selectedSlugRef.current;
         const nextSlug =
           preferredSlug && list.some((b) => b.slug === preferredSlug)
@@ -476,7 +528,7 @@ export default function BusinessOwnerPortalPage() {
         populateConfigForm(chosen);
         if (nextSlug) await loadBizChildren(nextSlug);
       } catch (err) {
-        if (reqEpoch === portalReqEpochRef.current) {
+        if (reqEpoch === portalReqEpochRef.current && !hadWarmBoot) {
           setErrorMsg(err instanceof Error ? err.message : "Failed loading Business Owner Console.");
         }
       } finally {

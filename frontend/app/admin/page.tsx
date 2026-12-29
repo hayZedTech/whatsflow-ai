@@ -19,7 +19,7 @@ import {
   Spinner,
   TableSectionSkeleton,
 } from "../../components/Loaders";
-import { AuthStatus, apiFetch, clearOwnerToken, setOwnerToken } from "../../lib/auth";
+import { AuthStatus, apiFetch, clearOwnerToken, getOwnerToken, setOwnerToken } from "../../lib/auth";
 
 interface OwnedStoreSummary {
   id: number;
@@ -541,7 +541,36 @@ export default function SuperAdminPage() {
   );
 
   const loadAdminData = useCallback(async (opts?: { showFullLoader?: boolean }) => {
-    if (opts?.showFullLoader) setCheckingAuth(true);
+    let hadWarmBoot = false;
+    const tok = getOwnerToken();
+    if (opts?.showFullLoader && typeof window !== "undefined" && tok) {
+      try {
+        const cachedRaw = window.sessionStorage.getItem("whatsflow_admin_boot_v1");
+        if (cachedRaw) {
+          const parsed = JSON.parse(cachedRaw) as {
+            authStatus?: AuthStatus;
+            ovData?: Record<string, unknown>;
+            ts?: number;
+          };
+          if (parsed?.authStatus?.authenticated && parsed?.ovData && Date.now() - Number(parsed.ts || 0) < 180_000) {
+            hadWarmBoot = true;
+            setAuthStatus(parsed.authStatus);
+            setAuthenticated(true);
+            setStats((parsed.ovData.stats as AdminStats) || null);
+            setMyStores(Array.isArray(parsed.ovData.my_stores) ? (parsed.ovData.my_stores as OwnedStoreSummary[]) : []);
+            setMyBusinesses(
+              Array.isArray(parsed.ovData.my_businesses)
+                ? (parsed.ovData.my_businesses as { slug: string; name: string; status: string }[])
+                : []
+            );
+            setCheckingAuth(false);
+          }
+        }
+      } catch {
+        // ignore cache error
+      }
+    }
+    if (opts?.showFullLoader && !hadWarmBoot) setCheckingAuth(true);
     else setRefreshingData(true);
     setErrorMsg("");
     try {
@@ -549,8 +578,9 @@ export default function SuperAdminPage() {
         apiFetch("/api/v1/auth/status"),
         apiFetch("/api/v1/admin/overview"),
       ]);
+      let stData: AuthStatus | null = null;
       if (statusRes.ok) {
-        const stData: AuthStatus = await statusRes.json();
+        stData = await statusRes.json();
         setAuthStatus(stData);
         if (stData?.user?.preferred_ai_tone) {
           setMyAiTone(stData.user.preferred_ai_tone);
@@ -563,6 +593,16 @@ export default function SuperAdminPage() {
       if (!ovRes.ok) throw new Error(`Failed loading admin overview (HTTP ${ovRes.status})`);
       const ovData = await ovRes.json();
       setAuthenticated(true);
+      if (stData && typeof window !== "undefined") {
+        try {
+          window.sessionStorage.setItem(
+            "whatsflow_admin_boot_v1",
+            JSON.stringify({ authStatus: stData, ovData, ts: Date.now() })
+          );
+        } catch {
+          // ignore quota
+        }
+      }
       setShowPasscodeFallback(false);
       setStats(ovData.stats || null);
       setMyStores(Array.isArray(ovData.my_stores) ? ovData.my_stores : []);

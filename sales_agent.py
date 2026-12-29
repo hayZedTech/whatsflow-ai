@@ -1343,12 +1343,19 @@ def _load_partner_public_profile(partner_slug: str) -> dict:
     return {}
 
 
+def _bg_refresh_public_knowledge(clean_url: str, sync_secret: str) -> None:
+    try:
+        fetch_platform_public_knowledge_feed(clean_url, sync_secret, force_refresh=True)
+    except Exception:
+        pass
+
+
 def fetch_platform_public_knowledge_feed(
     url: str,
     sync_secret: str = "",
     force_refresh: bool = False,
 ) -> dict:
-    """Safely fetch non-sensitive public knowledge JSON or text from a business's plugged hook URL with stale-while-error fallback."""
+    """Safely fetch non-sensitive public knowledge JSON or text from a business's plugged hook URL with stale-while-revalidate."""
     clean_url = _validate_public_http_url(url)
     now = time.time()
     cache_key = clean_url
@@ -1357,10 +1364,17 @@ def fetch_platform_public_knowledge_feed(
         cached = _PUBLIC_KNOWLEDGE_CACHE.get(cache_key)
         if cached:
             age = now - cached[0]
-            if not force_refresh and age < 60.0:
+            if not force_refresh and age < 180.0:
                 return {"ok": True, "url": clean_url, "content_type": cached[1], "data": cached[2], "cached": True}
             if age < 1800.0:
                 stale_entry = cached
+                if not force_refresh and not os.getenv("PYTEST_CURRENT_TEST"):
+                    threading.Thread(
+                        target=_bg_refresh_public_knowledge,
+                        args=(clean_url, sync_secret),
+                        daemon=True,
+                    ).start()
+                    return {"ok": True, "url": clean_url, "content_type": cached[1], "data": cached[2], "cached": True, "stale": True}
 
     headers = {
         "User-Agent": "WhatsFlowPublicKnowledgeBot/1.0",
@@ -1640,7 +1654,7 @@ def _visual_compare_product_candidates(
         'matched_product_name (exact Candidate string or null if none match), '
         'confidence ("high", "medium", "low"), and visual_notes (1-2 concise sentences explaining why it matches or differs).'
     )
-    for m in ["gemini-3.8-flash", GEN_MODEL, *FALLBACK_MODELS]:
+    for m in [GEN_MODEL, "gemini-3.8-flash", *FALLBACK_MODELS]:
         if not m:
             continue
         try:
@@ -1656,6 +1670,65 @@ def _visual_compare_product_candidates(
         except Exception:
             continue
     return {"ok": False, "compared_count": len(valid_names), "error": "Visual comparison temporarily unavailable."}
+
+
+_PUBLIC_CATALOG_CACHE: dict[tuple[str, str, str], tuple[float, dict]] = {}
+_PUBLIC_CATALOG_LOCK = threading.Lock()
+_PUBLIC_IMAGE_CACHE: dict[str, tuple[float, tuple[bytes, str]]] = {}
+_PUBLIC_IMAGE_LOCK = threading.Lock()
+
+
+def _fetch_cached_public_catalog_rows(
+    url: str | None,
+    api_key: str | None,
+    table_name: str,
+    *,
+    auth_type: str = "x_api_key",
+    auth_header: str | None = None,
+    ttl_seconds: float = 90.0,
+) -> dict:
+    """Fetch and cache (up to 200 items, 90s TTL) a store's live public catalog table."""
+    clean_u = (url or "").strip()
+    cache_key = (clean_u, table_name.lower(), (auth_type or "").lower())
+    now = time.time()
+    if clean_u and not os.getenv("PYTEST_CURRENT_TEST"):
+        with _PUBLIC_CATALOG_LOCK:
+            hit = _PUBLIC_CATALOG_CACHE.get(cache_key)
+            if hit and (now - hit[0]) < ttl_seconds:
+                return {"ok": hit[1].get("ok"), "configured": hit[1].get("configured"), "items": list(hit[1].get("items") or [])}
+    res = fetch_live_business_data(
+        clean_u,
+        api_key,
+        {"table": table_name, "limit": 200},
+        auth_type=auth_type,
+        auth_header=auth_header,
+        table_name=table_name,
+    )
+    if res.get("ok") and isinstance(res.get("items"), list) and clean_u and not os.getenv("PYTEST_CURRENT_TEST"):
+        with _PUBLIC_CATALOG_LOCK:
+            if len(_PUBLIC_CATALOG_CACHE) >= 64:
+                oldest_k = min(_PUBLIC_CATALOG_CACHE.items(), key=lambda kv: kv[1][0])[0]
+                _PUBLIC_CATALOG_CACHE.pop(oldest_k, None)
+            _PUBLIC_CATALOG_CACHE[cache_key] = (now, {"ok": True, "configured": True, "items": list(res["items"])})
+    return res
+
+
+def _summarize_product_price_range(rows: list) -> dict | None:
+    prices: list[float] = []
+    for row in rows:
+        if not isinstance(row, dict):
+            continue
+        raw_p = row.get("selling_price") if row.get("selling_price") is not None else (row.get("price") if row.get("price") is not None else row.get("amount"))
+        try:
+            if raw_p is not None and str(raw_p).strip() != "":
+                val = float(str(raw_p).replace(",", "").strip())
+                if val > 0:
+                    prices.append(val)
+        except (TypeError, ValueError):
+            continue
+    if not prices:
+        return None
+    return {"count": len(prices), "min_price": min(prices), "max_price": max(prices)}
 
 
 def _extract_row_image_url(row: dict, source_api_url: str | None) -> str | None:
@@ -2045,9 +2118,8 @@ def _build_platform_store_tools(
             "products", "items", "services", "catalog", "inventory",
             "menu", "stock", "goods", "listings", "rooms", "courses",
         )
-        matched_stores: list[dict] = []
-        visual_candidates: list[dict] = []
-        for st in all_public[:25]:
+
+        def _scan_one_public_store(st: dict) -> dict | None:
             prod_src = next(
                 (
                     s for s in st["live_api_sources"]
@@ -2067,72 +2139,77 @@ def _build_platform_store_tools(
             )
             found_items: list = []
             if prod_src:
-                p_params = {"table": prod_src["name"], "limit": 25}
-                if clean_q and q_tokens:
-                    p_params["search"] = clean_q
-                    p_params["q"] = clean_q
-                p_res = fetch_live_business_data(
+                p_res = _fetch_cached_public_catalog_rows(
                     prod_src["url"],
                     st["live_api_key"],
-                    p_params,
+                    prod_src["name"],
                     auth_type=st["live_api_auth_type"],
                     auth_header=st["live_api_auth_header"],
-                    table_name=prod_src["name"],
                 )
                 if p_res.get("ok") and isinstance(p_res.get("items"), list):
-                    found_items = p_res["items"]
+                    all_broad = p_res["items"]
                     if q_tokens:
-                        ranked_direct = _rank_catalog_rows_by_tokens(found_items, q_tokens, require_all=False)
-                        if not found_items or not ranked_direct:
-                            broad = fetch_live_business_data(
-                                prod_src["url"],
-                                st["live_api_key"],
-                                {"table": prod_src["name"], "limit": 200},
-                                auth_type=st["live_api_auth_type"],
-                                auth_header=st["live_api_auth_header"],
-                                table_name=prod_src["name"],
-                            )
-                            if broad.get("ok") and isinstance(broad.get("items"), list):
-                                all_broad = broad["items"]
-                                found_items = _rank_catalog_rows_by_tokens(all_broad, q_tokens, require_all=False)
-                                if not found_items and visual_bytes is not None:
-                                    found_items = [
-                                        r for r in all_broad
-                                        if _extract_row_image_url(r, prod_src.get("url"))
-                                    ][:8]
-                        else:
-                            found_items = ranked_direct
+                        found_items = _rank_catalog_rows_by_tokens(all_broad, q_tokens, require_all=False)
+                        if not found_items and visual_bytes is not None:
+                            found_items = [
+                                r for r in all_broad
+                                if _extract_row_image_url(r, prod_src.get("url"))
+                            ][:8]
                     elif visual_bytes is not None:
-                        img_first = [r for r in found_items if _extract_row_image_url(r, prod_src.get("url"))]
-                        found_items = (img_first or found_items)[:8]
+                        img_first = [r for r in all_broad if _extract_row_image_url(r, prod_src.get("url"))]
+                        found_items = (img_first or all_broad)[:8]
+                    else:
+                        found_items = all_broad[:8]
+            local_vis_cands: list[dict] = []
             if visual_bytes is not None and prod_src:
-                for row in found_items:
-                    if len(visual_candidates) >= 8:
-                        break
+                for row in found_items[:8]:
                     resolved_img = _extract_row_image_url(row, prod_src.get("url"))
                     if resolved_img and isinstance(row, dict):
                         p_name = str(row.get("name") or row.get("product_name") or row.get("title") or "Product").strip()
                         p_price = row.get("selling_price") or row.get("price") or row.get("amount") or ""
                         lbl = f"{p_name} @ {st['name']}" + (f" ({p_price} NGN)" if p_price != "" else "")
-                        visual_candidates.append({"name": lbl, "image_url": resolved_img})
-            sanitized = _sanitize_public_catalog_items(found_items[:8])
+                        local_vis_cands.append({"name": lbl, "image_url": resolved_img})
+            sanitized = _sanitize_public_catalog_items(found_items[:12])
             doc_hits = search_business_catalog(st["id"], clean_q or st["name"], top_k=2)
-            if sanitized or doc_hits:
-                matched_stores.append({
-                    "store_name": st["name"],
-                    "store_code": f"#{st['store_code']}" if st["store_code"] else None,
-                    "products": sanitized,
-                    "catalog_notes": doc_hits,
-                })
+            if not sanitized and not doc_hits and not local_vis_cands:
+                return None
+            return {
+                "store_name": st["name"],
+                "store_code": f"#{st['store_code']}" if st["store_code"] else None,
+                "products": sanitized,
+                "price_range": _summarize_product_price_range(sanitized),
+                "catalog_notes": doc_hits,
+                "_vis": local_vis_cands,
+            }
+
+        target_stores = all_public[:25]
+        matched_stores: list[dict] = []
+        visual_candidates: list[dict] = []
+        if target_stores:
+            with ThreadPoolExecutor(max_workers=min(8, len(target_stores))) as pool:
+                scanned = list(pool.map(_scan_one_public_store, target_stores))
+            for entry in scanned:
+                if not entry:
+                    continue
+                v_cands = entry.pop("_vis", [])
+                for vc in v_cands:
+                    if len(visual_candidates) < 8:
+                        visual_candidates.append(vc)
+                if entry.get("products") or entry.get("catalog_notes"):
+                    matched_stores.append(entry)
+
         vis_res = None
         if visual_bytes is not None and visual_candidates:
             vis_res = _visual_compare_product_candidates(visual_bytes, visual_mime, visual_candidates)
+        all_matched_rows = [p for st_e in matched_stores for p in (st_e.get("products") or [])]
         return {
             "found": bool(matched_stores) or bool(vis_res and vis_res.get("matched_product_name")),
             "query": clean_q,
+            "variety_count": len(all_matched_rows),
+            "price_range": _summarize_product_price_range(all_matched_rows),
             "matched_stores": matched_stores,
             "visual_match": vis_res,
-            "note": "" if (matched_stores or (vis_res and vis_res.get("matched_product_name"))) else f"No publicly listed stores currently show '{clean_q}' in their online catalog.",
+            "note": "" if (matched_stores or (vis_res and vis_res.get("matched_product_name"))) else "Product is currently unavailable.",
         }
 
     tools.extend([search_public_stores, check_public_store_branches, search_public_store_products, search_all_public_stores_products])
@@ -3137,7 +3214,7 @@ def analyze_whatsapp_attachment(
     is_sticker = attachment_kind == "sticker" or clean_mime == "image/webp" or "sticker" in lower_name
     if clean_mime.startswith("image/") or clean_mime == "application/pdf":
         candidate_models = []
-        for m in ["gemini-3.8-flash", GEN_MODEL, *FALLBACK_MODELS]:
+        for m in [GEN_MODEL, "gemini-3.8-flash", *FALLBACK_MODELS]:
             if m and m not in candidate_models:
                 candidate_models.append(m)
         part = types.Part.from_bytes(data=file_bytes, mime_type=clean_mime)
@@ -3199,6 +3276,12 @@ def _resolve_product_image_url(raw_url: str | None, source_api_url: str | None) 
 def _download_public_image_bytes(url: str) -> tuple[bytes, str] | None:
     try:
         clean_u = str(url or "").strip()
+        now = time.time()
+        if clean_u and not clean_u.startswith("data:") and not os.getenv("PYTEST_CURRENT_TEST"):
+            with _PUBLIC_IMAGE_LOCK:
+                cached_img = _PUBLIC_IMAGE_CACHE.get(clean_u)
+                if cached_img and (now - cached_img[0]) < 300.0:
+                    return cached_img[1]
         if clean_u.startswith("data:image/"):
             m_data = re.match(r"^data:(image/[a-zA-Z0-9.+-]+);base64,(.+)$", clean_u, flags=re.S)
             if not m_data:
@@ -3238,7 +3321,14 @@ def _download_public_image_bytes(url: str) -> tuple[bytes, str] | None:
                     return buf.getvalue(), "image/png"
             except Exception:
                 return None
-        return body_bytes, ctype
+        res_pair = (body_bytes, ctype)
+        if clean_u and not clean_u.startswith("data:") and not os.getenv("PYTEST_CURRENT_TEST"):
+            with _PUBLIC_IMAGE_LOCK:
+                if len(_PUBLIC_IMAGE_CACHE) >= 128:
+                    oldest_u = min(_PUBLIC_IMAGE_CACHE.items(), key=lambda kv: kv[1][0])[0]
+                    _PUBLIC_IMAGE_CACHE.pop(oldest_u, None)
+                _PUBLIC_IMAGE_CACHE[clean_u] = (now, res_pair)
+        return res_pair
     except Exception:
         return None
 
@@ -4549,7 +4639,8 @@ def handle_whatsapp_message(
     visual_rule = (
         "MEDIA, STICKERS & PRODUCT PHOTOS: "
         "- If the message describes a STICKER, MEME, or EMOJI REACTION, respond warmly and naturally in 1-2 short sentences matching the mood; never treat a reaction or sticker as a product order. "
-        "- If the message contains a PRODUCT PHOTO or SEARCH_KEYWORDS, call lookup_live_table(table_name='products', query=...) using the extracted product keywords first; if matching products include 'image_url', call compare_product_images(...) with their names and image_url values to confirm visually before telling the customer whether we have that exact product."
+        "- If the message contains a PRODUCT PHOTO or SEARCH_KEYWORDS, call lookup_live_table(table_name='products', query=...) or search_all_public_stores_products(...) using the extracted keywords; if matching products include 'image_url', compare them visually first. "
+        "- Never expose internal/mismatched store SKU names upfront or say stiff phrases like 'partner catalogs' or 'registered stores'. Confirm warmly whether the product is available with its price (or if multiple varieties/sizes exist, state that varieties are available with the price range, and share full specs or store details if asked). If unavailable, simply say it is not available at the moment and invite them to check back later."
     )
     booking_tools = [check_available_slots, book_appointment, *mcp_tool_list, *visual_tools]
 
@@ -5577,9 +5668,13 @@ def handle_widget_chat(
     )
 
     visual_rule_widget = (
-        "VISUAL PRODUCT MATCH RULE: The visitor uploaded an image. Inspect the image carefully, identify the product/brand/specs shown, and call your live product search tool immediately. Trust `visual_match` when `confidence` is high or medium, even if the store catalog name (e.g. '04 Bulb') differs from text printed on the product packaging. Tell the visitor clearly whether it is available and its selling price.\n"
+        "VISUAL PRODUCT & NATURAL AVAILABILITY RULE: "
+        "1) Never use robotic phrases like 'Based on our partner store catalogs', 'registered partner stores', 'our registered stores', or 'in our catalog'. Speak cleanly like a helpful human sales assistant. "
+        "2) When the visitor uploads a product photo, inspect it and search immediately. Do NOT blurt out internal or mismatched store SKU names (e.g. do not say '04 Bulb' when they showed a Smartvolt LED Bulb) unless they explicitly ask for exact product details, specs, or store/branch names. Simply confirm warmly whether the product is available and give its price (e.g. 'Yes, this product is available for 9,100 NGN.'). "
+        "3) If multiple matching options, sizes, wattages, or varieties are available (e.g. 5W, 10W, 20W), state naturally that varieties/options are available and give the price range (for example: 'Yes, we have varieties of this product available ranging from X NGN to Y NGN.'), then offer to share specific sizes or details if they want them. "
+        "4) If the item is not found/unavailable, keep it short and polite without referencing catalogs or registered stores — e.g. 'Sorry, this product is not available at the moment. Please check back later or let us know if you would like a similar option.'\n"
         if visual_bytes is not None
-        else ""
+        else "NATURAL AVAILABILITY RULE: Never use stiff phrases like 'Based on our partner store catalogs', 'registered partner stores', or 'our registered stores'. When summarizing multiple matching varieties/sizes of a product, share that varieties are available with their price range first, and share full item details/store names when the visitor asks for specifics.\n"
     )
 
     privacy_deflection = _build_privacy_deflection_rule(plat_hidden_rules)

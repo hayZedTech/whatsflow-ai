@@ -94,8 +94,8 @@ def _get_pool() -> ThreadedConnectionPool:
     global _pool
     if _pool is None:
         _pool = ThreadedConnectionPool(
-            minconn=1,
-            maxconn=20,
+            minconn=3,
+            maxconn=24,
             dsn=DB_URL,
             connect_timeout=10,
             keepalives=1,

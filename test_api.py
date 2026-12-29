@@ -5390,7 +5390,13 @@ def test_widget_jfif_webp_upload_cross_store_search_and_ui_controls():
         }],
     ), patch(
         "sales_agent.fetch_live_business_data",
-        return_value={"ok": True, "items": [{"name": "04 Bulb", "price": 9100, "stock": 0, "image_url": "https://cdn.example/bulb.jpg"}]},
+        return_value={
+            "ok": True,
+            "items": [
+                {"name": "04 Bulb", "price": 9100, "stock": 0, "image_url": "https://cdn.example/bulb.jpg"},
+                {"name": "5W Bulb", "price": 4500, "stock": 10, "image_url": "https://cdn.example/bulb5.jpg"},
+            ],
+        },
     ), patch(
         "sales_agent._visual_compare_product_candidates",
         return_value={"ok": True, "matched_product_name": "04 Bulb @ Jim Marof Automobile Hub (9100 NGN)", "confidence": "high"},
@@ -5399,6 +5405,8 @@ def test_widget_jfif_webp_upload_cross_store_search_and_ui_controls():
     assert out["found"] is True
     assert out["matched_stores"][0]["store_name"] == "Jim Marof Automobile Hub"
     assert out["matched_stores"][0]["products"][0]["name"] == "04 Bulb"
+    assert out["variety_count"] == 2
+    assert out["price_range"] == {"count": 2, "min_price": 4500.0, "max_price": 9100.0}
     assert out["visual_match"]["matched_product_name"] == "04 Bulb @ Jim Marof Automobile Hub (9100 NGN)"
 
     wjs = client.get("/embed/widget.js")

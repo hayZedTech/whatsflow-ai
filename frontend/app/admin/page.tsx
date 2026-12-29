@@ -4407,7 +4407,8 @@ export default function SuperAdminPage() {
             listUrl="/api/v1/admin/message-logs"
             deleteUrl="/api/v1/admin/message-logs/delete"
             title="WhatsFlow Platform Message Log"
-            subtitle="Direct messages and inquiries sent to WhatsFlow Platform AI via WhatsApp and Web Chatbox."
+            subtitle="Direct WhatsApp messages, Web Chatbox inquiries, and unresolved escalations across WhatsFlow Platform AI and connected workspaces."
+            showWorkspaceFilter
           />
         )}
         <footer className="pt-4 pb-2 text-center text-[11px] text-gray-500 dark:text-slate-400">

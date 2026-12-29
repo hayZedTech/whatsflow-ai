@@ -657,6 +657,14 @@ def _run_schema_ddl(conn) -> None:
         )
         cur.execute(
             """
+            UPDATE whatsflow_businesses
+            SET widget_key = 'wf_' || SUBSTRING(MD5(id::text || RANDOM()::text || NOW()::text), 1, 16)
+            WHERE COALESCE(is_platform_bot, FALSE) = TRUE
+              AND COALESCE(widget_key, '') = ''
+            """
+        )
+        cur.execute(
+            """
             CREATE TABLE IF NOT EXISTS whatsflow_admin_settings (
                 setting_key TEXT PRIMARY KEY,
                 setting_value JSONB NOT NULL DEFAULT '{}'::jsonb,
@@ -711,7 +719,7 @@ def _run_schema_ddl(conn) -> None:
         )
 
 
-CURRENT_SCHEMA_VERSION = "2026_12_29_c"
+CURRENT_SCHEMA_VERSION = "2026_12_29_d"
 
 
 def ensure_schema_updates() -> None:

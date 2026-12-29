@@ -22,6 +22,8 @@ export interface MessageLogItem {
   sender_name: string;
   media_url?: string | null;
   media_name?: string | null;
+  business_id?: number | null;
+  workspace_name?: string;
 }
 
 export interface UnresolvedEscalationItem {
@@ -34,6 +36,15 @@ export interface UnresolvedEscalationItem {
   target_phone: string;
   whatsapp_sent: boolean;
   created_at: string | null;
+  business_id?: number | null;
+  workspace_name?: string;
+}
+
+export interface WorkspaceScopeOption {
+  id: number;
+  name: string;
+  kind: string;
+  partner_slug?: string;
 }
 
 interface MessageLogPanelProps {
@@ -41,6 +52,7 @@ interface MessageLogPanelProps {
   deleteUrl: string;
   title?: string;
   subtitle?: string;
+  showWorkspaceFilter?: boolean;
 }
 
 const DATE_RANGES = [
@@ -97,12 +109,15 @@ export default function MessageLogPanel({
   deleteUrl,
   title = "Message Log",
   subtitle = "Review incoming WhatsApp messages, Web Chatbox inquiries, and unresolved escalations.",
+  showWorkspaceFilter = false,
 }: MessageLogPanelProps) {
   const [subTab, setSubTab] = useState<"whatsapp" | "chatbox" | "escalations">("whatsapp");
   const [dateRange, setDateRange] = useState<string>("last_14_days");
   const [messageType, setMessageType] = useState<string>("all");
   const [search, setSearch] = useState<string>("");
   const [debouncedSearch, setDebouncedSearch] = useState<string>("");
+  const [scope, setScope] = useState<string>("all");
+  const [workspaces, setWorkspaces] = useState<WorkspaceScopeOption[]>([]);
 
   const [items, setItems] = useState<MessageLogItem[]>([]);
   const [total, setTotal] = useState<number>(0);
@@ -119,43 +134,60 @@ export default function MessageLogPanel({
 
   const [escalations, setEscalations] = useState<UnresolvedEscalationItem[]>([]);
   const [loadingEsc, setLoadingEsc] = useState<boolean>(false);
+  const [selectedEscIds, setSelectedEscIds] = useState<number[]>([]);
+  const [escBusy, setEscBusy] = useState<boolean>(false);
 
   useEffect(() => {
     const t = setTimeout(() => setDebouncedSearch(search.trim()), 280);
     return () => clearTimeout(t);
   }, [search]);
 
+  const withScopeQuery = useCallback(
+    (baseUrl: string, extra?: Record<string, string>) => {
+      const qs = new URLSearchParams(extra || {});
+      if (showWorkspaceFilter) qs.set("scope", scope);
+      const qStr = qs.toString();
+      if (!qStr) return baseUrl;
+      return `${baseUrl}${baseUrl.includes("?") ? "&" : "?"}${qStr}`;
+    },
+    [showWorkspaceFilter, scope]
+  );
+
   const loadEscalations = useCallback(async () => {
     if (!listUrl) return;
     setLoadingEsc(true);
     try {
-      const res = await apiFetch(`${listUrl}/escalations`);
+      const res = await apiFetch(withScopeQuery(`${listUrl}/escalations`));
       const data = await res.json().catch(() => ({}));
-      if (res.ok) setEscalations(Array.isArray(data.items) ? data.items : []);
+      if (res.ok) {
+        setEscalations(Array.isArray(data.items) ? data.items : []);
+        setSelectedEscIds([]);
+      }
     } catch {
       // silent background count refresh
     } finally {
       setLoadingEsc(false);
     }
-  }, [listUrl]);
+  }, [listUrl, withScopeQuery]);
 
   const loadLogs = useCallback(async () => {
     if (!listUrl || subTab === "escalations") return;
     setLoading(true);
     try {
-      const qs = new URLSearchParams({
-        channel: subTab,
-        date_range: dateRange,
-        message_type: subTab === "whatsapp" ? messageType : "all",
-        search: debouncedSearch,
-        limit: "150",
-      });
-      const sep = listUrl.includes("?") ? "&" : "?";
-      const res = await apiFetch(`${listUrl}${sep}${qs.toString()}`);
+      const res = await apiFetch(
+        withScopeQuery(listUrl, {
+          channel: subTab,
+          date_range: dateRange,
+          message_type: subTab === "whatsapp" ? messageType : "all",
+          search: debouncedSearch,
+          limit: "150",
+        })
+      );
       const data = await res.json().catch(() => ({}));
       if (!res.ok) throw new Error(data.detail || "Could not load message logs.");
       setItems(Array.isArray(data.items) ? data.items : []);
       setTotal(Number(data.total || 0));
+      if (Array.isArray(data.workspaces)) setWorkspaces(data.workspaces);
       setSelectedIds([]);
     } catch (err) {
       emitPopupAlert({
@@ -166,7 +198,12 @@ export default function MessageLogPanel({
     } finally {
       setLoading(false);
     }
-  }, [listUrl, subTab, dateRange, messageType, debouncedSearch]);
+  }, [listUrl, subTab, dateRange, messageType, debouncedSearch, withScopeQuery]);
+
+  const handleRefreshAll = useCallback(() => {
+    void loadEscalations();
+    if (subTab !== "escalations") void loadLogs();
+  }, [loadEscalations, loadLogs, subTab]);
 
   useEffect(() => {
     void loadLogs();
@@ -187,7 +224,7 @@ export default function MessageLogPanel({
     if (!ids.length || deleting) return;
     setDeleting(true);
     try {
-      const res = await apiFetch(deleteUrl, {
+      const res = await apiFetch(withScopeQuery(deleteUrl), {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ message_ids: ids }),
@@ -239,6 +276,7 @@ export default function MessageLogPanel({
         body: JSON.stringify({
           question: teachQuestion.trim(),
           better_answer: teachAnswer.trim(),
+          business_id: detailItem?.business_id || undefined,
         }),
       });
       const data = await res.json().catch(() => ({}));
@@ -262,9 +300,10 @@ export default function MessageLogPanel({
 
   async function handleResolveEscalation(escId: number) {
     try {
-      const res = await apiFetch(`${listUrl}/escalations/${escId}/resolve`, { method: "POST" });
+      const res = await apiFetch(withScopeQuery(`${listUrl}/escalations/${escId}/resolve`), { method: "POST" });
       if (!res.ok) throw new Error("Failed resolving escalation.");
       setEscalations((prev) => prev.filter((e) => e.id !== escId));
+      setSelectedEscIds((prev) => prev.filter((id) => id !== escId));
       emitToastAlert({ variant: "success", title: "Resolved", message: "Escalation marked as resolved." });
     } catch (err) {
       emitPopupAlert({
@@ -277,9 +316,10 @@ export default function MessageLogPanel({
 
   async function handleDeleteEscalation(escId: number) {
     try {
-      const res = await apiFetch(`${listUrl}/escalations/${escId}`, { method: "DELETE" });
+      const res = await apiFetch(withScopeQuery(`${listUrl}/escalations/${escId}`), { method: "DELETE" });
       if (!res.ok) throw new Error("Failed deleting escalation.");
       setEscalations((prev) => prev.filter((e) => e.id !== escId));
+      setSelectedEscIds((prev) => prev.filter((id) => id !== escId));
       emitToastAlert({ variant: "success", title: "Deleted", message: "Escalation deleted." });
     } catch (err) {
       emitPopupAlert({
@@ -290,10 +330,55 @@ export default function MessageLogPanel({
     }
   }
 
+  async function handleBulkEscalations(
+    action: "resolve" | "delete",
+    ids: number[],
+    allUnresolved: boolean
+  ) {
+    if (escBusy) return;
+    setEscBusy(true);
+    try {
+      const res = await apiFetch(withScopeQuery(`${listUrl}/escalations/bulk`), {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          action,
+          escalation_ids: ids,
+          all_unresolved: allUnresolved,
+        }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(data.detail || `Could not ${action} escalations.`);
+      if (allUnresolved) {
+        setEscalations([]);
+        setSelectedEscIds([]);
+      } else {
+        const idSet = new Set(ids);
+        setEscalations((prev) => prev.filter((e) => !idSet.has(e.id)));
+        setSelectedEscIds((prev) => prev.filter((id) => !idSet.has(id)));
+      }
+      const affected = Number(data.affected_count || (allUnresolved ? escalations.length : ids.length));
+      emitToastAlert({
+        variant: "success",
+        title: action === "resolve" ? "Escalations Resolved" : "Escalations Deleted",
+        message: `${action === "resolve" ? "Marked" : "Deleted"} ${affected} escalation(s).`,
+      });
+    } catch (err) {
+      emitPopupAlert({
+        variant: "error",
+        title: "Bulk Action Failed",
+        message: err instanceof Error ? err.message : "Could not complete bulk escalation action.",
+      });
+    } finally {
+      setEscBusy(false);
+    }
+  }
+
   function handleExportCsv() {
     if (!items.length) return;
     const headers = [
       "ID",
+      ...(showWorkspaceFilter ? ["Workspace"] : []),
       "Channel",
       "Sender Name",
       "Phone / Session",
@@ -305,6 +390,7 @@ export default function MessageLogPanel({
     ];
     const rows = items.map((it) => [
       csvCell(it.id),
+      ...(showWorkspaceFilter ? [csvCell(it.workspace_name || "")] : []),
       csvCell(it.channel),
       csvCell(it.sender_name),
       csvCell(it.sender_phone || it.session_label),
@@ -333,6 +419,15 @@ export default function MessageLogPanel({
     setSelectedIds((prev) => (prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id]));
   }
 
+  const allEscSelected = escalations.length > 0 && selectedEscIds.length === escalations.length;
+  function toggleSelectAllEsc() {
+    if (allEscSelected) setSelectedEscIds([]);
+    else setSelectedEscIds(escalations.map((e) => e.id));
+  }
+  function toggleOneEsc(id: number) {
+    setSelectedEscIds((prev) => (prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id]));
+  }
+
   return (
     <div className="bg-white dark:bg-slate-900 rounded-2xl border border-gray-200 dark:border-slate-800 p-4 sm:p-5 space-y-4">
       <div className="flex flex-wrap items-start justify-between gap-3">
@@ -358,19 +453,29 @@ export default function MessageLogPanel({
           )}
           <button
             type="button"
-            onClick={() => {
-              if (subTab === "escalations") void loadEscalations();
-              else void loadLogs();
-            }}
+            onClick={handleRefreshAll}
             disabled={loading || loadingEsc}
-            className="px-3 py-1.5 rounded-xl bg-gray-100 dark:bg-slate-800 hover:bg-gray-200 dark:hover:bg-slate-700 text-xs font-bold text-gray-700 dark:text-slate-200 cursor-pointer disabled:opacity-60"
+            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-indigo-50 dark:bg-indigo-950/40 border border-indigo-200 dark:border-indigo-800 hover:bg-indigo-100 dark:hover:bg-indigo-900/50 text-xs font-extrabold text-indigo-700 dark:text-indigo-300 cursor-pointer disabled:opacity-60"
           >
-            {loading || loadingEsc ? "Refreshing..." : "Refresh"}
+            <svg
+              className={`w-3.5 h-3.5 ${loading || loadingEsc ? "animate-spin" : ""}`}
+              fill="none"
+              stroke="currentColor"
+              strokeWidth="2.2"
+              viewBox="0 0 24 24"
+            >
+              <path
+                strokeLinecap="round"
+                strokeLinejoin="round"
+                d="M4 4v5h.582m15.356 2A8.001 8.001 0 004.582 9m0 0H9m11 11v-5h-.581m0 0a8.003 8.003 0 01-15.357-2m15.357 2H15"
+              />
+            </svg>
+            <span>{loading || loadingEsc ? "Refreshing..." : "Refresh Table"}</span>
           </button>
         </div>
       </div>
 
-      {/* CHANNEL / ESCALATIONS SUB-TABS */}
+      {/* CHANNEL / ESCALATIONS SUB-TABS & WORKSPACE FILTER */}
       <div className="flex flex-wrap items-center justify-between gap-3 border-b border-gray-100 dark:border-slate-800 pb-3">
         <div className="inline-flex flex-wrap rounded-xl bg-gray-100 dark:bg-slate-800 p-1 gap-1">
           <button
@@ -413,20 +518,45 @@ export default function MessageLogPanel({
           </button>
         </div>
 
-        {subTab !== "escalations" && selectedIds.length > 0 && (
-          <button
-            type="button"
-            disabled={deleting}
-            onClick={() => requestDelete(selectedIds, `${selectedIds.length} selected message(s)`)}
-            className="px-3 py-1.5 rounded-xl bg-rose-600 hover:bg-rose-700 text-white text-xs font-extrabold cursor-pointer disabled:opacity-60"
-          >
-            <ButtonLoader
-              busy={deleting}
-              busyText="Deleting..."
-              idleText={`Delete Selected (${selectedIds.length})`}
-            />
-          </button>
-        )}
+        <div className="flex flex-wrap items-center gap-2">
+          {showWorkspaceFilter && (
+            <select
+              value={scope}
+              onChange={(e) => {
+                setScope(e.target.value);
+                setSelectedIds([]);
+                setSelectedEscIds([]);
+              }}
+              aria-label="Filter by workspace"
+              className="bg-gray-50 dark:bg-slate-800 border border-gray-300 dark:border-slate-700 rounded-xl px-2.5 py-1.5 text-xs font-bold text-gray-800 dark:text-slate-100 max-w-[230px]"
+            >
+              <option value="all">All Workspaces (Platform &amp; Partners)</option>
+              <option value="direct">WhatsFlow Platform AI (Direct)</option>
+              {workspaces
+                .filter((w) => w.kind !== "platform")
+                .map((w) => (
+                  <option key={w.id} value={String(w.id)}>
+                    {w.name}
+                  </option>
+                ))}
+            </select>
+          )}
+
+          {subTab !== "escalations" && selectedIds.length > 0 && (
+            <button
+              type="button"
+              disabled={deleting}
+              onClick={() => requestDelete(selectedIds, `${selectedIds.length} selected message(s)`)}
+              className="px-3 py-1.5 rounded-xl bg-rose-600 hover:bg-rose-700 text-white text-xs font-extrabold cursor-pointer disabled:opacity-60"
+            >
+              <ButtonLoader
+                busy={deleting}
+                busyText="Deleting..."
+                idleText={`Delete Selected (${selectedIds.length})`}
+              />
+            </button>
+          )}
+        </div>
       </div>
 
       {subTab === "escalations" ? (
@@ -439,67 +569,182 @@ export default function MessageLogPanel({
             No unresolved escalations right now.
           </div>
         ) : (
-          <div className="overflow-x-auto rounded-xl border border-gray-200 dark:border-slate-800">
-            <table className="w-full text-left text-xs">
-              <thead className="bg-gray-50 dark:bg-slate-800/80 text-[11px] font-bold uppercase text-gray-500 dark:text-slate-400">
-                <tr>
-                  <th className="py-2.5 px-3">Customer / Contact</th>
-                  <th className="py-2.5 px-3">Stage</th>
-                  <th className="py-2.5 px-3">Question &amp; Summary</th>
-                  <th className="py-2.5 px-3 whitespace-nowrap">Time</th>
-                  <th className="py-2.5 px-3 text-right">Actions</th>
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-gray-100 dark:divide-slate-800">
-                {escalations.map((esc) => (
-                  <tr key={esc.id} className="hover:bg-gray-50/70 dark:hover:bg-slate-800/40">
-                    <td className="py-2.5 px-3 align-top font-mono font-bold text-gray-900 dark:text-white">
-                      {esc.customer_phone}
-                    </td>
-                    <td className="py-2.5 px-3 align-top whitespace-nowrap">
-                      <span className="px-2 py-0.5 rounded-full text-[10px] font-extrabold bg-amber-100 text-amber-900 dark:bg-amber-900/40 dark:text-amber-200">
-                        {esc.stage_label || esc.stage}
-                      </span>
-                    </td>
-                    <td className="py-2.5 px-3 align-top max-w-md space-y-1">
-                      {esc.question && (
-                        <div className="font-semibold text-gray-900 dark:text-slate-100">{esc.question}</div>
-                      )}
-                      {esc.summary && (
-                        <div className="text-[11px] text-gray-500 dark:text-slate-400">{esc.summary}</div>
-                      )}
-                    </td>
-                    <td className="py-2.5 px-3 align-top whitespace-nowrap text-[11px] text-gray-500 dark:text-slate-400">
-                      {formatLogTime(esc.created_at)}
-                    </td>
-                    <td className="py-2.5 px-3 align-top text-right whitespace-nowrap space-x-1.5">
-                      <button
-                        type="button"
-                        onClick={() => void handleResolveEscalation(esc.id)}
-                        className="px-2.5 py-1 rounded-lg bg-emerald-50 dark:bg-emerald-950/30 text-emerald-700 dark:text-emerald-300 text-[11px] font-bold cursor-pointer"
-                      >
-                        Mark Resolved
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() =>
-                          setConfirmDialog({
-                            variant: "danger",
-                            title: "Delete Escalation?",
-                            message: "Remove this escalation entry permanently?",
-                            confirmLabel: "Delete",
-                            onConfirm: async () => handleDeleteEscalation(esc.id),
-                          })
-                        }
-                        className="px-2.5 py-1 rounded-lg bg-rose-50 dark:bg-rose-950/30 text-rose-600 dark:text-rose-300 text-[11px] font-bold cursor-pointer"
-                      >
-                        Delete
-                      </button>
-                    </td>
+          <div className="space-y-2.5">
+            <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl bg-amber-50/70 dark:bg-amber-950/20 border border-amber-200 dark:border-amber-900/50 px-3 py-2">
+              <label className="inline-flex items-center gap-2 text-xs font-bold text-gray-800 dark:text-slate-100 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={allEscSelected}
+                  onChange={toggleSelectAllEsc}
+                  className="rounded"
+                />
+                <span>
+                  {allEscSelected
+                    ? `All Selected (${escalations.length})`
+                    : `Select All (${escalations.length})`}
+                </span>
+              </label>
+
+              <div className="flex flex-wrap items-center gap-2">
+                {selectedEscIds.length > 0 && (
+                  <>
+                    <button
+                      type="button"
+                      disabled={escBusy}
+                      onClick={() => void handleBulkEscalations("resolve", selectedEscIds, false)}
+                      className="px-3 py-1 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-[11px] font-extrabold cursor-pointer disabled:opacity-60"
+                    >
+                      Mark Selected Resolved ({selectedEscIds.length})
+                    </button>
+                    <button
+                      type="button"
+                      disabled={escBusy}
+                      onClick={() =>
+                        setConfirmDialog({
+                          variant: "danger",
+                          title: `Delete ${selectedEscIds.length} Escalation(s)?`,
+                          message: "Remove the selected escalation entries permanently?",
+                          confirmLabel: `Delete ${selectedEscIds.length}`,
+                          onConfirm: async () =>
+                            handleBulkEscalations("delete", selectedEscIds, false),
+                        })
+                      }
+                      className="px-3 py-1 rounded-lg bg-rose-600 hover:bg-rose-700 text-white text-[11px] font-extrabold cursor-pointer disabled:opacity-60"
+                    >
+                      Delete Selected ({selectedEscIds.length})
+                    </button>
+                  </>
+                )}
+                <button
+                  type="button"
+                  disabled={escBusy}
+                  onClick={() =>
+                    setConfirmDialog({
+                      variant: "info",
+                      title: "Mark All Escalations as Resolved?",
+                      message: `Mark all ${escalations.length} unresolved escalation(s) as resolved?`,
+                      confirmLabel: "Mark All Resolved",
+                      onConfirm: async () => handleBulkEscalations("resolve", [], true),
+                    })
+                  }
+                  className="px-3 py-1 rounded-lg bg-emerald-100 dark:bg-emerald-950/40 text-emerald-800 dark:text-emerald-200 text-[11px] font-extrabold cursor-pointer disabled:opacity-60"
+                >
+                  Mark All Resolved
+                </button>
+                <button
+                  type="button"
+                  disabled={escBusy}
+                  onClick={() =>
+                    setConfirmDialog({
+                      variant: "danger",
+                      title: "Delete All Unresolved Escalations?",
+                      message: `Permanently delete all ${escalations.length} unresolved escalation(s)?`,
+                      confirmLabel: "Delete All",
+                      onConfirm: async () => handleBulkEscalations("delete", [], true),
+                    })
+                  }
+                  className="px-3 py-1 rounded-lg bg-rose-100 dark:bg-rose-950/40 text-rose-700 dark:text-rose-200 text-[11px] font-extrabold cursor-pointer disabled:opacity-60"
+                >
+                  Delete All
+                </button>
+              </div>
+            </div>
+
+            <div className="overflow-x-auto rounded-xl border border-gray-200 dark:border-slate-800">
+              <table className="w-full text-left text-xs">
+                <thead className="bg-gray-50 dark:bg-slate-800/80 text-[11px] font-bold uppercase text-gray-500 dark:text-slate-400">
+                  <tr>
+                    <th className="py-2.5 px-3 w-8">
+                      <input
+                        type="checkbox"
+                        checked={allEscSelected}
+                        onChange={toggleSelectAllEsc}
+                        className="rounded"
+                      />
+                    </th>
+                    <th className="py-2.5 px-3">Customer / Contact</th>
+                    <th className="py-2.5 px-3">Stage</th>
+                    <th className="py-2.5 px-3">Question &amp; Summary</th>
+                    <th className="py-2.5 px-3 whitespace-nowrap">Time</th>
+                    <th className="py-2.5 px-3 text-right">Actions</th>
                   </tr>
-                ))}
-              </tbody>
-            </table>
+                </thead>
+                <tbody className="divide-y divide-gray-100 dark:divide-slate-800">
+                  {escalations.map((esc) => {
+                    const escChecked = selectedEscIds.includes(esc.id);
+                    return (
+                      <tr
+                        key={esc.id}
+                        className={
+                          escChecked
+                            ? "bg-amber-50/50 dark:bg-amber-950/20"
+                            : "hover:bg-gray-50/70 dark:hover:bg-slate-800/40"
+                        }
+                      >
+                        <td className="py-2.5 px-3 align-top">
+                          <input
+                            type="checkbox"
+                            checked={escChecked}
+                            onChange={() => toggleOneEsc(esc.id)}
+                            className="rounded mt-0.5"
+                          />
+                        </td>
+                        <td className="py-2.5 px-3 align-top font-mono font-bold text-gray-900 dark:text-white">
+                          <div>{esc.customer_phone}</div>
+                          {showWorkspaceFilter && esc.workspace_name && (
+                            <span className="mt-1 inline-block font-sans px-2 py-0.5 rounded-full text-[10px] font-bold bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300">
+                              {esc.workspace_name}
+                            </span>
+                          )}
+                        </td>
+                        <td className="py-2.5 px-3 align-top whitespace-nowrap">
+                          <span className="px-2 py-0.5 rounded-full text-[10px] font-extrabold bg-amber-100 text-amber-900 dark:bg-amber-900/40 dark:text-amber-200">
+                            {esc.stage_label || esc.stage}
+                          </span>
+                        </td>
+                        <td className="py-2.5 px-3 align-top max-w-md space-y-1">
+                          {esc.question && (
+                            <div className="font-semibold text-gray-900 dark:text-slate-100">{esc.question}</div>
+                          )}
+                          {esc.summary && (
+                            <div className="text-[11px] text-gray-500 dark:text-slate-400">{esc.summary}</div>
+                          )}
+                        </td>
+                        <td className="py-2.5 px-3 align-top whitespace-nowrap text-[11px] text-gray-500 dark:text-slate-400">
+                          {formatLogTime(esc.created_at)}
+                        </td>
+                        <td className="py-2.5 px-3 align-top text-right whitespace-nowrap space-x-1.5">
+                          <button
+                            type="button"
+                            disabled={escBusy}
+                            onClick={() => void handleResolveEscalation(esc.id)}
+                            className="px-2.5 py-1 rounded-lg bg-emerald-50 dark:bg-emerald-950/30 text-emerald-700 dark:text-emerald-300 text-[11px] font-bold cursor-pointer disabled:opacity-50"
+                          >
+                            Mark Resolved
+                          </button>
+                          <button
+                            type="button"
+                            disabled={escBusy}
+                            onClick={() =>
+                              setConfirmDialog({
+                                variant: "danger",
+                                title: "Delete Escalation?",
+                                message: "Remove this escalation entry permanently?",
+                                confirmLabel: "Delete",
+                                onConfirm: async () => handleDeleteEscalation(esc.id),
+                              })
+                            }
+                            className="px-2.5 py-1 rounded-lg bg-rose-50 dark:bg-rose-950/30 text-rose-600 dark:text-rose-300 text-[11px] font-bold cursor-pointer disabled:opacity-50"
+                          >
+                            Delete
+                          </button>
+                        </td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+            </div>
           </div>
         )
       ) : (
@@ -609,8 +854,15 @@ export default function MessageLogPanel({
                             />
                           </td>
                           <td className="py-2.5 px-3 align-middle min-w-[150px]">
-                            <div className="font-bold text-gray-900 dark:text-white">
-                              {item.sender_name}
+                            <div className="flex flex-wrap items-center gap-1.5">
+                              <span className="font-bold text-gray-900 dark:text-white">
+                                {item.sender_name}
+                              </span>
+                              {showWorkspaceFilter && item.workspace_name && (
+                                <span className="px-1.5 py-0.5 rounded-full bg-slate-100 dark:bg-slate-800 text-[10px] font-bold text-slate-600 dark:text-slate-300">
+                                  {item.workspace_name}
+                                </span>
+                              )}
                             </div>
                             {subTab === "whatsapp" && item.sender_phone ? (
                               <div className="text-[11px] text-gray-500 dark:text-slate-400 font-mono">
@@ -715,8 +967,15 @@ export default function MessageLogPanel({
                             className="rounded mt-0.5 shrink-0"
                           />
                           <div className="min-w-0">
-                            <div className="text-xs font-extrabold text-gray-900 dark:text-white truncate">
-                              {item.sender_name}
+                            <div className="flex flex-wrap items-center gap-1">
+                              <span className="text-xs font-extrabold text-gray-900 dark:text-white truncate">
+                                {item.sender_name}
+                              </span>
+                              {showWorkspaceFilter && item.workspace_name && (
+                                <span className="px-1.5 py-0.5 rounded-full bg-slate-200/80 dark:bg-slate-700 text-[9px] font-bold text-slate-700 dark:text-slate-200">
+                                  {item.workspace_name}
+                                </span>
+                              )}
                             </div>
                             {subTab === "whatsapp" && item.sender_phone ? (
                               <div className="text-[11px] text-gray-500 dark:text-slate-400 font-mono">
@@ -930,7 +1189,7 @@ export default function MessageLogPanel({
 
       <ConfirmAlertModal
         dialog={confirmDialog}
-        busy={deleting}
+        busy={deleting || escBusy}
         onClose={() => setConfirmDialog(null)}
         onConfirm={async () => {
           if (!confirmDialog) return;

@@ -5637,3 +5637,174 @@ def test_visual_mismatch_gating_and_lighting_category_search():
     assert bulb_exact_out["found"] is True
     assert bulb_exact_out["exact_visual_match_price"] == "9,100 NGN"
     assert bulb_exact_out["matched_stores"][0]["products"][0]["name"] == "04 Bulb"
+
+
+def test_whatsapp_picker_turn_logged_admin_scope_and_bulk_escalations():
+    """Verify picker WhatsApp turns log cleanly, admin message-logs support scope filtering, and bulk escalation endpoints work."""
+    from datetime import datetime, timezone
+    from unittest.mock import patch
+    from fastapi.testclient import TestClient
+    import api
+    import auth
+
+    app = api.app
+    client = TestClient(app)
+
+    # 1) Meta webhook picker_prompt also logs the incoming message + picker reply turn
+    logged_turns: list[dict] = []
+
+    def _fake_picker_save(biz_id, phone, user_txt, bot_txt, **kwargs):
+        logged_turns.append({
+            "business_id": biz_id,
+            "phone": phone,
+            "user_text": user_txt,
+            "reply": bot_txt,
+            **kwargs,
+        })
+
+    class _PickerFakeCur:
+        def execute(self, sql, params=None):
+            return None
+
+        def fetchone(self):
+            return (138, True, "active", True, "")
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return False
+
+    class _PickerFakeConn:
+        def cursor(self):
+            return _PickerFakeCur()
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return False
+
+    wa_payload = {
+        "entry": [{
+            "changes": [{
+                "value": {
+                    "metadata": {"phone_number_id": "1555260094339049"},
+                    "contacts": [{"wa_id": "2348072178062", "profile": {"name": "Azeez"}}],
+                    "messages": [{"id": "wamid.picker_test_1", "from": "2348072178062", "type": "text", "text": {"body": "Hi"}}],
+                }
+            }]
+        }]
+    }
+    with patch("api._verify_meta_signature"), \
+         patch("api._claim_webhook_message_id", return_value=True), \
+         patch("api.get_conn", return_value=_PickerFakeConn()), \
+         patch("api._resolve_inbound_whatsapp_route", return_value=(138, "Choose 1 or 2", None, None)), \
+         patch("api.send_whatsapp_cloud_reply") as mock_send_wa, \
+         patch("api.save_conversation_turn", side_effect=_fake_picker_save), \
+         patch("api.publish_business_event"):
+        w_res = client.post("/webhook/whatsapp", json=wa_payload)
+    assert w_res.status_code == 200
+    assert w_res.json()["status"] == "store_picker_sent"
+    assert mock_send_wa.called
+    assert len(logged_turns) == 1
+    assert logged_turns[0]["business_id"] == 138
+    assert logged_turns[0]["user_text"] == "Hi"
+    assert logged_turns[0]["reply"] == "Choose 1 or 2"
+    assert logged_turns[0]["channel"] == "whatsapp"
+
+    # 2) Admin message-logs scope filtering & bulk escalations
+    now_dt = datetime(2026, 12, 29, 13, 30, tzinfo=timezone.utc)
+    seen_sql: list[tuple[str, object]] = []
+
+    class _AdminLogCur:
+        def __init__(self):
+            self._rows = []
+            self._one = None
+
+        def execute(self, sql, params=None):
+            s = " ".join(str(sql).split())
+            seen_sql.append((s, params))
+            self._rows = []
+            self._one = None
+            if "FROM whatsflow_businesses b" in s and "ORDER BY" in s:
+                self._rows = [
+                    (138, "WhatsFlow Platform AI", True, ""),
+                    (26, "Qidvent Platform AI", True, "qidvent"),
+                ]
+            elif "SELECT COUNT(*) FROM whatsflow_messages" in s:
+                self._one = (2,)
+            elif "FROM whatsflow_messages m" in s:
+                self._rows = [
+                    (1032, "chatbox:abc", "user", "View plans", now_dt, "chatbox", "text", "Chatbox Visitor", "", "", 26, "Qidvent Platform AI"),
+                    (1033, "chatbox:abc", "assistant", "Plans listed...", now_dt, "chatbox", "text", "Chatbox Visitor", "", "", 26, "Qidvent Platform AI"),
+                ]
+            elif "UPDATE whatsflow_messages" in s:
+                self._rows = [("",), ("",)]
+            elif "FROM whatsflow_escalations e" in s:
+                self._rows = [
+                    (13, "+2347014739690", "developer_inquiry", "Developer Inquiry", "Q", "Sum", "", True, now_dt, 138, "WhatsFlow Platform AI"),
+                ]
+            elif "UPDATE whatsflow_escalations SET resolved = TRUE" in s or "DELETE FROM whatsflow_escalations" in s:
+                self._rows = [(13,), (12,)]
+
+        def fetchall(self):
+            return self._rows
+
+        def fetchone(self):
+            return self._one
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return False
+
+    class _AdminLogConn:
+        def cursor(self):
+            return _AdminLogCur()
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return False
+
+    app.dependency_overrides[auth.require_super_admin] = lambda: {"role": "super_admin", "user_id": 1}
+    app.dependency_overrides[api.require_business_access] = lambda: None
+    try:
+        with patch("api.ensure_schema_updates"), patch("api.get_conn", return_value=_AdminLogConn()):
+            r_all = client.get("/api/v1/admin/message-logs?channel=chatbox&scope=all")
+            assert r_all.status_code == 200
+            body_all = r_all.json()
+            assert body_all["scope"] == "all"
+            assert len(body_all["workspaces"]) == 2
+            assert body_all["items"][0]["workspace_name"] == "Qidvent Platform AI"
+
+            r_dir = client.get("/api/v1/admin/message-logs?channel=whatsapp&scope=direct")
+            assert r_dir.status_code == 200
+            assert r_dir.json()["scope"] == "direct"
+
+            r_del = client.post("/api/v1/admin/message-logs/delete?scope=all", json={"message_ids": [1032, 1033]})
+            assert r_del.status_code == 200 and r_del.json()["deleted_count"] == 2
+
+            r_esc = client.get("/api/v1/admin/message-logs/escalations?scope=all")
+            assert r_esc.status_code == 200
+            assert r_esc.json()["items"][0]["workspace_name"] == "WhatsFlow Platform AI"
+
+            r_bulk_res = client.post(
+                "/api/v1/admin/message-logs/escalations/bulk?scope=all",
+                json={"action": "resolve", "all_unresolved": True},
+            )
+            assert r_bulk_res.status_code == 200
+            assert r_bulk_res.json()["ok"] is True
+            assert r_bulk_res.json()["affected_count"] == 2
+
+            r_store_bulk_del = client.post(
+                "/api/v1/businesses/39/message-logs/escalations/bulk",
+                json={"action": "delete", "escalation_ids": [12, 13]},
+            )
+            assert r_store_bulk_del.status_code == 200
+            assert r_store_bulk_del.json()["affected_count"] == 2
+    finally:
+        app.dependency_overrides.clear()

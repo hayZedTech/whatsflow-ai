@@ -63,6 +63,7 @@ from sales_agent import (
     normalize_synced_role,
     resolve_live_sources,
     resolve_unified_assistant_name,
+    save_conversation_turn,
     save_message,
     summarize_voice_call,
     synthesize_gemini_speech,
@@ -356,6 +357,12 @@ class ResetPasswordRequest(BaseModel):
 
 class MessageLogDeleteRequest(BaseModel):
     message_ids: list[int] = Field(..., min_length=1)
+
+
+class BulkEscalationActionRequest(BaseModel):
+    action: Literal["resolve", "delete"]
+    escalation_ids: list[int] = Field(default_factory=list)
+    all_unresolved: bool = False
 
 
 class AccountProfileUpdateRequest(BaseModel):
@@ -10438,7 +10445,7 @@ def restore_single_message(business_id: int, message_id: int) -> dict:
 
 def _query_message_logs(
     cur,
-    business_id: int,
+    business_ids: int | list[int],
     channel: str = "whatsapp",
     date_range: str = "last_14_days",
     message_type: str = "all",
@@ -10450,13 +10457,16 @@ def _query_message_logs(
     clean_range = (date_range or "last_14_days").strip().lower()
     clean_type = (message_type or "all").strip().lower()
     clean_q = (search or "").strip()
+    id_list = [int(business_ids)] if isinstance(business_ids, int) else [int(x) for x in business_ids if int(x) > 0]
+    if not id_list:
+        return {"items": [], "total": 0, "channel": clean_chan, "date_range": clean_range}
 
     where_parts = [
-        "m.business_id = %s",
+        "m.business_id = ANY(%s)",
         "m.deleted_at IS NULL",
         "COALESCE(m.channel, 'whatsapp') = %s",
     ]
-    params: list = [business_id, clean_chan]
+    params: list = [id_list, clean_chan]
 
     if clean_range == "today":
         where_parts.append("(m.created_at AT TIME ZONE 'Africa/Lagos')::date = (NOW() AT TIME ZONE 'Africa/Lagos')::date")
@@ -10504,8 +10514,11 @@ def _query_message_logs(
                    )
                END AS resolved_sender_name,
                COALESCE(m.media_url, ''),
-               COALESCE(m.media_name, '')
+               COALESCE(m.media_name, ''),
+               m.business_id,
+               COALESCE(b.name, '')
         FROM whatsflow_messages m
+        LEFT JOIN whatsflow_businesses b ON b.id = m.business_id
         WHERE {where_sql}
         ORDER BY m.created_at DESC, m.id DESC
         LIMIT %s OFFSET %s
@@ -10530,23 +10543,26 @@ def _query_message_logs(
                 "sender_name": r[7] or ("Chatbox Visitor" if is_chatbox else "WhatsApp User"),
                 "media_url": r[8] or None,
                 "media_name": r[9] or None,
+                "business_id": int(r[10]) if len(r) > 10 and r[10] is not None else None,
+                "workspace_name": (r[11] or "").strip() if len(r) > 11 else "",
             }
         )
     return {"items": items, "total": total, "channel": clean_chan, "date_range": clean_range}
 
 
-def _delete_message_logs(cur, business_id: int, message_ids: list[int]) -> int:
+def _delete_message_logs(cur, business_ids: int | list[int], message_ids: list[int]) -> int:
     clean_ids = [int(mid) for mid in message_ids if int(mid) > 0]
-    if not clean_ids:
+    id_list = [int(business_ids)] if isinstance(business_ids, int) else [int(x) for x in business_ids if int(x) > 0]
+    if not clean_ids or not id_list:
         return 0
     cur.execute(
         """
         UPDATE whatsflow_messages
         SET deleted_at = NOW()
-        WHERE business_id = %s AND id = ANY(%s) AND deleted_at IS NULL
+        WHERE business_id = ANY(%s) AND id = ANY(%s) AND deleted_at IS NULL
         RETURNING COALESCE(media_url, '')
         """,
-        (business_id, clean_ids),
+        (id_list, clean_ids),
     )
     rows = cur.fetchall() or []
     if not os.getenv("PYTEST_CURRENT_TEST"):
@@ -10554,6 +10570,49 @@ def _delete_message_logs(cur, business_id: int, message_ids: list[int]) -> int:
             if (m_url or "").strip():
                 delete_from_cloudinary(m_url.strip())
     return len(rows)
+
+
+def _resolve_admin_log_scope(cur, scope: str = "all") -> tuple[str, list[int], list[dict]]:
+    """Resolve dynamic Super Admin message-log/escalation scope and list registered workspaces."""
+    clean_scope = (scope or "all").strip().lower() or "all"
+    cur.execute(
+        """
+        SELECT b.id, b.name, COALESCE(b.is_platform_bot, FALSE), COALESCE(b.partner_slug, '')
+        FROM whatsflow_businesses b
+        ORDER BY COALESCE(b.is_platform_bot, FALSE) DESC,
+                 (COALESCE(b.partner_slug, '') = '') DESC,
+                 b.id ASC
+        LIMIT 200
+        """
+    )
+    rows = cur.fetchall() or []
+    workspaces: list[dict] = []
+    direct_id: int | None = None
+    for bid, bname, is_plat, p_slug in rows:
+        kind = "platform" if (is_plat and not (p_slug or "").strip()) else ("partner_platform" if is_plat else "store")
+        if kind == "platform" and direct_id is None:
+            direct_id = int(bid)
+        workspaces.append(
+            {
+                "id": int(bid),
+                "name": (bname or f"Workspace #{bid}").strip(),
+                "kind": kind,
+                "partner_slug": (p_slug or "").strip(),
+            }
+        )
+    if direct_id is None:
+        plat_ws = next((w for w in workspaces if w["kind"] in ("platform", "partner_platform")), None)
+        if plat_ws:
+            direct_id = plat_ws["id"]
+
+    all_ids = [w["id"] for w in workspaces]
+    if clean_scope in ("direct", "platform"):
+        return ("direct", [direct_id] if direct_id is not None else [], workspaces)
+    if clean_scope.isdigit():
+        target_id = int(clean_scope)
+        if target_id in all_ids:
+            return (str(target_id), [target_id], workspaces)
+    return ("all", all_ids, workspaces)
 
 
 @app.get("/api/v1/businesses/{business_id}/message-logs", tags=["Message Logs"], dependencies=[Depends(require_business_access)])
@@ -10621,47 +10680,37 @@ def list_admin_message_logs(
     date_range: str = Query(default="last_14_days"),
     message_type: str = Query(default="all"),
     search: str = Query(default=""),
+    scope: str = Query(default="all"),
     limit: int = Query(default=120),
     offset: int = Query(default=0),
 ) -> dict:
     ensure_schema_updates()
     with get_conn() as conn, conn.cursor() as cur:
-        cur.execute(
-            """
-            SELECT id FROM whatsflow_businesses
-            WHERE COALESCE(is_platform_bot, FALSE) = TRUE
-            ORDER BY (COALESCE(partner_slug, '') = '') DESC, id ASC
-            LIMIT 1
-            """
-        )
-        p_row = cur.fetchone()
-        if not p_row:
-            return {"items": [], "total": 0, "channel": channel, "date_range": date_range}
-        return _query_message_logs(cur, int(p_row[0]), channel, date_range, message_type, search, limit, offset)
+        active_scope, id_list, workspaces = _resolve_admin_log_scope(cur, scope)
+        if not id_list:
+            return {"items": [], "total": 0, "channel": channel, "date_range": date_range, "scope": active_scope, "workspaces": workspaces}
+        data = _query_message_logs(cur, id_list, channel, date_range, message_type, search, limit, offset)
+        return {**data, "scope": active_scope, "workspaces": workspaces}
 
 
 @app.post("/api/v1/admin/message-logs/delete", tags=["Message Logs"], dependencies=[Depends(auth.require_super_admin)])
-def delete_admin_message_logs(payload: MessageLogDeleteRequest) -> dict:
+def delete_admin_message_logs(
+    payload: MessageLogDeleteRequest,
+    scope: str = Query(default="all"),
+) -> dict:
     ensure_schema_updates()
     with get_conn() as conn, conn.cursor() as cur:
-        cur.execute(
-            """
-            SELECT id FROM whatsflow_businesses
-            WHERE COALESCE(is_platform_bot, FALSE) = TRUE
-            ORDER BY (COALESCE(partner_slug, '') = '') DESC, id ASC
-            LIMIT 1
-            """
-        )
-        p_row = cur.fetchone()
-        if not p_row:
+        _active_scope, id_list, _ws = _resolve_admin_log_scope(cur, scope)
+        if not id_list:
             return {"ok": True, "deleted_count": 0}
-        deleted_count = _delete_message_logs(cur, int(p_row[0]), payload.message_ids)
+        deleted_count = _delete_message_logs(cur, id_list, payload.message_ids)
     return {"ok": True, "deleted_count": deleted_count}
 
 
 class TeachAiFromLogRequest(BaseModel):
     question: str = Field(..., min_length=2, max_length=1000)
     better_answer: str = Field(..., min_length=2, max_length=2500)
+    business_id: Optional[int] = None
 
 
 def _teach_ai_from_log_entry(business_id: int, question: str, better_answer: str) -> dict:
@@ -10670,18 +10719,22 @@ def _teach_ai_from_log_entry(business_id: int, question: str, better_answer: str
     return {"ok": True, "chunks_indexed": res.get("chunks_indexed", 1)}
 
 
-def _query_unresolved_escalations(cur, business_id: int) -> list[dict]:
+def _query_unresolved_escalations(cur, business_ids: int | list[int]) -> list[dict]:
+    id_list = [int(business_ids)] if isinstance(business_ids, int) else [int(x) for x in business_ids if int(x) > 0]
+    if not id_list:
+        return []
     cur.execute(
         """
-        SELECT id, customer_phone, stage, COALESCE(stage_label, stage), COALESCE(question, ''),
-               COALESCE(summary, ''), COALESCE(target_phone, ''), COALESCE(whatsapp_sent, FALSE),
-               created_at
-        FROM whatsflow_escalations
-        WHERE business_id = %s AND COALESCE(resolved, FALSE) = FALSE
-        ORDER BY created_at DESC, id DESC
+        SELECT e.id, e.customer_phone, e.stage, COALESCE(e.stage_label, e.stage), COALESCE(e.question, ''),
+               COALESCE(e.summary, ''), COALESCE(e.target_phone, ''), COALESCE(e.whatsapp_sent, FALSE),
+               e.created_at, e.business_id, COALESCE(b.name, '')
+        FROM whatsflow_escalations e
+        LEFT JOIN whatsflow_businesses b ON b.id = e.business_id
+        WHERE e.business_id = ANY(%s) AND COALESCE(e.resolved, FALSE) = FALSE
+        ORDER BY e.created_at DESC, e.id DESC
         LIMIT 120
         """,
-        (business_id,),
+        (id_list,),
     )
     rows = cur.fetchall() or []
     return [
@@ -10695,9 +10748,50 @@ def _query_unresolved_escalations(cur, business_id: int) -> list[dict]:
             "target_phone": r[6],
             "whatsapp_sent": bool(r[7]),
             "created_at": r[8].isoformat() if r[8] else None,
+            "business_id": int(r[9]) if len(r) > 9 and r[9] is not None else None,
+            "workspace_name": (r[10] or "").strip() if len(r) > 10 else "",
         }
         for r in rows
     ]
+
+
+def _bulk_escalations_action(
+    cur,
+    business_ids: int | list[int],
+    escalation_ids: list[int],
+    action: str,
+    all_unresolved: bool = False,
+) -> int:
+    """Resolve or delete selected or all unresolved escalations within authorized workspace IDs."""
+    id_list = [int(business_ids)] if isinstance(business_ids, int) else [int(x) for x in business_ids if int(x) > 0]
+    if not id_list:
+        return 0
+    clean_esc_ids = [int(eid) for eid in escalation_ids if int(eid) > 0]
+    if not all_unresolved and not clean_esc_ids:
+        return 0
+    if action == "resolve":
+        if all_unresolved:
+            cur.execute(
+                "UPDATE whatsflow_escalations SET resolved = TRUE WHERE business_id = ANY(%s) AND COALESCE(resolved, FALSE) = FALSE RETURNING id",
+                (id_list,),
+            )
+        else:
+            cur.execute(
+                "UPDATE whatsflow_escalations SET resolved = TRUE WHERE business_id = ANY(%s) AND id = ANY(%s) AND COALESCE(resolved, FALSE) = FALSE RETURNING id",
+                (id_list, clean_esc_ids),
+            )
+    else:
+        if all_unresolved:
+            cur.execute(
+                "DELETE FROM whatsflow_escalations WHERE business_id = ANY(%s) AND COALESCE(resolved, FALSE) = FALSE RETURNING id",
+                (id_list,),
+            )
+        else:
+            cur.execute(
+                "DELETE FROM whatsflow_escalations WHERE business_id = ANY(%s) AND id = ANY(%s) RETURNING id",
+                (id_list, clean_esc_ids),
+            )
+    return len(cur.fetchall() or [])
 
 
 @app.post("/api/v1/businesses/{business_id}/message-logs/teach", tags=["Message Logs"], dependencies=[Depends(require_business_access)])
@@ -10732,6 +10826,14 @@ def delete_store_escalation_from_log(business_id: int, esc_id: int) -> dict:
         if not cur.fetchone():
             raise HTTPException(status_code=404, detail="Escalation not found.")
     return {"ok": True, "deleted_id": esc_id}
+
+
+@app.post("/api/v1/businesses/{business_id}/message-logs/escalations/bulk", tags=["Message Logs"], dependencies=[Depends(require_business_access)])
+def bulk_store_escalations_from_log(business_id: int, payload: BulkEscalationActionRequest) -> dict:
+    ensure_schema_updates()
+    with get_conn() as conn, conn.cursor() as cur:
+        affected = _bulk_escalations_action(cur, business_id, payload.escalation_ids, payload.action, payload.all_unresolved)
+    return {"ok": True, "action": payload.action, "affected_count": affected}
 
 
 @app.post("/api/v1/business-portal/businesses/{partner_slug}/message-logs/teach", tags=["Message Logs"])
@@ -10799,6 +10901,22 @@ def delete_business_portal_escalation_from_log(
     return {"ok": True, "deleted_id": esc_id}
 
 
+@app.post("/api/v1/business-portal/businesses/{partner_slug}/message-logs/escalations/bulk", tags=["Message Logs"])
+def bulk_business_portal_escalations_from_log(
+    partner_slug: str,
+    payload: BulkEscalationActionRequest,
+    actor: dict = Depends(auth.get_auth_actor),
+) -> dict:
+    ensure_schema_updates()
+    p_cfg = _assert_partner_owner_access(partner_slug, actor)
+    plat_id = p_cfg.get("platform_business_id")
+    if not plat_id:
+        return {"ok": True, "action": payload.action, "affected_count": 0}
+    with get_conn() as conn, conn.cursor() as cur:
+        affected = _bulk_escalations_action(cur, int(plat_id), payload.escalation_ids, payload.action, payload.all_unresolved)
+    return {"ok": True, "action": payload.action, "affected_count": affected}
+
+
 def _get_standalone_platform_bot_id(cur) -> int | None:
     cur.execute(
         """
@@ -10816,44 +10934,58 @@ def _get_standalone_platform_bot_id(cur) -> int | None:
 def teach_admin_ai_from_log(payload: TeachAiFromLogRequest) -> dict:
     ensure_schema_updates()
     with get_conn() as conn, conn.cursor() as cur:
-        plat_id = _get_standalone_platform_bot_id(cur)
-    if not plat_id:
+        target_id = int(payload.business_id) if payload.business_id else _get_standalone_platform_bot_id(cur)
+    if not target_id:
         raise HTTPException(status_code=404, detail="WhatsFlow Platform AI not initialized.")
-    return _teach_ai_from_log_entry(plat_id, payload.question, payload.better_answer)
+    return _teach_ai_from_log_entry(target_id, payload.question, payload.better_answer)
 
 
 @app.get("/api/v1/admin/message-logs/escalations", tags=["Message Logs"], dependencies=[Depends(auth.require_super_admin)])
-def list_admin_unresolved_escalations() -> dict:
+def list_admin_unresolved_escalations(scope: str = Query(default="all")) -> dict:
     ensure_schema_updates()
     with get_conn() as conn, conn.cursor() as cur:
-        plat_id = _get_standalone_platform_bot_id(cur)
-        if not plat_id:
-            return {"items": [], "total": 0}
-        items = _query_unresolved_escalations(cur, plat_id)
-    return {"items": items, "total": len(items)}
+        active_scope, id_list, _ws = _resolve_admin_log_scope(cur, scope)
+        if not id_list:
+            return {"items": [], "total": 0, "scope": active_scope}
+        items = _query_unresolved_escalations(cur, id_list)
+    return {"items": items, "total": len(items), "scope": active_scope}
+
+
+@app.post("/api/v1/admin/message-logs/escalations/bulk", tags=["Message Logs"], dependencies=[Depends(auth.require_super_admin)])
+def bulk_admin_escalations_from_log(
+    payload: BulkEscalationActionRequest,
+    scope: str = Query(default="all"),
+) -> dict:
+    ensure_schema_updates()
+    with get_conn() as conn, conn.cursor() as cur:
+        _active_scope, id_list, _ws = _resolve_admin_log_scope(cur, scope)
+        if not id_list:
+            return {"ok": True, "action": payload.action, "affected_count": 0}
+        affected = _bulk_escalations_action(cur, id_list, payload.escalation_ids, payload.action, payload.all_unresolved)
+    return {"ok": True, "action": payload.action, "affected_count": affected}
 
 
 @app.post("/api/v1/admin/message-logs/escalations/{esc_id}/resolve", tags=["Message Logs"], dependencies=[Depends(auth.require_super_admin)])
-def resolve_admin_escalation_from_log(esc_id: int) -> dict:
+def resolve_admin_escalation_from_log(esc_id: int, scope: str = Query(default="all")) -> dict:
     ensure_schema_updates()
     with get_conn() as conn, conn.cursor() as cur:
-        plat_id = _get_standalone_platform_bot_id(cur)
-        if not plat_id:
-            raise HTTPException(status_code=404, detail="WhatsFlow Platform AI not initialized.")
-        cur.execute("UPDATE whatsflow_escalations SET resolved = TRUE WHERE id = %s AND business_id = %s RETURNING id", (esc_id, plat_id))
+        _active_scope, id_list, _ws = _resolve_admin_log_scope(cur, scope)
+        if not id_list:
+            raise HTTPException(status_code=404, detail="Escalation not found.")
+        cur.execute("UPDATE whatsflow_escalations SET resolved = TRUE WHERE id = %s AND business_id = ANY(%s) RETURNING id", (esc_id, id_list))
         if not cur.fetchone():
             raise HTTPException(status_code=404, detail="Escalation not found.")
     return {"ok": True, "resolved_id": esc_id}
 
 
 @app.delete("/api/v1/admin/message-logs/escalations/{esc_id}", tags=["Message Logs"], dependencies=[Depends(auth.require_super_admin)])
-def delete_admin_escalation_from_log(esc_id: int) -> dict:
+def delete_admin_escalation_from_log(esc_id: int, scope: str = Query(default="all")) -> dict:
     ensure_schema_updates()
     with get_conn() as conn, conn.cursor() as cur:
-        plat_id = _get_standalone_platform_bot_id(cur)
-        if not plat_id:
-            raise HTTPException(status_code=404, detail="WhatsFlow Platform AI not initialized.")
-        cur.execute("DELETE FROM whatsflow_escalations WHERE id = %s AND business_id = %s RETURNING id", (esc_id, plat_id))
+        _active_scope, id_list, _ws = _resolve_admin_log_scope(cur, scope)
+        if not id_list:
+            raise HTTPException(status_code=404, detail="Escalation not found.")
+        cur.execute("DELETE FROM whatsflow_escalations WHERE id = %s AND business_id = ANY(%s) RETURNING id", (esc_id, id_list))
         if not cur.fetchone():
             raise HTTPException(status_code=404, detail="Escalation not found.")
     return {"ok": True, "deleted_id": esc_id}
@@ -13311,6 +13443,30 @@ def _strip_routing_command(msg_text: str) -> str:
     return stripped
 
 
+def _log_whatsapp_picker_turn_safe(
+    business_id: int,
+    sender_phone: str,
+    user_text: str,
+    reply_text: str,
+    sender_name: str = "",
+    message_type: str = "text",
+) -> None:
+    """Persist WhatsApp role/store picker menu turns so every inbound WhatsApp message appears in logs."""
+    try:
+        save_conversation_turn(
+            business_id,
+            sender_phone,
+            user_text or "[WhatsApp Message]",
+            reply_text,
+            channel="whatsapp",
+            sender_name=sender_name,
+            message_type=message_type or "text",
+        )
+        publish_business_event(business_id, "inbox_update", {"customer_phone": normalize_phone(sender_phone)})
+    except Exception:
+        pass
+
+
 def _process_meta_webhook_message(
     business_id: int,
     phone_number_id: str,
@@ -13416,6 +13572,7 @@ def _process_meta_webhook_message(
         extra_kw: dict = {"force_public_customer": True} if force_public_customer else {}
         if visual_bytes is not None:
             extra_kw["visual_bytes"] = visual_bytes
+        turn_saved = False
         try:
             if global_hats:
                 try:
@@ -13475,6 +13632,7 @@ def _process_meta_webhook_message(
                         message_type=log_msg_type,
                         **extra_kw,
                     )
+            turn_saved = True
         finally:
             pass
         send_whatsapp_cloud_reply(phone_number_id, from_phone, result["reply"])
@@ -13490,12 +13648,31 @@ def _process_meta_webhook_message(
         )
     except Exception as exc:
         print(f"[META WEBHOOK BG ERROR] {exc}")
+        fallback_txt = "Sorry, I hit a brief connection delay on that message. Please send it again in a moment."
         try:
             if msg.get("from"):
+                err_phone = normalize_phone(msg["from"])
+                if not locals().get("turn_saved") and locals().get("text_body"):
+                    try:
+                        save_conversation_turn(
+                            business_id,
+                            err_phone,
+                            locals()["text_body"],
+                            fallback_txt,
+                            media_data=None if locals().get("media_url") else locals().get("media_data"),
+                            media_mime=locals().get("media_mime"),
+                            media_url=locals().get("media_url"),
+                            media_name=locals().get("media_name"),
+                            channel="whatsapp",
+                            sender_name=sender_name,
+                            message_type=locals().get("log_msg_type", "text"),
+                        )
+                    except Exception:
+                        pass
                 send_whatsapp_cloud_reply(
                     phone_number_id,
-                    normalize_phone(msg["from"]),
-                    "Sorry, I hit a brief connection delay on that message. Please send it again in a moment.",
+                    err_phone,
+                    fallback_txt,
                 )
         except Exception:
             pass
@@ -14151,6 +14328,15 @@ async def receive_whatsapp_webhook(
 
                     if picker_prompt:
                         background_tasks.add_task(send_whatsapp_cloud_reply, phone_number_id, sender_phone, picker_prompt)
+                        background_tasks.add_task(
+                            _log_whatsapp_picker_turn_safe,
+                            business_id,
+                            sender_phone,
+                            msg_text_preview or f"[{msg_type}]",
+                            picker_prompt,
+                            contact_names.get(sender_phone, ""),
+                            "voice" if msg_type == "audio" else (msg_type or "text"),
+                        )
                         last_status = {"status": "store_picker_sent"}
                         continue
 
@@ -14229,6 +14415,7 @@ async def receive_twilio_whatsapp_webhook(
         return Response(content='<?xml version="1.0" encoding="UTF-8"?><Response></Response>', media_type="application/xml")
 
     if picker_prompt:
+        await asyncio.to_thread(_log_whatsapp_picker_turn_safe, business_id, from_phone, text_body, picker_prompt)
         twiml = f'<?xml version="1.0" encoding="UTF-8"?><Response><Message>{xml_escape(picker_prompt)}</Message></Response>'
         return Response(content=twiml, media_type="application/xml")
 

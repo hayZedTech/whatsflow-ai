@@ -4,6 +4,7 @@ import ipaddress
 import os
 import re
 import socket
+import threading
 import time
 from urllib.parse import urljoin, urlparse
 import httpx
@@ -59,6 +60,20 @@ def get_embeddings_batch(texts: list[str], task_type: str = "RETRIEVAL_DOCUMENT"
 
 def to_pgvector(vec: list[float]) -> str:
     return "[" + ",".join(str(x) for x in vec) + "]"
+
+
+_CHUNK_PRESENCE_CACHE: dict[int, tuple[float, bool]] = {}
+_QUERY_EMBED_CACHE: dict[str, tuple[float, str]] = {}
+_RAG_CACHE_LOCK = threading.Lock()
+
+
+def invalidate_catalog_cache(business_id: int | None = None) -> None:
+    """Clear chunk-presence cache when knowledge documents are added or deleted."""
+    with _RAG_CACHE_LOCK:
+        if business_id is None:
+            _CHUNK_PRESENCE_CACHE.clear()
+        else:
+            _CHUNK_PRESENCE_CACHE.pop(int(business_id), None)
 
 
 def chunk_text(text: str, chunk_size: int = 1200, overlap: int = 150) -> list[str]:
@@ -128,6 +143,7 @@ def ingest_catalog_text(
         )
         for idx, (chunk, vec) in enumerate(zip(chunks, vectors)):
             cur.execute(sql, (business_id, filename, idx, chunk, to_pgvector(vec), source_url))
+    invalidate_catalog_cache(business_id)
     return {"business_id": business_id, "filename": filename, "chunks_stored": len(chunks), "source_url": source_url}
 
 
@@ -148,19 +164,51 @@ def ingest_catalog_pdf(business_id: int, pdf_bytes: bytes, filename: str) -> dic
 
 
 def search_business_catalog(business_id: int, query: str, top_k: int = 5, min_similarity: float = 0.35) -> list[dict]:
+    now_ts = time.time()
+    use_cache = not os.getenv("PYTEST_CURRENT_TEST")
+    if use_cache:
+        with _RAG_CACHE_LOCK:
+            pres = _CHUNK_PRESENCE_CACHE.get(int(business_id))
+            if pres and (now_ts - pres[0]) < 120.0 and not pres[1]:
+                return []
+
+    clean_q_key = " ".join((query or "").strip().lower().split())[:220]
+    cached_q_vec: str | None = None
+    if use_cache and clean_q_key:
+        with _RAG_CACHE_LOCK:
+            emb_hit = _QUERY_EMBED_CACHE.get(clean_q_key)
+            if emb_hit and (now_ts - emb_hit[0]) < 300.0:
+                cached_q_vec = emb_hit[1]
+
     with get_conn() as conn, conn.cursor() as cur:
         cur.execute(
             "SELECT 1 FROM whatsflow_catalog_chunks WHERE business_id = %s LIMIT 1",
             (business_id,),
         )
-        if not cur.fetchone():
+        has_chunks = bool(cur.fetchone())
+        if use_cache:
+            with _RAG_CACHE_LOCK:
+                if len(_CHUNK_PRESENCE_CACHE) >= 256:
+                    oldest_b = min(_CHUNK_PRESENCE_CACHE.items(), key=lambda kv: kv[1][0])[0]
+                    _CHUNK_PRESENCE_CACHE.pop(oldest_b, None)
+                _CHUNK_PRESENCE_CACHE[int(business_id)] = (now_ts, has_chunks)
+        if not has_chunks:
             return []
 
-        try:
-            q_vec_str = to_pgvector(get_embedding(query, task_type="RETRIEVAL_QUERY"))
-        except Exception as exc:
-            print(f"[Catalog RAG Fallback] Embedding lookup failed for biz={business_id}: {exc}")
-            return []
+        if cached_q_vec is not None:
+            q_vec_str = cached_q_vec
+        else:
+            try:
+                q_vec_str = to_pgvector(get_embedding(query, task_type="RETRIEVAL_QUERY"))
+                if use_cache and clean_q_key:
+                    with _RAG_CACHE_LOCK:
+                        if len(_QUERY_EMBED_CACHE) >= 128:
+                            oldest_q = min(_QUERY_EMBED_CACHE.items(), key=lambda kv: kv[1][0])[0]
+                            _QUERY_EMBED_CACHE.pop(oldest_q, None)
+                        _QUERY_EMBED_CACHE[clean_q_key] = (now_ts, q_vec_str)
+            except Exception as exc:
+                print(f"[Catalog RAG Fallback] Embedding lookup failed for biz={business_id}: {exc}")
+                return []
 
         clean_q = " ".join(re.findall(r"[a-zA-Z0-9]+", (query or "").lower()))[:200] or "product"
         sql = """

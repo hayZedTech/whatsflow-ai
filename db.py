@@ -703,6 +703,12 @@ def _run_schema_ddl(conn) -> None:
         cur.execute(
             "CREATE INDEX IF NOT EXISTS idx_wf_missed_demands_biz ON whatsflow_missed_demands (business_id, resolved, ask_count DESC)"
         )
+        cur.execute(
+            "ALTER TABLE whatsflow_businesses ADD COLUMN IF NOT EXISTS cached_catalog_json TEXT DEFAULT ''"
+        )
+        cur.execute(
+            "ALTER TABLE whatsflow_businesses ADD COLUMN IF NOT EXISTS cached_catalog_synced_at TIMESTAMPTZ DEFAULT NULL"
+        )
 
 
 def ensure_schema_updates() -> None:

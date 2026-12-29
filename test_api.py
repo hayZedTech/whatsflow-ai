@@ -5512,3 +5512,13 @@ def test_widget_jfif_webp_upload_cross_store_search_and_ui_controls():
         assert bad_bait not in captured_asr["prompt"]
     assert "hose (H-O-S-E)" in tr
     assert sa._clean_asr_transcript("Do you sell HOS? Foo Foo Foo ni mi o") == "Do you sell HOS? Foo ni mi o"
+
+    compacted = sa._compact_catalog_items_for_cache(
+        [{"name": "04 Bulb", "category": "Lighting", "selling_price": 9100, "cost_price": 8000, "stock": 5, "image_url": "/img/1.jpg"}],
+        "https://qidvent.com/api/v1/public/products",
+    )
+    assert len(compacted) == 1
+    assert compacted[0]["name"] == "04 Bulb"
+    assert compacted[0]["selling_price"] == 9100
+    assert compacted[0]["image_url"] == "https://qidvent.com/img/1.jpg"
+    assert "cost_price" not in compacted[0] and "stock" not in compacted[0]

@@ -1678,6 +1678,112 @@ _PUBLIC_IMAGE_CACHE: dict[str, tuple[float, tuple[bytes, str]]] = {}
 _PUBLIC_IMAGE_LOCK = threading.Lock()
 
 
+def _compact_catalog_items_for_cache(items: list, source_api_url: str | None) -> list[dict]:
+    """Compact product rows down to essential search, price, and photo fields (~100B each)."""
+    compact: list[dict] = []
+    for row in (items or [])[:250]:
+        if not isinstance(row, dict):
+            continue
+        name = str(row.get("name") or row.get("product_name") or row.get("title") or "").strip()
+        if not name:
+            continue
+        entry: dict[str, object] = {"name": name[:160]}
+        cat = str(row.get("category") or row.get("group") or "").strip()
+        if cat:
+            entry["category"] = cat[:80]
+        raw_p = (
+            row.get("selling_price")
+            if row.get("selling_price") is not None
+            else (row.get("price") if row.get("price") is not None else row.get("amount"))
+        )
+        if raw_p is not None and str(raw_p).strip() != "":
+            entry["selling_price"] = raw_p
+        unit = str(row.get("unit") or "").strip()
+        if unit:
+            entry["unit"] = unit[:32]
+        img_u = _extract_row_image_url(row, source_api_url)
+        if img_u:
+            entry["image_url"] = img_u[:500]
+        compact.append(entry)
+    return compact
+
+
+def invalidate_store_catalog_cache(business_id: int | None = None) -> None:
+    """Clear RAM catalog snapshot cache (and DB snapshot for a single store when settings update)."""
+    with _PUBLIC_CATALOG_LOCK:
+        _PUBLIC_CATALOG_CACHE.clear()
+    if business_id is not None and not os.getenv("PYTEST_CURRENT_TEST"):
+        try:
+            with get_conn() as conn, conn.cursor() as cur:
+                cur.execute(
+                    "UPDATE whatsflow_businesses SET cached_catalog_json = '', cached_catalog_synced_at = NULL WHERE id = %s",
+                    (int(business_id),),
+                )
+        except Exception:
+            pass
+
+
+def _persist_store_catalog_cache(business_id: int, items: list[dict]) -> None:
+    if not business_id or os.getenv("PYTEST_CURRENT_TEST"):
+        return
+    try:
+        payload = json.dumps(items[:250], ensure_ascii=False)
+        with get_conn() as conn, conn.cursor() as cur:
+            cur.execute(
+                "UPDATE whatsflow_businesses SET cached_catalog_json = %s, cached_catalog_synced_at = NOW() WHERE id = %s",
+                (payload, int(business_id)),
+            )
+    except Exception:
+        pass
+
+
+def _load_store_catalog_cache_from_db(business_id: int) -> tuple[list[dict] | None, float]:
+    if not business_id or os.getenv("PYTEST_CURRENT_TEST"):
+        return None, 999999.0
+    try:
+        with get_conn() as conn, conn.cursor() as cur:
+            cur.execute(
+                "SELECT COALESCE(cached_catalog_json, ''), cached_catalog_synced_at FROM whatsflow_businesses WHERE id = %s",
+                (int(business_id),),
+            )
+            row = cur.fetchone()
+        if not row or not (row[0] or "").strip():
+            return None, 999999.0
+        parsed = json.loads(row[0])
+        if not isinstance(parsed, list) or not parsed:
+            return None, 999999.0
+        synced_at = row[1]
+        age_secs = 999999.0
+        if synced_at is not None:
+            dt_aware = synced_at if getattr(synced_at, "tzinfo", None) else synced_at.replace(tzinfo=timezone.utc)
+            age_secs = max(0.0, (datetime.now(timezone.utc) - dt_aware).total_seconds())
+        return parsed, age_secs
+    except Exception:
+        return None, 999999.0
+
+
+def _bg_refresh_catalog_cache(
+    url: str,
+    api_key: str | None,
+    table_name: str,
+    auth_type: str,
+    auth_header: str | None,
+    business_id: int | None,
+) -> None:
+    try:
+        _fetch_cached_public_catalog_rows(
+            url,
+            api_key,
+            table_name,
+            auth_type=auth_type,
+            auth_header=auth_header,
+            business_id=business_id,
+            force_refresh=True,
+        )
+    except Exception:
+        pass
+
+
 def _fetch_cached_public_catalog_rows(
     url: str | None,
     api_key: str | None,
@@ -1685,17 +1791,45 @@ def _fetch_cached_public_catalog_rows(
     *,
     auth_type: str = "x_api_key",
     auth_header: str | None = None,
-    ttl_seconds: float = 90.0,
+    ttl_seconds: float = 600.0,
+    business_id: int | None = None,
+    force_refresh: bool = False,
 ) -> dict:
-    """Fetch and cache (up to 200 items, 90s TTL) a store's live public catalog table."""
+    """Two-tier RAM + Postgres compact catalog cache (10m fresh, 1h stale-while-revalidate)."""
     clean_u = (url or "").strip()
     cache_key = (clean_u, table_name.lower(), (auth_type or "").lower())
     now = time.time()
-    if clean_u and not os.getenv("PYTEST_CURRENT_TEST"):
+    use_cache = bool(clean_u and not os.getenv("PYTEST_CURRENT_TEST"))
+    if use_cache and not force_refresh:
         with _PUBLIC_CATALOG_LOCK:
             hit = _PUBLIC_CATALOG_CACHE.get(cache_key)
-            if hit and (now - hit[0]) < ttl_seconds:
-                return {"ok": hit[1].get("ok"), "configured": hit[1].get("configured"), "items": list(hit[1].get("items") or [])}
+            if hit:
+                age = now - hit[0]
+                if age < ttl_seconds:
+                    return {"ok": True, "configured": True, "items": list(hit[1].get("items") or []), "cached": "ram"}
+                if age < 3600.0:
+                    threading.Thread(
+                        target=_bg_refresh_catalog_cache,
+                        args=(clean_u, api_key, table_name, auth_type, auth_header, business_id),
+                        daemon=True,
+                    ).start()
+                    return {"ok": True, "configured": True, "items": list(hit[1].get("items") or []), "cached": "ram_stale"}
+        if business_id:
+            db_items, db_age = _load_store_catalog_cache_from_db(business_id)
+            if db_items:
+                with _PUBLIC_CATALOG_LOCK:
+                    if len(_PUBLIC_CATALOG_CACHE) >= 96:
+                        oldest_k = min(_PUBLIC_CATALOG_CACHE.items(), key=lambda kv: kv[1][0])[0]
+                        _PUBLIC_CATALOG_CACHE.pop(oldest_k, None)
+                    _PUBLIC_CATALOG_CACHE[cache_key] = (now - min(db_age, ttl_seconds), {"ok": True, "configured": True, "items": db_items})
+                if db_age >= ttl_seconds:
+                    threading.Thread(
+                        target=_bg_refresh_catalog_cache,
+                        args=(clean_u, api_key, table_name, auth_type, auth_header, business_id),
+                        daemon=True,
+                    ).start()
+                return {"ok": True, "configured": True, "items": list(db_items), "cached": "db"}
+
     res = fetch_live_business_data(
         clean_u,
         api_key,
@@ -1704,13 +1838,83 @@ def _fetch_cached_public_catalog_rows(
         auth_header=auth_header,
         table_name=table_name,
     )
-    if res.get("ok") and isinstance(res.get("items"), list) and clean_u and not os.getenv("PYTEST_CURRENT_TEST"):
+    if res.get("ok") and isinstance(res.get("items"), list) and use_cache:
+        compact_items = _compact_catalog_items_for_cache(res["items"], clean_u) or list(res["items"])
         with _PUBLIC_CATALOG_LOCK:
-            if len(_PUBLIC_CATALOG_CACHE) >= 64:
+            if len(_PUBLIC_CATALOG_CACHE) >= 96:
                 oldest_k = min(_PUBLIC_CATALOG_CACHE.items(), key=lambda kv: kv[1][0])[0]
                 _PUBLIC_CATALOG_CACHE.pop(oldest_k, None)
-            _PUBLIC_CATALOG_CACHE[cache_key] = (now, {"ok": True, "configured": True, "items": list(res["items"])})
+            _PUBLIC_CATALOG_CACHE[cache_key] = (now, {"ok": True, "configured": True, "items": compact_items})
+        if business_id:
+            _persist_store_catalog_cache(business_id, compact_items)
     return res
+
+
+def warm_all_store_catalog_caches(max_stores: int = 25, warm_images: bool = True) -> dict:
+    """Warm lightweight catalog snapshots (RAM + Postgres) and thumbnail images in background."""
+    if os.getenv("PYTEST_CURRENT_TEST"):
+        return {"warmed_stores": 0, "warmed_images": 0}
+    stores = _search_public_partner_stores("", "", require_ai_active=True, list_all=True)[:max_stores]
+    catalog_table_names = (
+        "products", "items", "services", "catalog", "inventory",
+        "menu", "stock", "goods", "listings", "rooms", "courses",
+    )
+    img_urls: list[str] = []
+    warmed_stores = 0
+
+    def _warm_one(st: dict) -> list[str]:
+        prod_src = next(
+            (
+                s for s in st["live_api_sources"]
+                if s["name"].lower() in catalog_table_names
+                and s["name"].lower() not in SENSITIVE_CUSTOMER_TABLES
+            ),
+            None,
+        ) or next(
+            (
+                s for s in st["live_api_sources"]
+                if s.get("public_read")
+                and s["name"].lower() not in SENSITIVE_CUSTOMER_TABLES
+                and s["name"].lower() not in FACILITY_SOURCE_NAMES
+                and s["name"].lower() not in STAFF_SOURCE_NAMES
+            ),
+            None,
+        )
+        if not prod_src:
+            return []
+        res = _fetch_cached_public_catalog_rows(
+            prod_src["url"],
+            st["live_api_key"],
+            prod_src["name"],
+            auth_type=st["live_api_auth_type"],
+            auth_header=st["live_api_auth_header"],
+            business_id=st["id"],
+            force_refresh=True,
+        )
+        if not res.get("ok"):
+            return []
+        urls: list[str] = []
+        for r in (res.get("items") or [])[:6]:
+            u = _extract_row_image_url(r, prod_src.get("url"))
+            if u and u.startswith(("http://", "https://")):
+                urls.append(u)
+        return urls
+
+    if stores:
+        with ThreadPoolExecutor(max_workers=min(6, len(stores))) as pool:
+            for urls in pool.map(_warm_one, stores):
+                if urls is not None:
+                    warmed_stores += 1
+                    for u in urls:
+                        if len(img_urls) < 60 and u not in img_urls:
+                            img_urls.append(u)
+    warmed_images = 0
+    if warm_images and img_urls:
+        with ThreadPoolExecutor(max_workers=6) as img_pool:
+            for got in img_pool.map(_download_public_image_bytes, img_urls):
+                if got is not None:
+                    warmed_images += 1
+    return {"warmed_stores": warmed_stores, "warmed_images": warmed_images}
 
 
 def _summarize_product_price_range(rows: list) -> dict | None:
@@ -2060,38 +2264,60 @@ def _build_platform_store_tools(
         live_items: list = []
         api_error: str | None = None
         if prod_src:
-            p_params = {"table": prod_src["name"], "limit": 50 if is_browse else 25}
-            if not is_browse:
-                p_params["search"] = clean_q
-                p_params["q"] = clean_q
-            p_res = fetch_live_business_data(
-                prod_src["url"],
-                st["live_api_key"],
-                p_params,
-                auth_type=st["live_api_auth_type"],
-                auth_header=st["live_api_auth_header"],
-                table_name=prod_src["name"],
-            )
-            if p_res.get("ok") and isinstance(p_res.get("items"), list):
-                live_items = p_res["items"]
-                if not is_browse and q_tokens and (not live_items or not _rank_catalog_rows_by_tokens(live_items, q_tokens, require_all=False)):
-                    broad_res = fetch_live_business_data(
-                        prod_src["url"],
-                        st["live_api_key"],
-                        {"table": prod_src["name"], "limit": 200},
-                        auth_type=st["live_api_auth_type"],
-                        auth_header=st["live_api_auth_header"],
-                        table_name=prod_src["name"],
-                    )
-                    if broad_res.get("ok") and isinstance(broad_res.get("items"), list):
-                        all_rows = broad_res["items"]
+            if not os.getenv("PYTEST_CURRENT_TEST"):
+                c_res = _fetch_cached_public_catalog_rows(
+                    prod_src["url"],
+                    st["live_api_key"],
+                    prod_src["name"],
+                    auth_type=st["live_api_auth_type"],
+                    auth_header=st["live_api_auth_header"],
+                    business_id=st["id"],
+                )
+                if c_res.get("ok") and isinstance(c_res.get("items"), list):
+                    all_rows = c_res["items"]
+                    if is_browse:
+                        live_items = all_rows[:12]
+                    else:
                         strict_hits = _rank_catalog_rows_by_tokens(all_rows, q_tokens, require_all=True)
                         fuzzy_hits = strict_hits or _rank_catalog_rows_by_tokens(all_rows, q_tokens, require_all=False)
                         if not fuzzy_hits and visual_bytes is not None:
                             fuzzy_hits = [r for r in all_rows if _extract_row_image_url(r, prod_src.get("url"))][:8]
                         live_items = fuzzy_hits
-            elif not p_res.get("ok"):
-                api_error = p_res.get("error") or "Failed fetching live catalog API."
+                elif not c_res.get("ok"):
+                    api_error = c_res.get("error") or "Failed fetching live catalog API."
+            else:
+                p_params = {"table": prod_src["name"], "limit": 50 if is_browse else 25}
+                if not is_browse:
+                    p_params["search"] = clean_q
+                    p_params["q"] = clean_q
+                p_res = fetch_live_business_data(
+                    prod_src["url"],
+                    st["live_api_key"],
+                    p_params,
+                    auth_type=st["live_api_auth_type"],
+                    auth_header=st["live_api_auth_header"],
+                    table_name=prod_src["name"],
+                )
+                if p_res.get("ok") and isinstance(p_res.get("items"), list):
+                    live_items = p_res["items"]
+                    if not is_browse and q_tokens and (not live_items or not _rank_catalog_rows_by_tokens(live_items, q_tokens, require_all=False)):
+                        broad_res = fetch_live_business_data(
+                            prod_src["url"],
+                            st["live_api_key"],
+                            {"table": prod_src["name"], "limit": 200},
+                            auth_type=st["live_api_auth_type"],
+                            auth_header=st["live_api_auth_header"],
+                            table_name=prod_src["name"],
+                        )
+                        if broad_res.get("ok") and isinstance(broad_res.get("items"), list):
+                            all_rows = broad_res["items"]
+                            strict_hits = _rank_catalog_rows_by_tokens(all_rows, q_tokens, require_all=True)
+                            fuzzy_hits = strict_hits or _rank_catalog_rows_by_tokens(all_rows, q_tokens, require_all=False)
+                            if not fuzzy_hits and visual_bytes is not None:
+                                fuzzy_hits = [r for r in all_rows if _extract_row_image_url(r, prod_src.get("url"))][:8]
+                            live_items = fuzzy_hits
+                elif not p_res.get("ok"):
+                    api_error = p_res.get("error") or "Failed fetching live catalog API."
 
         single_vis_match = None
         if visual_bytes is not None and prod_src and live_items:
@@ -2172,6 +2398,7 @@ def _build_platform_store_tools(
                     prod_src["name"],
                     auth_type=st["live_api_auth_type"],
                     auth_header=st["live_api_auth_header"],
+                    business_id=st["id"],
                 )
                 if p_res.get("ok") and isinstance(p_res.get("items"), list):
                     all_broad = p_res["items"]
@@ -2197,7 +2424,7 @@ def _build_platform_store_tools(
                         lbl = f"{p_name} @ {st['name']}" + (f" ({p_price} NGN)" if p_price != "" else "")
                         local_vis_cands.append({"name": lbl, "image_url": resolved_img})
             sanitized = _sanitize_public_catalog_items(found_items[:12])
-            doc_hits = search_business_catalog(st["id"], clean_q or st["name"], top_k=2)
+            doc_hits = [] if (sanitized or prod_src) else search_business_catalog(st["id"], clean_q or st["name"], top_k=2)
             if not sanitized and not doc_hits and not local_vis_cands:
                 return None
             return {
@@ -3319,7 +3546,7 @@ def _download_public_image_bytes(url: str) -> tuple[bytes, str] | None:
         if clean_u and not clean_u.startswith("data:") and not os.getenv("PYTEST_CURRENT_TEST"):
             with _PUBLIC_IMAGE_LOCK:
                 cached_img = _PUBLIC_IMAGE_CACHE.get(clean_u)
-                if cached_img and (now - cached_img[0]) < 300.0:
+                if cached_img and (now - cached_img[0]) < 900.0:
                     return cached_img[1]
         if clean_u.startswith("data:image/"):
             m_data = re.match(r"^data:(image/[a-zA-Z0-9.+-]+);base64,(.+)$", clean_u, flags=re.S)
@@ -3363,7 +3590,7 @@ def _download_public_image_bytes(url: str) -> tuple[bytes, str] | None:
         res_pair = (body_bytes, ctype)
         if clean_u and not clean_u.startswith("data:") and not os.getenv("PYTEST_CURRENT_TEST"):
             with _PUBLIC_IMAGE_LOCK:
-                if len(_PUBLIC_IMAGE_CACHE) >= 128:
+                if len(_PUBLIC_IMAGE_CACHE) >= 220:
                     oldest_u = min(_PUBLIC_IMAGE_CACHE.items(), key=lambda kv: kv[1][0])[0]
                     _PUBLIC_IMAGE_CACHE.pop(oldest_u, None)
                 _PUBLIC_IMAGE_CACHE[clean_u] = (now, res_pair)
@@ -5457,32 +5684,55 @@ def handle_widget_chat(
                     }
                 clean_s = (search or "").strip()
                 s_tokens = [t for t in re.sub(r"[^a-zA-Z0-9\s]", " ", clean_s).lower().split() if t]
-                raw_res = fetch_live_business_data(
-                    matched["url"],
-                    business["live_api_key"],
-                    {"table": matched["name"], "search": clean_s, "q": clean_s, "limit": 30},
-                    auth_type=business["live_api_auth_type"],
-                    auth_header=business["live_api_auth_header"],
-                    table_name=matched["name"],
-                )
                 is_prod_table = clean_t in ("products", "inventory", "stock", "catalog")
-                if raw_res.get("ok") and isinstance(raw_res.get("items"), list):
-                    direct_rows = raw_res["items"]
-                    if s_tokens and (not direct_rows or not _rank_catalog_rows_by_tokens(direct_rows, s_tokens, require_all=False)):
-                        broad_w = fetch_live_business_data(
-                            matched["url"],
-                            business["live_api_key"],
-                            {"table": matched["name"], "limit": 200},
-                            auth_type=business["live_api_auth_type"],
-                            auth_header=business["live_api_auth_header"],
-                            table_name=matched["name"],
-                        )
-                        if broad_w.get("ok") and isinstance(broad_w.get("items"), list):
-                            all_w = broad_w["items"]
+                if is_prod_table and not os.getenv("PYTEST_CURRENT_TEST"):
+                    c_w = _fetch_cached_public_catalog_rows(
+                        matched["url"],
+                        business["live_api_key"],
+                        matched["name"],
+                        auth_type=business["live_api_auth_type"],
+                        auth_header=business["live_api_auth_header"],
+                        business_id=business_id,
+                    )
+                    raw_res = dict(c_w)
+                    if raw_res.get("ok") and isinstance(raw_res.get("items"), list):
+                        all_w = raw_res["items"]
+                        if s_tokens:
                             ranked_w = _rank_catalog_rows_by_tokens(all_w, s_tokens, require_all=False)
-                            if not ranked_w and is_prod_table and visual_bytes is not None:
+                            if not ranked_w and visual_bytes is not None:
                                 ranked_w = [r for r in all_w if _extract_row_image_url(r, matched.get("url"))][:8]
                             raw_res["items"] = ranked_w
+                        elif visual_bytes is not None:
+                            img_first = [r for r in all_w if _extract_row_image_url(r, matched.get("url"))]
+                            raw_res["items"] = (img_first or all_w)[:12]
+                        else:
+                            raw_res["items"] = all_w[:25]
+                else:
+                    raw_res = fetch_live_business_data(
+                        matched["url"],
+                        business["live_api_key"],
+                        {"table": matched["name"], "search": clean_s, "q": clean_s, "limit": 30},
+                        auth_type=business["live_api_auth_type"],
+                        auth_header=business["live_api_auth_header"],
+                        table_name=matched["name"],
+                    )
+                    if raw_res.get("ok") and isinstance(raw_res.get("items"), list):
+                        direct_rows = raw_res["items"]
+                        if s_tokens and (not direct_rows or not _rank_catalog_rows_by_tokens(direct_rows, s_tokens, require_all=False)):
+                            broad_w = fetch_live_business_data(
+                                matched["url"],
+                                business["live_api_key"],
+                                {"table": matched["name"], "limit": 200},
+                                auth_type=business["live_api_auth_type"],
+                                auth_header=business["live_api_auth_header"],
+                                table_name=matched["name"],
+                            )
+                            if broad_w.get("ok") and isinstance(broad_w.get("items"), list):
+                                all_w = broad_w["items"]
+                                ranked_w = _rank_catalog_rows_by_tokens(all_w, s_tokens, require_all=False)
+                                if not ranked_w and is_prod_table and visual_bytes is not None:
+                                    ranked_w = [r for r in all_w if _extract_row_image_url(r, matched.get("url"))][:8]
+                                raw_res["items"] = ranked_w
                 store_vis_match = None
                 if is_prod_table and visual_bytes is not None and raw_res.get("ok") and isinstance(raw_res.get("items"), list):
                     cands: list[dict] = []

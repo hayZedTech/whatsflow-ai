@@ -24,7 +24,7 @@ from fastapi.middleware.gzip import GZipMiddleware
 from fastapi.responses import JSONResponse, PlainTextResponse, Response, StreamingResponse
 from pydantic import BaseModel, Field
 import auth
-from catalog_rag import _validate_public_http_url, ingest_catalog_pdf, ingest_catalog_text, ingest_catalog_url
+from catalog_rag import _validate_public_http_url, ingest_catalog_pdf, ingest_catalog_text, ingest_catalog_url, invalidate_catalog_cache
 from cloudinary_storage import delete_from_cloudinary, upload_to_cloudinary
 import email_service
 from db import (
@@ -57,6 +57,7 @@ from sales_agent import (
     handle_whatsapp_message,
     handle_widget_chat,
     infer_country_dial_code,
+    invalidate_store_catalog_cache,
     mark_staff_synced,
     normalize_synced_phone,
     normalize_synced_role,
@@ -67,6 +68,7 @@ from sales_agent import (
     synthesize_gemini_speech,
     synthesize_nigerian_edge_speech,
     transcribe_whatsapp_audio,
+    warm_all_store_catalog_caches,
 )
 
 load_dotenv()
@@ -2873,6 +2875,45 @@ def _normalize_widget_image(file_bytes: bytes, raw_mime: str, fname: str) -> tup
     return file_bytes, mime, True
 
 
+def _patch_chatbox_message_media_url(target_biz_id: int, vis_sess: str, media_url: str) -> None:
+    if not media_url or os.getenv("PYTEST_CURRENT_TEST"):
+        return
+    try:
+        vis_phone = f"chatbox_{vis_sess}" if vis_sess else "chatbox_visitor"
+        with get_conn() as conn, conn.cursor() as cur:
+            cur.execute(
+                """
+                UPDATE whatsflow_messages
+                SET media_url = %s
+                WHERE id = (
+                    SELECT id FROM whatsflow_messages
+                    WHERE business_id = %s AND customer_phone = %s AND role = 'user'
+                      AND COALESCE(media_url, '') = ''
+                    ORDER BY id DESC LIMIT 1
+                )
+                """,
+                (media_url, int(target_biz_id), vis_phone),
+            )
+    except Exception:
+        pass
+
+
+def _finalize_cloudinary_media_bg(
+    raw_bytes: bytes,
+    filename: str,
+    folder: str,
+    resource_type: str,
+    target_biz_id: int,
+    vis_sess: str,
+) -> None:
+    try:
+        url = upload_to_cloudinary(raw_bytes, filename=filename, folder=folder, resource_type=resource_type)
+        if url:
+            _patch_chatbox_message_media_url(target_biz_id, vis_sess, url)
+    except Exception:
+        pass
+
+
 @app.post("/api/v1/widget/audio", tags=["Web Chat Widget"])
 async def widget_audio_reply(
     request: Request,
@@ -2976,19 +3017,9 @@ async def widget_audio_reply(
 
     audio_ext = "m4a" if "mp4" in raw_mime else ("ogg" if "ogg" in raw_mime else "webm")
     audio_fname = (audio.filename or f"chatbox_voice.{audio_ext}").strip()
-    audio_upload_task = asyncio.create_task(
-        asyncio.to_thread(
-            upload_to_cloudinary,
-            audio_bytes,
-            filename=audio_fname,
-            folder=f"chatbox_voice/biz_{target_biz_id}",
-            resource_type="video",
-        )
-    )
     try:
         transcript = await asyncio.to_thread(transcribe_whatsapp_audio, audio_bytes, raw_mime)
     except Exception as exc:
-        audio_upload_task.cancel()
         return _ai_error_response(
             "WIDGET AUDIO TRANSCRIPTION ERROR",
             exc,
@@ -2996,7 +3027,6 @@ async def widget_audio_reply(
         )
 
     if not (transcript or "").strip():
-        audio_upload_task.cancel()
         return {
             "transcript": "",
             "reply": "I couldn't hear that voice note clearly. Please try recording again or type your message.",
@@ -3004,9 +3034,9 @@ async def widget_audio_reply(
             "whatsapp_number": wa_digits or None,
         }
 
+    audio_url = None
     try:
         vis_sess = hashlib.sha256((client_ip or "visitor").encode("utf-8")).hexdigest()[:12]
-        audio_url = await audio_upload_task
         vis_bytes_for_ai: bytes | None = None
         vis_mime_for_ai: str | None = None
         if attachment is not None:
@@ -3025,6 +3055,15 @@ async def widget_audio_reply(
             (bool(clean_slug) or not clean_wkey or is_wkey_platform_bot)
             and (mode == "directory" or (mode == "store" and not (external_store_id or "").strip()))
         )
+        upload_task = asyncio.create_task(
+            asyncio.to_thread(
+                upload_to_cloudinary,
+                audio_bytes,
+                filename=audio_fname,
+                folder=f"chatbox_voice/biz_{target_biz_id}",
+                resource_type="video",
+            )
+        )
         out = await asyncio.to_thread(
             handle_widget_chat,
             target_biz_id,
@@ -3035,10 +3074,29 @@ async def widget_audio_reply(
             visitor_session=vis_sess,
             message_type="voice",
             visual_bytes=vis_bytes_for_ai,
-            media_url=audio_url,
+            media_url=None,
             media_mime=vis_mime_for_ai or raw_mime,
             media_name=audio_fname,
         )
+        if upload_task.done():
+            try:
+                audio_url = upload_task.result()
+            except Exception:
+                audio_url = None
+            if audio_url:
+                _patch_chatbox_message_media_url(target_biz_id, vis_sess, audio_url)
+        else:
+            upload_task.cancel()
+            if background_tasks is not None:
+                background_tasks.add_task(
+                    _finalize_cloudinary_media_bg,
+                    audio_bytes,
+                    audio_fname,
+                    f"chatbox_voice/biz_{target_biz_id}",
+                    "video",
+                    target_biz_id,
+                    vis_sess,
+                )
     except Exception as exc:
         return _ai_error_response(
             "WIDGET AUDIO AI ERROR",
@@ -3200,42 +3258,39 @@ async def widget_upload_reply(
             (bool(clean_slug) or not clean_wkey or is_wkey_platform_bot)
             and (mode == "directory" or (mode == "store" and not (external_store_id or "").strip()))
         )
-        media_url, out = await asyncio.gather(
-            upload_task,
-            asyncio.to_thread(
-                handle_widget_chat,
-                target_biz_id,
-                user_prompt_txt,
-                parsed_hist,
-                caller_role,
-                explorer_mode=is_dir,
-                visitor_session=vis_sess,
-                message_type=msg_kind,
-                visual_bytes=file_bytes if is_image else None,
-                media_url=None,
-                media_mime=raw_mime,
-                media_name=fname,
-            ),
+        out = await asyncio.to_thread(
+            handle_widget_chat,
+            target_biz_id,
+            user_prompt_txt,
+            parsed_hist,
+            caller_role,
+            explorer_mode=is_dir,
+            visitor_session=vis_sess,
+            message_type=msg_kind,
+            visual_bytes=file_bytes if is_image else None,
+            media_url=None,
+            media_mime=raw_mime,
+            media_name=fname,
         )
-        if media_url and not os.getenv("PYTEST_CURRENT_TEST"):
+        if upload_task.done():
             try:
-                vis_phone = f"chatbox_{vis_sess}" if vis_sess else "chatbox_visitor"
-                with get_conn() as conn, conn.cursor() as cur:
-                    cur.execute(
-                        """
-                        UPDATE whatsflow_messages
-                        SET media_url = %s
-                        WHERE id = (
-                            SELECT id FROM whatsflow_messages
-                            WHERE business_id = %s AND customer_phone = %s AND role = 'user'
-                              AND COALESCE(media_url, '') = ''
-                            ORDER BY id DESC LIMIT 1
-                        )
-                        """,
-                        (media_url, target_biz_id, vis_phone),
-                    )
+                media_url = upload_task.result()
             except Exception:
-                pass
+                media_url = None
+            if media_url:
+                _patch_chatbox_message_media_url(target_biz_id, vis_sess, media_url)
+        else:
+            upload_task.cancel()
+            if background_tasks is not None:
+                background_tasks.add_task(
+                    _finalize_cloudinary_media_bg,
+                    file_bytes,
+                    fname,
+                    f"chatbox_media/biz_{target_biz_id}",
+                    "auto",
+                    target_biz_id,
+                    vis_sess,
+                )
     except Exception as exc:
         if not upload_task.done():
             upload_task.cancel()
@@ -8101,6 +8156,7 @@ def delete_business_vault_knowledge_source(
         deleted = cur.rowcount
     if deleted == 0:
         raise HTTPException(status_code=404, detail="Knowledge source not found.")
+    invalidate_catalog_cache(int(plat_id))
     return {"filename": filename, "chunks_deleted": deleted}
 
 
@@ -9036,6 +9092,13 @@ def update_business_settings(
             r = cur.fetchone()
             if r and not lock_store_identity and payload.live_api_sources is not None:
                 _sync_public_read_customer_permissions(cur, business_id, payload.live_api_sources)
+            invalidate_store_catalog_cache(business_id)
+            if not lock_store_identity and not os.getenv("PYTEST_CURRENT_TEST"):
+                threading.Thread(
+                    target=warm_all_store_catalog_caches,
+                    kwargs={"max_stores": 25, "warm_images": True},
+                    daemon=True,
+                ).start()
             owner_clean = "" if lock_store_identity else (payload.owner_name or "").strip()
             if r and len(owner_clean) >= 2:
                 _insert_owner_staff_safely(cur, business_id, owner_clean, "")
@@ -9950,6 +10013,7 @@ def delete_catalog_source(business_id: int, filename: str) -> dict:
         deleted = cur.rowcount
     if deleted == 0:
         raise HTTPException(status_code=404, detail="Catalog source not found.")
+    invalidate_catalog_cache(business_id)
     return {"filename": filename, "chunks_deleted": deleted}
 
 
@@ -11122,8 +11186,16 @@ async def trigger_due_order_reminders(business_id: int) -> dict:
 @app.on_event("startup")
 async def _start_order_reminder_worker() -> None:
     async def _loop() -> None:
+        cycle = 0
+        await asyncio.sleep(3)
         while True:
+            if cycle % 2 == 0:
+                try:
+                    await asyncio.to_thread(warm_all_store_catalog_caches)
+                except Exception:
+                    pass
             await asyncio.sleep(300)
+            cycle += 1
             try:
                 await asyncio.to_thread(run_due_order_reminders)
             except Exception:

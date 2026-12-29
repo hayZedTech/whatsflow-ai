@@ -5373,7 +5373,7 @@ def test_widget_jfif_webp_upload_cross_store_search_and_ui_controls():
     assert mock_hwc.call_args.kwargs.get("visual_bytes") == b"fake-jfif-bytes"
     assert mock_hwc.call_args.kwargs.get("media_mime") == "image/jpeg"
 
-    tools = sa._build_platform_store_tools("qidvent")
+    tools = sa._build_platform_store_tools("qidvent", visual_bytes=b"fake-img", visual_mime="image/jpeg")
     cross_tool = next((t for t in tools if getattr(t, "__name__", "") == "search_all_public_stores_products"), None)
     assert cross_tool is not None
 
@@ -5390,12 +5390,16 @@ def test_widget_jfif_webp_upload_cross_store_search_and_ui_controls():
         }],
     ), patch(
         "sales_agent.fetch_live_business_data",
-        return_value={"ok": True, "items": [{"name": "04 Bulb", "price": 9100, "stock": 0}]},
+        return_value={"ok": True, "items": [{"name": "04 Bulb", "price": 9100, "stock": 0, "image_url": "https://cdn.example/bulb.jpg"}]},
+    ), patch(
+        "sales_agent._visual_compare_product_candidates",
+        return_value={"ok": True, "matched_product_name": "04 Bulb @ Jim Marof Automobile Hub (9100 NGN)", "confidence": "high"},
     ), patch("sales_agent.search_business_catalog", return_value=[]):
-        out = cross_tool("bulb")
+        out = cross_tool("Smartvolt 12W LED Bulb")
     assert out["found"] is True
     assert out["matched_stores"][0]["store_name"] == "Jim Marof Automobile Hub"
     assert out["matched_stores"][0]["products"][0]["name"] == "04 Bulb"
+    assert out["visual_match"]["matched_product_name"] == "04 Bulb @ Jim Marof Automobile Hub (9100 NGN)"
 
     wjs = client.get("/embed/widget.js")
     assert wjs.status_code == 200

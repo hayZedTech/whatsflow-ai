@@ -3574,7 +3574,7 @@ def serve_universal_widget_script(request: Request) -> Response:
         itemWrap.appendChild(senderRow);
       }
       var d = document.createElement('div');
-      d.style.cssText = 'padding:10px 13px;border-radius:16px;max-width:86%;white-space:pre-wrap;line-height:1.5;font-size:13px;' + (isUser ? 'background:linear-gradient(180deg,#4338ca 0%,#3730a3 100%);color:#fff;border-bottom-right-radius:4px;box-shadow:0 2px 6px rgba(55,48,163,.22);' : 'background:#fff;border:1px solid #e2e8f0;color:#1e293b;border-top-left-radius:4px;box-shadow:0 1px 3px rgba(15,23,42,.04);');
+      d.style.cssText = 'padding:10px 13px;border-radius:16px;max-width:' + (item.audioUrl ? '94%' : '86%') + ';white-space:pre-wrap;line-height:1.5;font-size:13px;box-sizing:border-box;' + (isUser ? 'background:linear-gradient(180deg,#4338ca 0%,#3730a3 100%);color:#fff;border-bottom-right-radius:4px;box-shadow:0 2px 6px rgba(55,48,163,.22);' : 'background:#fff;border:1px solid #e2e8f0;color:#1e293b;border-top-left-radius:4px;box-shadow:0 1px 3px rgba(15,23,42,.04);');
       if (item.imageUrl) {
         var imgEl = document.createElement('img');
         imgEl.src = item.imageUrl;
@@ -3584,12 +3584,12 @@ def serve_universal_widget_script(request: Request) -> Response:
       }
       if (item.audioUrl) {
         var audWrap = document.createElement('div');
-        audWrap.style.cssText = 'display:flex;flex-direction:column;gap:5px;min-width:195px;';
+        audWrap.style.cssText = 'display:flex;flex-direction:column;gap:6px;width:100%;min-width:236px;max-width:100%;';
         var audEl = document.createElement('audio');
         audEl.controls = true;
         audEl.preload = 'metadata';
         audEl.src = item.audioUrl;
-        audEl.style.cssText = 'width:100%;max-width:225px;height:32px;display:block;';
+        audEl.style.cssText = 'width:100%;min-width:236px;max-width:270px;height:36px;display:block;border-radius:18px;background:#f8fafc;box-sizing:border-box;';
         audWrap.appendChild(audEl);
         if (item.transcript) {
           var tToggleRow = document.createElement('div');
@@ -3597,7 +3597,7 @@ def serve_universal_widget_script(request: Request) -> Response:
           var tToggleBtn = document.createElement('button');
           tToggleBtn.type = 'button';
           tToggleBtn.textContent = item.showTranscript ? 'Hide text \u25B4' : 'Show text \u25BE';
-          tToggleBtn.style.cssText = 'background:rgba(255,255,255,.16);color:' + (isUser ? '#fff' : '#334155') + ';border:1px solid ' + (isUser ? 'rgba(255,255,255,.32)' : '#cbd5e1') + ';border-radius:7px;padding:2px 8px;font-size:10.5px;font-weight:700;cursor:pointer;';
+          tToggleBtn.style.cssText = 'background:rgba(255,255,255,.24);color:' + (isUser ? '#fff' : '#334155') + ';border:1px solid ' + (isUser ? 'rgba(255,255,255,.52)' : '#cbd5e1') + ';border-radius:8px;padding:3px 10px;font-size:11px;font-weight:700;cursor:pointer;';
           var tBox = document.createElement('div');
           tBox.textContent = item.transcript;
           tBox.style.cssText = 'display:' + (item.showTranscript ? 'block' : 'none') + ';margin-top:2px;padding:6px 8px;border-radius:8px;font-size:11.5px;line-height:1.4;white-space:pre-wrap;background:' + (isUser ? 'rgba(255,255,255,.14)' : '#f8fafc') + ';color:' + (isUser ? '#eef2ff' : '#334155') + ';border:1px solid ' + (isUser ? 'rgba(255,255,255,.22)' : '#e2e8f0') + ';';

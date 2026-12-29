@@ -620,7 +620,7 @@ export default function MessageLogPanel({
                   disabled={escBusy}
                   onClick={() =>
                     setConfirmDialog({
-                      variant: "info",
+                      variant: "emerald",
                       title: "Mark All Escalations as Resolved?",
                       message: `Mark all ${escalations.length} unresolved escalation(s) as resolved?`,
                       confirmLabel: "Mark All Resolved",

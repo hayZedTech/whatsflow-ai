@@ -5402,3 +5402,11 @@ def test_widget_jfif_webp_upload_cross_store_search_and_ui_controls():
     assert "wf-stage-bar" in wjs.text
     assert "Do you have this product?" in wjs.text
     assert "Show text" in wjs.text
+
+    bad_img = client.post(
+        "/api/v1/widget/upload",
+        data={"caption": "Check this", "mode": "directory"},
+        files={"file": ("logo.svg", b"<svg></svg>", "image/svg+xml")},
+    )
+    assert bad_img.status_code == 415
+    assert "Unsupported image format" in bad_img.json()["detail"]

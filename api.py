@@ -2787,6 +2787,11 @@ def _normalize_widget_image(file_bytes: bytes, raw_mime: str, fname: str) -> tup
         mime = "image/heic"
     elif lower_name.endswith(".heif"):
         mime = "image/heif"
+    if mime in ("image/svg+xml", "image/x-icon", "image/vnd.microsoft.icon") or lower_name.endswith((".svg", ".ico")):
+        raise HTTPException(
+            status_code=415,
+            detail="Unsupported image format (.svg/.ico). Please upload a JPG, JPEG, JFIF, PNG, WebP, or HEIC image.",
+        )
     if mime not in ("image/jpeg", "image/png", "image/webp", "image/heic", "image/heif"):
         try:
             from PIL import Image
@@ -2796,7 +2801,10 @@ def _normalize_widget_image(file_bytes: bytes, raw_mime: str, fname: str) -> tup
                 im.convert("RGB").save(buf, format="PNG")
                 return buf.getvalue(), "image/png", True
         except Exception:
-            mime = "image/png"
+            raise HTTPException(
+                status_code=415,
+                detail="Unsupported image format. Please upload a JPG, JPEG, JFIF, PNG, WebP, or HEIC image.",
+            )
     return file_bytes, mime, True
 
 
@@ -4180,6 +4188,19 @@ def serve_universal_widget_script(request: Request) -> Response:
     fileEl.onchange = function() {
       var f = fileEl.files && fileEl.files[0];
       if (!f || sendingByTab[mode]) return;
+      var lowName = String(f.name || '').toLowerCase();
+      var lowType = String(f.type || '').toLowerCase();
+      if (lowType === 'image/svg+xml' || lowType === 'image/x-icon' || /\.(svg|ico)$/i.test(lowName)) {
+        clearPendingFile(true);
+        tabMsgs[mode].push({
+          role: 'assistant',
+          text: 'That image format is not supported. Please upload a JPG, JPEG, JFIF, PNG, WebP, or HEIC image.',
+          ts: fmtTime(),
+          suggestions: []
+        });
+        renderMessages('bottom');
+        return;
+      }
       clearPendingFile(true);
       var isImgFile = (f.type || '').indexOf('image/') === 0 || /\.(png|jpe?g|jfif|webp|gif|heic|heif|bmp)$/i.test(f.name || '');
       var pUrl = '';

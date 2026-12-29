@@ -476,6 +476,393 @@ def ingest_catalog_url(
     return out
 
 
+# ============================================================================
+# AI Memory Rules & Revision History (WhatsApp / Message Log / Super Admin)
+# ============================================================================
+
+
+def slugify_memory_topic(raw: str) -> str:
+    """Normalize a topic or question label into a stable snake_case key."""
+    cleaned = re.sub(r"[^a-zA-Z0-9]+", "_", (raw or "").strip().lower()).strip("_")
+    return cleaned[:72] or "general_instruction"
+
+
+def is_whatsapp_ai_teach_enabled(cur=None) -> bool:
+    """Return True if Super Admin / Developer WhatsApp AI teaching is enabled."""
+    if os.getenv("PYTEST_CURRENT_TEST") and not os.getenv("WHATSFLOW_TEST_ALLOW_MEMORY_DB") and cur is None:
+        return False
+
+    def _query(c) -> bool:
+        try:
+            c.execute(
+                "SELECT setting_value FROM whatsflow_admin_settings WHERE setting_key = 'whatsapp_ai_teach_enabled' LIMIT 1"
+            )
+            row = c.fetchone()
+            if row and isinstance(row[0], dict) and "enabled" in row[0]:
+                return bool(row[0]["enabled"])
+        except Exception:
+            pass
+        return True
+
+    if cur is not None:
+        return _query(cur)
+    try:
+        with get_conn() as conn, conn.cursor() as c:
+            return _query(c)
+    except Exception:
+        return True
+
+
+def list_active_ai_memory_rules(business_ids: int | list[int], limit: int = 25) -> list[dict]:
+    """Fetch active admin-taught rules for one or more workspace IDs."""
+    if os.getenv("PYTEST_CURRENT_TEST") and not os.getenv("WHATSFLOW_TEST_ALLOW_MEMORY_DB"):
+        return []
+    id_list = [int(business_ids)] if isinstance(business_ids, int) else [int(x) for x in business_ids if int(x) > 0]
+    if not id_list:
+        return []
+    ensure_schema_updates()
+    try:
+        with get_conn() as conn, conn.cursor() as cur:
+            cur.execute(
+                """
+                SELECT r.id, r.business_id, r.topic_key, COALESCE(r.title, ''), r.instruction_text,
+                       COALESCE(r.source_channel, 'whatsapp'), COALESCE(r.updated_by_name, ''),
+                       r.updated_at, COALESCE(b.name, '')
+                FROM whatsflow_ai_memory_rules r
+                LEFT JOIN whatsflow_businesses b ON b.id = r.business_id
+                WHERE r.business_id = ANY(%s) AND COALESCE(r.is_active, TRUE) = TRUE
+                ORDER BY r.updated_at DESC, r.id DESC
+                LIMIT %s
+                """,
+                (id_list, max(1, min(int(limit or 25), 50))),
+            )
+            rows = cur.fetchall() or []
+    except Exception:
+        return []
+    return [
+        {
+            "id": int(r[0]),
+            "business_id": int(r[1]),
+            "topic_key": r[2],
+            "title": r[3] or r[2].replace("_", " ").title(),
+            "instruction_text": r[4],
+            "source_channel": r[5],
+            "updated_by_name": r[6],
+            "updated_at": r[7].isoformat() if r[7] else None,
+            "workspace_name": (r[8] or "").strip(),
+        }
+        for r in rows
+    ]
+
+
+def format_ai_memory_rules_prompt(business_ids: int | list[int], limit: int = 20) -> str:
+    """Render active AI memory rules into an instruction block for Gemini prompts."""
+    rules = list_active_ai_memory_rules(business_ids, limit=limit)
+    if not rules:
+        return ""
+    lines = [
+        "LEARNED OFFICIAL RULES & MEMORY UPDATES FROM ADMIN/DEVELOPER (OBEY STRICTLY WHENEVER RELEVANT):"
+    ]
+    for r in rules:
+        title = (r.get("title") or r.get("topic_key") or "Rule").strip()
+        instr = (r.get("instruction_text") or "").strip()
+        if instr:
+            lines.append(f"- [{title}] {instr}")
+    return "\n".join(lines) + "\n\n" if len(lines) > 1 else ""
+
+
+def upsert_ai_memory_rule(
+    business_id: int,
+    topic_key: str,
+    title: str,
+    instruction_text: str,
+    *,
+    source_channel: str = "whatsapp",
+    changed_by_user_id: int | None = None,
+    changed_by_name: str = "",
+    changed_by_phone: str = "",
+) -> dict:
+    """Save or update an AI memory rule and record previous vs new memory in revision history."""
+    ensure_schema_updates()
+    clean_instr = (instruction_text or "").strip()
+    if len(clean_instr) < 3:
+        raise ValueError("Memory instruction must be at least 3 characters.")
+    clean_title = (title or "").strip()[:140] or clean_instr[:60]
+    clean_key = slugify_memory_topic(topic_key or clean_title)
+    clean_chan = (source_channel or "whatsapp").strip().lower() or "whatsapp"
+
+    with get_conn() as conn, conn.cursor() as cur:
+        cur.execute(
+            """
+            SELECT id, instruction_text, COALESCE(is_active, TRUE), COALESCE(title, '')
+            FROM whatsflow_ai_memory_rules
+            WHERE business_id = %s AND topic_key = %s
+            LIMIT 1
+            """,
+            (int(business_id), clean_key),
+        )
+        existing = cur.fetchone()
+        if existing:
+            rule_id = int(existing[0])
+            prev_active = bool(existing[2])
+            previous_memory = str(existing[1] or "").strip() if prev_active else ""
+            action = "update" if previous_memory else "reactivate"
+            cur.execute(
+                """
+                UPDATE whatsflow_ai_memory_rules
+                SET title = %s,
+                    instruction_text = %s,
+                    is_active = TRUE,
+                    source_channel = %s,
+                    updated_by_user_id = %s,
+                    updated_by_name = %s,
+                    updated_by_phone = %s,
+                    updated_at = NOW()
+                WHERE id = %s
+                """,
+                (
+                    clean_title,
+                    clean_instr,
+                    clean_chan,
+                    changed_by_user_id,
+                    (changed_by_name or "").strip(),
+                    (changed_by_phone or "").strip(),
+                    rule_id,
+                ),
+            )
+        else:
+            previous_memory = ""
+            action = "create"
+            cur.execute(
+                """
+                INSERT INTO whatsflow_ai_memory_rules
+                    (business_id, topic_key, title, instruction_text, is_active, source_channel,
+                     updated_by_user_id, updated_by_name, updated_by_phone)
+                VALUES (%s, %s, %s, %s, TRUE, %s, %s, %s, %s)
+                RETURNING id
+                """,
+                (
+                    int(business_id),
+                    clean_key,
+                    clean_title,
+                    clean_instr,
+                    clean_chan,
+                    changed_by_user_id,
+                    (changed_by_name or "").strip(),
+                    (changed_by_phone or "").strip(),
+                ),
+            )
+            rule_id = int(cur.fetchone()[0])
+
+        cur.execute(
+            """
+            INSERT INTO whatsflow_ai_memory_revisions
+                (rule_id, business_id, topic_key, title, previous_memory, new_memory,
+                 action, source_channel, changed_by_user_id, changed_by_name, changed_by_phone)
+            VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
+            RETURNING id, created_at
+            """,
+            (
+                rule_id,
+                int(business_id),
+                clean_key,
+                clean_title,
+                previous_memory,
+                clean_instr,
+                action,
+                clean_chan,
+                changed_by_user_id,
+                (changed_by_name or "").strip(),
+                (changed_by_phone or "").strip(),
+            ),
+        )
+        rev_row = cur.fetchone()
+        rev_id = int(rev_row[0])
+        created_at = rev_row[1].isoformat() if rev_row[1] else None
+
+    return {
+        "ok": True,
+        "rule_id": rule_id,
+        "revision_id": rev_id,
+        "business_id": int(business_id),
+        "topic_key": clean_key,
+        "title": clean_title,
+        "previous_memory": previous_memory,
+        "new_memory": clean_instr,
+        "action": action,
+        "created_at": created_at,
+    }
+
+
+def revert_ai_memory_rule(
+    *,
+    rule_id: int | None = None,
+    revision_id: int | None = None,
+    business_ids: int | list[int] | None = None,
+    topic_query: str = "",
+    apply_memory_text: str | None = None,
+    source_channel: str = "admin",
+    changed_by_user_id: int | None = None,
+    changed_by_name: str = "",
+    changed_by_phone: str = "",
+) -> dict:
+    """Revert a rule back to its previous memory, or restore a chosen snapshot, logging the change."""
+    ensure_schema_updates()
+    with get_conn() as conn, conn.cursor() as cur:
+        rev_row = None
+        if revision_id is not None:
+            cur.execute(
+                """
+                SELECT id, rule_id, business_id, topic_key, title, previous_memory, new_memory
+                FROM whatsflow_ai_memory_revisions
+                WHERE id = %s
+                LIMIT 1
+                """,
+                (int(revision_id),),
+            )
+            rev_row = cur.fetchone()
+        elif rule_id is not None:
+            cur.execute(
+                """
+                SELECT id, rule_id, business_id, topic_key, title, previous_memory, new_memory
+                FROM whatsflow_ai_memory_revisions
+                WHERE rule_id = %s AND action <> 'revert'
+                ORDER BY id DESC
+                LIMIT 1
+                """,
+                (int(rule_id),),
+            )
+            rev_row = cur.fetchone()
+            if not rev_row:
+                cur.execute(
+                    """
+                    SELECT id, rule_id, business_id, topic_key, title, previous_memory, new_memory
+                    FROM whatsflow_ai_memory_revisions
+                    WHERE rule_id = %s
+                    ORDER BY id DESC
+                    LIMIT 1
+                    """,
+                    (int(rule_id),),
+                )
+                rev_row = cur.fetchone()
+        else:
+            params: list = []
+            clauses = ["action <> 'revert'"]
+            if business_ids is not None:
+                id_list = [int(business_ids)] if isinstance(business_ids, int) else [int(x) for x in business_ids if int(x) > 0]
+                if id_list:
+                    clauses.append("business_id = ANY(%s)")
+                    params.append(id_list)
+            clean_tq = (topic_query or "").strip()
+            if clean_tq:
+                clauses.append("(topic_key ILIKE %s OR title ILIKE %s OR new_memory ILIKE %s)")
+                like_q = f"%{clean_tq}%"
+                params.extend([like_q, like_q, like_q])
+            cur.execute(
+                f"""
+                SELECT id, rule_id, business_id, topic_key, title, previous_memory, new_memory
+                FROM whatsflow_ai_memory_revisions
+                WHERE {' AND '.join(clauses)}
+                ORDER BY id DESC
+                LIMIT 1
+                """,
+                params,
+            )
+            rev_row = cur.fetchone()
+
+        if not rev_row:
+            return {"ok": False, "error": "No matching AI memory revision found to revert."}
+
+        target_rev_id, target_rule_id, biz_id, t_key, t_title, rev_prev, rev_new = (
+            int(rev_row[0]),
+            int(rev_row[1]),
+            int(rev_row[2]),
+            str(rev_row[3]),
+            str(rev_row[4] or ""),
+            str(rev_row[5] or ""),
+            str(rev_row[6] or ""),
+        )
+
+        cur.execute(
+            "SELECT instruction_text, COALESCE(is_active, TRUE) FROM whatsflow_ai_memory_rules WHERE id = %s LIMIT 1",
+            (target_rule_id,),
+        )
+        cur_rule = cur.fetchone()
+        current_active_memory = (
+            str(cur_rule[0] or "").strip() if (cur_rule and bool(cur_rule[1])) else ""
+        )
+
+        restored_text = (
+            apply_memory_text.strip()
+            if apply_memory_text is not None
+            else rev_prev.strip()
+        )
+        next_active = bool(restored_text)
+        next_action = "restore" if apply_memory_text is not None else "revert"
+
+        cur.execute(
+            """
+            UPDATE whatsflow_ai_memory_rules
+            SET instruction_text = CASE WHEN %s THEN %s ELSE instruction_text END,
+                is_active = %s,
+                source_channel = %s,
+                updated_by_user_id = %s,
+                updated_by_name = %s,
+                updated_by_phone = %s,
+                updated_at = NOW()
+            WHERE id = %s
+            """,
+            (
+                next_active,
+                restored_text,
+                next_active,
+                (source_channel or "admin").strip().lower(),
+                changed_by_user_id,
+                (changed_by_name or "").strip(),
+                (changed_by_phone or "").strip(),
+                target_rule_id,
+            ),
+        )
+
+        cur.execute(
+            """
+            INSERT INTO whatsflow_ai_memory_revisions
+                (rule_id, business_id, topic_key, title, previous_memory, new_memory,
+                 action, source_channel, changed_by_user_id, changed_by_name, changed_by_phone)
+            VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
+            RETURNING id
+            """,
+            (
+                target_rule_id,
+                biz_id,
+                t_key,
+                t_title,
+                current_active_memory,
+                restored_text,
+                next_action,
+                (source_channel or "admin").strip().lower(),
+                changed_by_user_id,
+                (changed_by_name or "").strip(),
+                (changed_by_phone or "").strip(),
+            ),
+        )
+        new_rev_id = int(cur.fetchone()[0])
+
+    return {
+        "ok": True,
+        "rule_id": target_rule_id,
+        "reverted_revision_id": target_rev_id,
+        "new_revision_id": new_rev_id,
+        "business_id": biz_id,
+        "topic_key": t_key,
+        "title": t_title,
+        "previous_memory": current_active_memory,
+        "restored_memory": restored_text,
+        "is_active": next_active,
+        "action": next_action,
+    }
+
+
 if __name__ == "__main__":
     sample_catalog = """
     HayZed Gadgets Lagos Price List:

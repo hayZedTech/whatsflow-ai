@@ -5809,3 +5809,340 @@ def test_whatsapp_picker_turn_logged_admin_scope_and_bulk_escalations():
             assert r_store_bulk_del.json()["affected_count"] == 2
     finally:
         app.dependency_overrides.clear()
+
+
+def test_whatsapp_ai_memory_revisions_and_revert_helpers(monkeypatch):
+    import catalog_rag
+    from datetime import datetime, timezone
+
+    now_dt = datetime(2026, 12, 29, 21, 0, tzinfo=timezone.utc)
+    rules_store: dict[int, dict] = {}
+    revisions_store: list[dict] = []
+    seq = {"rule": 0, "rev": 0}
+
+    class _MemCur:
+        def __init__(self):
+            self._one = None
+            self._rows = []
+
+        def execute(self, sql, params=None):
+            s = " ".join(str(sql).split())
+            p = list(params or [])
+            self._one = None
+            self._rows = []
+            if "FROM whatsflow_ai_memory_rules WHERE business_id = %s AND topic_key = %s" in s:
+                for r in rules_store.values():
+                    if r["business_id"] == p[0] and r["topic_key"] == p[1]:
+                        self._one = (r["id"], r["instruction_text"], r["is_active"], r["title"])
+                        break
+            elif s.startswith("INSERT INTO whatsflow_ai_memory_rules"):
+                seq["rule"] += 1
+                rid = seq["rule"]
+                rules_store[rid] = {
+                    "id": rid,
+                    "business_id": p[0],
+                    "topic_key": p[1],
+                    "title": p[2],
+                    "instruction_text": p[3],
+                    "is_active": True,
+                    "source_channel": p[4],
+                    "updated_by_user_id": p[5],
+                    "updated_by_name": p[6],
+                    "updated_by_phone": p[7],
+                    "updated_at": now_dt,
+                }
+                self._one = (rid,)
+            elif s.startswith("UPDATE whatsflow_ai_memory_rules SET title = %s"):
+                rid = p[6]
+                rules_store[rid].update(
+                    {
+                        "title": p[0],
+                        "instruction_text": p[1],
+                        "is_active": True,
+                        "source_channel": p[2],
+                        "updated_by_name": p[4],
+                        "updated_by_phone": p[5],
+                    }
+                )
+            elif s.startswith("INSERT INTO whatsflow_ai_memory_revisions"):
+                seq["rev"] += 1
+                vid = seq["rev"]
+                revisions_store.append(
+                    {
+                        "id": vid,
+                        "rule_id": p[0],
+                        "business_id": p[1],
+                        "topic_key": p[2],
+                        "title": p[3],
+                        "previous_memory": p[4],
+                        "new_memory": p[5],
+                        "action": p[6],
+                        "source_channel": p[7],
+                        "changed_by_name": p[9],
+                        "changed_by_phone": p[10],
+                        "created_at": now_dt,
+                    }
+                )
+                self._one = (vid, now_dt)
+            elif "FROM whatsflow_ai_memory_revisions WHERE rule_id = %s AND action <> 'revert'" in s:
+                matches = [v for v in revisions_store if v["rule_id"] == p[0] and v["action"] != "revert"]
+                if matches:
+                    v = matches[-1]
+                    self._one = (v["id"], v["rule_id"], v["business_id"], v["topic_key"], v["title"], v["previous_memory"], v["new_memory"])
+            elif "SELECT instruction_text, COALESCE(is_active, TRUE) FROM whatsflow_ai_memory_rules WHERE id = %s" in s:
+                r = rules_store.get(p[0])
+                if r:
+                    self._one = (r["instruction_text"], r["is_active"])
+            elif s.startswith("UPDATE whatsflow_ai_memory_rules SET instruction_text = CASE"):
+                rid = p[7]
+                next_active, restored_text, src_chan = p[2], p[1], p[3]
+                if p[0]:
+                    rules_store[rid]["instruction_text"] = restored_text
+                rules_store[rid]["is_active"] = next_active
+                rules_store[rid]["source_channel"] = src_chan
+            elif "FROM whatsflow_ai_memory_rules r" in s:
+                ids = set(p[0])
+                self._rows = [
+                    (r["id"], r["business_id"], r["topic_key"], r["title"], r["instruction_text"], r["source_channel"], r["updated_by_name"], r["updated_at"], "WhatsFlow Platform AI")
+                    for r in rules_store.values()
+                    if r["business_id"] in ids and r["is_active"]
+                ]
+
+        def fetchone(self):
+            return self._one
+
+        def fetchall(self):
+            return self._rows
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return False
+
+    class _MemConn:
+        def cursor(self):
+            return _MemCur()
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return False
+
+    monkeypatch.setenv("WHATSFLOW_TEST_ALLOW_MEMORY_DB", "1")
+    with patch("catalog_rag.ensure_schema_updates"), patch("catalog_rag.get_conn", return_value=_MemConn()):
+        r1 = catalog_rag.upsert_ai_memory_rule(
+            138,
+            "business_onboarding_flow",
+            "Business Onboarding Flow",
+            "Businesses register and connect live APIs & webhooks to sync stores.",
+            source_channel="whatsapp",
+            changed_by_name="Azeez Ololade Musa",
+            changed_by_phone="+2348000000000",
+        )
+        assert r1["action"] == "create"
+        assert r1["previous_memory"] == ""
+        assert r1["new_memory"].startswith("Businesses register")
+
+        r2 = catalog_rag.upsert_ai_memory_rule(
+            138,
+            "business_onboarding_flow",
+            "Business Onboarding Flow",
+            "Businesses connect live APIs & webhooks; stores without live feeds upload PDFs.",
+            source_channel="whatsapp",
+            changed_by_name="Azeez Ololade Musa",
+        )
+        assert r2["action"] == "update"
+        assert r2["rule_id"] == r1["rule_id"]
+        assert "Businesses register and connect live APIs & webhooks to sync stores." == r2["previous_memory"]
+
+        prompt_txt = catalog_rag.format_ai_memory_rules_prompt([138])
+        assert "PDFs" in prompt_txt
+
+        rev_back = catalog_rag.revert_ai_memory_rule(rule_id=r1["rule_id"], changed_by_name="Azeez")
+        assert rev_back["ok"] is True
+        assert rev_back["is_active"] is True
+        assert rev_back["restored_memory"] == "Businesses register and connect live APIs & webhooks to sync stores."
+        assert rules_store[r1["rule_id"]]["instruction_text"] == rev_back["restored_memory"]
+        assert len(revisions_store) == 3
+        assert revisions_store[-1]["action"] == "revert"
+
+        # Brand new rule reverted -> cleanly deactivated
+        r3 = catalog_rag.upsert_ai_memory_rule(138, "brand_new_rule", "Temp", "Temporary note")
+        rev_new = catalog_rag.revert_ai_memory_rule(rule_id=r3["rule_id"])
+        assert rev_new["ok"] is True
+        assert rev_new["is_active"] is False
+        assert rules_store[r3["rule_id"]]["is_active"] is False
+
+
+def test_admin_ai_memory_endpoints_and_teach_fix():
+    from datetime import datetime, timezone
+    import auth
+
+    now_dt = datetime(2026, 12, 29, 21, 0, tzinfo=timezone.utc)
+    # 1. Non-super-admin blocked with 403
+    owner_tok = auth.create_user_token(9, "owner@store.com", "store_owner", "Store Owner")
+    res_forbidden = client.get(
+        "/api/v1/admin/ai-memory",
+        headers={"Authorization": f"Bearer {owner_tok}"},
+    )
+    assert res_forbidden.status_code == 403
+
+    class _AdminMemCur:
+        def __init__(self):
+            self._one = None
+            self._rows = []
+
+        def execute(self, sql, params=None):
+            s = " ".join(str(sql).split())
+            self._one = None
+            self._rows = []
+            if "FROM whatsflow_admin_settings WHERE setting_key = 'whatsapp_ai_teach_enabled'" in s:
+                self._one = ({"enabled": True},)
+            elif "FROM whatsflow_ai_memory_rules r" in s:
+                self._rows = [
+                    (5, 138, "WhatsFlow Platform AI", True, "", "onboarding", "Onboarding", "New V2", True, "whatsapp", "Azeez", "+23480", now_dt)
+                ]
+            elif "FROM whatsflow_ai_memory_revisions v" in s:
+                self._rows = [
+                    (12, 5, 138, "WhatsFlow Platform AI", "onboarding", "Onboarding", "Old V1", "New V2", "update", "whatsapp", "Azeez", "+23480", now_dt)
+                ]
+            elif "FROM whatsflow_businesses WHERE COALESCE(is_platform_bot, FALSE)" in s:
+                self._rows = [(138, "WhatsFlow Platform AI", True, "")]
+            elif "SELECT previous_memory, new_memory FROM whatsflow_ai_memory_revisions" in s:
+                self._one = ("Old V1", "New V2")
+            elif "DELETE FROM whatsflow_ai_memory_revisions" in s:
+                self._one = (12,)
+            elif "DELETE FROM whatsflow_ai_memory_rules" in s:
+                self._one = (5,)
+
+        def fetchone(self):
+            return self._one
+
+        def fetchall(self):
+            return self._rows
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return False
+
+    class _AdminMemConn:
+        def cursor(self):
+            return _AdminMemCur()
+
+        def commit(self):
+            return None
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return False
+
+    app.dependency_overrides[auth.require_super_admin] = lambda: {"role": "super_admin", "user_id": 4}
+    app.dependency_overrides[auth.get_auth_actor] = lambda: {"role": "super_admin", "user_id": 4, "full_name": "Azeez Ololade Musa"}
+    try:
+        with patch("api.ensure_schema_updates"), \
+             patch("api.get_conn", return_value=_AdminMemConn()), \
+             patch("api.upsert_ai_memory_rule", return_value={"ok": True, "rule_id": 5, "revision_id": 13, "title": "Shipping", "action": "create"}) as mock_up, \
+             patch("api.revert_ai_memory_rule", return_value={"ok": True, "rule_id": 5, "title": "Onboarding", "is_active": True, "restored_memory": "Old V1"}) as mock_rev, \
+             patch("api.ingest_catalog_text", return_value={"chunks_stored": 1}) as mock_ing:
+            r_toggle = client.patch("/api/v1/admin/settings/whatsapp-ai-teach", json={"enabled": False})
+            assert r_toggle.status_code == 200 and r_toggle.json() == {"ok": True, "enabled": False}
+
+            r_list = client.get("/api/v1/admin/ai-memory")
+            assert r_list.status_code == 200
+            data = r_list.json()
+            assert data["whatsapp_ai_teach_enabled"] is True
+            assert data["rules"][0]["title"] == "Onboarding"
+            assert data["revisions"][0]["previous_memory"] == "Old V1"
+            assert data["revisions"][0]["new_memory"] == "New V2"
+
+            r_create = client.post("/api/v1/admin/ai-memory", json={"business_id": 138, "topic_title": "Shipping", "instruction": "Deliveries take 24h"})
+            assert r_create.status_code == 200
+            assert mock_up.called
+
+            r_apply = client.post("/api/v1/admin/ai-memory/revisions/12/apply", json={"mode": "previous"})
+            assert r_apply.status_code == 200
+            assert mock_rev.call_args.kwargs["apply_memory_text"] == "Old V1"
+
+            r_rev = client.post("/api/v1/admin/ai-memory/5/revert")
+            assert r_rev.status_code == 200
+
+            r_del_rev = client.delete("/api/v1/admin/ai-memory/revisions/12")
+            assert r_del_rev.status_code == 200
+
+            r_del_rule = client.delete("/api/v1/admin/ai-memory/5")
+            assert r_del_rule.status_code == 200
+
+            # Verify _teach_ai_from_log_entry arg order fix (raw_text is arg[1], filename is kwarg)
+            r_teach = client.post(
+                "/api/v1/admin/message-logs/teach",
+                json={"business_id": 138, "question": "Do you support webhooks?", "better_answer": "Yes, live webhooks sync stores."},
+            )
+            assert r_teach.status_code == 200
+            assert "Do you support webhooks?" in mock_ing.call_args.args[1]
+            assert mock_ing.call_args.kwargs["source_url"] == ""
+    finally:
+        app.dependency_overrides.clear()
+
+
+def test_global_whatsapp_teach_permission_timeout_and_bg_fallback():
+    import httpx
+    import sales_agent
+
+    # 1. Transient timeout recognition includes httpx.ReadTimeout
+    assert sales_agent._is_transient_ai_error(httpx.ReadTimeout("The read operation timed out")) is True
+
+    # 2. Only super_admin/developer gets save_ai_memory_rule; business/store owners do not; #CODE hidden
+    captured_configs = []
+
+    class _FakeResp:
+        text = "Got it, saved to memory!"
+
+    def _fake_gen(model=None, contents=None, config=None):
+        captured_configs.append((config.system_instruction, [fn.__name__ for fn in (config.tools or [])]))
+        return _FakeResp()
+
+    with patch("sales_agent.get_chat_context", return_value=({"id": 138, "name": "WhatsFlow Platform AI"}, [], [])), \
+         patch("sales_agent.save_conversation_turn", return_value="2026-12-29T21:00:00Z"), \
+         patch("sales_agent.is_whatsapp_ai_teach_enabled", return_value=True), \
+         patch("sales_agent.format_ai_memory_rules_prompt", return_value=""), \
+         patch("sales_agent.client.models.generate_content", side_effect=_fake_gen):
+        dev_hats = [
+            {"business_id": 138, "name": "WhatsFlow Platform AI", "store_code": "WHATSFLOW", "role": "super_admin", "is_platform_bot": True, "is_super_admin": True, "first_name": "Azeez", "full_name": "Azeez Ololade Musa", "preferred_ai_tone": "friendly_lagos"},
+            {"business_id": 51, "name": "Hayzed Venture", "store_code": "HAYZED51", "role": "owner", "is_platform_bot": False, "first_name": "Azeez", "full_name": "Azeez Ololade Musa", "branch_name": ""},
+        ]
+        res_dev = sales_agent.handle_global_whatsapp_message(138, "+2348072178062", "Save this flow for onboarding", dev_hats)
+        assert res_dev["reply"] == "Got it, saved to memory!"
+        sys_dev, dev_tools = captured_configs[0]
+        assert "save_ai_memory_rule" in dev_tools
+        assert "revert_last_ai_memory" in dev_tools
+        assert "#HAYZED51" not in sys_dev
+        assert "#WHATSFLOW" not in sys_dev
+
+        owner_hats = [
+            {"business_id": 26, "name": "Qidvent Platform AI", "store_code": "QIDVENT", "role": "business_owner", "is_platform_bot": True, "is_business_owner": True, "partner_slug": "qidvent", "first_name": "Quadri", "full_name": "Quadri"},
+            {"business_id": 39, "name": "Jim Marof Automobile Hub", "store_code": "JIM39", "role": "owner", "is_platform_bot": False, "first_name": "Quadri", "full_name": "Quadri"},
+        ]
+        sales_agent.handle_global_whatsapp_message(26, "+2349000000000", "Hello", owner_hats)
+        _sys_owner, owner_tools = captured_configs[1]
+        assert "save_ai_memory_rule" not in owner_tools
+
+    # 3. Webhook background exception does NOT save temporary delay string into conversation history
+    import api as api_mod
+    with patch("api.handle_whatsapp_message", side_effect=RuntimeError("boom")), \
+         patch("api.send_whatsapp_cloud_reply") as mock_send, \
+         patch("api.save_conversation_turn") as mock_save, \
+         patch("api.time.sleep"):
+        api_mod._process_meta_webhook_message(
+            138,
+            "1555260094339049",
+            {"from": "2348072178062", "type": "text", "text": {"body": "Hello"}},
+        )
+        assert mock_send.called
+        assert not mock_save.called
+

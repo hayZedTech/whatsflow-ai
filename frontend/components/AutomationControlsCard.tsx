@@ -46,7 +46,7 @@ export default function AutomationControlsCard({
   const [saving, setSaving] = useState(false);
   const [sendingDigest, setSendingDigest] = useState(false);
 
-  const [digestEnabled, setDigestEnabled] = useState(true);
+  const [digestEnabled, setDigestEnabled] = useState(false);
   const [digestFrequency, setDigestFrequency] = useState<"daily" | "weekly">("daily");
   const [demandTrackerEnabled, setDemandTrackerEnabled] = useState(true);
   const [autoRemindHours, setAutoRemindHours] = useState<number>(6);
@@ -64,7 +64,7 @@ export default function AutomationControlsCard({
       const res = await apiFetch(settingsUrl);
       if (res.ok) {
         const data = await res.json();
-        setDigestEnabled(data.digest_enabled !== false);
+        setDigestEnabled(data.digest_enabled === true);
         setDigestFrequency(data.digest_frequency === "weekly" ? "weekly" : "daily");
         setDemandTrackerEnabled(data.demand_tracker_enabled !== false);
         setAutoRemindHours(Number(data.auto_remind_hours ?? 6));

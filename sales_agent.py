@@ -23,7 +23,17 @@ _ORIG_HTTPX_GET = httpx.get
 _ORIG_HTTPX_POST = httpx.post
 import psycopg2
 from pypdf import PdfReader
-from catalog_rag import _validate_public_http_url, safe_public_http_get, search_business_catalog
+from catalog_rag import (
+    _validate_public_http_url,
+    format_ai_memory_rules_prompt,
+    is_whatsapp_ai_teach_enabled,
+    list_active_ai_memory_rules,
+    revert_ai_memory_rule,
+    safe_public_http_get,
+    search_business_catalog,
+    slugify_memory_topic,
+    upsert_ai_memory_rule,
+)
 from db import (
     BUSINESS_DEFAULT_ROLE_PERMISSIONS,
     BUSINESS_PERMISSION_CATALOG,
@@ -3572,6 +3582,8 @@ def save_conversation_turn(
 
 
 def _is_transient_ai_error(exc: Exception) -> bool:
+    if isinstance(exc, httpx.TimeoutException):
+        return True
     msg = str(exc).upper()
     return any(
         tok in msg
@@ -3587,6 +3599,11 @@ def _is_transient_ai_error(exc: Exception) -> bool:
             "RESOURCE_EXHAUSTED",
             "DEADLINE_EXCEEDED",
             "TIMEOUT",
+            "TIMED OUT",
+            "READTIMEOUT",
+            "CONNECTTIMEOUT",
+            "POOLTIMEOUT",
+            "REMOTEPROTOCOLERROR",
             "CONNECTION",
             "RESET",
             "404",
@@ -4027,6 +4044,167 @@ def _sanitize_live_table_result(
         res["summary"] = _summarize_sales(res["items"])
         res["items"] = res["items"][:50]
     return res
+
+
+PLATFORM_ONBOARDING_ARCHITECTURE_TRUTH = (
+    "PLATFORM INTEGRATION & ONBOARDING FLOW: On WhatsFlow AI, parent Businesses register first under the Business Portal / Businesses tab, "
+    "and connect their live backend APIs and webhooks directly to WhatsFlow. Once linked, WhatsFlow automatically syncs their stores, products, branches, staff, and sales records. "
+    "Stores managed under a registered Business do not build manual inventories from scratch; PDF or text catalog uploads are mainly for businesses or stores that do not use live APIs."
+)
+
+
+def _resolve_memory_scope_ids(
+    business_id: int,
+    partner_slug: str = "",
+    is_platform_bot: bool = False,
+    extra_ids: list[int] | None = None,
+) -> list[int]:
+    """Return deduplicated workspace IDs whose taught AI memory rules apply to this conversation."""
+    if os.getenv("PYTEST_CURRENT_TEST") and not os.getenv("WHATSFLOW_TEST_ALLOW_MEMORY_DB"):
+        return [int(business_id)] if business_id else []
+    ids: list[int] = []
+    if business_id:
+        ids.append(int(business_id))
+    for eid in extra_ids or []:
+        if eid and int(eid) not in ids:
+            ids.append(int(eid))
+    clean_slug = (partner_slug or "").strip().lower()
+    try:
+        with get_conn() as conn, conn.cursor() as cur:
+            if clean_slug:
+                cur.execute(
+                    "SELECT platform_business_id FROM whatsflow_partner_platforms WHERE LOWER(slug) = %s LIMIT 1",
+                    (clean_slug,),
+                )
+                pr = cur.fetchone()
+                if pr and pr[0] and int(pr[0]) not in ids:
+                    ids.append(int(pr[0]))
+            if is_platform_bot or not clean_slug or extra_ids is not None:
+                cur.execute(
+                    "SELECT id FROM whatsflow_businesses WHERE is_platform_bot = TRUE AND COALESCE(partner_slug, '') = '' ORDER BY id ASC LIMIT 3"
+                )
+                for row in cur.fetchall() or []:
+                    if row[0] and int(row[0]) not in ids:
+                        ids.append(int(row[0]))
+    except Exception:
+        pass
+    return ids
+
+
+def _resolve_teach_target_workspace(workspace_name: str, default_biz_id: int) -> tuple[int | None, str]:
+    """Resolve 'platform', a Business name, or a Store name/code dynamically without hardcoding."""
+    raw = (workspace_name or "").strip()
+    lower = raw.lower()
+    with get_conn() as conn, conn.cursor() as cur:
+        if not raw or lower in ("platform", "whatsflow", "whatsflow ai", "whatsflow platform ai", "global", "general", "default"):
+            cur.execute(
+                "SELECT id, name FROM whatsflow_businesses WHERE is_platform_bot = TRUE AND COALESCE(partner_slug, '') = '' ORDER BY id ASC LIMIT 1"
+            )
+            r = cur.fetchone()
+            if r:
+                return int(r[0]), str(r[1] or "WhatsFlow Platform AI")
+            return int(default_biz_id), "Platform AI"
+
+        cur.execute(
+            """
+            SELECT p.platform_business_id, p.name
+            FROM whatsflow_partner_platforms p
+            WHERE p.platform_business_id IS NOT NULL
+              AND (LOWER(p.name) = %s OR LOWER(p.slug) = %s OR LOWER(p.name) ILIKE %s)
+            ORDER BY CASE WHEN LOWER(p.name) = %s OR LOWER(p.slug) = %s THEN 0 ELSE 1 END, p.id ASC
+            LIMIT 1
+            """,
+            (lower, lower, f"%{raw}%", lower, lower),
+        )
+        pr = cur.fetchone()
+        if pr and pr[0]:
+            return int(pr[0]), str(pr[1])
+
+        clean_code = re.sub(r"^[#]+", "", raw)
+        cur.execute(
+            """
+            SELECT id, name
+            FROM whatsflow_businesses
+            WHERE LOWER(name) = %s OR LOWER(store_code) = LOWER(%s) OR name ILIKE %s
+            ORDER BY CASE WHEN LOWER(name) = %s OR LOWER(store_code) = LOWER(%s) THEN 0 ELSE 1 END, id ASC
+            LIMIT 1
+            """,
+            (lower, clean_code, f"%{raw}%", lower, clean_code),
+        )
+        br = cur.fetchone()
+        if br:
+            return int(br[0]), str(br[1])
+    return None, ""
+
+
+def _build_super_admin_memory_tools(
+    default_biz_id: int,
+    *,
+    customer_phone: str,
+    actor_user_id: int | None = None,
+    actor_name: str = "",
+) -> list:
+    """Build WhatsApp AI teaching, listing, and rollback tools strictly for Super Admin / Developer."""
+
+    def save_ai_memory_rule(
+        topic_title: str,
+        instruction: str,
+        workspace_name: str = "platform",
+        topic_key: str = "",
+    ) -> dict:
+        """Persistently save or update an official AI memory rule / correction so WhatsApp and Website Chatbox obey it on all future conversations, recording Previous vs New memory for rollback."""
+        if not is_whatsapp_ai_teach_enabled():
+            return {"ok": False, "error": "WhatsApp AI teaching is currently disabled in Super Admin settings."}
+        target_id, target_label = _resolve_teach_target_workspace(workspace_name, default_biz_id)
+        if not target_id:
+            return {
+                "ok": False,
+                "error": f"Could not find a workspace matching '{workspace_name}'. Specify 'platform', a Business name, or a Store name.",
+            }
+        saved = upsert_ai_memory_rule(
+            target_id,
+            topic_key or slugify_memory_topic(topic_title),
+            topic_title,
+            instruction,
+            source_channel="whatsapp",
+            changed_by_user_id=actor_user_id,
+            changed_by_name=actor_name or "Super Admin",
+            changed_by_phone=customer_phone,
+        )
+        return {
+            **saved,
+            "workspace_label": target_label,
+        }
+
+    def revert_last_ai_memory(topic_or_query: str = "", workspace_name: str = "") -> dict:
+        """Undo the most recent AI memory change (or matching topic) back to its previous memory in WhatsFlow, logging the rollback in Super Admin history."""
+        if not is_whatsapp_ai_teach_enabled():
+            return {"ok": False, "error": "WhatsApp AI teaching is currently disabled in Super Admin settings."}
+        scope_ids: list[int] | None = None
+        if workspace_name.strip():
+            tid, _ = _resolve_teach_target_workspace(workspace_name, default_biz_id)
+            if tid:
+                scope_ids = [tid]
+        return revert_ai_memory_rule(
+            business_ids=scope_ids,
+            topic_query=topic_or_query,
+            source_channel="whatsapp",
+            changed_by_user_id=actor_user_id,
+            changed_by_name=actor_name or "Super Admin",
+            changed_by_phone=customer_phone,
+        )
+
+    def list_ai_memory_rules(workspace_name: str = "all") -> dict:
+        """List active AI memory rules taught by Super Admin / Developer so they can review or adjust what the AI currently remembers."""
+        scope_ids = _resolve_memory_scope_ids(default_biz_id, is_platform_bot=True)
+        if workspace_name.strip() and workspace_name.strip().lower() != "all":
+            tid, _ = _resolve_teach_target_workspace(workspace_name, default_biz_id)
+            if tid:
+                scope_ids = [tid]
+        rules = list_active_ai_memory_rules(scope_ids, limit=25)
+        return {"ok": True, "count": len(rules), "rules": rules}
+
+    return [save_ai_memory_rule, revert_last_ai_memory, list_ai_memory_rules]
 
 
 _SIMPLE_GREETING_RE = re.compile(
@@ -5207,6 +5385,9 @@ def handle_whatsapp_message(
     booking_tools = [check_available_slots, book_appointment, *mcp_tool_list, *visual_tools]
 
     platform_tools = []
+    is_super_admin_dev_staff = bool(
+        staff_member and staff_member.get("role") in ("super_admin", "developer")
+    )
     is_platform_admin_staff = bool(
         business.get("is_platform_bot")
         and staff_member
@@ -5229,8 +5410,29 @@ def handle_whatsapp_message(
 
             platform_tools.append(get_platform_admin_overview)
 
+    can_wa_teach_memory = bool(is_super_admin_dev_staff and is_whatsapp_ai_teach_enabled())
+    memory_tools = (
+        _build_super_admin_memory_tools(
+            business_id,
+            customer_phone=customer_phone,
+            actor_name=staff_member.get("full_name") or "" if staff_member else "",
+        )
+        if can_wa_teach_memory
+        else []
+    )
+    memory_teach_rule = (
+        "WHATSAPP AI MEMORY TEACHING (SUPER ADMIN / DEVELOPER ONLY): "
+        "Whenever the verified Super Admin or Developer asks you to remember a workflow, save an instruction, update how you explain a feature, or correct what to tell customers in the future, "
+        "IMMEDIATELY call save_ai_memory_rule(topic_title=..., instruction=..., workspace_name=...) (use workspace_name='platform' for general WhatsFlow rules, or the specific Business/Store name if specified). "
+        "If they ask to undo or roll back a previous memory change, call revert_last_ai_memory(...). If they ask what you currently remember, call list_ai_memory_rules(). "
+        "STRICT HONESTY: NEVER say you saved, noted, or locked in a rule for future conversations unless save_ai_memory_rule actually returned ok=true in this turn. "
+        "When saved, reply warmly like a real human colleague in 2 to 3 crisp sentences confirming what was saved (without repeating their entire paragraph word-for-word or adding stiff prompts). "
+        if can_wa_teach_memory
+        else ""
+    )
+
     if staff_member:
-        active_tools = list(dict.fromkeys([*live_tools, *booking_tools, *platform_tools]))
+        active_tools = list(dict.fromkeys([*live_tools, *booking_tools, *platform_tools, *memory_tools]))
         admin_hint = (
             "As Platform Super Admin/Developer, ALWAYS call get_platform_admin_overview() when asked about registered store counts, monthly signups, expiring/expired plans, or renewals. "
             if is_platform_admin_staff
@@ -5241,6 +5443,7 @@ def handle_whatsapp_message(
             f"NEVER pitch {business['name']} products or services to {staff_member['first_name']} as if they are a customer, "
             "NEVER say 'explore our features anytime you are ready', and NEVER offer to escalate them to a superior or manager. "
             f"{admin_hint}"
+            f"{memory_teach_rule}"
             "If live database tables are configured, ALWAYS call lookup_live_table() or get_store_internal_stats() first so your answer uses live store data rather than only static PDF text. "
             "NEVER add repetitive closing filler like 'Let me know if you would like me to pull up...' or 'Let me know what you would like to check today' on consecutive messages. Answer directly and stop cleanly. "
             "If information is not in the live database or catalog, state that plainly."
@@ -5404,8 +5607,22 @@ def handle_whatsapp_message(
     orders_section = "" if staff_member else f"EXISTING CUSTOMER ORDERS:\n{orders_text}\n\n"
     msg_header = f"LATEST {staff_member['role'].upper()} MESSAGE" if staff_member else "LATEST CUSTOMER MESSAGE"
 
+    memory_ids_wa = _resolve_memory_scope_ids(
+        business_id,
+        partner_slug=(business.get("partner_slug") or ""),
+        is_platform_bot=bool(business.get("is_platform_bot")),
+    )
+    learned_memory_block = format_ai_memory_rules_prompt(memory_ids_wa)
+    platform_truth_block = (
+        f"{PLATFORM_ONBOARDING_ARCHITECTURE_TRUTH}\n\n"
+        if business.get("is_platform_bot") and not (business.get("partner_slug") or "").strip()
+        else ""
+    )
+
     prompt = (
         f"{summary_block}"
+        f"{platform_truth_block}"
+        f"{learned_memory_block}"
         f"{wa_live_hook_block}"
         f"BUSINESS CATALOG:\n{catalog_context}\n\n"
         f"{orders_section}"
@@ -6318,8 +6535,22 @@ def handle_widget_chat(
                 "If the visitor is asking about a product, identify it and immediately check this store's catalog/live products tool for matching items before replying.\n"
             )
 
+    widget_memory_ids = _resolve_memory_scope_ids(
+        business_id,
+        partner_slug=(business.get("partner_slug") or ""),
+        is_platform_bot=bool(business.get("is_platform_bot")),
+    )
+    widget_learned_memory_block = format_ai_memory_rules_prompt(widget_memory_ids)
+    widget_platform_truth_block = (
+        f"{PLATFORM_ONBOARDING_ARCHITECTURE_TRUTH}\n\n"
+        if business.get("is_platform_bot") and not (business.get("partner_slug") or "").strip()
+        else ""
+    )
+
     prompt = (
         f"BUSINESS PROFILE & OVERVIEW:\n{overview_block}\n\n"
+        f"{widget_platform_truth_block}"
+        f"{widget_learned_memory_block}"
         f"{live_hook_block}"
         f"KNOWLEDGE BASE & FAQ MATCHES:\n{catalog_text}\n\n"
         f"RECENT WIDGET CHAT:\n{history_text}\n\n"
@@ -6560,20 +6791,34 @@ def handle_global_whatsapp_message(
 
         global_tools.append(get_platform_admin_overview)
 
+    first_name = hats[0].get("first_name") or "Boss"
+    actor_full_name = hats[0].get("full_name") or first_name
+    can_global_wa_teach = bool(has_super_admin and is_whatsapp_ai_teach_enabled())
+    if can_global_wa_teach:
+        global_tools.extend(
+            _build_super_admin_memory_tools(
+                primary_biz_id,
+                customer_phone=customer_phone,
+                actor_name=actor_full_name,
+            )
+        )
+
     hats_summary_lines = []
+    include_codes_in_global = bool(_USER_ASKED_STORE_CODE_RE.search(incoming_text or ""))
     for h in hats:
         code_lbl = h.get("store_code") or ((h.get("partner_slug") or "PLATFORM").upper() if h.get("is_platform_bot") else f"BIZ{h['business_id']}")
+        code_prefix = f"#{code_lbl} | " if include_codes_in_global else ""
         r_val = (h.get("role") or "staff").lower()
         if r_val == "super_admin" or h.get("is_super_admin"):
             hats_summary_lines.append(
-                f"- #{code_lbl} | WhatsFlow Super Admin / Developer (Platform oversight & public directory ONLY; NOT a Partner Business Owner unless explicitly listed separately below)"
+                f"- {code_prefix}WhatsFlow Super Admin / Developer (Platform oversight & public directory ONLY; NOT a Partner Business Owner unless explicitly listed separately below)"
             )
         elif r_val == "business_owner" or h.get("is_business_owner"):
-            hats_summary_lines.append(f"- #{code_lbl} | Partner Business Owner of {h['name']}")
+            hats_summary_lines.append(f"- {code_prefix}Partner Business Owner of {h['name']}")
         else:
             role_lbl = "Store Owner" if r_val == "owner" else r_val.replace("_", " ").title()
             hats_summary_lines.append(
-                f"- #{code_lbl} | {h['name']} | Role: {role_lbl}"
+                f"- {code_prefix}{h['name']} | Role: {role_lbl}"
                 + (f" ({h['branch_name']})" if h.get("branch_name") else "")
             )
     hats_text = "\n".join(hats_summary_lines)
@@ -6581,9 +6826,9 @@ def handle_global_whatsapp_message(
         f"{'USER' if m.get('role') == 'user' else 'ASSISTANT'}: {m.get('content', '')}" for m in history
     ) or "None yet."
     first_turn_note = (
-        "6) Because this is the start of the conversation and the user manages multiple roles/workspaces, AFTER answering their question cleanly (or if they only sent a greeting, greet them warmly and list their verified options: Personal Stores vs Platform/Admin Overview vs General Questions instead of assuming sales records or branches), end with a friendly 1-sentence follow-up asking whether they want to continue broadly across everything they manage OR focus on one specific store #CODE, plus asking a general question."
+        "6) Because this is the start of the conversation and the user manages multiple roles/workspaces, AFTER answering their question cleanly (or if they only sent a greeting, greet them warmly and list their verified options: Personal Stores vs Platform/Admin Overview vs General Questions instead of assuming sales records or branches), end with a friendly 1-sentence follow-up asking whether they want to continue broadly across everything they manage OR focus on one specific store by name, plus asking a general question."
         if len(history) == 0
-        else "6) If they send a standalone greeting ('Hi', 'Hello'), reply with a warm greeting and remind them of their available options without jumping into sales records or branch reports; otherwise end with ONE natural, concise follow-up tailored to what they asked."
+        else "6) If they send a standalone greeting ('Hi', 'Hello'), reply with a warm greeting and remind them of their available options without jumping into sales records or branch reports; if they just shared an instruction or confirmed a note, acknowledge warmly in 1 to 2 crisp sentences without repeating their words back verbatim or forcing a generic sales follow-up."
     )
     super_admin_hats = [h for h in platform_hats if h.get("role") == "super_admin" or h.get("is_super_admin")]
     selected_dev_tone = (
@@ -6601,27 +6846,46 @@ def handle_global_whatsapp_message(
             else PLAIN_ENGLISH_NON_DEV_RULE
         )
     )
-    first_name = hats[0].get("first_name") or "Boss"
     biz_owner_rule = (
         "- When asked 'who am i' or about their roles/stores: state ONLY the exact verified roles and stores listed above! NEVER claim they are a Business Owner of a partner platform unless a Partner Business Owner row is explicitly listed above, and NEVER claim they manage or work at any store that is not listed above."
     )
+    global_teach_rule = (
+        "7) WHATSAPP AI MEMORY TEACHING (SUPER ADMIN / DEVELOPER ONLY): "
+        "Whenever the verified Super Admin/Developer corrects you, teaches a platform/business flow, or says what to tell future users/customers, "
+        "IMMEDIATELY call save_ai_memory_rule(topic_title=..., instruction=..., workspace_name=...) so it is permanently saved in PostgreSQL for both WhatsApp and Web Chatbox (use workspace_name='platform' for global WhatsFlow rules, or the named Business/Store if specified). "
+        "If they ask to undo/revert a previous memory update, call revert_last_ai_memory(...). If they ask what you currently remember, call list_ai_memory_rules(). "
+        "NEVER claim 'I noted/saved that for future users' unless save_ai_memory_rule returned ok=true in this turn! "
+        "When saved, respond warmly like a real human teammate in 2 to 3 crisp sentences confirming what was updated (do not echo their whole paragraph back word-for-word).\n"
+        if can_global_wa_teach
+        else ""
+    )
+    global_scope_ids = _resolve_memory_scope_ids(
+        primary_biz_id,
+        partner_slug=bot_partner_slug,
+        is_platform_bot=True,
+        extra_ids=[h["business_id"] for h in hats if h.get("business_id")],
+    )
+    global_learned_memory_block = format_ai_memory_rules_prompt(global_scope_ids)
     system_instruction = (
         f"You are the Global Executive & Platform Assistant speaking internally with {first_name}.\n"
         "The user's phone number holds ONLY these verified roles/workspaces:\n"
         f"{hats_text}\n"
         f"{tone_rule}\n"
+        f"{PLATFORM_ONBOARDING_ARCHITECTURE_TRUTH}\n"
         "RULES:\n"
         "1) Answer direct questions smoothly in Global Mode across platform-level admin questions (ONLY when get_platform_admin_overview is available) AND any stores listed under their personal managed stores (via list_my_managed_stores / query_my_managed_store).\n"
         "1b) CLEARLY SEPARATE PERSONAL STORES VS PLATFORM STORES: When asked 'how many stores do I have', 'my stores', or 'what stores do I own', NEVER mix the user's personal owned/linked stores (list_my_managed_stores) with all client stores registered across WhatsFlow or partner platforms (get_platform_admin_overview / list_registered_partner_stores). List ONLY their personal owned/linked stores as 'Your Personal Stores', and if they are a Super Admin/Developer, explicitly offer the choice between checking their personal stores OR all platform-wide/client businesses and stores under WhatsFlow.\n"
         f"{biz_owner_rule}\n"
         "2) NEVER access or leak private sales, staff, or revenue data of any store that is NOT in the user's managed stores.\n"
         "3) If the user asks about public stores or partial store names (like 'AZ store' or 'stores on the platform'), use list_registered_partner_stores or search_public_stores.\n"
-        "4) Keep replies concise, crisp, and natural like ChatGPT/Gemini (no Markdown pipe tables, no em-dashes, no en-dashes).\n"
-        "5) Mention they can type a #CODE (or 'menu' / 'switch') anytime to focus on one store/role or switch to general questions.\n"
+        "4) Keep replies warm, human, and concise (2 to 3 crisp sentences unless full records are requested; no Markdown pipe tables, no em-dashes, no en-dashes). Avoid repeating the user's words back in long essays.\n"
+        "5) Only mention or display store #CODE tags if the user explicitly asks for codes; otherwise refer to stores cleanly by name (and let them know they can mention any store name or say 'menu' to switch).\n"
         "6) SECURITY ESCALATION: If the user reports receiving a login alert, passcode, or Store Passkey email they did not request or authorize, IMMEDIATELY call report_security_escalation(...) and advise them to change their password and rotate their passkey.\n"
+        f"{global_teach_rule}"
         f"{first_turn_note}"
     )
     prompt = (
+        f"{global_learned_memory_block}"
         f"RECENT CHAT HISTORY:\n{history_text}\n\n"
         f"LATEST MESSAGE:\n{incoming_text}"
     )

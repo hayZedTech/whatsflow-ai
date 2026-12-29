@@ -24,7 +24,17 @@ from fastapi.middleware.gzip import GZipMiddleware
 from fastapi.responses import JSONResponse, PlainTextResponse, Response, StreamingResponse
 from pydantic import BaseModel, Field
 import auth
-from catalog_rag import _validate_public_http_url, ingest_catalog_pdf, ingest_catalog_text, ingest_catalog_url, invalidate_catalog_cache
+from catalog_rag import (
+    _validate_public_http_url,
+    ingest_catalog_pdf,
+    ingest_catalog_text,
+    ingest_catalog_url,
+    invalidate_catalog_cache,
+    is_whatsapp_ai_teach_enabled,
+    revert_ai_memory_rule,
+    slugify_memory_topic,
+    upsert_ai_memory_rule,
+)
 from cloudinary_storage import delete_from_cloudinary, upload_to_cloudinary
 import email_service
 from db import (
@@ -5544,6 +5554,7 @@ def get_admin_overview(actor: dict = Depends(auth.get_auth_actor)) -> dict:
         otp_ttl_minutes = _load_store_otp_ttl_minutes(cur)
         plat_support_email = _load_platform_support_email(cur)
         log_retention_days = _load_log_retention_days(cur)
+        whatsapp_ai_teach_enabled = is_whatsapp_ai_teach_enabled(cur)
         if log_retention_days > 0 and not os.getenv("PYTEST_CURRENT_TEST"):
             _maybe_auto_purge_logs(cur, log_retention_days)
         my_businesses: list[dict] = []
@@ -5572,6 +5583,7 @@ def get_admin_overview(actor: dict = Depends(auth.get_auth_actor)) -> dict:
         "store_otp_ttl_minutes": otp_ttl_minutes,
         "platform_support_email": plat_support_email,
         "log_retention_days": log_retention_days,
+        "whatsapp_ai_teach_enabled": whatsapp_ai_teach_enabled,
         "stats": {
             "total_stores": int(stats_row[0] or 0) if stats_row else 0,
             "active_ai_stores": int(stats_row[1] or 0) if stats_row else 0,
@@ -5854,6 +5866,250 @@ def run_admin_retention_cleanup_now() -> dict:
         purged = _purge_expired_deleted_logs(cur, days if days > 0 else 30)
         conn.commit()
     return {"ok": True, "purged_count": purged, "retention_days": days}
+
+
+class WhatsappAiTeachTogglePatch(BaseModel):
+    enabled: bool
+
+
+@app.patch("/api/v1/admin/settings/whatsapp-ai-teach", tags=["Super Admin"], dependencies=[Depends(auth.require_super_admin)])
+def patch_admin_whatsapp_ai_teach(payload: WhatsappAiTeachTogglePatch) -> dict:
+    ensure_schema_updates()
+    enabled_val = bool(payload.enabled)
+    with get_conn() as conn, conn.cursor() as cur:
+        cur.execute(
+            """
+            INSERT INTO whatsflow_admin_settings (setting_key, setting_value, updated_at)
+            VALUES ('whatsapp_ai_teach_enabled', %s::jsonb, NOW())
+            ON CONFLICT (setting_key)
+            DO UPDATE SET setting_value = EXCLUDED.setting_value, updated_at = NOW()
+            """,
+            (json.dumps({"enabled": enabled_val}),),
+        )
+        conn.commit()
+    return {"ok": True, "enabled": enabled_val}
+
+
+class AdminAiMemoryCreate(BaseModel):
+    business_id: Optional[int] = None
+    topic_title: str = Field(..., min_length=2, max_length=140)
+    instruction: str = Field(..., min_length=3, max_length=2500)
+    topic_key: Optional[str] = Field(default=None, max_length=80)
+
+
+class AdminAiMemoryApplyPatch(BaseModel):
+    mode: Literal["previous", "new"] = "new"
+
+
+@app.get("/api/v1/admin/ai-memory", tags=["Super Admin"], dependencies=[Depends(auth.require_super_admin)])
+def get_admin_ai_memory(
+    business_id: Optional[int] = Query(default=None),
+    search: str = Query(default=""),
+) -> dict:
+    ensure_schema_updates()
+    clean_q = (search or "").strip()
+    with get_conn() as conn, conn.cursor() as cur:
+        teach_enabled = is_whatsapp_ai_teach_enabled(cur)
+        rule_clauses = ["1=1"]
+        rule_params: list = []
+        if business_id:
+            rule_clauses.append("r.business_id = %s")
+            rule_params.append(int(business_id))
+        if clean_q:
+            like_q = f"%{clean_q}%"
+            rule_clauses.append("(r.title ILIKE %s OR r.topic_key ILIKE %s OR r.instruction_text ILIKE %s)")
+            rule_params.extend([like_q, like_q, like_q])
+        cur.execute(
+            f"""
+            SELECT r.id, r.business_id, COALESCE(b.name, ''), COALESCE(b.is_platform_bot, FALSE),
+                   COALESCE(b.partner_slug, ''), r.topic_key, COALESCE(r.title, ''),
+                   r.instruction_text, COALESCE(r.is_active, TRUE), COALESCE(r.source_channel, 'whatsapp'),
+                   COALESCE(r.updated_by_name, ''), COALESCE(r.updated_by_phone, ''), r.updated_at
+            FROM whatsflow_ai_memory_rules r
+            LEFT JOIN whatsflow_businesses b ON b.id = r.business_id
+            WHERE {' AND '.join(rule_clauses)}
+            ORDER BY r.is_active DESC, r.updated_at DESC, r.id DESC
+            LIMIT 100
+            """,
+            rule_params,
+        )
+        rules = [
+            {
+                "id": int(r[0]),
+                "business_id": int(r[1]),
+                "workspace_name": (r[2] or "").strip() or f"Workspace #{r[1]}",
+                "is_platform_bot": bool(r[3]),
+                "partner_slug": (r[4] or "").strip(),
+                "topic_key": r[5],
+                "title": r[6] or r[5].replace("_", " ").title(),
+                "instruction_text": r[7],
+                "is_active": bool(r[8]),
+                "source_channel": r[9],
+                "updated_by_name": r[10],
+                "updated_by_phone": r[11],
+                "updated_at": r[12].isoformat() if r[12] else None,
+            }
+            for r in (cur.fetchall() or [])
+        ]
+
+        rev_clauses = ["1=1"]
+        rev_params: list = []
+        if business_id:
+            rev_clauses.append("v.business_id = %s")
+            rev_params.append(int(business_id))
+        if clean_q:
+            like_q = f"%{clean_q}%"
+            rev_clauses.append(
+                "(v.title ILIKE %s OR v.topic_key ILIKE %s OR v.previous_memory ILIKE %s OR v.new_memory ILIKE %s)"
+            )
+            rev_params.extend([like_q, like_q, like_q, like_q])
+        cur.execute(
+            f"""
+            SELECT v.id, v.rule_id, v.business_id, COALESCE(b.name, ''), v.topic_key,
+                   COALESCE(v.title, ''), COALESCE(v.previous_memory, ''), COALESCE(v.new_memory, ''),
+                   COALESCE(v.action, 'update'), COALESCE(v.source_channel, 'whatsapp'),
+                   COALESCE(v.changed_by_name, ''), COALESCE(v.changed_by_phone, ''), v.created_at
+            FROM whatsflow_ai_memory_revisions v
+            LEFT JOIN whatsflow_businesses b ON b.id = v.business_id
+            WHERE {' AND '.join(rev_clauses)}
+            ORDER BY v.created_at DESC, v.id DESC
+            LIMIT 150
+            """,
+            rev_params,
+        )
+        revisions = [
+            {
+                "id": int(r[0]),
+                "rule_id": int(r[1]) if r[1] is not None else None,
+                "business_id": int(r[2]),
+                "workspace_name": (r[3] or "").strip() or f"Workspace #{r[2]}",
+                "topic_key": r[4],
+                "title": r[5] or r[4].replace("_", " ").title(),
+                "previous_memory": r[6],
+                "new_memory": r[7],
+                "action": r[8],
+                "source_channel": r[9],
+                "changed_by_name": r[10],
+                "changed_by_phone": r[11],
+                "created_at": r[12].isoformat() if r[12] else None,
+            }
+            for r in (cur.fetchall() or [])
+        ]
+
+        cur.execute(
+            """
+            SELECT id, name, COALESCE(is_platform_bot, FALSE), COALESCE(partner_slug, '')
+            FROM whatsflow_businesses
+            WHERE COALESCE(is_platform_bot, FALSE) = TRUE OR COALESCE(partner_slug, '') <> ''
+            ORDER BY (COALESCE(is_platform_bot, FALSE) AND COALESCE(partner_slug, '') = '') DESC,
+                     COALESCE(is_platform_bot, FALSE) DESC,
+                     name ASC
+            """
+        )
+        workspaces = [
+            {
+                "id": int(w[0]),
+                "name": w[1],
+                "is_platform_bot": bool(w[2]),
+                "partner_slug": (w[3] or "").strip(),
+            }
+            for w in (cur.fetchall() or [])
+        ]
+
+    return {
+        "whatsapp_ai_teach_enabled": teach_enabled,
+        "rules": rules,
+        "revisions": revisions,
+        "workspaces": workspaces,
+    }
+
+
+@app.post("/api/v1/admin/ai-memory", tags=["Super Admin"], dependencies=[Depends(auth.require_super_admin)])
+def create_or_update_admin_ai_memory(
+    payload: AdminAiMemoryCreate,
+    actor: dict = Depends(auth.get_auth_actor),
+) -> dict:
+    ensure_schema_updates()
+    target_id = int(payload.business_id) if payload.business_id else None
+    if not target_id:
+        with get_conn() as conn, conn.cursor() as cur:
+            target_id = _get_standalone_platform_bot_id(cur)
+    if not target_id:
+        raise HTTPException(status_code=404, detail="Target AI workspace not found.")
+    return upsert_ai_memory_rule(
+        target_id,
+        payload.topic_key or slugify_memory_topic(payload.topic_title),
+        payload.topic_title,
+        payload.instruction,
+        source_channel="admin",
+        changed_by_user_id=actor.get("user_id"),
+        changed_by_name=actor.get("full_name") or actor.get("email") or "Super Admin",
+    )
+
+
+@app.post("/api/v1/admin/ai-memory/{rule_id}/revert", tags=["Super Admin"], dependencies=[Depends(auth.require_super_admin)])
+def revert_admin_ai_memory_rule(
+    rule_id: int,
+    actor: dict = Depends(auth.get_auth_actor),
+) -> dict:
+    ensure_schema_updates()
+    res = revert_ai_memory_rule(
+        rule_id=rule_id,
+        source_channel="admin",
+        changed_by_user_id=actor.get("user_id"),
+        changed_by_name=actor.get("full_name") or actor.get("email") or "Super Admin",
+    )
+    if not res.get("ok"):
+        raise HTTPException(status_code=404, detail=res.get("error") or "Revision not found.")
+    return res
+
+
+@app.post("/api/v1/admin/ai-memory/revisions/{rev_id}/apply", tags=["Super Admin"], dependencies=[Depends(auth.require_super_admin)])
+def apply_admin_ai_memory_revision(
+    rev_id: int,
+    payload: AdminAiMemoryApplyPatch,
+    actor: dict = Depends(auth.get_auth_actor),
+) -> dict:
+    ensure_schema_updates()
+    with get_conn() as conn, conn.cursor() as cur:
+        cur.execute(
+            "SELECT previous_memory, new_memory FROM whatsflow_ai_memory_revisions WHERE id = %s LIMIT 1",
+            (int(rev_id),),
+        )
+        row = cur.fetchone()
+    if not row:
+        raise HTTPException(status_code=404, detail="Revision not found.")
+    chosen_text = str(row[0] or "") if payload.mode == "previous" else str(row[1] or "")
+    res = revert_ai_memory_rule(
+        revision_id=rev_id,
+        apply_memory_text=chosen_text,
+        source_channel="admin",
+        changed_by_user_id=actor.get("user_id"),
+        changed_by_name=actor.get("full_name") or actor.get("email") or "Super Admin",
+    )
+    if not res.get("ok"):
+        raise HTTPException(status_code=404, detail=res.get("error") or "Could not apply memory version.")
+    return res
+
+
+@app.delete("/api/v1/admin/ai-memory/{rule_id}", tags=["Super Admin"], dependencies=[Depends(auth.require_super_admin)])
+def delete_admin_ai_memory_rule(rule_id: int) -> dict:
+    ensure_schema_updates()
+    with get_conn() as conn, conn.cursor() as cur:
+        cur.execute("DELETE FROM whatsflow_ai_memory_rules WHERE id = %s RETURNING id", (int(rule_id),))
+        if not cur.fetchone():
+            raise HTTPException(status_code=404, detail="AI memory rule not found.")
+    return {"ok": True, "deleted_rule_id": int(rule_id)}
+
+
+@app.delete("/api/v1/admin/ai-memory/revisions/{rev_id}", tags=["Super Admin"], dependencies=[Depends(auth.require_super_admin)])
+def delete_admin_ai_memory_revision(rev_id: int) -> dict:
+    ensure_schema_updates()
+    with get_conn() as conn, conn.cursor() as cur:
+        cur.execute("DELETE FROM whatsflow_ai_memory_revisions WHERE id = %s RETURNING id", (int(rev_id),))
+        if not cur.fetchone():
+            raise HTTPException(status_code=404, detail="AI memory revision not found.")
+    return {"ok": True, "deleted_revision_id": int(rev_id)}
 
 
 @app.get("/api/v1/admin/users", tags=["Super Admin"], dependencies=[Depends(auth.require_super_admin)])
@@ -10713,10 +10969,33 @@ class TeachAiFromLogRequest(BaseModel):
     business_id: Optional[int] = None
 
 
-def _teach_ai_from_log_entry(business_id: int, question: str, better_answer: str) -> dict:
-    qa_block = f"Customer Question: {question.strip()}\nPreferred Official Answer: {better_answer.strip()}\n"
-    res = ingest_catalog_text(business_id, "learned_from_logs.txt", qa_block)
-    return {"ok": True, "chunks_indexed": res.get("chunks_indexed", 1)}
+def _teach_ai_from_log_entry(
+    business_id: int,
+    question: str,
+    better_answer: str,
+    changed_by_user_id: int | None = None,
+    changed_by_name: str = "",
+) -> dict:
+    clean_q = question.strip()
+    clean_a = better_answer.strip()
+    qa_block = f"Customer Question: {clean_q}\nPreferred Official Answer: {clean_a}\n"
+    t_key = f"log_{slugify_memory_topic(clean_q[:56])}"
+    rev = upsert_ai_memory_rule(
+        business_id,
+        t_key,
+        clean_q[:120],
+        f"When asked: {clean_q}\nPreferred Official Answer: {clean_a}",
+        source_channel="message_log",
+        changed_by_user_id=changed_by_user_id,
+        changed_by_name=changed_by_name,
+    )
+    res = ingest_catalog_text(business_id, qa_block, filename=f"{t_key}.txt", source_url="")
+    return {
+        "ok": True,
+        "chunks_indexed": res.get("chunks_stored", res.get("chunks_indexed", 1)),
+        "rule_id": rev.get("rule_id"),
+        "revision_id": rev.get("revision_id"),
+    }
 
 
 def _query_unresolved_escalations(cur, business_ids: int | list[int]) -> list[dict]:
@@ -10795,9 +11074,19 @@ def _bulk_escalations_action(
 
 
 @app.post("/api/v1/businesses/{business_id}/message-logs/teach", tags=["Message Logs"], dependencies=[Depends(require_business_access)])
-def teach_store_ai_from_log(business_id: int, payload: TeachAiFromLogRequest) -> dict:
+def teach_store_ai_from_log(
+    business_id: int,
+    payload: TeachAiFromLogRequest,
+    actor: dict = Depends(auth.get_auth_actor),
+) -> dict:
     ensure_schema_updates()
-    return _teach_ai_from_log_entry(business_id, payload.question, payload.better_answer)
+    return _teach_ai_from_log_entry(
+        business_id,
+        payload.question,
+        payload.better_answer,
+        changed_by_user_id=actor.get("user_id"),
+        changed_by_name=actor.get("full_name") or actor.get("email") or "Store Owner",
+    )
 
 
 @app.get("/api/v1/businesses/{business_id}/message-logs/escalations", tags=["Message Logs"], dependencies=[Depends(require_business_access)])
@@ -10847,7 +11136,13 @@ def teach_business_portal_ai_from_log(
     plat_id = p_cfg.get("platform_business_id")
     if not plat_id:
         raise HTTPException(status_code=404, detail="Business AI workspace not found.")
-    return _teach_ai_from_log_entry(int(plat_id), payload.question, payload.better_answer)
+    return _teach_ai_from_log_entry(
+        int(plat_id),
+        payload.question,
+        payload.better_answer,
+        changed_by_user_id=actor.get("user_id"),
+        changed_by_name=actor.get("full_name") or actor.get("email") or "Business Owner",
+    )
 
 
 @app.get("/api/v1/business-portal/businesses/{partner_slug}/message-logs/escalations", tags=["Message Logs"])
@@ -10931,13 +11226,22 @@ def _get_standalone_platform_bot_id(cur) -> int | None:
 
 
 @app.post("/api/v1/admin/message-logs/teach", tags=["Message Logs"], dependencies=[Depends(auth.require_super_admin)])
-def teach_admin_ai_from_log(payload: TeachAiFromLogRequest) -> dict:
+def teach_admin_ai_from_log(
+    payload: TeachAiFromLogRequest,
+    actor: dict = Depends(auth.get_auth_actor),
+) -> dict:
     ensure_schema_updates()
     with get_conn() as conn, conn.cursor() as cur:
         target_id = int(payload.business_id) if payload.business_id else _get_standalone_platform_bot_id(cur)
     if not target_id:
         raise HTTPException(status_code=404, detail="WhatsFlow Platform AI not initialized.")
-    return _teach_ai_from_log_entry(target_id, payload.question, payload.better_answer)
+    return _teach_ai_from_log_entry(
+        target_id,
+        payload.question,
+        payload.better_answer,
+        changed_by_user_id=actor.get("user_id"),
+        changed_by_name=actor.get("full_name") or actor.get("email") or "Super Admin",
+    )
 
 
 @app.get("/api/v1/admin/message-logs/escalations", tags=["Message Logs"], dependencies=[Depends(auth.require_super_admin)])
@@ -11459,7 +11763,7 @@ def run_due_owner_digests() -> int:
             """
             SELECT id, COALESCE(digest_frequency, 'daily')
             FROM whatsflow_businesses
-            WHERE COALESCE(digest_enabled, TRUE) = TRUE
+            WHERE COALESCE(digest_enabled, FALSE) = TRUE
               AND COALESCE(status, 'active') = 'active'
               AND COALESCE(ai_enabled, TRUE) = TRUE
               AND (
@@ -11489,7 +11793,7 @@ def get_store_automation_settings(business_id: int) -> dict:
     with get_conn() as conn, conn.cursor() as cur:
         cur.execute(
             """
-            SELECT COALESCE(digest_enabled, TRUE), COALESCE(digest_frequency, 'daily'),
+            SELECT COALESCE(digest_enabled, FALSE), COALESCE(digest_frequency, 'daily'),
                    COALESCE(demand_tracker_enabled, TRUE), COALESCE(auto_remind_hours, 0),
                    COALESCE(widget_brand_color, '#064e3b')
             FROM whatsflow_businesses WHERE id = %s
@@ -11527,7 +11831,7 @@ def update_store_automation_settings(business_id: int, payload: BusinessAutomati
                 auto_remind_hours = COALESCE(%s, auto_remind_hours),
                 widget_brand_color = COALESCE(%s, widget_brand_color)
             WHERE id = %s
-            RETURNING COALESCE(digest_enabled, TRUE), COALESCE(digest_frequency, 'daily'),
+            RETURNING COALESCE(digest_enabled, FALSE), COALESCE(digest_frequency, 'daily'),
                       COALESCE(demand_tracker_enabled, TRUE), COALESCE(auto_remind_hours, 0),
                       COALESCE(widget_brand_color, '#064e3b')
             """,
@@ -13652,23 +13956,6 @@ def _process_meta_webhook_message(
         try:
             if msg.get("from"):
                 err_phone = normalize_phone(msg["from"])
-                if not locals().get("turn_saved") and locals().get("text_body"):
-                    try:
-                        save_conversation_turn(
-                            business_id,
-                            err_phone,
-                            locals()["text_body"],
-                            fallback_txt,
-                            media_data=None if locals().get("media_url") else locals().get("media_data"),
-                            media_mime=locals().get("media_mime"),
-                            media_url=locals().get("media_url"),
-                            media_name=locals().get("media_name"),
-                            channel="whatsapp",
-                            sender_name=sender_name,
-                            message_type=locals().get("log_msg_type", "text"),
-                        )
-                    except Exception:
-                        pass
                 send_whatsapp_cloud_reply(
                     phone_number_id,
                     err_phone,

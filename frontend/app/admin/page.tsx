@@ -11,6 +11,7 @@ import PasswordInput from "../../components/PasswordInput";
 import PhoneInput from "../../components/PhoneInput";
 import UserProfileMenu from "../../components/UserProfileMenu";
 import MessageLogPanel from "../../components/MessageLogPanel";
+import AdminAiMemoryCard from "../../components/AdminAiMemoryCard";
 import ExportModal from "../../components/ExportModal";
 import type { ExportDataset } from "../../lib/exportUtils";
 import { StorePasskeyModal } from "../../components/StorePasskeyModal";
@@ -232,6 +233,7 @@ export default function SuperAdminPage() {
   const [storeOtpTtl, setStoreOtpTtl] = useState<number>(15);
   const [savedStoreOtpTtl, setSavedStoreOtpTtl] = useState<number>(15);
   const [savingOtpTtl, setSavingOtpTtl] = useState(false);
+  const [whatsappAiTeachEnabled, setWhatsappAiTeachEnabled] = useState<boolean>(true);
   const [platformSupportEmail, setPlatformSupportEmail] = useState("");
   const [savedPlatformSupportEmail, setSavedPlatformSupportEmail] = useState("");
   const [retentionDays, setRetentionDays] = useState<number>(30);
@@ -621,6 +623,9 @@ export default function SuperAdminPage() {
       if (typeof ovData.log_retention_days === "number") {
         setRetentionDays(ovData.log_retention_days);
         setSavedRetentionDays(ovData.log_retention_days);
+      }
+      if (typeof ovData.whatsapp_ai_teach_enabled === "boolean") {
+        setWhatsappAiTeachEnabled(ovData.whatsapp_ai_teach_enabled);
       }
       const rawBots: PlatformBot[] = Array.isArray(ovData.platform_bots)
         ? ovData.platform_bots
@@ -4162,6 +4167,11 @@ export default function SuperAdminPage() {
               </div>
             )}
           </div>
+
+          <AdminAiMemoryCard
+            initialTeachEnabled={whatsappAiTeachEnabled}
+            defaultWorkspaceId={platformBot.id}
+          />
           </div>
         )}
 

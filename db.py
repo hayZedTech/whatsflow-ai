@@ -540,7 +540,7 @@ def _run_schema_ddl(conn) -> None:
         cur.execute("ALTER TABLE whatsflow_businesses ADD COLUMN IF NOT EXISTS claim_passkey TEXT DEFAULT ''")
         cur.execute("ALTER TABLE whatsflow_businesses ADD COLUMN IF NOT EXISTS claim_passkey_updated_at TIMESTAMPTZ DEFAULT NULL")
         cur.execute("ALTER TABLE whatsflow_businesses ADD COLUMN IF NOT EXISTS claim_passkey_expires_at TIMESTAMPTZ DEFAULT NULL")
-        cur.execute("ALTER TABLE whatsflow_businesses ADD COLUMN IF NOT EXISTS digest_enabled BOOLEAN NOT NULL DEFAULT TRUE")
+        cur.execute("ALTER TABLE whatsflow_businesses ADD COLUMN IF NOT EXISTS digest_enabled BOOLEAN NOT NULL DEFAULT FALSE")
         cur.execute("ALTER TABLE whatsflow_businesses ADD COLUMN IF NOT EXISTS digest_frequency TEXT NOT NULL DEFAULT 'daily'")
         cur.execute("ALTER TABLE whatsflow_businesses ADD COLUMN IF NOT EXISTS last_digest_sent_at TIMESTAMPTZ DEFAULT NULL")
         cur.execute("ALTER TABLE whatsflow_businesses ADD COLUMN IF NOT EXISTS demand_tracker_enabled BOOLEAN NOT NULL DEFAULT TRUE")
@@ -717,9 +717,52 @@ def _run_schema_ddl(conn) -> None:
         cur.execute(
             "ALTER TABLE whatsflow_businesses ADD COLUMN IF NOT EXISTS cached_catalog_synced_at TIMESTAMPTZ DEFAULT NULL"
         )
+        cur.execute(
+            """
+            CREATE TABLE IF NOT EXISTS whatsflow_ai_memory_rules (
+                id SERIAL PRIMARY KEY,
+                business_id INTEGER NOT NULL,
+                topic_key TEXT NOT NULL,
+                title TEXT NOT NULL DEFAULT '',
+                instruction_text TEXT NOT NULL,
+                is_active BOOLEAN NOT NULL DEFAULT TRUE,
+                source_channel TEXT NOT NULL DEFAULT 'whatsapp',
+                updated_by_user_id INTEGER DEFAULT NULL,
+                updated_by_name TEXT NOT NULL DEFAULT '',
+                updated_by_phone TEXT NOT NULL DEFAULT '',
+                updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+                created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+            )
+            """
+        )
+        cur.execute(
+            "CREATE UNIQUE INDEX IF NOT EXISTS idx_wf_ai_mem_rule_biz_topic ON whatsflow_ai_memory_rules (business_id, topic_key)"
+        )
+        cur.execute(
+            """
+            CREATE TABLE IF NOT EXISTS whatsflow_ai_memory_revisions (
+                id SERIAL PRIMARY KEY,
+                rule_id INTEGER REFERENCES whatsflow_ai_memory_rules(id) ON DELETE CASCADE,
+                business_id INTEGER NOT NULL,
+                topic_key TEXT NOT NULL,
+                title TEXT NOT NULL DEFAULT '',
+                previous_memory TEXT NOT NULL DEFAULT '',
+                new_memory TEXT NOT NULL DEFAULT '',
+                action TEXT NOT NULL DEFAULT 'create',
+                source_channel TEXT NOT NULL DEFAULT 'whatsapp',
+                changed_by_user_id INTEGER DEFAULT NULL,
+                changed_by_name TEXT NOT NULL DEFAULT '',
+                changed_by_phone TEXT NOT NULL DEFAULT '',
+                created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+            )
+            """
+        )
+        cur.execute(
+            "CREATE INDEX IF NOT EXISTS idx_wf_ai_mem_rev_biz_time ON whatsflow_ai_memory_revisions (business_id, created_at DESC, id DESC)"
+        )
 
 
-CURRENT_SCHEMA_VERSION = "2026_12_29_d"
+CURRENT_SCHEMA_VERSION = "2026_12_29_e"
 
 
 def ensure_schema_updates() -> None:

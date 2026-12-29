@@ -3426,7 +3426,8 @@ def test_multi_hat_global_mode_platform_admin_and_whatsapp_routing():
         mock_sa_cur.fetchone.side_effect = [primary_row, None, None, None]
         mock_sa_cur.fetchall.return_value = []
         p_out = sales_agent.handle_whatsapp_message(26, "+2348099988877", "Do you know AZ store?")
-    assert "#AZGROUP" in p_out["reply"]
+    assert "#AZGROUP" not in p_out["reply"]
+    assert "AZ Group of Company" in p_out["reply"]
 
 
 def test_public_store_products_browse_sanitization_and_partner_sync_sources():
@@ -5469,3 +5470,29 @@ def test_widget_jfif_webp_upload_cross_store_search_and_ui_controls():
         named_out = next(t for t in tools if getattr(t, "__name__", "") == "search_public_store_products")("Jim Marof", "Smartvolt 12W LED Bulb")
     assert named_out["found"] is True
     assert named_out["visual_match"]["matched_product_name"] == "04 Bulb (9100 NGN)"
+
+    # Store #CODES are hidden by default unless user explicitly asks for store code / connect
+    with patch(
+        "sales_agent._query_public_partner_stores",
+        return_value={
+            "public_stores": [{"store_name": "Hayzed Venture", "store_code": "#HAYZEDVENTUR5938"}],
+            "hidden_count": 0,
+        },
+    ):
+        hidden_list = next(
+            t for t in sa._build_platform_store_tools("qidvent", include_store_codes=False)
+            if getattr(t, "__name__", "") == "list_registered_partner_stores"
+        )()
+        assert "store_code" not in hidden_list["public_stores"][0]
+        shown_list = next(
+            t for t in sa._build_platform_store_tools("qidvent", include_store_codes=True)
+            if getattr(t, "__name__", "") == "list_registered_partner_stores"
+        )()
+        assert shown_list["public_stores"][0]["store_code"] == "#HAYZEDVENTUR5938"
+    assert (
+        sa._strip_unrequested_store_codes("* Hayzed Venture (#HAYZEDVENTUR5938)", "What stores are on Qidvent?")
+        == "* Hayzed Venture"
+    )
+    assert "#HAYZEDVENTUR5938" in sa._strip_unrequested_store_codes(
+        "Hayzed Venture (#HAYZEDVENTUR5938)", "What is Hayzed Venture store code?"
+    )

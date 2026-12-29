@@ -1773,12 +1773,29 @@ def _rank_catalog_rows_by_tokens(rows: list, q_tokens: list[str], require_all: b
     return [t[2] for t in scored]
 
 
+_USER_ASKED_STORE_CODE_RE = re.compile(
+    r"(?i)(#storecode|#\s*code|\bstore\s*code\b|\bbranch\s*code\b|\bconnect\b|\bswitch\b|what\s+is\s+(?:the\s+|their\s+)?code|give\s+me\s+(?:the\s+|their\s+)?code)"
+)
+_INLINE_STORE_CODE_PAREN_RE = re.compile(r"\s*\(#[A-Z][A-Z0-9]{4,}\)")
+_INLINE_STORE_CODE_BARE_RE = re.compile(r"\s+#[A-Z][A-Z0-9]{4,}\b")
+
+
+def _strip_unrequested_store_codes(reply_text: str, user_text: str) -> str:
+    """Remove internal #STORECODE tags from customer-facing replies unless explicitly requested."""
+    if not reply_text or _USER_ASKED_STORE_CODE_RE.search(user_text or ""):
+        return reply_text
+    cleaned = _INLINE_STORE_CODE_PAREN_RE.sub("", reply_text)
+    cleaned = _INLINE_STORE_CODE_BARE_RE.sub("", cleaned)
+    return cleaned
+
+
 def _build_platform_store_tools(
     bot_partner_slug: str,
     include_public_store_lookup: bool = True,
     allowed_perms: set[str] | None = None,
     visual_bytes: bytes | None = None,
     visual_mime: str = "image/jpeg",
+    include_store_codes: bool = False,
 ) -> list:
     """Shared directory, public knowledge hook, partial-name disambiguation, and public store tools."""
     partner_profile = _load_partner_public_profile(bot_partner_slug)
@@ -1790,8 +1807,18 @@ def _build_platform_store_tools(
         """List ONLY stores whose owners opted into public directory visibility, plus a general privacy note if private stores exist."""
         res = _query_public_partner_stores(bot_partner_slug)
         has_private = int(res.get("hidden_count") or 0) > 0
+        raw_stores = res.get("public_stores", [])
+        if include_store_codes:
+            pub_list = raw_stores
+        else:
+            pub_list = [
+                {k: v for k, v in s.items() if k not in ("store_code", "raw_store_code")}
+                if isinstance(s, dict)
+                else s
+                for s in raw_stores
+            ]
         return {
-            "public_stores": res.get("public_stores", []),
+            "public_stores": pub_list,
             "has_additional_private_stores": has_private,
             "privacy_note": (
                 "There are also additional stores on the platform that cannot be displayed due to store owners' privacy policy."
@@ -1885,7 +1912,7 @@ def _build_platform_store_tools(
         clean_matches = [
             {
                 "store_name": m["name"],
-                "store_code": f"#{m['store_code']}" if m["store_code"] else None,
+                **({"store_code": f"#{m['store_code']}" if m["store_code"] else None} if include_store_codes else {}),
                 "industry": m["industry"],
                 "what_they_do": m["what_they_do"],
                 "whatsapp_ai_active": m["whatsapp_ai_active"],
@@ -4658,6 +4685,7 @@ def handle_whatsapp_message(
             allowed_perms=wa_plat_allowed,
             visual_bytes=customer_img_bytes,
             visual_mime=customer_img_mime or "image/jpeg",
+            include_store_codes=bool(_USER_ASKED_STORE_CODE_RE.search(incoming_text or "")),
         )
         if is_platform_admin_staff:
             def get_platform_admin_overview(status_filter: str = "all") -> dict:
@@ -4894,6 +4922,8 @@ def handle_whatsapp_message(
 
     reply_text = (response.text or "").strip() or "Thank you! A team member will follow up with you shortly."
     reply_text = re.sub(r"\s*[—–]\s*", ", ", reply_text)
+    if not staff_member:
+        reply_text = _strip_unrequested_store_codes(reply_text, incoming_text)
     if is_voice_channel:
         reply_text = re.sub(r"[\U0001F300-\U0001FAFF\u2600-\u27BF]+", "", reply_text)
         reply_text = re.sub(r"[*_`#]+", "", reply_text).strip()
@@ -5386,6 +5416,7 @@ def handle_widget_chat(
             allowed_perms=plat_allowed,
             visual_bytes=visual_bytes,
             visual_mime=clean_vis_m,
+            include_store_codes=bool(_USER_ASKED_STORE_CODE_RE.search(incoming_text or "")),
         )
     else:
         allowed_widget_sources = (
@@ -5508,10 +5539,10 @@ def handle_widget_chat(
             "Even though the visitor started on Store Finder, if they ask about platform plans, pricing, features, registration, onboarding, or hardware for "
             f"{brand_name}, STILL answer thoroughly using fetch_platform_public_knowledge(), BUSINESS PROFILE & OVERVIEW, and LIVE PUBLIC KNOWLEDGE HOOK! "
             "PLAN & FEATURE ACCURACY RULE: When asked whether any feature, add-on, or AI assistant is included in a plan tier, strictly verify BOTH its included features/flags AND its excluded `locked_features` from LIVE PUBLIC KNOWLEDGE HOOK / fetch_platform_public_knowledge(). NEVER guess or claim an entry/lower tier includes an AI assistant or gated module when omitted or listed under `locked_features`; state clearly No and which tier unlocks it. "
-            "1) If the visitor asks what stores exist or 'How many stores do you have?', ALWAYS call list_registered_partner_stores(). Format the stores in public_stores as clean bullet points (include #STORECODE when provided), state clearly that these are the publicly listed stores, and if has_additional_private_stores is true, naturally add that there are also more stores on the platform that cannot be displayed due to store owners' privacy policy (never state exact total or hidden counts, and never name private stores). "
-            "2) If the visitor asks generically ('Does a store have branches?' or 'Check if a store sells a product') WITHOUT naming a store yet: call list_registered_partner_stores() first, mention 1 to 2 publicly listed store names as examples if available, and politely ask which store name (and product name) they want checked. "
-            "3) ONLY if the visitor asks about an unclear or partial store name (e.g. 'Do you know AZ store?') without giving the full store name or #CODE, call search_public_stores(store_query). If 1 store matches, ask cleanly 'Do you mean <Store Name> (<#CODE>)?' and briefly state what they do. If multiple stores match, list all of them with what each does and their #CODE. NEVER ask to confirm a store when the visitor already gave the full store name or #CODE! "
-            "4) Whenever a clear store name or #CODE is given (in this message OR in RECENT WIDGET CHAT) and the visitor asks for branches or products (or clarifies/follows up on their earlier store question), IMMEDIATELY call check_public_store_branches(store_name_or_code) or search_public_store_products(store_name_or_code, query) in this SAME turn and return the actual result right away. When they just ask to list or sample products without naming a specific item, pass query=\"\". CRITICAL: NEVER say 'Let me check...', 'One moment...', or 'Checking now...' without calling the tool and giving the final answer in this exact message. NEVER mention technical words like 'API', 'endpoint', 'database', 'store details', or 'sync' to customers. If a store has not published its products or locations yet (e.g. live_api_configured is false or products is empty), say warmly that they have not listed them online yet and suggest clicking 'Chat on WhatsApp' with their #STORECODE."
+            "1) If the visitor asks what stores exist or 'How many stores do you have?', ALWAYS call list_registered_partner_stores(). Format the store names cleanly WITHOUT #STORECODE tags (never include # codes unless the visitor explicitly asks for a store code or how to connect on WhatsApp), state clearly these are the publicly listed stores, and if has_additional_private_stores is true, naturally add that there are also more stores on the platform that cannot be displayed due to store owners' privacy policy (never state exact total or hidden counts, and never name private stores). "
+            "2) If the visitor asks generically ('Does a store have branches?' or 'Check if a store sells a product') WITHOUT naming a store yet: call list_registered_partner_stores() first, mention 1 to 2 publicly listed store names cleanly WITHOUT store codes, and politely ask which store name (and product name) they want checked. "
+            "3) ONLY if the visitor asks about an unclear or partial store name (e.g. 'Do you know AZ store?') without giving the full store name, call search_public_stores(store_query). If 1 store matches, ask cleanly 'Do you mean <Store Name>?' and briefly state what they do (WITHOUT printing #CODE tags unless asked). If multiple stores match, list all of them cleanly by name WITHOUT #CODE tags. NEVER ask to confirm a store when the visitor already gave the full store name or #CODE! "
+            "4) Whenever a clear store name or #CODE is given (in this message OR in RECENT WIDGET CHAT) and the visitor asks for branches or products (or clarifies/follows up on their earlier store question), IMMEDIATELY call check_public_store_branches(store_name_or_code) or search_public_store_products(store_name_or_code, query) in this SAME turn and return the actual result right away. When they just ask to list or sample products without naming a specific item, pass query=\"\". CRITICAL: NEVER say 'Let me check...', 'One moment...', or 'Checking now...' without calling the tool and giving the final answer in this exact message. NEVER mention technical words like 'API', 'endpoint', 'database', 'store details', or 'sync' to customers. If a store has not published its products or locations yet (e.g. live_api_configured is false or products is empty), say warmly that they have not listed them online yet and suggest clicking 'Chat on WhatsApp'."
             "5) MISSING INFORMATION RULE: Only when a specific detail is NOT available (such as a store's founding year, private history, or unlisted facts), NEVER say awkward phrases like 'in my store details', 'in my database', or 'in my profile'. Say naturally: 'I don't have that information at the moment, so you can click \\'Chat on WhatsApp\\' below to ask them directly.' "
             "STRICT PRIVACY: NEVER reveal hidden store names, private sales, revenue, customers, or staff records."
         )
@@ -5748,6 +5779,8 @@ def handle_widget_chat(
 
     raw_reply = (response.text or "").strip() or resolved_widget_welcome
     raw_reply = re.sub(r"\s*[—–]\s*", ", ", raw_reply)
+    if caller_role != "owner":
+        raw_reply = _strip_unrequested_store_codes(raw_reply, incoming_text)
     final_reply, suggestions = _extract_and_build_widget_suggestions(
         incoming_text,
         raw_reply,

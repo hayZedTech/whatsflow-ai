@@ -1692,27 +1692,48 @@ def _visual_compare_product_candidates(
     with ThreadPoolExecutor(max_workers=8) as pool:
         downloaded = list(pool.map(lambda c: _download_public_image_bytes(c["image_url"]), clean_cands))
 
-    contents: list = [
-        types.Part.from_bytes(data=customer_img_bytes, mime_type=customer_img_mime),
-        "Image 0 above is the CUSTOMER UPLOADED PHOTO. Compare it visually against the store product images below:",
-    ]
-    valid_names: list[str] = []
+    valid_entries: list[tuple[str, str, tuple[bytes, str]]] = []
     for idx, (cand, dl) in enumerate(zip(clean_cands, downloaded), start=1):
         if dl:
-            contents.append(types.Part.from_bytes(data=dl[0], mime_type=dl[1]))
-            contents.append(f"Candidate {idx}: {cand['name']}")
-            valid_names.append(cand["name"])
+            valid_entries.append((f"Candidate {idx}", cand["name"], dl))
+    valid_names = [orig_name for _, orig_name, _ in valid_entries]
     if not valid_names:
         return {"ok": False, "compared_count": 0, "error": "Store product image URLs could not be downloaded."}
 
+    cust_sha = hashlib.sha256(customer_img_bytes).hexdigest()
+    for _cid, orig_name, (dl_bytes, _dl_mime) in valid_entries:
+        if hashlib.sha256(dl_bytes).hexdigest() == cust_sha:
+            return {
+                "ok": True,
+                "compared_count": len(valid_names),
+                "candidates": valid_names,
+                "matched_product_name": orig_name,
+                "confidence": "high",
+                "visual_notes": "Exact image match with catalog product photo.",
+            }
+
+    contents: list = [
+        types.Part.from_bytes(data=customer_img_bytes, mime_type=customer_img_mime),
+        "Image 0 above is the CUSTOMER UPLOADED PHOTO. Compare ONLY its visual pixels against the product photos below:",
+    ]
+    id_to_name: dict[str, str] = {}
+    name_lookup: dict[str, str] = {}
+    for cid, orig_name, dl in valid_entries:
+        contents.append(types.Part.from_bytes(data=dl[0], mime_type=dl[1]))
+        contents.append(cid)
+        id_to_name[cid.lower()] = orig_name
+        name_lookup[orig_name.lower()] = orig_name
+
     contents.append(
-        "Compare Image 0 visually to the candidate product photos (packaging, shape, brand/logo, wattage/specs, colors, and connector). "
-        "Note: a store catalog product title (for example '04 Bulb' or 'Item A') may differ from text printed on the product packaging. "
-        "ONLY set matched_product_name if Image 0 clearly shows the SAME product (or direct variant of that same item/packaging). "
-        "If Image 0 shows a completely different product category, design, or form factor (for example an outdoor LED street light vs an automotive headlight bulb, or a different brand/hardware device), set matched_product_name to null! "
+        "Compare ONLY the visual pixels of Image 0 against each Candidate image above (product shape, packaging artwork, "
+        "brand/logo text printed on the item or box, colors, wattage markings, and hardware design). "
+        "Do NOT assume or guess based on filenames or external context. "
+        "If Image 0 shows the same product or packaging/model (whether shown boxed, unboxed/standalone, or at a slightly different angle, lighting, or crop) "
+        "as one of the Candidate images, set matched_candidate to that exact label (for example 'Candidate 1'). "
+        "If Image 0 shows a completely different product category, shape, or hardware (for example an outdoor street light vs an LED bulb), set matched_candidate to null. "
         "Return strict JSON with keys: "
-        'matched_product_name (exact Candidate string or null if none match), '
-        'confidence ("high", "medium", "low"), and visual_notes (1-2 concise sentences explaining why it matches or differs).'
+        'matched_candidate (exact label like "Candidate 1" or null if none match), '
+        'confidence ("high", "medium", "low"), and visual_notes (1-2 concise visual sentences explaining why it matches or differs).'
     )
     for m in list(dict.fromkeys([GEN_MODEL, *FALLBACK_MODELS])):
         if not m:
@@ -1726,7 +1747,19 @@ def _visual_compare_product_candidates(
             raw_json = re.sub(r"^```(?:json)?\s*|\s*```$", "", (resp.text or "").strip(), flags=re.I)
             parsed = json.loads(raw_json or "{}")
             if isinstance(parsed, dict):
-                return {"ok": True, "compared_count": len(valid_names), "candidates": valid_names, **parsed}
+                raw_choice = str(parsed.get("matched_candidate") or parsed.get("matched_product_name") or "").strip()
+                raw_l = raw_choice.lower()
+                mapped_name = id_to_name.get(raw_l) or name_lookup.get(raw_l)
+                if not mapped_name and raw_l.isdigit():
+                    mapped_name = id_to_name.get(f"candidate {raw_l}")
+                return {
+                    "ok": True,
+                    "compared_count": len(valid_names),
+                    "candidates": valid_names,
+                    "matched_product_name": mapped_name,
+                    "confidence": parsed.get("confidence") or "medium",
+                    "visual_notes": parsed.get("visual_notes") or "",
+                }
         except Exception:
             continue
     return {"ok": False, "compared_count": len(valid_names), "error": "Visual comparison temporarily unavailable."}
@@ -2104,6 +2137,37 @@ def _is_positive_visual_match(vis_res: dict | None) -> bool:
     return bool(m_name and m_name.lower() not in ("null", "none") and conf != "low")
 
 
+def _extract_visual_matched_rows_and_price(
+    row_map: list[tuple[str, dict]],
+    vis_res: dict | None,
+) -> tuple[list[dict], str | None]:
+    """Resolve visually matched catalog row(s) and formatted exact NGN selling price."""
+    m_lbl = str((vis_res or {}).get("matched_product_name") or "").strip().lower()
+    if not m_lbl:
+        return [], None
+    base_m = re.sub(r"\s*\([^)]*\)\s*$", "", m_lbl).strip()
+    matched_rows = [
+        r for lbl, r in row_map
+        if lbl.lower() == m_lbl
+        or m_lbl in lbl.lower()
+        or (base_m and re.sub(r"\s*\([^)]*\)\s*$", "", lbl.lower()).strip() == base_m)
+    ]
+    exact_price: str | None = None
+    if matched_rows:
+        raw_mp = (
+            matched_rows[0].get("selling_price")
+            if matched_rows[0].get("selling_price") is not None
+            else (matched_rows[0].get("price") if matched_rows[0].get("price") is not None else matched_rows[0].get("amount"))
+        )
+        try:
+            if raw_mp is not None and str(raw_mp).strip() != "":
+                num = float(str(raw_mp).replace(",", "").strip())
+                exact_price = f"{num:,.0f} NGN" if num.is_integer() else f"{num:,.2f} NGN"
+        except (TypeError, ValueError):
+            pass
+    return matched_rows, exact_price
+
+
 _USER_ASKED_STORE_CODE_RE = re.compile(
     r"(?i)(#storecode|#\s*code|\bstore\s*code\b|\bbranch\s*code\b|\bconnect\b|\bswitch\b|what\s+is\s+(?:the\s+|their\s+)?code|give\s+me\s+(?:the\s+|their\s+)?code)"
 )
@@ -2452,6 +2516,7 @@ def _build_platform_store_tools(
         single_vis_row_map: list[tuple[str, dict]] = []
         visual_status = "none"
         exact_product_found = bool(strict_hits or is_browse)
+        exact_visual_match_price: str | None = None
         related_alternatives: list = []
         if visual_bytes is not None and prod_src and (all_rows or live_items):
             single_cands, single_vis_row_map = _collect_visual_candidates_from_rows(
@@ -2465,8 +2530,7 @@ def _build_platform_store_tools(
             if _is_positive_visual_match(single_vis_match):
                 visual_status = "matched"
                 exact_product_found = True
-                m_lbl = str(single_vis_match.get("matched_product_name") or "").strip().lower()
-                matched_rows = [r for lbl, r in single_vis_row_map if lbl.lower() == m_lbl]
+                matched_rows, exact_visual_match_price = _extract_visual_matched_rows_and_price(single_vis_row_map, single_vis_match)
                 if matched_rows:
                     seen_r = {id(r) for r in matched_rows}
                     live_items = matched_rows + [r for r in live_items if id(r) not in seen_r]
@@ -2499,6 +2563,7 @@ def _build_platform_store_tools(
         return {
             "found": True,
             "exact_product_found": exact_product_found,
+            "exact_visual_match_price": exact_visual_match_price,
             "store_name": st["name"],
             "store_code": f"#{st['store_code']}" if st["store_code"] else None,
             "live_api_configured": bool(prod_src),
@@ -2619,6 +2684,7 @@ def _build_platform_store_tools(
         matched_stores: list[dict] = []
         related_alts: list[dict] = []
         visual_status = "none"
+        exact_visual_match_price_all: str | None = None
 
         for entry in scanned_entries:
             entry.pop("_vis", None)
@@ -2629,15 +2695,16 @@ def _build_platform_store_tools(
 
             if visual_bytes is not None:
                 if visual_positive:
-                    # Include visually matched item at front if it wasn't already inside text hits
-                    v_hit_rows = [r for lbl, r in v_row_map if lbl.lower() == matched_vis_lbl]
+                    # Ensure visually matched item is placed at index 0 so exact price takes priority
+                    v_hit_rows, hit_price = _extract_visual_matched_rows_and_price(v_row_map, vis_res)
+                    if hit_price and not exact_visual_match_price_all:
+                        exact_visual_match_price_all = hit_price
                     if v_hit_rows:
                         san_v = _sanitize_public_catalog_items(v_hit_rows)
-                        existing_names = {str(p.get("name") or "") for p in (entry.get("products") or []) if isinstance(p, dict)}
-                        extra_v = [p for p in san_v if isinstance(p, dict) and str(p.get("name") or "") not in existing_names]
-                        if extra_v:
-                            entry["products"] = extra_v + (entry.get("products") or [])
-                            entry["price_range"] = _summarize_product_price_range(entry["products"])
+                        hit_names = {str(p.get("name") or "") for p in san_v if isinstance(p, dict)}
+                        rest_v = [p for p in (entry.get("products") or []) if not (isinstance(p, dict) and str(p.get("name") or "") in hit_names)]
+                        entry["products"] = san_v + rest_v
+                        entry["price_range"] = _summarize_product_price_range(entry["products"])
                     if entry.get("products") or entry.get("catalog_notes"):
                         matched_stores.append(entry)
                 elif has_strict and not strict_has_photos:
@@ -2667,6 +2734,7 @@ def _build_platform_store_tools(
         return {
             "found": is_found,
             "exact_product_found": is_found if visual_bytes is not None else any(True for _ in matched_stores),
+            "exact_visual_match_price": exact_visual_match_price_all,
             "query": clean_q,
             "variety_count": len(all_matched_rows),
             "price_range": _summarize_product_price_range(all_matched_rows),
@@ -5132,7 +5200,7 @@ def handle_whatsapp_message(
         "- If the message describes a STICKER, MEME, or EMOJI REACTION, respond warmly and naturally in 1-2 short sentences matching the mood; never treat a reaction or sticker as a product order. "
         "- If the message contains a PRODUCT PHOTO or SEARCH_KEYWORDS, call lookup_live_table(table_name='products', query=...) or search_all_public_stores_products(...) using the extracted keywords; if matching products include 'image_url', compare them visually first. "
         "- NEVER invent, estimate, or guess any price — quote ONLY exact prices returned by tools in this turn. NEVER confirm a photo is available unless `found` is true (with positive visual match or exact matching product name); if `found` is false or `visual_verification_status` indicates no match, politely say the product is not available at the moment and invite them to check back later. "
-        "- Never expose internal/mismatched store SKU names upfront or say stiff phrases like 'partner catalogs' or 'registered stores'. When confirmed available, confirm warmly with its price (or price range for multiple matching varieties), and use simple category words (like 'lights' or 'bulbs') in any follow-up offer."
+        "- Never expose internal/mismatched store SKU names upfront or say stiff phrases like 'partner catalogs' or 'registered stores'. When confirmed available and `exact_visual_match_price` is provided, ALWAYS lead with that exact price (e.g. 'Yes, this product is available for 9,100 NGN.') before mentioning any other variety price ranges, and use simple category words (like 'lights' or 'bulbs') in any follow-up offer."
     )
     booking_tools = [check_available_slots, book_appointment, *mcp_tool_list, *visual_tools]
 
@@ -5960,6 +6028,7 @@ def handle_widget_chat(
                 store_vis_match = None
                 vis_status_store = "none"
                 exact_found_store = bool(strict_w or s_browse)
+                exact_price_store: str | None = None
                 if is_prod_table and visual_bytes is not None and raw_res.get("ok") and isinstance(raw_res.get("items"), list):
                     cands, cand_map = _collect_visual_candidates_from_rows(
                         strict_w or raw_res["items"],
@@ -5972,8 +6041,7 @@ def handle_widget_chat(
                     if _is_positive_visual_match(store_vis_match):
                         vis_status_store = "matched"
                         exact_found_store = True
-                        m_lbl = str(store_vis_match.get("matched_product_name") or "").strip().lower()
-                        m_rows = [r for lbl, r in cand_map if lbl.lower() == m_lbl]
+                        m_rows, exact_price_store = _extract_visual_matched_rows_and_price(cand_map, store_vis_match)
                         if m_rows:
                             seen_m = {id(r) for r in m_rows}
                             raw_res["items"] = m_rows + [r for r in raw_res["items"] if id(r) not in seen_m]
@@ -5999,6 +6067,7 @@ def handle_widget_chat(
                     sanitized_w["visual_match"] = store_vis_match
                 if is_prod_table and visual_bytes is not None:
                     sanitized_w["exact_product_found"] = exact_found_store
+                    sanitized_w["exact_visual_match_price"] = exact_price_store
                     sanitized_w["visual_verification_status"] = vis_status_store
                     if not exact_found_store:
                         sanitized_w["related_category_alternatives"] = raw_res.get("related_category_alternatives") or []
@@ -6210,9 +6279,9 @@ def handle_widget_chat(
         "VISUAL PRODUCT & NATURAL AVAILABILITY RULE: "
         "1) Never use robotic phrases like 'Based on our partner store catalogs', 'registered partner stores', 'our registered stores', or 'in our catalog'. Speak cleanly like a helpful human sales assistant. "
         "2) NEVER invent, estimate, or guess a price (making up midpoint prices is strictly forbidden). Quote ONLY exact prices returned verbatim by tool results in this turn. "
-        "3) When the visitor uploads a product photo, inspect it and search immediately. ONLY say 'Yes, this product is available...' when the tool returns `found` / `exact_product_found` = true (verified photo match or exact unphotographed text match). Do NOT blurt out internal or mismatched store SKU names unless explicitly asked for specs or store details. "
+        "3) When the visitor uploads a product photo, inspect it and search immediately. ONLY say 'Yes, this product is available...' when the tool returns `found` / `exact_product_found` = true (verified photo match or exact unphotographed text match). When `exact_visual_match_price` is returned (e.g. '9,100 NGN'), ALWAYS lead directly with that exact price ('Yes, this product is available for 9,100 NGN.') before mentioning other varieties or optional alternatives. Do NOT blurt out internal or mismatched store SKU names unless explicitly asked for specs or store details. "
         "4) If `found` / `exact_product_found` is false, or `visual_verification_status` is 'not_matched' / 'unverified_no_exact_or_visual_match', NEVER claim the uploaded product is available and NEVER quote unrelated item prices as matching it. Simply say politely: 'Sorry, this product is not available at the moment. Please check back later or let us know if you would like a similar option.' (Only if `related_category_alternatives` are present and clearly different, e.g. car fog lights/bulbs when they showed a street light, you may offer a truthful suggestion like 'View car bulbs & LEDs' instead of pretending the uploaded item is in stock.) "
-        "5) If multiple genuinely matching options, sizes, wattages, or varieties are available, state naturally that varieties/options are available with the exact returned price range, then offer to share specific sizes or details if they want them. "
+        "5) If multiple genuinely matching options, sizes, wattages, or varieties are available and no single visual item price took precedence, state naturally that varieties/options are available with the exact returned price range, then offer to share specific sizes or details if they want them. "
         "6) Make sure any follow-up `[SUGGESTIONS: ...]` pill uses concrete searchable product words from what you found (e.g. 'View LED lights & bulbs') so clicking it returns real items.\n"
         if visual_bytes is not None
         else "NATURAL AVAILABILITY RULE: Never use stiff phrases like 'Based on our partner store catalogs', 'registered partner stores', or 'our registered stores'. Quote ONLY exact prices returned by tools. When summarizing multiple matching varieties/sizes of a product, share that varieties are available with their exact price range first, and share full item details/store names when the visitor asks for specifics. Ensure any `[SUGGESTIONS: ...]` pill uses concrete searchable product words.\n"

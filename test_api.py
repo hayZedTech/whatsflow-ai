@@ -5592,3 +5592,48 @@ def test_visual_mismatch_gating_and_lighting_category_search():
     assert lighting_out["found"] is True
     assert lighting_out["variety_count"] == 3
     assert lighting_out["price_range"] == {"count": 3, "min_price": 2200.0, "max_price": 9100.0}
+
+    # 4) _visual_compare_product_candidates keeps store/SKU names out of Gemini vision prompt and supports exact byte hash fast-path
+    captured_vis_prompts: list[str] = []
+
+    def _fake_vis_gen(*, model, contents, config):
+        captured_vis_prompts.extend(str(c) for c in contents if isinstance(c, str))
+        return type("Resp", (), {"text": '{"matched_candidate": "Candidate 1", "confidence": "high", "visual_notes": "Same packaging"}'})()
+
+    fake_vis_client = type("FakeClient", (), {"models": type("FakeModels", (), {"generate_content": staticmethod(_fake_vis_gen)})()})()
+    with patch("sales_agent._download_public_image_bytes", return_value=(b"catalog-bulb-bytes", "image/jpeg")), \
+         patch("sales_agent.client", fake_vis_client):
+        neutral_res = sa._visual_compare_product_candidates(
+            b"uploaded-smartvolt-bytes",
+            "image/jpeg",
+            [{"name": "04 Bulb @ Jim Marof Automobile Hub (9100.00 NGN)", "image_url": "https://cdn.example/04bulb.jpg"}],
+        )
+    assert neutral_res["ok"] is True
+    assert neutral_res["matched_product_name"] == "04 Bulb @ Jim Marof Automobile Hub (9100.00 NGN)"
+    joined_vis = "\n".join(captured_vis_prompts)
+    assert "Candidate 1" in joined_vis
+    assert "Automobile Hub" not in joined_vis and "04 Bulb" not in joined_vis
+
+    # Exact byte-for-byte hash match short-circuits without calling Gemini
+    with patch("sales_agent._download_public_image_bytes", return_value=(b"exact-same-bytes", "image/jpeg")), \
+         patch("sales_agent.client") as untouched_client:
+        sha_res = sa._visual_compare_product_candidates(
+            b"exact-same-bytes",
+            "image/jpeg",
+            [{"name": "04 Bulb @ Jim Marof Automobile Hub (9100.00 NGN)", "image_url": "https://cdn.example/04bulb.jpg"}],
+        )
+    assert sha_res["ok"] is True and sha_res["matched_product_name"] == "04 Bulb @ Jim Marof Automobile Hub (9100.00 NGN)"
+    assert not untouched_client.models.generate_content.called
+
+    # Positive visual match populates exact_visual_match_price directly
+    with patch("sales_agent._search_public_partner_stores", return_value=store_stub), \
+         patch("sales_agent.fetch_live_business_data", return_value={"ok": True, "items": sample_catalog}), \
+         patch(
+             "sales_agent._visual_compare_product_candidates",
+             return_value={"ok": True, "compared_count": 1, "matched_product_name": "04 Bulb @ Jim Marof Automobile Hub (9100.00 NGN)", "confidence": "high"},
+         ), \
+         patch("sales_agent.search_business_catalog", return_value=[]):
+        bulb_exact_out = vis_search("LED Bulb")
+    assert bulb_exact_out["found"] is True
+    assert bulb_exact_out["exact_visual_match_price"] == "9,100 NGN"
+    assert bulb_exact_out["matched_stores"][0]["products"][0]["name"] == "04 Bulb"

@@ -3584,12 +3584,12 @@ def serve_universal_widget_script(request: Request) -> Response:
       }
       if (item.audioUrl) {
         var audWrap = document.createElement('div');
-        audWrap.style.cssText = 'display:flex;flex-direction:column;gap:6px;width:100%;min-width:236px;max-width:100%;';
+        audWrap.style.cssText = 'display:flex;flex-direction:column;gap:6px;width:100%;min-width:265px;max-width:100%;';
         var audEl = document.createElement('audio');
         audEl.controls = true;
         audEl.preload = 'metadata';
         audEl.src = item.audioUrl;
-        audEl.style.cssText = 'width:100%;min-width:236px;max-width:270px;height:36px;display:block;border-radius:18px;background:#f8fafc;box-sizing:border-box;';
+        audEl.style.cssText = 'width:100%;min-width:265px;max-width:290px;height:38px;display:block;border-radius:19px;background:#f8fafc;box-sizing:border-box;';
         audWrap.appendChild(audEl);
         if (item.transcript) {
           var tToggleRow = document.createElement('div');

@@ -5430,3 +5430,34 @@ def test_widget_jfif_webp_upload_cross_store_search_and_ui_controls():
         assert len(listed) == 1
         assert listed[0]["name"] == "Jim Marof Automobile Hub"
         assert sa._search_public_partner_stores("", "qidvent", require_ai_active=True) == []
+
+    # Download helper normalizes .jfif and inline data URIs cleanly
+    with patch("sales_agent.safe_public_http_get", return_value=(200, {"content-type": "image/jfif"}, b"imgbytes", "https://cdn.example/a.jfif")):
+        dl_res = sa._download_public_image_bytes("https://cdn.example/a.jfif")
+        assert dl_res == (b"imgbytes", "image/jpeg")
+
+    # search_public_store_products also runs visual comparison for named stores
+    with patch(
+        "sales_agent._lookup_public_partner_store",
+        return_value={
+            "id": 3,
+            "name": "Jim Marof Automobile Hub",
+            "store_code": "JIMMAROFAUTO2883",
+            "live_api_key": "",
+            "live_api_auth_type": "x_api_key",
+            "live_api_auth_header": "",
+            "live_api_sources": [{"name": "products", "url": "https://qidvent.com/api/products", "public_read": True}],
+        },
+    ), patch(
+        "sales_agent.fetch_live_business_data",
+        side_effect=[
+            {"ok": True, "items": []},
+            {"ok": True, "items": [{"name": "04 Bulb", "selling_price": 9100, "image_url": "/api/v1/public/products/1/image"}]},
+        ],
+    ), patch(
+        "sales_agent._visual_compare_product_candidates",
+        return_value={"ok": True, "matched_product_name": "04 Bulb (9100 NGN)", "confidence": "high"},
+    ), patch("sales_agent.search_business_catalog", return_value=[]):
+        named_out = next(t for t in tools if getattr(t, "__name__", "") == "search_public_store_products")("Jim Marof", "Smartvolt 12W LED Bulb")
+    assert named_out["found"] is True
+    assert named_out["visual_match"]["matched_product_name"] == "04 Bulb (9100 NGN)"

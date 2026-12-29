@@ -573,7 +573,7 @@ def _search_public_partner_stores(
     if len(strong_items) == 1:
         strong_items[0]["exact_match"] = True
         return strong_items
-    return [item for _, item in scored[:10]]
+    return [item for _, item in scored[: (25 if list_all else 10)]]
 
 
 def _lookup_public_partner_store(store_query: str, partner_slug: str = "") -> dict | None:
@@ -1610,12 +1610,13 @@ def _visual_compare_product_candidates(
     clean_cands = [
         {"name": str(c.get("name") or "Product"), "image_url": str(c.get("image_url") or "").strip()}
         for c in (candidates or [])
-        if isinstance(c, dict) and str(c.get("image_url") or "").strip().startswith(("http://", "https://"))
-    ][:6]
+        if isinstance(c, dict)
+        and str(c.get("image_url") or "").strip().startswith(("http://", "https://", "data:image/"))
+    ][:8]
     if not clean_cands:
         return {"ok": False, "error": "No valid product image URLs provided."}
 
-    with ThreadPoolExecutor(max_workers=6) as pool:
+    with ThreadPoolExecutor(max_workers=8) as pool:
         downloaded = list(pool.map(lambda c: _download_public_image_bytes(c["image_url"]), clean_cands))
 
     contents: list = [
@@ -1632,9 +1633,12 @@ def _visual_compare_product_candidates(
         return {"ok": False, "compared_count": 0, "error": "Store product image URLs could not be downloaded."}
 
     contents.append(
-        "Compare Image 0 to the candidate product photos and return strict JSON with keys: "
-        'matched_product_name (exact Candidate name or null if none match), '
-        'confidence ("high", "medium", "low"), and visual_notes (1-2 concise sentences comparing appearance, shape, connector/model, and packaging).'
+        "Compare Image 0 visually to the candidate product photos (packaging, shape, brand/logo, wattage/specs, colors, and connector). "
+        "Note: a store catalog product title (for example '04 Bulb' or 'Item A') may differ from text printed on the product packaging. "
+        "If Image 0 shows the same product as one of the Candidates, set matched_product_name to that EXACT Candidate string. "
+        "Return strict JSON with keys: "
+        'matched_product_name (exact Candidate string or null if none match), '
+        'confidence ("high", "medium", "low"), and visual_notes (1-2 concise sentences explaining why it matches or differs).'
     )
     for m in ["gemini-3.8-flash", GEN_MODEL, *FALLBACK_MODELS]:
         if not m:
@@ -1645,12 +1649,55 @@ def _visual_compare_product_candidates(
                 contents=contents,
                 config=types.GenerateContentConfig(temperature=0.0, response_mime_type="application/json"),
             )
-            parsed = json.loads((resp.text or "{}").strip())
+            raw_json = re.sub(r"^```(?:json)?\s*|\s*```$", "", (resp.text or "").strip(), flags=re.I)
+            parsed = json.loads(raw_json or "{}")
             if isinstance(parsed, dict):
                 return {"ok": True, "compared_count": len(valid_names), "candidates": valid_names, **parsed}
         except Exception:
             continue
     return {"ok": False, "compared_count": len(valid_names), "error": "Visual comparison temporarily unavailable."}
+
+
+def _extract_row_image_url(row: dict, source_api_url: str | None) -> str | None:
+    """Resolve a product row's image URL across common catalog field names or nested image arrays."""
+    if not isinstance(row, dict):
+        return None
+    raw_img = (
+        row.get("image_url")
+        or row.get("image")
+        or row.get("photo")
+        or row.get("picture")
+        or row.get("thumbnail")
+        or row.get("img_url")
+        or row.get("product_image")
+    )
+    if not raw_img and isinstance(row.get("images"), list) and row["images"]:
+        first = row["images"][0]
+        raw_img = first.get("url") or first.get("image_url") if isinstance(first, dict) else first
+    return _resolve_product_image_url(raw_img, source_api_url)
+
+
+def _rank_catalog_rows_by_tokens(rows: list, q_tokens: list[str], require_all: bool = False) -> list:
+    """Filter and rank product rows descending by token relevance in product name and metadata."""
+    if not q_tokens:
+        return [r for r in rows if isinstance(r, dict) or r is not None]
+    scored: list[tuple[int, int, object]] = []
+    for idx, row in enumerate(rows):
+        if isinstance(row, dict):
+            name_l = str(row.get("name") or row.get("product_name") or row.get("title") or "").lower()
+            full_l = " ".join(str(v).lower() for v in row.values() if v is not None)
+        else:
+            name_l = str(row).lower()
+            full_l = name_l
+        hits = [tok for tok in q_tokens if tok in full_l]
+        if require_all and len(hits) < len(q_tokens):
+            continue
+        if not hits:
+            continue
+        score = sum(3 if tok in name_l else 1 for tok in hits)
+        scored.append((score, -idx, row))
+    scored.sort(key=lambda t: (-t[0], -t[1]))
+    return [t[2] for t in scored]
 
 
 def _build_platform_store_tools(
@@ -1913,7 +1960,7 @@ def _build_platform_store_tools(
         live_items: list = []
         api_error: str | None = None
         if prod_src:
-            p_params = {"table": prod_src["name"], "limit": 25}
+            p_params = {"table": prod_src["name"], "limit": 50 if is_browse else 25}
             if not is_browse:
                 p_params["search"] = clean_q
                 p_params["q"] = clean_q
@@ -1927,27 +1974,39 @@ def _build_platform_store_tools(
             )
             if p_res.get("ok") and isinstance(p_res.get("items"), list):
                 live_items = p_res["items"]
-                if not live_items and not is_browse:
+                if not is_browse and q_tokens and (not live_items or not _rank_catalog_rows_by_tokens(live_items, q_tokens, require_all=False)):
                     broad_res = fetch_live_business_data(
                         prod_src["url"],
                         st["live_api_key"],
-                        {"table": prod_src["name"], "limit": 50},
+                        {"table": prod_src["name"], "limit": 200},
                         auth_type=st["live_api_auth_type"],
                         auth_header=st["live_api_auth_header"],
                         table_name=prod_src["name"],
                     )
                     if broad_res.get("ok") and isinstance(broad_res.get("items"), list):
                         all_rows = broad_res["items"]
-                        filtered = [
-                            row for row in all_rows
-                            if all(
-                                tok in (" ".join(str(v).lower() for v in row.values() if v is not None) if isinstance(row, dict) else str(row).lower())
-                                for tok in q_tokens
-                            )
-                        ]
-                        live_items = filtered
+                        strict_hits = _rank_catalog_rows_by_tokens(all_rows, q_tokens, require_all=True)
+                        fuzzy_hits = strict_hits or _rank_catalog_rows_by_tokens(all_rows, q_tokens, require_all=False)
+                        if not fuzzy_hits and visual_bytes is not None:
+                            fuzzy_hits = [r for r in all_rows if _extract_row_image_url(r, prod_src.get("url"))][:8]
+                        live_items = fuzzy_hits
             elif not p_res.get("ok"):
                 api_error = p_res.get("error") or "Failed fetching live catalog API."
+
+        single_vis_match = None
+        if visual_bytes is not None and prod_src and live_items:
+            single_cands: list[dict] = []
+            for row in live_items:
+                if len(single_cands) >= 8:
+                    break
+                r_img = _extract_row_image_url(row, prod_src.get("url"))
+                if r_img and isinstance(row, dict):
+                    p_name = str(row.get("name") or row.get("product_name") or row.get("title") or "Product").strip()
+                    p_price = row.get("selling_price") or row.get("price") or row.get("amount") or ""
+                    lbl = f"{p_name}" + (f" ({p_price} NGN)" if p_price != "" else "")
+                    single_cands.append({"name": lbl, "image_url": r_img})
+            if single_cands:
+                single_vis_match = _visual_compare_product_candidates(visual_bytes, visual_mime, single_cands)
 
         sanitized_items = _sanitize_public_catalog_items(live_items[:12])
         doc_hits = search_business_catalog(st["id"], clean_q or st["name"], top_k=3)
@@ -1955,7 +2014,7 @@ def _build_platform_store_tools(
             note = "This store has not published its product catalog online yet."
         elif api_error and not doc_hits:
             note = "This store's product catalog could not be loaded right now."
-        elif sanitized_items or doc_hits:
+        elif sanitized_items or doc_hits or (single_vis_match and single_vis_match.get("matched_product_name")):
             note = ""
         elif is_browse:
             note = "This store has not listed any products online yet."
@@ -1969,23 +2028,26 @@ def _build_platform_store_tools(
             "live_api_error": api_error,
             "products": sanitized_items,
             "catalog_notes": doc_hits,
+            "visual_match": single_vis_match,
             "note": note,
         }
 
-    def search_all_public_stores_products(query: str) -> dict:
+    def search_all_public_stores_products(query: str = "") -> dict:
         """Search across all publicly listed stores under this platform for a product or keyword (never private stores or sales)."""
         clean_q = (query or "").strip()
-        if not clean_q:
+        if not clean_q and visual_bytes is None:
             return {"found": False, "matches": [], "note": "Please provide a product keyword to search across public stores."}
         all_public = _search_public_partner_stores("", bot_partner_slug, require_ai_active=True, list_all=True)
         q_tokens = [t for t in re.sub(r"[^a-zA-Z0-9\s]", " ", clean_q).lower().split() if t]
+        if all(tok in _PUBLIC_BROWSE_TOKENS for tok in q_tokens):
+            q_tokens = []
         catalog_table_names = (
             "products", "items", "services", "catalog", "inventory",
             "menu", "stock", "goods", "listings", "rooms", "courses",
         )
         matched_stores: list[dict] = []
         visual_candidates: list[dict] = []
-        for st in all_public[:10]:
+        for st in all_public[:25]:
             prod_src = next(
                 (
                     s for s in st["live_api_sources"]
@@ -2005,53 +2067,56 @@ def _build_platform_store_tools(
             )
             found_items: list = []
             if prod_src:
+                p_params = {"table": prod_src["name"], "limit": 25}
+                if clean_q and q_tokens:
+                    p_params["search"] = clean_q
+                    p_params["q"] = clean_q
                 p_res = fetch_live_business_data(
                     prod_src["url"],
                     st["live_api_key"],
-                    {"table": prod_src["name"], "search": clean_q, "q": clean_q, "limit": 15},
+                    p_params,
                     auth_type=st["live_api_auth_type"],
                     auth_header=st["live_api_auth_header"],
                     table_name=prod_src["name"],
                 )
                 if p_res.get("ok") and isinstance(p_res.get("items"), list):
                     found_items = p_res["items"]
-                    if not found_items:
-                        broad = fetch_live_business_data(
-                            prod_src["url"],
-                            st["live_api_key"],
-                            {"table": prod_src["name"], "limit": 100},
-                            auth_type=st["live_api_auth_type"],
-                            auth_header=st["live_api_auth_header"],
-                            table_name=prod_src["name"],
-                        )
-                        if broad.get("ok") and isinstance(broad.get("items"), list):
-                            all_broad = broad["items"]
-                            if q_tokens:
-                                found_items = [
-                                    row for row in all_broad
-                                    if any(
-                                        tok in (" ".join(str(v).lower() for v in row.values() if v is not None) if isinstance(row, dict) else str(row).lower())
-                                        for tok in q_tokens
-                                    )
-                                ]
-                            if not found_items and visual_bytes is not None:
-                                found_items = [
-                                    row for row in all_broad
-                                    if isinstance(row, dict) and (row.get("image_url") or row.get("image") or row.get("photo") or row.get("thumbnail"))
-                                ][:6]
+                    if q_tokens:
+                        ranked_direct = _rank_catalog_rows_by_tokens(found_items, q_tokens, require_all=False)
+                        if not found_items or not ranked_direct:
+                            broad = fetch_live_business_data(
+                                prod_src["url"],
+                                st["live_api_key"],
+                                {"table": prod_src["name"], "limit": 200},
+                                auth_type=st["live_api_auth_type"],
+                                auth_header=st["live_api_auth_header"],
+                                table_name=prod_src["name"],
+                            )
+                            if broad.get("ok") and isinstance(broad.get("items"), list):
+                                all_broad = broad["items"]
+                                found_items = _rank_catalog_rows_by_tokens(all_broad, q_tokens, require_all=False)
+                                if not found_items and visual_bytes is not None:
+                                    found_items = [
+                                        r for r in all_broad
+                                        if _extract_row_image_url(r, prod_src.get("url"))
+                                    ][:8]
+                        else:
+                            found_items = ranked_direct
+                    elif visual_bytes is not None:
+                        img_first = [r for r in found_items if _extract_row_image_url(r, prod_src.get("url"))]
+                        found_items = (img_first or found_items)[:8]
             if visual_bytes is not None and prod_src:
-                for row in found_items[:6]:
-                    if not isinstance(row, dict):
-                        continue
-                    raw_img = row.get("image_url") or row.get("image") or row.get("photo") or row.get("thumbnail")
-                    resolved_img = _resolve_product_image_url(raw_img, prod_src.get("url"))
-                    if resolved_img:
+                for row in found_items:
+                    if len(visual_candidates) >= 8:
+                        break
+                    resolved_img = _extract_row_image_url(row, prod_src.get("url"))
+                    if resolved_img and isinstance(row, dict):
                         p_name = str(row.get("name") or row.get("product_name") or row.get("title") or "Product").strip()
                         p_price = row.get("selling_price") or row.get("price") or row.get("amount") or ""
                         lbl = f"{p_name} @ {st['name']}" + (f" ({p_price} NGN)" if p_price != "" else "")
                         visual_candidates.append({"name": lbl, "image_url": resolved_img})
             sanitized = _sanitize_public_catalog_items(found_items[:8])
-            doc_hits = search_business_catalog(st["id"], clean_q, top_k=2)
+            doc_hits = search_business_catalog(st["id"], clean_q or st["name"], top_k=2)
             if sanitized or doc_hits:
                 matched_stores.append({
                     "store_name": st["name"],
@@ -3117,11 +3182,11 @@ def analyze_whatsapp_attachment(
 
 
 def _resolve_product_image_url(raw_url: str | None, source_api_url: str | None) -> str | None:
-    """Turn relative store image paths like '/uploads/a.jpg' into full URLs."""
+    """Turn relative store image paths like '/uploads/a.jpg' into full URLs, keeping inline data:image URIs."""
     val = str(raw_url or "").strip()
     if not val:
         return None
-    if val.startswith(("http://", "https://")):
+    if val.startswith(("http://", "https://", "data:image/")):
         return val
     base = (source_api_url or "").strip()
     if not base.startswith(("http://", "https://")):
@@ -3133,23 +3198,45 @@ def _resolve_product_image_url(raw_url: str | None, source_api_url: str | None) 
 
 def _download_public_image_bytes(url: str) -> tuple[bytes, str] | None:
     try:
-        status_code, resp_headers, body_bytes, _final_url = safe_public_http_get(
-            url,
-            timeout=6.0,
-            max_bytes=5 * 1024 * 1024,
-        )
-        if status_code != 200 or not body_bytes:
+        clean_u = str(url or "").strip()
+        if clean_u.startswith("data:image/"):
+            m_data = re.match(r"^data:(image/[a-zA-Z0-9.+-]+);base64,(.+)$", clean_u, flags=re.S)
+            if not m_data:
+                return None
+            import base64 as _b64
+            body_bytes = _b64.b64decode(m_data.group(2))[:5 * 1024 * 1024]
+            ctype = m_data.group(1).lower()
+        else:
+            status_code, resp_headers, body_bytes, _final_url = safe_public_http_get(
+                clean_u,
+                headers={"User-Agent": "Mozilla/5.0 (compatible; WhatsFlowBot/1.0)", "Accept": "image/*,*/*"},
+                timeout=8.0,
+                max_bytes=5 * 1024 * 1024,
+            )
+            if status_code != 200 or not body_bytes:
+                return None
+            ctype = (resp_headers.get("content-type") or "image/jpeg").split(";")[0].strip().lower()
+        lower_u = clean_u.lower().split("?")[0]
+        if ctype in ("image/jfif", "image/pjpeg", "image/jpg") or (not ctype.startswith("image/") and lower_u.endswith((".jpg", ".jpeg", ".jfif"))):
+            ctype = "image/jpeg"
+        elif not ctype.startswith("image/") and lower_u.endswith(".png"):
+            ctype = "image/png"
+        elif not ctype.startswith("image/") and lower_u.endswith(".webp"):
+            ctype = "image/webp"
+        elif not ctype.startswith("image/") and lower_u.endswith(".heic"):
+            ctype = "image/heic"
+        elif not ctype.startswith("image/") and lower_u.endswith(".heif"):
+            ctype = "image/heif"
+        elif not ctype.startswith("image/"):
             return None
-        ctype = (resp_headers.get("content-type") or "image/jpeg").split(";")[0].strip().lower()
-        if not ctype.startswith("image/"):
-            lower_u = url.lower()
-            if lower_u.endswith(".png"):
-                ctype = "image/png"
-            elif lower_u.endswith(".webp"):
-                ctype = "image/webp"
-            elif lower_u.endswith((".jpg", ".jpeg")):
-                ctype = "image/jpeg"
-            else:
+        if ctype not in ("image/jpeg", "image/png", "image/webp", "image/heic", "image/heif"):
+            try:
+                from PIL import Image
+                with Image.open(io.BytesIO(body_bytes)) as im:
+                    buf = io.BytesIO()
+                    im.convert("RGB").save(buf, format="PNG")
+                    return buf.getvalue(), "image/png"
+            except Exception:
                 return None
         return body_bytes, ctype
     except Exception:
@@ -4441,7 +4528,7 @@ def handle_whatsapp_message(
             raw_list = [
                 {"name": f"Product {idx + 1}", "image_url": u.strip()}
                 for idx, u in enumerate(re.split(r"[,\n]+", candidates_json or ""))
-                if u.strip().startswith(("http://", "https://"))
+                if u.strip().startswith(("http://", "https://", "data:image/"))
             ]
         candidates: list[dict] = []
         if isinstance(raw_list, list):
@@ -4450,49 +4537,13 @@ def handle_whatsapp_message(
                     candidates.append(
                         {"name": str(entry.get("name") or "Product"), "image_url": str(entry["image_url"]).strip()}
                     )
-                elif isinstance(entry, str) and entry.strip().startswith(("http://", "https://")):
+                elif isinstance(entry, str) and entry.strip().startswith(("http://", "https://", "data:image/")):
                     candidates.append({"name": f"Product {len(candidates) + 1}", "image_url": entry.strip()})
-                if len(candidates) >= 4:
+                if len(candidates) >= 8:
                     break
         if not candidates:
             return {"ok": False, "error": "No valid product image URLs provided."}
-
-        with ThreadPoolExecutor(max_workers=4) as pool:
-            downloaded = list(pool.map(lambda c: _download_public_image_bytes(c["image_url"]), candidates))
-
-        contents: list = [
-            types.Part.from_bytes(data=customer_img_bytes, mime_type=customer_img_mime),
-            "Image 0 above is the CUSTOMER UPLOADED PHOTO. Compare it visually against the store product images below:",
-        ]
-        valid_names: list[str] = []
-        for idx, (cand, dl) in enumerate(zip(candidates, downloaded), start=1):
-            if dl:
-                contents.append(types.Part.from_bytes(data=dl[0], mime_type=dl[1]))
-                contents.append(f"Candidate {idx}: {cand['name']}")
-                valid_names.append(cand["name"])
-        if not valid_names:
-            return {"ok": False, "compared_count": 0, "error": "Store product image URLs could not be downloaded."}
-
-        contents.append(
-            "Compare Image 0 to the candidate product photos and return strict JSON with keys: "
-            'matched_product_name (exact Candidate name or null if none match), '
-            'confidence ("high", "medium", "low"), and visual_notes (1-2 concise sentences comparing appearance, shape, connector/model, and packaging).'
-        )
-        for m in ["gemini-3.8-flash", GEN_MODEL, *FALLBACK_MODELS]:
-            if not m:
-                continue
-            try:
-                resp = client.models.generate_content(
-                    model=m,
-                    contents=contents,
-                    config=types.GenerateContentConfig(temperature=0.0, response_mime_type="application/json"),
-                )
-                parsed = json.loads((resp.text or "{}").strip())
-                if isinstance(parsed, dict):
-                    return {"ok": True, "compared_count": len(valid_names), "candidates": valid_names, **parsed}
-            except Exception:
-                continue
-        return {"ok": False, "compared_count": len(valid_names), "error": "Visual comparison temporarily unavailable."}
+        return _visual_compare_product_candidates(customer_img_bytes, customer_img_mime, candidates)
 
     visual_tools = [compare_product_images] if customer_img_bytes and customer_img_mime.startswith("image/") else []
     visual_rule = (
@@ -4514,6 +4565,8 @@ def handle_whatsapp_message(
             bot_partner_slug,
             include_public_store_lookup=True,
             allowed_perms=wa_plat_allowed,
+            visual_bytes=customer_img_bytes,
+            visual_mime=customer_img_mime or "image/jpeg",
         )
         if is_platform_admin_staff:
             def get_platform_admin_overview(status_filter: str = "all") -> dict:
@@ -5254,6 +5307,10 @@ def handle_widget_chat(
             ]
         )
         if allowed_widget_sources:
+            clean_vis_mime_store = ((media_mime or "image/jpeg").split(";")[0].strip().lower() or "image/jpeg")
+            if clean_vis_mime_store in ("image/jfif", "image/pjpeg", "image/jpg"):
+                clean_vis_mime_store = "image/jpeg"
+
             def lookup_live_table(table_name: str, search: str = "") -> dict:
                 """Query a configured live business table (e.g. products, appointments, listings, services)."""
                 clean_t = (table_name or "").strip().lower()
@@ -5264,27 +5321,65 @@ def handle_widget_chat(
                         "error": f"Table '{table_name}' is not accessible in this mode.",
                         "available_tables": [s["name"] for s in allowed_widget_sources],
                     }
+                clean_s = (search or "").strip()
+                s_tokens = [t for t in re.sub(r"[^a-zA-Z0-9\s]", " ", clean_s).lower().split() if t]
                 raw_res = fetch_live_business_data(
                     matched["url"],
                     business["live_api_key"],
-                    {"table": matched["name"], "search": search, "q": search, "limit": 25},
+                    {"table": matched["name"], "search": clean_s, "q": clean_s, "limit": 30},
                     auth_type=business["live_api_auth_type"],
                     auth_header=business["live_api_auth_header"],
                     table_name=matched["name"],
                 )
+                is_prod_table = clean_t in ("products", "inventory", "stock", "catalog")
+                if raw_res.get("ok") and isinstance(raw_res.get("items"), list):
+                    direct_rows = raw_res["items"]
+                    if s_tokens and (not direct_rows or not _rank_catalog_rows_by_tokens(direct_rows, s_tokens, require_all=False)):
+                        broad_w = fetch_live_business_data(
+                            matched["url"],
+                            business["live_api_key"],
+                            {"table": matched["name"], "limit": 200},
+                            auth_type=business["live_api_auth_type"],
+                            auth_header=business["live_api_auth_header"],
+                            table_name=matched["name"],
+                        )
+                        if broad_w.get("ok") and isinstance(broad_w.get("items"), list):
+                            all_w = broad_w["items"]
+                            ranked_w = _rank_catalog_rows_by_tokens(all_w, s_tokens, require_all=False)
+                            if not ranked_w and is_prod_table and visual_bytes is not None:
+                                ranked_w = [r for r in all_w if _extract_row_image_url(r, matched.get("url"))][:8]
+                            raw_res["items"] = ranked_w
+                store_vis_match = None
+                if is_prod_table and visual_bytes is not None and raw_res.get("ok") and isinstance(raw_res.get("items"), list):
+                    cands: list[dict] = []
+                    for r in raw_res["items"]:
+                        if len(cands) >= 8:
+                            break
+                        r_url = _extract_row_image_url(r, matched.get("url"))
+                        if r_url and isinstance(r, dict):
+                            r["image_url"] = r_url
+                            p_n = str(r.get("name") or r.get("product_name") or r.get("title") or "Product").strip()
+                            p_p = r.get("selling_price") or r.get("price") or r.get("amount") or ""
+                            cands.append({"name": f"{p_n}" + (f" ({p_p} NGN)" if p_p != "" else ""), "image_url": r_url})
+                    if cands:
+                        store_vis_match = _visual_compare_product_candidates(visual_bytes, clean_vis_mime_store, cands)
                 sanitized_w = _sanitize_live_table_result(
                     clean_t,
                     raw_res,
                     set(widget_cust_perms),
                     is_staff=(caller_role == "owner"),
+                    include_visual_image=bool(visual_bytes is not None and is_prod_table),
                 )
+                if store_vis_match is not None:
+                    sanitized_w["visual_match"] = store_vis_match
                 if (
                     caller_role != "owner"
                     and clean_t in ("products", "inventory", "stock", "catalog")
-                    and search.strip()
+                    and clean_s
                     and not (sanitized_w.get("items") or [])
+                    and not (store_vis_match and store_vis_match.get("matched_product_name"))
                 ):
-                    record_missed_demand(business_id, search.strip(), incoming_text, channel="chatbox")
+                    record_missed_demand(business_id, clean_s, incoming_text, channel="chatbox")
                 return sanitized_w
 
             tools.append(lookup_live_table)
@@ -5482,7 +5577,7 @@ def handle_widget_chat(
     )
 
     visual_rule_widget = (
-        "VISUAL PRODUCT MATCH RULE: The visitor uploaded an image. Inspect the image carefully, identify the product or item shown, and compare it against your live products/catalog (using your tools or knowledge base). Tell them clearly whether you carry it and share its price if available.\n"
+        "VISUAL PRODUCT MATCH RULE: The visitor uploaded an image. Inspect the image carefully, identify the product/brand/specs shown, and call your live product search tool immediately. Trust `visual_match` when `confidence` is high or medium, even if the store catalog name (e.g. '04 Bulb') differs from text printed on the product packaging. Tell the visitor clearly whether it is available and its selling price.\n"
         if visual_bytes is not None
         else ""
     )

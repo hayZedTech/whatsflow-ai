@@ -41,7 +41,9 @@ from db import (
     ensure_schema_updates,
     get_conn,
     normalize_phone,
+    normalize_saas_plans_config,
     parse_escalation_phones,
+    resolve_effective_features_from_plan,
 )
 from payment_providers import build_payment_options
 
@@ -90,15 +92,48 @@ def build_brand_initials(raw_name: str, is_platform_bot: bool = False) -> str:
     return "WF"
 
 
+def _load_business_saas_features(business_id: int) -> dict[str, bool]:
+    """Resolve effective SaaS plan feature flags for a business (permissive when unlinked/standalone/mocked)."""
+    try:
+        with get_conn() as conn, conn.cursor() as cur:
+            cur.execute(
+                """
+                SELECT COALESCE(b.partner_slug, ''), COALESCE(pp.subscription_plan, ''), COALESCE(pp.feature_overrides, '{}'::jsonb)
+                FROM whatsflow_businesses b
+                LEFT JOIN whatsflow_partner_platforms pp ON LOWER(pp.slug) = LOWER(COALESCE(b.partner_slug, ''))
+                WHERE b.id = %s
+                LIMIT 1
+                """,
+                (int(business_id),),
+            )
+            row = cur.fetchone()
+            if not row or not isinstance(row, (tuple, list)) or not isinstance(row[0], str) or not row[0].strip():
+                return {}
+            plan_val = (row[1] or "").strip().lower() if len(row) > 1 and isinstance(row[1], str) else ""
+            if plan_val not in ("tier_1", "tier_2", "tier_3"):
+                return {}
+            raw_ov = row[2] if len(row) > 2 and isinstance(row[2], dict) else {}
+            cur.execute("SELECT setting_value FROM whatsflow_admin_settings WHERE setting_key = 'whatsflow_saas_plans' LIMIT 1")
+            s_row = cur.fetchone()
+            raw_cfg = s_row[0] if s_row and isinstance(s_row[0], dict) else None
+            cfg = normalize_saas_plans_config(raw_cfg)
+            _pk, _pn, feats = resolve_effective_features_from_plan(cfg, plan_val, raw_ov)
+            return feats
+    except Exception:
+        return {}
+
+
 def record_missed_demand(
     business_id: int,
     item_query: str,
     sample_message: str = "",
     channel: str = "whatsapp",
 ) -> None:
-    """Log an item or topic customers asked for that wasn't found, respecting demand_tracker_enabled."""
+    """Log an item or topic customers asked for that wasn't found, respecting plan feature & demand_tracker_enabled."""
     clean_q = re.sub(r"\s+", " ", (item_query or "").strip())[:120]
     if not clean_q or len(clean_q) < 2 or os.getenv("PYTEST_CURRENT_TEST"):
+        return
+    if not _load_business_saas_features(int(business_id)).get("feature_missed_demand", True):
         return
     clean_sample = re.sub(r"\s+", " ", (sample_message or "").strip())[:300]
     clean_chan = "chatbox" if (channel or "").strip().lower() == "chatbox" else "whatsapp"
@@ -4069,6 +4104,37 @@ WHATSFLOW_BUILDER_APP_KNOWLEDGE = (
 )
 
 
+def format_live_saas_plans_prompt() -> str:
+    """Load current editable SaaS plan names, prices & enabled features from DB (falling back cleanly to defaults)."""
+    try:
+        from db import get_conn, normalize_saas_plans_config
+        raw_cfg = None
+        if not os.getenv("PYTEST_CURRENT_TEST"):
+            with get_conn() as conn, conn.cursor() as cur:
+                cur.execute(
+                    "SELECT setting_value FROM whatsflow_admin_settings WHERE setting_key = 'whatsflow_saas_plans' LIMIT 1"
+                )
+                row = cur.fetchone()
+                if row and isinstance(row[0], dict):
+                    raw_cfg = row[0]
+        cfg = normalize_saas_plans_config(raw_cfg)
+        feat_labels = {item["key"]: item["label"] for item in cfg["feature_catalog"]}
+        lines = ["LIVE WHATSFLOW SAAS SUBSCRIPTION PLANS (Use these exact names, prices & enabled features when asked):"]
+        for pk in cfg["plan_order"]:
+            p = cfg["plans"][pk]
+            enabled_list = [feat_labels[fk] for fk, on in (p.get("features") or {}).items() if on and fk in feat_labels]
+            locked_list = [feat_labels[fk] for fk, on in (p.get("features") or {}).items() if not on and fk in feat_labels]
+            lines.append(
+                f"- {p['name']} ({p['badge']}): {p['price_ngn']:,} NGN / {p['billing_label']} (${p['price_usd']} USD). {p['tagline']}"
+            )
+            lines.append(f"  Included ({len(enabled_list)}): {', '.join(enabled_list) if enabled_list else 'None'}.")
+            if locked_list:
+                lines.append(f"  Not Included (Upgrade Required): {', '.join(locked_list)}.")
+        return "\n".join(lines)
+    except Exception:
+        return ""
+
+
 def _resolve_memory_scope_ids(
     business_id: int,
     partner_slug: str = "",
@@ -5479,20 +5545,31 @@ def handle_whatsapp_message(
             "4) When a clear store name, full name, or #CODE is given (either in this message or in RECENT CONVERSATION) and they ask for branches or products, IMMEDIATELY call check_public_store_branches() or search_public_store_products() right now in this turn and answer with the result. NEVER reply with 'Let me check' without running the tool."
         )
     else:
-        active_tools = [create_order, escalate_to_owner, *live_tools, *booking_tools, *platform_tools]
+        plan_features = _load_business_saas_features(business_id)
+        can_capture_orders = bool(plan_features.get("feature_order_capture", True))
+        active_tools = (
+            [create_order, escalate_to_owner, *live_tools, *booking_tools, *platform_tools]
+            if can_capture_orders
+            else [escalate_to_owner, *live_tools, *booking_tools, *platform_tools]
+        )
         if not staff_member and can_share_dev_wa and (business.get("developer_name") or "").strip():
             active_tools.append(escalate_developer_lead)
         prompt_audience = "customer"
-        tail_rules = (
-            f"- {missing_info_rule} "
-            "Always check EXISTING CUSTOMER ORDERS before acting. "
-            f"{escalation_rule} "
-            "BOOKINGS & APPOINTMENTS: When a customer wants to schedule a clinic visit, property inspection, or consultation, call check_available_slots(date_str) first and then book_appointment(customer_name, date_str, time_str, service_or_reason) once confirmed. "
+        order_rules_text = (
             "STRICT ORDER & PAYMENT RULES: "
             "1) NEVER call create_order when the customer is just saying 'thanks', 'alright', 'ok', 'noted', 'goodbye', or asking about an order that already exists. "
             "2) Only call create_order when the customer is explicitly confirming a NEW purchase and has provided their name. "
             "3) If an order is already in EXISTING CUSTOMER ORDERS, simply refer to that existing order ID and do not log it again unless they clearly ask to buy an extra separate item. "
             "4) After create_order succeeds, ALWAYS include the exact payment_instructions returned by create_order (bank account details, Paystack/Flutterwave link, or Pay on Delivery instructions) clearly in your reply."
+            if can_capture_orders
+            else "NOTE ON ORDERS: Automated AI order capture is disabled on this workspace's current plan. Answer product, pricing, and availability questions clearly and collect customer interest or transfer them to staff when ready."
+        )
+        tail_rules = (
+            f"- {missing_info_rule} "
+            "Always check EXISTING CUSTOMER ORDERS before acting. "
+            f"{escalation_rule} "
+            "BOOKINGS & APPOINTMENTS: When a customer wants to schedule a clinic visit, property inspection, or consultation, call check_available_slots(date_str) first and then book_appointment(customer_name, date_str, time_str, service_or_reason) once confirmed. "
+            f"{order_rules_text}"
             + mcp_note
         )
 
@@ -5630,7 +5707,7 @@ def handle_whatsapp_message(
     )
     learned_memory_block = format_ai_memory_rules_prompt(memory_ids_wa)
     platform_truth_block = (
-        f"{PLATFORM_ONBOARDING_ARCHITECTURE_TRUTH}\n\n{WHATSFLOW_BUILDER_APP_KNOWLEDGE}\n\n"
+        f"{PLATFORM_ONBOARDING_ARCHITECTURE_TRUTH}\n\n{WHATSFLOW_BUILDER_APP_KNOWLEDGE}\n\n{format_live_saas_plans_prompt()}\n\n"
         if business.get("is_platform_bot") and not (business.get("partner_slug") or "").strip()
         else ""
     )
@@ -6558,7 +6635,7 @@ def handle_widget_chat(
     )
     widget_learned_memory_block = format_ai_memory_rules_prompt(widget_memory_ids)
     widget_platform_truth_block = (
-        f"{PLATFORM_ONBOARDING_ARCHITECTURE_TRUTH}\n\n{WHATSFLOW_BUILDER_APP_KNOWLEDGE}\n\n"
+        f"{PLATFORM_ONBOARDING_ARCHITECTURE_TRUTH}\n\n{WHATSFLOW_BUILDER_APP_KNOWLEDGE}\n\n{format_live_saas_plans_prompt()}\n\n"
         if business.get("is_platform_bot") and not (business.get("partner_slug") or "").strip()
         else ""
     )

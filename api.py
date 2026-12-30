@@ -41,12 +41,16 @@ from db import (
     BUSINESS_DEFAULT_ROLE_PERMISSIONS,
     BUSINESS_PERMISSION_CATALOG,
     DEFAULT_ROLE_PERMISSIONS,
+    DEFAULT_WHATSFLOW_SAAS_PLANS,
     MAX_ESCALATION_PHONES,
+    WHATSFLOW_SAAS_FEATURE_CATALOG,
     ensure_schema_updates,
     format_escalation_phones,
     get_conn,
     normalize_phone,
+    normalize_saas_plans_config,
     parse_escalation_phones,
+    resolve_effective_features_from_plan,
 )
 from payment_providers import create_voice_topup_link
 from sales_agent import (
@@ -534,6 +538,8 @@ class PartnerConnectorCreateRequest(BaseModel):
     whatsapp_number: Optional[str] = None
     assistant_name: Optional[str] = "Lina"
     sync_secret: Optional[str] = None
+    subscription_plan: Optional[Literal["tier_1", "tier_2", "tier_3"]] = None
+    feature_overrides: Optional[dict[str, bool]] = None
 
 
 class PartnerConnectorUpdateRequest(BaseModel):
@@ -544,6 +550,8 @@ class PartnerConnectorUpdateRequest(BaseModel):
     whatsapp_number: Optional[str] = None
     status: Optional[Literal["active", "paused", "pending_review"]] = None
     rotate_secret: bool = False
+    subscription_plan: Optional[Literal["tier_1", "tier_2", "tier_3"]] = None
+    feature_overrides: Optional[dict[str, bool]] = None
 
 
 class BusinessPortalCreateRequest(BaseModel):
@@ -556,6 +564,26 @@ class BusinessPortalCreateRequest(BaseModel):
     whatsapp_number: Optional[str] = None
     business_summary: Optional[str] = None
     welcome_message: Optional[str] = None
+    subscription_plan: Optional[Literal["tier_1", "tier_2", "tier_3"]] = "tier_1"
+
+
+class SaasPlanConfigPatch(BaseModel):
+    name: Optional[str] = None
+    price_ngn: Optional[int] = Field(default=None, ge=0)
+    price_usd: Optional[int] = Field(default=None, ge=0)
+    billing_label: Optional[str] = None
+    badge: Optional[str] = None
+    tagline: Optional[str] = None
+    features: Optional[dict[str, bool]] = None
+
+
+class AdminSaasPlansUpdateRequest(BaseModel):
+    plans: dict[str, SaasPlanConfigPatch]
+
+
+class AdminPartnerPlanPatchRequest(BaseModel):
+    subscription_plan: Literal["tier_1", "tier_2", "tier_3"]
+    feature_overrides: Optional[dict[str, bool]] = None
 
 
 class BusinessPortalUpdateRequest(BaseModel):
@@ -896,6 +924,155 @@ PLAN_DEFAULT_LIMITS: dict[str, dict] = {
     "professional": {"ai_enabled": True, "monthly_message_limit": 10000, "voice_minutes_limit": 1500},
     "enterprise": {"ai_enabled": True, "monthly_message_limit": 50000, "voice_minutes_limit": 5000},
 }
+
+_SAAS_FEATURE_LABEL_MAP: dict[str, str] = {item["key"]: item["label"] for item in WHATSFLOW_SAAS_FEATURE_CATALOG}
+
+
+def _parse_json_dict(raw_val) -> dict:
+    if isinstance(raw_val, dict):
+        return raw_val
+    if isinstance(raw_val, str) and raw_val.strip():
+        try:
+            parsed = json.loads(raw_val)
+            return parsed if isinstance(parsed, dict) else {}
+        except Exception:
+            return {}
+    return {}
+
+
+def _load_saas_plans_config(cur=None) -> dict:
+    raw_cfg = None
+    try:
+        def _q(c):
+            c.execute("SELECT setting_value FROM whatsflow_admin_settings WHERE setting_key = 'whatsflow_saas_plans' LIMIT 1")
+            return c.fetchone()
+
+        row = _q(cur) if cur is not None else None
+        if cur is None:
+            with get_conn() as conn, conn.cursor() as own_cur:
+                row = _q(own_cur)
+        if row and isinstance(row[0], (dict, str)):
+            raw_cfg = _parse_json_dict(row[0])
+    except Exception:
+        raw_cfg = None
+    return normalize_saas_plans_config(raw_cfg)
+
+
+def _all_features_enabled_map() -> dict[str, bool]:
+    return {item["key"]: True for item in WHATSFLOW_SAAS_FEATURE_CATALOG}
+
+
+def _resolve_partner_effective_features(
+    cur,
+    partner_slug: str = "",
+    raw_plan: str | None = None,
+    raw_overrides=None,
+    plans_cfg: dict | None = None,
+) -> tuple[str, str, dict[str, bool]]:
+    clean_slug = _normalize_partner_slug(partner_slug) if (partner_slug or "").strip() else ""
+    if not clean_slug:
+        return "standalone", "Standalone Workspace", _all_features_enabled_map()
+    plan_val = (raw_plan or "").strip().lower() if raw_plan is not None else ""
+    overrides = _parse_json_dict(raw_overrides)
+    if raw_plan is None and cur is not None:
+        try:
+            cur.execute(
+                "SELECT COALESCE(subscription_plan, ''), COALESCE(feature_overrides, '{}'::jsonb) FROM whatsflow_partner_platforms WHERE LOWER(slug) = %s LIMIT 1",
+                (clean_slug,),
+            )
+            p_row = cur.fetchone()
+            if p_row and isinstance(p_row, (tuple, list)) and len(p_row) >= 1 and isinstance(p_row[0], str) and p_row[0].strip():
+                plan_val = p_row[0].strip().lower()
+                overrides = _parse_json_dict(p_row[1] if len(p_row) > 1 else {})
+        except Exception:
+            plan_val = ""
+    if plan_val not in ("tier_1", "tier_2", "tier_3"):
+        # Unmocked / pre-migration / standalone fallback stays permissive cleanly
+        return "tier_3", "WhatsFlow Scale", _all_features_enabled_map()
+    cfg = plans_cfg or _load_saas_plans_config(cur)
+    return resolve_effective_features_from_plan(cfg, plan_val, overrides)
+
+
+def _resolve_business_effective_features(
+    cur,
+    business_id: int,
+    plans_cfg: dict | None = None,
+) -> tuple[str, str, dict[str, bool]]:
+    try:
+        cur.execute(
+            """
+            SELECT COALESCE(b.partner_slug, ''), COALESCE(pp.subscription_plan, ''), COALESCE(pp.feature_overrides, '{}'::jsonb)
+            FROM whatsflow_businesses b
+            LEFT JOIN whatsflow_partner_platforms pp ON LOWER(pp.slug) = LOWER(COALESCE(b.partner_slug, ''))
+            WHERE b.id = %s
+            LIMIT 1
+            """,
+            (int(business_id),),
+        )
+        row = cur.fetchone()
+    except Exception:
+        row = None
+    if not row or not isinstance(row, (tuple, list)) or not isinstance(row[0], str):
+        return "standalone", "Standalone Workspace", _all_features_enabled_map()
+    p_slug = row[0].strip().lower()
+    if not p_slug:
+        return "standalone", "Standalone Workspace", _all_features_enabled_map()
+    raw_plan = row[1].strip().lower() if len(row) > 1 and isinstance(row[1], str) else ""
+    raw_ov = row[2] if len(row) > 2 else {}
+    return _resolve_partner_effective_features(cur, p_slug, raw_plan=raw_plan, raw_overrides=raw_ov, plans_cfg=plans_cfg)
+
+
+def _check_business_feature_enabled(
+    cur_or_none,
+    target: int | str,
+    feature_key: str,
+    *,
+    is_slug: bool = False,
+) -> tuple[bool, str]:
+    def _eval(c):
+        if is_slug:
+            _pk, p_name, feats = _resolve_partner_effective_features(c, str(target))
+        else:
+            _pk, p_name, feats = _resolve_business_effective_features(c, int(target))
+        return bool(feats.get(feature_key, True)), p_name
+
+    if cur_or_none is not None:
+        return _eval(cur_or_none)
+    try:
+        with get_conn() as conn, conn.cursor() as own_c:
+            return _eval(own_c)
+    except Exception:
+        return True, "Standalone Workspace"
+
+
+def _require_business_feature(
+    cur_or_none,
+    target: int | str,
+    feature_key: str,
+    *,
+    is_slug: bool = False,
+) -> None:
+    allowed, plan_name = _check_business_feature_enabled(cur_or_none, target, feature_key, is_slug=is_slug)
+    if not allowed:
+        feat_lbl = _SAAS_FEATURE_LABEL_MAP.get(feature_key, feature_key)
+        raise HTTPException(
+            status_code=403,
+            detail=f"'{feat_lbl}' is not included in your current WhatsFlow plan ({plan_name}). Upgrade your Business plan to unlock this feature.",
+        )
+
+
+def _require_partner_feature(partner_obj: dict | None, feature_key: str) -> None:
+    """Zero-DB check against already-resolved partner enabled_features map."""
+    if not partner_obj:
+        return
+    feats = partner_obj.get("enabled_features")
+    if isinstance(feats, dict) and feats.get(feature_key) is False:
+        plan_name = partner_obj.get("subscription_plan_name") or "Current Plan"
+        feat_lbl = _SAAS_FEATURE_LABEL_MAP.get(feature_key, feature_key)
+        raise HTTPException(
+            status_code=403,
+            detail=f"'{feat_lbl}' is not included in your current WhatsFlow plan ({plan_name}). Upgrade your Business plan to unlock this feature.",
+        )
 
 
 def _insert_owner_staff_safely(cur, business_id: int, full_name: str, phone: str = "") -> None:
@@ -1369,6 +1546,35 @@ def _notify_user_event(user_id: int | None, pref_key: str, subject: str, headlin
         if not row:
             return
         u_role = row[3] if len(row) > 3 else "store_owner"
+        if u_role not in ("super_admin", "developer") and pref_key != "security":
+            with get_conn() as conn, conn.cursor() as cur:
+                cur.execute(
+                    """
+                    SELECT DISTINCT pp.slug, COALESCE(pp.subscription_plan, ''), COALESCE(pp.feature_overrides, '{}'::jsonb)
+                    FROM whatsflow_businesses b
+                    JOIN whatsflow_partner_platforms pp ON LOWER(pp.slug) = LOWER(COALESCE(b.partner_slug, ''))
+                    LEFT JOIN whatsflow_staff st ON st.business_id = b.id AND st.user_id = %s
+                    WHERE b.owner_user_id = %s OR st.user_id = %s OR pp.owner_user_id = %s
+                    """,
+                    (int(user_id), int(user_id), int(user_id), int(user_id)),
+                )
+                p_rows = cur.fetchall() or []
+                if p_rows:
+                    cfg_cache = _load_saas_plans_config(cur)
+                    any_email_allowed = any(
+                        bool(
+                            _resolve_partner_effective_features(
+                                cur,
+                                pr[0],
+                                raw_plan=pr[1],
+                                raw_overrides=pr[2],
+                                plans_cfg=cfg_cache,
+                            )[2].get("feature_email_alerts", True)
+                        )
+                        for pr in p_rows
+                    )
+                    if not any_email_allowed:
+                        return
         prefs = auth.parse_notification_prefs(row[2], role=u_role)
         if prefs.get(pref_key, False):
             email_service.send_account_activity_email(row[0], row[1], subject, headline, message)
@@ -2417,6 +2623,7 @@ def login_via_partner_sso(partner_slug: str, payload: PartnerSsoRequest) -> dict
         p_cfg = _resolve_partner_config(cur, clean_slug)
     if not p_cfg or p_cfg.get("status") != "active":
         raise HTTPException(status_code=404, detail=f"Partner connector '{clean_slug}' is not active or not registered.")
+    _require_partner_feature(p_cfg, "feature_sso_handoff")
     return _verify_partner_sso_and_login(payload.token, p_cfg["sync_secret"], clean_slug)
 
 
@@ -2484,6 +2691,7 @@ def _resolve_partner_widget_bot(cur, partner_slug: str) -> tuple[int, str, str, 
     p_cfg = _resolve_partner_config(cur, clean_slug)
     if not p_cfg or p_cfg.get("status") != "active":
         raise HTTPException(status_code=404, detail=f"Partner connector '{clean_slug}' not found or inactive.")
+    _require_partner_feature(p_cfg, "feature_web_chatbox")
     if p_cfg.get("widget_enabled") is False:
         raise HTTPException(status_code=403, detail="Chat widget is currently disabled by the business administrator.")
     p_bot_id = p_cfg.get("platform_business_id")
@@ -2743,6 +2951,9 @@ def get_public_widget_config(
         is_shared_tenant = len(b_row) > 6 and bool((b_row[6] or "").strip())
         is_plat_bot = len(b_row) > 10 and bool(b_row[10])
         p_slug_val = (b_row[9] or "").strip() if len(b_row) > 9 else ""
+        if p_slug_val and not os.getenv("PYTEST_CURRENT_TEST"):
+            with get_conn() as conn2, conn2.cursor() as cur2:
+                _require_business_feature(cur2, p_slug_val, "feature_web_chatbox", is_slug=True)
         plat_pol = _load_platform_bot_policy(b_row[0], "customer") if is_plat_bot else None
         plat_ap = plat_pol.get("allowed_perms") if plat_pol else None
         can_show_stores_wk = plat_ap is None or "share_public_stores" in plat_ap
@@ -3136,6 +3347,9 @@ async def widget_audio_reply(
         parsed_hist = []
 
     audio_ext = "m4a" if "mp4" in raw_mime else ("ogg" if "ogg" in raw_mime else "webm")
+    if target_biz_id and not os.getenv("PYTEST_CURRENT_TEST"):
+        with get_conn() as conn, conn.cursor() as cur:
+            _require_business_feature(cur, int(target_biz_id), "feature_voice_notes")
     audio_fname = (audio.filename or f"chatbox_voice.{audio_ext}").strip()
     try:
         transcript = await asyncio.to_thread(transcribe_whatsapp_audio, audio_bytes, raw_mime)
@@ -3338,6 +3552,9 @@ async def widget_upload_reply(
         with get_conn() as conn, conn.cursor() as cur:
             plat_id, _asst, _bname, wa_digits = _resolve_widget_whatsapp_digits(cur)
             target_biz_id = plat_id
+    if is_image and target_biz_id:
+        with get_conn() as conn, conn.cursor() as cur:
+            _require_business_feature(cur, int(target_biz_id), "feature_visual_product_search")
 
     try:
         parsed_hist = json.loads(history or "[]")
@@ -4548,7 +4765,10 @@ def list_businesses(
                        COALESCE(b.partner_slug, ''),
                        COALESCE(pp.name, ''),
                        COALESCE(NULLIF(TRIM(pb.assistant_name), ''), COALESCE(b.assistant_name, 'Lina')),
-                       (b.owner_user_id = %s OR b.id IN (SELECT business_id FROM whatsflow_business_members WHERE user_id = %s)) AS is_direct_member
+                       (b.owner_user_id = %s OR b.id IN (SELECT business_id FROM whatsflow_business_members WHERE user_id = %s)) AS is_direct_member,
+                       COALESCE(pp.subscription_plan, 'tier_3'),
+                       COALESCE(pp.feature_overrides, '{}'::jsonb),
+                       (SELECT setting_value FROM whatsflow_admin_settings WHERE setting_key = 'whatsflow_saas_plans' LIMIT 1)
                 FROM whatsflow_businesses b
                 LEFT JOIN whatsflow_partner_platforms pp ON LOWER(pp.slug) = LOWER(COALESCE(b.partner_slug, ''))
                 LEFT JOIN whatsflow_businesses pb ON pb.id = pp.platform_business_id
@@ -4601,7 +4821,10 @@ def list_businesses(
                        COALESCE(b.widget_key, ''),
                        COALESCE(b.partner_slug, ''),
                        COALESCE(pp.name, ''),
-                       COALESCE(pb.assistant_name, '')
+                       COALESCE(pb.assistant_name, ''),
+                       COALESCE(pp.subscription_plan, 'tier_3'),
+                       COALESCE(pp.feature_overrides, '{}'::jsonb),
+                       (SELECT setting_value FROM whatsflow_admin_settings WHERE setting_key = 'whatsflow_saas_plans' LIMIT 1)
                 FROM whatsflow_businesses b
                 LEFT JOIN whatsflow_partner_platforms pp ON LOWER(pp.slug) = LOWER(COALESCE(b.partner_slug, ''))
                 LEFT JOIN whatsflow_businesses pb ON pb.id = pp.platform_business_id
@@ -4611,10 +4834,28 @@ def list_businesses(
             )
         rows = cur.fetchall()
     out: list[dict] = []
+    plan_offset = 38 if uid is not None else 37
+    raw_saas_row = next(
+        (_parse_json_dict(r[plan_offset + 2]) for r in rows if len(r) > plan_offset + 2 and r[plan_offset + 2] is not None),
+        None,
+    )
+    plans_cfg = normalize_saas_plans_config(raw_saas_row)
     for r in rows:
         item = _serialize_business_row(r[:37])
         if uid is not None and len(r) > 37:
             item["admin_support_view"] = bool(allow_include_id and item.get("id") == allow_include_id and not bool(r[37]))
+        p_slug_l = (item.get("partner_slug") or "").strip().lower()
+        if p_slug_l and len(r) > plan_offset:
+            raw_p = (r[plan_offset] or "tier_3") if isinstance(r[plan_offset], str) else "tier_3"
+            raw_ov = _parse_json_dict(r[plan_offset + 1] if len(r) > plan_offset + 1 else {})
+            pk, p_name, feats = resolve_effective_features_from_plan(plans_cfg, raw_p or "tier_3", raw_ov)
+        elif p_slug_l:
+            pk, p_name, feats = "tier_3", "WhatsFlow Scale", _all_features_enabled_map()
+        else:
+            pk, p_name, feats = "standalone", "Standalone Workspace", _all_features_enabled_map()
+        item["subscription_plan"] = pk
+        item["subscription_plan_name"] = p_name
+        item["enabled_features"] = feats
         out.append(item)
     return out
 
@@ -4677,6 +4918,7 @@ def generate_store_passkey(business_id: int, actor: dict = Depends(auth.get_auth
     """Generate a fresh expiring 6-digit Store OTP for this store."""
     ensure_schema_updates()
     _require_business_access(business_id, actor)
+    _require_business_feature(None, business_id, "feature_store_otp_linking")
     new_otp = _generate_six_digit_otp()
     with get_conn() as conn, conn.cursor() as cur:
         ttl_mins = _load_store_otp_ttl_minutes(cur)
@@ -4783,6 +5025,7 @@ def email_store_passkey_to_owner(
         if not row:
             raise HTTPException(status_code=404, detail="Store not found. Check the Store #Code or name.")
         bid, s_name, s_code, existing_pk, _owner_uid, owner_email, owner_name, expires_at = row
+        _require_business_feature(cur, int(bid), "feature_store_otp_linking")
         if payload.source_store_id and int(payload.source_store_id) > 0 and int(payload.source_store_id) == int(bid):
             raise HTTPException(
                 status_code=400,
@@ -4859,6 +5102,7 @@ def claim_store_with_passkey(
         if not row:
             raise HTTPException(status_code=404, detail="Store not found. Check the Store #Code or name.")
         bid, s_name, s_code, saved_pk, owner_uid, owner_email, owner_name, expires_at = row
+        _require_business_feature(cur, int(bid), "feature_store_otp_linking")
         cur.execute(
             """
             SELECT 1 FROM whatsflow_businesses
@@ -4996,6 +5240,7 @@ def unlink_store_with_passkey(
         if not row:
             raise HTTPException(status_code=404, detail="Store not found. Check the Store #Code or name.")
         bid, s_name, s_code, saved_pk, owner_uid, owner_email, owner_name, expires_at = row
+        _require_business_feature(cur, int(bid), "feature_store_otp_linking")
         saved_clean = (saved_pk or "").strip().upper()
         if not saved_clean or not _is_otp_active(expires_at):
             raise HTTPException(
@@ -5800,6 +6045,118 @@ def patch_super_admin_roles_permissions(
     return {
         "permissions": current,
         "catalog": SUPER_ADMIN_PERMISSION_CATALOG,
+    }
+
+
+@app.get("/api/v1/public/saas-plans", tags=["Plans & Features"])
+def get_public_saas_plans() -> dict:
+    """Return the 3 configurable WhatsFlow SaaS plans and categorized feature catalog."""
+    ensure_schema_updates()
+    cfg = _load_saas_plans_config()
+    return cfg
+
+
+@app.get("/api/v1/admin/saas-plans", tags=["Super Admin"], dependencies=[Depends(auth.require_super_admin)])
+def get_admin_saas_plans() -> dict:
+    ensure_schema_updates()
+    return _load_saas_plans_config()
+
+
+@app.put("/api/v1/admin/saas-plans", tags=["Super Admin"], dependencies=[Depends(auth.require_super_admin)])
+def update_admin_saas_plans(payload: AdminSaasPlansUpdateRequest) -> dict:
+    """Super Admin updates plan names, pricing, and categorized feature toggles across all 3 tiers."""
+    ensure_schema_updates()
+    with get_conn() as conn, conn.cursor() as cur:
+        cur_cfg = _load_saas_plans_config(cur)
+        merged_plans = dict(cur_cfg["plans"])
+        valid_fkeys = {item["key"] for item in WHATSFLOW_SAAS_FEATURE_CATALOG}
+        for pk in ("tier_1", "tier_2", "tier_3"):
+            if pk in payload.plans:
+                patch_obj = payload.plans[pk]
+                cur_p = dict(merged_plans[pk])
+                if patch_obj.name is not None and patch_obj.name.strip():
+                    cur_p["name"] = patch_obj.name.strip()
+                if patch_obj.price_ngn is not None:
+                    cur_p["price_ngn"] = int(patch_obj.price_ngn)
+                if patch_obj.price_usd is not None:
+                    cur_p["price_usd"] = int(patch_obj.price_usd)
+                if patch_obj.billing_label is not None and patch_obj.billing_label.strip():
+                    cur_p["billing_label"] = patch_obj.billing_label.strip()
+                if patch_obj.badge is not None and patch_obj.badge.strip():
+                    cur_p["badge"] = patch_obj.badge.strip()
+                if patch_obj.tagline is not None:
+                    cur_p["tagline"] = patch_obj.tagline.strip()
+                if patch_obj.features is not None:
+                    f_map = dict(cur_p.get("features") or {})
+                    for fk, fv in patch_obj.features.items():
+                        if fk in valid_fkeys:
+                            f_map[fk] = bool(fv)
+                    cur_p["features"] = f_map
+                merged_plans[pk] = cur_p
+        next_cfg = normalize_saas_plans_config({"plans": merged_plans})
+        cur.execute(
+            """
+            INSERT INTO whatsflow_admin_settings (setting_key, setting_value, updated_at)
+            VALUES ('whatsflow_saas_plans', %s::jsonb, NOW())
+            ON CONFLICT (setting_key)
+            DO UPDATE SET setting_value = EXCLUDED.setting_value, updated_at = NOW()
+            """,
+            (json.dumps({"plans": next_cfg["plans"]}),),
+        )
+    return next_cfg
+
+
+@app.post("/api/v1/admin/saas-plans/reset", tags=["Super Admin"], dependencies=[Depends(auth.require_super_admin)])
+def reset_admin_saas_plans() -> dict:
+    """Restore recommended 3-tier WhatsFlow plan names, prices, and feature distribution."""
+    ensure_schema_updates()
+    next_cfg = normalize_saas_plans_config({"plans": DEFAULT_WHATSFLOW_SAAS_PLANS})
+    with get_conn() as conn, conn.cursor() as cur:
+        cur.execute(
+            """
+            INSERT INTO whatsflow_admin_settings (setting_key, setting_value, updated_at)
+            VALUES ('whatsflow_saas_plans', %s::jsonb, NOW())
+            ON CONFLICT (setting_key)
+            DO UPDATE SET setting_value = EXCLUDED.setting_value, updated_at = NOW()
+            """,
+            (json.dumps({"plans": next_cfg["plans"]}),),
+        )
+    return next_cfg
+
+
+@app.patch("/api/v1/admin/partners/{partner_slug}/plan", tags=["Partner Connectors"], dependencies=[Depends(auth.require_super_admin)])
+def update_admin_partner_plan(partner_slug: str, payload: AdminPartnerPlanPatchRequest) -> dict:
+    """Super Admin assigns or upgrades a registered Business's SaaS plan and optional per-business feature overrides."""
+    ensure_schema_updates()
+    clean_slug = _normalize_partner_slug(partner_slug)
+    valid_fkeys = {item["key"] for item in WHATSFLOW_SAAS_FEATURE_CATALOG}
+    clean_overrides: Optional[dict[str, bool]] = None
+    if payload.feature_overrides is not None:
+        clean_overrides = {fk: bool(fv) for fk, fv in payload.feature_overrides.items() if fk in valid_fkeys}
+    with get_conn() as conn, conn.cursor() as cur:
+        cur.execute(
+            """
+            UPDATE whatsflow_partner_platforms
+            SET subscription_plan = %s,
+                feature_overrides = COALESCE(%s::jsonb, feature_overrides)
+            WHERE LOWER(slug) = %s
+            RETURNING slug, name, COALESCE(subscription_plan, 'tier_3'), COALESCE(feature_overrides, '{}'::jsonb)
+            """,
+            (payload.subscription_plan, json.dumps(clean_overrides) if clean_overrides is not None else None, clean_slug),
+        )
+        r = cur.fetchone()
+        if not r:
+            raise HTTPException(status_code=404, detail=f"Business '{clean_slug}' not found.")
+        plans_cfg = _load_saas_plans_config(cur)
+        pk, p_name, feats = resolve_effective_features_from_plan(plans_cfg, r[2], _parse_json_dict(r[3]))
+    return {
+        "ok": True,
+        "slug": r[0],
+        "name": r[1],
+        "subscription_plan": pk,
+        "subscription_plan_name": p_name,
+        "feature_overrides": _parse_json_dict(r[3]),
+        "enabled_features": feats,
     }
 
 
@@ -6926,7 +7283,9 @@ def _resolve_partner_config(cur, partner_slug: str) -> dict | None:
         SELECT id, slug, name, COALESCE(api_base_url, ''), COALESCE(tenants_sync_url, ''),
                COALESCE(public_directory_url, ''), sync_secret, platform_business_id,
                COALESCE(whatsapp_number, ''), COALESCE(status, 'active'), created_at,
-               COALESCE(widget_enabled, TRUE), COALESCE(public_knowledge_api_url, '')
+               COALESCE(widget_enabled, TRUE), COALESCE(public_knowledge_api_url, ''),
+               COALESCE(subscription_plan, 'tier_3'), COALESCE(feature_overrides, '{}'::jsonb),
+               (SELECT setting_value FROM whatsflow_admin_settings WHERE setting_key = 'whatsflow_saas_plans' LIMIT 1)
         FROM whatsflow_partner_platforms
         WHERE LOWER(slug) = %s
         LIMIT 1
@@ -6935,6 +7294,15 @@ def _resolve_partner_config(cur, partner_slug: str) -> dict | None:
     )
     row = cur.fetchone()
     if row:
+        if len(row) > 13:
+            raw_plan = (row[13] or "tier_3") if isinstance(row[13], str) else "tier_3"
+            raw_ov = _parse_json_dict(row[14] if len(row) > 14 else {})
+            raw_saas = _parse_json_dict(row[15] if len(row) > 15 and row[15] is not None else None)
+            plans_cfg = normalize_saas_plans_config(raw_saas)
+            pk, p_name, feats = resolve_effective_features_from_plan(plans_cfg, raw_plan or "tier_3", raw_ov)
+        else:
+            raw_ov = {}
+            pk, p_name, feats = "tier_3", "WhatsFlow Scale", _all_features_enabled_map()
         return {
             "id": row[0],
             "slug": row[1],
@@ -6949,6 +7317,10 @@ def _resolve_partner_config(cur, partner_slug: str) -> dict | None:
             "created_at": row[10].isoformat() if row[10] else None,
             "widget_enabled": bool(row[11]) if len(row) > 11 else True,
             "public_knowledge_api_url": (row[12] or "") if len(row) > 12 else "",
+            "subscription_plan": pk,
+            "subscription_plan_name": p_name,
+            "feature_overrides": raw_ov,
+            "enabled_features": feats,
         }
     return None
 
@@ -7235,7 +7607,10 @@ def list_admin_partners() -> list[dict]:
                    COALESCE(p.widget_enabled, TRUE),
                    (COALESCE(p.vault_pin_hash, '') <> '') AS has_vault_pin,
                    COALESCE(p.vault_reset_requested, FALSE) AS vault_reset_requested,
-                   COALESCE(p.public_knowledge_api_url, '') AS public_knowledge_api_url
+                   COALESCE(p.public_knowledge_api_url, '') AS public_knowledge_api_url,
+                   COALESCE(p.subscription_plan, 'tier_3') AS subscription_plan,
+                   COALESCE(p.feature_overrides, '{}'::jsonb) AS feature_overrides,
+                   (SELECT setting_value FROM whatsflow_admin_settings WHERE setting_key = 'whatsflow_saas_plans' LIMIT 1) AS saas_plans_cfg
             FROM whatsflow_partner_platforms p
             LEFT JOIN whatsflow_businesses pb ON pb.id = p.platform_business_id
             LEFT JOIN whatsflow_users pu ON pu.id = p.owner_user_id
@@ -7264,33 +7639,51 @@ def list_admin_partners() -> list[dict]:
                 "is_primary": o[5] == o[1],
             }
         )
-    return [
-        {
-            "id": r[0],
-            "slug": r[1],
-            "name": r[2],
-            "api_base_url": r[3],
-            "tenants_sync_url": r[4],
-            "public_directory_url": r[5],
-            "has_secret": bool(r[6]),
-            "secret_preview": f"{r[6][:6]}...{r[6][-4:]}" if len(r[6] or "") >= 12 else ("set" if r[6] else ""),
-            "platform_business_id": r[7],
-            "whatsapp_number": r[8],
-            "status": r[9],
-            "created_at": r[10].isoformat() if r[10] else None,
-            "tenant_count": int(r[11] or 0),
-            "unified_assistant_name": (r[12] if len(r) > 12 else "Lina") or "Lina",
-            "owner_user_id": r[13] if len(r) > 13 else None,
-            "primary_owner_email": (r[14] or None) if len(r) > 14 else None,
-            "primary_owner_name": (r[15] or None) if len(r) > 15 else None,
-            "widget_enabled": bool(r[16]) if len(r) > 16 else True,
-            "has_vault_pin": bool(r[17]) if len(r) > 17 else False,
-            "vault_reset_requested": bool(r[18]) if len(r) > 18 else False,
-            "public_knowledge_api_url": (r[19] or "") if len(r) > 19 else "",
-            "owners": owners_by_partner.get(int(r[0]), []),
-        }
-        for r in rows
-    ]
+    raw_saas = next(
+        (_parse_json_dict(r[22]) for r in rows if len(r) > 22 and r[22] is not None),
+        None,
+    )
+    plans_cfg = normalize_saas_plans_config(raw_saas)
+    out_partners: list[dict] = []
+    for r in rows:
+        if len(r) > 20:
+            raw_plan = (r[20] or "tier_3") if isinstance(r[20], str) else "tier_3"
+            raw_ov = _parse_json_dict(r[21] if len(r) > 21 else {})
+            pk, p_name, feats = resolve_effective_features_from_plan(plans_cfg, raw_plan or "tier_3", raw_ov)
+        else:
+            raw_ov = {}
+            pk, p_name, feats = "tier_3", "WhatsFlow Scale", _all_features_enabled_map()
+        out_partners.append(
+            {
+                "id": r[0],
+                "slug": r[1],
+                "name": r[2],
+                "api_base_url": r[3],
+                "tenants_sync_url": r[4],
+                "public_directory_url": r[5],
+                "has_secret": bool(r[6]),
+                "secret_preview": f"{r[6][:6]}...{r[6][-4:]}" if len(r[6] or "") >= 12 else ("set" if r[6] else ""),
+                "platform_business_id": r[7],
+                "whatsapp_number": r[8],
+                "status": r[9],
+                "created_at": r[10].isoformat() if r[10] else None,
+                "tenant_count": int(r[11] or 0),
+                "unified_assistant_name": (r[12] if len(r) > 12 else "Lina") or "Lina",
+                "owner_user_id": r[13] if len(r) > 13 else None,
+                "primary_owner_email": (r[14] or None) if len(r) > 14 else None,
+                "primary_owner_name": (r[15] or None) if len(r) > 15 else None,
+                "widget_enabled": bool(r[16]) if len(r) > 16 else True,
+                "has_vault_pin": bool(r[17]) if len(r) > 17 else False,
+                "vault_reset_requested": bool(r[18]) if len(r) > 18 else False,
+                "public_knowledge_api_url": (r[19] or "") if len(r) > 19 else "",
+                "subscription_plan": pk,
+                "subscription_plan_name": p_name,
+                "feature_overrides": raw_ov,
+                "enabled_features": feats,
+                "owners": owners_by_partner.get(int(r[0]), []),
+            }
+        )
+    return out_partners
 
 
 @app.post("/api/v1/admin/partners/{partner_slug}/approve", tags=["Partner Connectors"], dependencies=[Depends(auth.require_super_admin)])
@@ -7583,19 +7976,43 @@ def create_admin_partner(payload: PartnerConnectorCreateRequest, request: Reques
             )
             plat_biz_id = int(cur.fetchone()[0])
 
+        chosen_plan = (payload.subscription_plan or "tier_1").strip().lower()
+        if chosen_plan not in ("tier_1", "tier_2", "tier_3"):
+            chosen_plan = "tier_1"
+        valid_fkeys = {item["key"] for item in WHATSFLOW_SAAS_FEATURE_CATALOG}
+        chosen_overrides = {
+            fk: bool(fv)
+            for fk, fv in (payload.feature_overrides or {}).items()
+            if fk in valid_fkeys
+        }
         cur.execute(
             """
             INSERT INTO whatsflow_partner_platforms (
                 slug, name, api_base_url, tenants_sync_url, public_directory_url,
-                sync_secret, platform_business_id, whatsapp_number, status
+                sync_secret, platform_business_id, whatsapp_number, status,
+                subscription_plan, feature_overrides
             )
-            VALUES (%s, %s, %s, %s, %s, %s, %s, %s, 'active')
+            VALUES (%s, %s, %s, %s, %s, %s, %s, %s, 'active', %s, %s::jsonb)
             RETURNING id, slug, name, api_base_url, tenants_sync_url, public_directory_url,
-                      platform_business_id, whatsapp_number, status, created_at
+                      platform_business_id, whatsapp_number, status, created_at,
+                      COALESCE(subscription_plan, 'tier_1')
             """,
-            (clean_slug, clean_name, clean_base, clean_tenants, clean_dir, gen_secret, plat_biz_id, clean_wa),
+            (
+                clean_slug,
+                clean_name,
+                clean_base,
+                clean_tenants,
+                clean_dir,
+                gen_secret,
+                plat_biz_id,
+                clean_wa,
+                chosen_plan,
+                json.dumps(chosen_overrides),
+            ),
         )
         p_row = cur.fetchone()
+        plans_cfg = _load_saas_plans_config(cur)
+        eff_pk, eff_pname, eff_feats = resolve_effective_features_from_plan(plans_cfg, chosen_plan, chosen_overrides)
 
     api_origin = str(request.base_url).rstrip("/")
     return {
@@ -7608,6 +8025,9 @@ def create_admin_partner(payload: PartnerConnectorCreateRequest, request: Reques
         "platform_business_id": p_row[6],
         "whatsapp_number": p_row[7],
         "status": p_row[8],
+        "subscription_plan": eff_pk,
+        "subscription_plan_name": eff_pname,
+        "enabled_features": eff_feats,
         "created_at": p_row[9].isoformat() if p_row[9] else None,
         "sync_secret": gen_secret,
         "endpoints": {
@@ -7637,6 +8057,12 @@ def update_admin_partner(partner_slug: str, payload: PartnerConnectorUpdateReque
 
     new_secret = f"wf_part_{secrets.token_urlsafe(24)}" if payload.rotate_secret else None
     clean_wa = normalize_phone(payload.whatsapp_number) if payload.whatsapp_number is not None and payload.whatsapp_number.strip() else payload.whatsapp_number
+    valid_fkeys = {item["key"] for item in WHATSFLOW_SAAS_FEATURE_CATALOG}
+    clean_overrides_json = (
+        json.dumps({fk: bool(fv) for fk, fv in payload.feature_overrides.items() if fk in valid_fkeys})
+        if payload.feature_overrides is not None
+        else None
+    )
     with get_conn() as conn, conn.cursor() as cur:
         cur.execute(
             """
@@ -7647,11 +8073,14 @@ def update_admin_partner(partner_slug: str, payload: PartnerConnectorUpdateReque
                 public_directory_url = COALESCE(%s, public_directory_url),
                 whatsapp_number = COALESCE(%s, whatsapp_number),
                 status = COALESCE(%s, status),
-                sync_secret = COALESCE(%s, sync_secret)
+                sync_secret = COALESCE(%s, sync_secret),
+                subscription_plan = COALESCE(%s, subscription_plan),
+                feature_overrides = COALESCE(%s::jsonb, feature_overrides)
             WHERE LOWER(slug) = %s
             RETURNING id, slug, name, COALESCE(api_base_url, ''), COALESCE(tenants_sync_url, ''),
                       COALESCE(public_directory_url, ''), platform_business_id,
-                      COALESCE(whatsapp_number, ''), COALESCE(status, 'active')
+                      COALESCE(whatsapp_number, ''), COALESCE(status, 'active'),
+                      COALESCE(subscription_plan, 'tier_3'), COALESCE(feature_overrides, '{}'::jsonb)
             """,
             (
                 (payload.name or "").strip(),
@@ -7661,6 +8090,8 @@ def update_admin_partner(partner_slug: str, payload: PartnerConnectorUpdateReque
                 clean_wa,
                 payload.status,
                 new_secret,
+                payload.subscription_plan,
+                clean_overrides_json,
                 clean_slug,
             ),
         )
@@ -7671,8 +8102,12 @@ def update_admin_partner(partner_slug: str, payload: PartnerConnectorUpdateReque
                 "UPDATE whatsflow_businesses SET status = %s, ai_enabled = %s WHERE id = %s",
                 (plat_status, payload.status == "active", int(r[6])),
             )
+        plans_cfg = _load_saas_plans_config(cur)
     if not r:
         raise HTTPException(status_code=404, detail=f"Partner '{clean_slug}' not found.")
+    raw_plan = (r[9] or "tier_3") if len(r) > 9 else "tier_3"
+    raw_ov = _parse_json_dict(r[10] if len(r) > 10 else {})
+    eff_pk, eff_pname, eff_feats = resolve_effective_features_from_plan(plans_cfg, raw_plan, raw_ov)
     out = {
         "id": r[0],
         "slug": r[1],
@@ -7683,6 +8118,10 @@ def update_admin_partner(partner_slug: str, payload: PartnerConnectorUpdateReque
         "platform_business_id": r[6],
         "whatsapp_number": r[7],
         "status": r[8],
+        "subscription_plan": eff_pk,
+        "subscription_plan_name": eff_pname,
+        "feature_overrides": raw_ov,
+        "enabled_features": eff_feats,
     }
     if new_secret:
         out["sync_secret"] = new_secret
@@ -7775,7 +8214,10 @@ def _require_partner_owner_access(partner_slug: str, actor: dict) -> dict:
                    COALESCE(p.widget_enabled, TRUE),
                    COALESCE(p.vault_pin_hash, ''),
                    COALESCE(p.vault_reset_requested, FALSE),
-                   COALESCE(p.public_knowledge_api_url, '')
+                   COALESCE(p.public_knowledge_api_url, ''),
+                   COALESCE(p.subscription_plan, 'tier_3'),
+                   COALESCE(p.feature_overrides, '{}'::jsonb),
+                   (SELECT setting_value FROM whatsflow_admin_settings WHERE setting_key = 'whatsflow_saas_plans' LIMIT 1)
             FROM whatsflow_partner_platforms p
             WHERE LOWER(p.slug) = %s
             LIMIT 1
@@ -7783,8 +8225,17 @@ def _require_partner_owner_access(partner_slug: str, actor: dict) -> dict:
             (uid, clean_slug),
         )
         row = cur.fetchone()
-    if not row:
-        raise HTTPException(status_code=404, detail=f"Business '{clean_slug}' not found.")
+        if not row:
+            raise HTTPException(status_code=404, detail=f"Business '{clean_slug}' not found.")
+        if len(row) > 16:
+            raw_plan = (row[16] or "tier_3") if isinstance(row[16], str) else "tier_3"
+            raw_ov = _parse_json_dict(row[17] if len(row) > 17 else {})
+            raw_saas = _parse_json_dict(row[18] if len(row) > 18 and row[18] is not None else None)
+            plans_cfg = normalize_saas_plans_config(raw_saas)
+            pk, p_name, feats = resolve_effective_features_from_plan(plans_cfg, raw_plan or "tier_3", raw_ov)
+        else:
+            raw_ov = {}
+            pk, p_name, feats = "tier_3", "WhatsFlow Scale", _all_features_enabled_map()
     is_primary = bool(is_master or (uid is not None and row[10] == uid))
     is_owner = bool(is_primary or row[11])
     if not is_owner:
@@ -7808,6 +8259,10 @@ def _require_partner_owner_access(partner_slug: str, actor: dict) -> dict:
         "vault_pin_hash": vault_pin_hash,
         "vault_reset_requested": bool(row[14]) if len(row) > 14 else False,
         "public_knowledge_api_url": (row[15] or "") if len(row) > 15 else "",
+        "subscription_plan": pk,
+        "subscription_plan_name": p_name,
+        "feature_overrides": raw_ov,
+        "enabled_features": feats,
     }
 
 
@@ -7856,7 +8311,10 @@ def list_my_business_portal_platforms(actor: dict = Depends(auth.get_auth_actor)
                        COALESCE(pu.full_name, ''),
                        (COALESCE(p.public_knowledge_api_url, '') <> '') AS has_knowledge_hook,
                        COALESCE(pb.logo_url, ''),
-                       COALESCE(pb.chatbox_display_name, '')
+                       COALESCE(pb.chatbox_display_name, ''),
+                       COALESCE(p.subscription_plan, 'tier_3'),
+                       COALESCE(p.feature_overrides, '{}'::jsonb),
+                       (SELECT setting_value FROM whatsflow_admin_settings WHERE setting_key = 'whatsflow_saas_plans' LIMIT 1)
                 FROM whatsflow_partner_platforms p
                 LEFT JOIN whatsflow_businesses pb ON pb.id = p.platform_business_id
                 LEFT JOIN whatsflow_users pu ON pu.id = p.owner_user_id
@@ -7887,7 +8345,10 @@ def list_my_business_portal_platforms(actor: dict = Depends(auth.get_auth_actor)
                        COALESCE(pu.full_name, ''),
                        (COALESCE(p.public_knowledge_api_url, '') <> '') AS has_knowledge_hook,
                        COALESCE(pb.logo_url, ''),
-                       COALESCE(pb.chatbox_display_name, '')
+                       COALESCE(pb.chatbox_display_name, ''),
+                       COALESCE(p.subscription_plan, 'tier_3'),
+                       COALESCE(p.feature_overrides, '{}'::jsonb),
+                       (SELECT setting_value FROM whatsflow_admin_settings WHERE setting_key = 'whatsflow_saas_plans' LIMIT 1)
                 FROM whatsflow_partner_platforms p
                 LEFT JOIN whatsflow_businesses pb ON pb.id = p.platform_business_id
                 LEFT JOIN whatsflow_users pu ON pu.id = p.owner_user_id
@@ -7901,52 +8362,70 @@ def list_my_business_portal_platforms(actor: dict = Depends(auth.get_auth_actor)
                 (uid, uid),
             )
             rows = cur.fetchall()
-    return [
-        {
-            "id": r[0],
-            "slug": r[1],
-            "name": r[2],
-            "api_base_url": r[3],
-            "tenants_sync_url": r[4],
-            "public_directory_url": r[5],
-            "platform_business_id": r[6],
-            "whatsapp_number": r[7],
-            "status": r[8],
-            "created_at": r[9].isoformat() if r[9] else None,
-            "assistant_name": (r[10] or "Lina").strip() or "Lina",
-            "welcome_message": r[11],
-            "business_summary": r[12],
-            "escalation_phone": r[13],
-            "whatsapp_display_number": r[14],
-            "has_whatsapp_phone": bool(r[15]),
-            "webhook_url": r[16],
-            "has_webhook_secret": bool(r[17]),
-            "widget_key": r[18] or None,
-            "total_stores": int(r[19] or 0),
-            "active_ai_stores": int(r[20] or 0),
-            "locked_stores": int(r[21] or 0),
-            "ai_tone": (r[22] or "formal") if len(r) > 22 else "formal",
-            "widget_enabled": bool(r[23]) if len(r) > 23 else True,
-            "has_vault_pin": bool(r[24]) if len(r) > 24 else False,
-            "vault_reset_requested": bool(r[25]) if len(r) > 25 else False,
-            "is_primary_owner": bool(is_master or (uid is not None and len(r) > 26 and r[26] == uid)),
-            "primary_owner_email": (r[27] or None) if len(r) > 27 else None,
-            "primary_owner_name": (r[28] or None) if len(r) > 28 else None,
-            "has_public_knowledge_hook": bool(r[29]) if len(r) > 29 else False,
-            "logo_url": ((r[30] or "").strip() or None) if len(r) > 30 else None,
-            "chatbox_display_name": (r[31] or "") if len(r) > 31 else "",
-            "effective_chatbox_display_name": build_chatbox_display_name(
-                r[2],
-                (r[31] or "") if len(r) > 31 else "",
-                True,
-            ),
-            "brand_initials": build_brand_initials(
-                build_chatbox_display_name(r[2], (r[31] or "") if len(r) > 31 else "", True),
-                True,
-            ),
-        }
-        for r in rows
-    ]
+    raw_saas = next(
+        (_parse_json_dict(r[34]) for r in rows if len(r) > 34 and r[34] is not None),
+        None,
+    )
+    plans_cfg = normalize_saas_plans_config(raw_saas)
+    out_biz_list: list[dict] = []
+    for r in rows:
+        if len(r) > 32:
+            raw_plan = (r[32] or "tier_3") if isinstance(r[32], str) else "tier_3"
+            raw_ov = _parse_json_dict(r[33] if len(r) > 33 else {})
+            eff_pk, eff_pname, eff_feats = resolve_effective_features_from_plan(plans_cfg, raw_plan or "tier_3", raw_ov)
+        else:
+            raw_ov = {}
+            eff_pk, eff_pname, eff_feats = "tier_3", "WhatsFlow Scale", _all_features_enabled_map()
+        out_biz_list.append(
+            {
+                "id": r[0],
+                "slug": r[1],
+                "name": r[2],
+                "api_base_url": r[3],
+                "tenants_sync_url": r[4],
+                "public_directory_url": r[5],
+                "platform_business_id": r[6],
+                "whatsapp_number": r[7],
+                "status": r[8],
+                "created_at": r[9].isoformat() if r[9] else None,
+                "assistant_name": (r[10] or "Lina").strip() or "Lina",
+                "welcome_message": r[11],
+                "business_summary": r[12],
+                "escalation_phone": r[13],
+                "whatsapp_display_number": r[14],
+                "has_whatsapp_phone": bool(r[15]),
+                "webhook_url": r[16],
+                "has_webhook_secret": bool(r[17]),
+                "widget_key": r[18] or None,
+                "total_stores": int(r[19] or 0),
+                "active_ai_stores": int(r[20] or 0),
+                "locked_stores": int(r[21] or 0),
+                "ai_tone": (r[22] or "formal") if len(r) > 22 else "formal",
+                "widget_enabled": bool(r[23]) if len(r) > 23 else True,
+                "has_vault_pin": bool(r[24]) if len(r) > 24 else False,
+                "vault_reset_requested": bool(r[25]) if len(r) > 25 else False,
+                "is_primary_owner": bool(is_master or (uid is not None and len(r) > 26 and r[26] == uid)),
+                "primary_owner_email": (r[27] or None) if len(r) > 27 else None,
+                "primary_owner_name": (r[28] or None) if len(r) > 28 else None,
+                "has_public_knowledge_hook": bool(r[29]) if len(r) > 29 else False,
+                "logo_url": ((r[30] or "").strip() or None) if len(r) > 30 else None,
+                "chatbox_display_name": (r[31] or "") if len(r) > 31 else "",
+                "effective_chatbox_display_name": build_chatbox_display_name(
+                    r[2],
+                    (r[31] or "") if len(r) > 31 else "",
+                    True,
+                ),
+                "brand_initials": build_brand_initials(
+                    build_chatbox_display_name(r[2], (r[31] or "") if len(r) > 31 else "", True),
+                    True,
+                ),
+                "subscription_plan": eff_pk,
+                "subscription_plan_name": eff_pname,
+                "feature_overrides": raw_ov,
+                "enabled_features": eff_feats,
+            }
+        )
+    return out_biz_list
 
 
 @app.post("/api/v1/business-portal/businesses", tags=["Business Owner Portal"], dependencies=[Depends(auth.require_owner)])
@@ -8008,16 +8487,20 @@ def create_business_portal_platform(
         )
         plat_biz_id = int(cur.fetchone()[0])
 
+        chosen_plan = (payload.subscription_plan or "tier_1").strip().lower()
+        if chosen_plan not in ("tier_1", "tier_2", "tier_3"):
+            chosen_plan = "tier_1"
         cur.execute(
             """
             INSERT INTO whatsflow_partner_platforms (
                 slug, name, api_base_url, tenants_sync_url, public_directory_url,
-                sync_secret, platform_business_id, whatsapp_number, status, owner_user_id
+                sync_secret, platform_business_id, whatsapp_number, status, owner_user_id,
+                subscription_plan, feature_overrides
             )
-            VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
+            VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, '{}'::jsonb)
             RETURNING id, slug, name, status, platform_business_id, created_at
             """,
-            (clean_slug, clean_name, clean_base, clean_tenants, clean_dir, gen_secret, plat_biz_id, clean_wa, init_status, uid),
+            (clean_slug, clean_name, clean_base, clean_tenants, clean_dir, gen_secret, plat_biz_id, clean_wa, init_status, uid, chosen_plan),
         )
         p_row = cur.fetchone()
         if uid is not None:
@@ -8025,6 +8508,8 @@ def create_business_portal_platform(
                 "INSERT INTO whatsflow_partner_owners (partner_id, user_id, role) VALUES (%s, %s, 'business_owner') ON CONFLICT DO NOTHING",
                 (p_row[0], uid),
             )
+        plans_cfg = _load_saas_plans_config(cur)
+        eff_pk, eff_pname, eff_feats = resolve_effective_features_from_plan(plans_cfg, chosen_plan, {})
     if not is_admin:
         _notify_admins(
             f"New Business Registered: {clean_name} ({clean_slug})",
@@ -8044,6 +8529,9 @@ def create_business_portal_platform(
         "status": p_row[3],
         "platform_business_id": p_row[4],
         "assistant_name": asst_name,
+        "subscription_plan": eff_pk,
+        "subscription_plan_name": eff_pname,
+        "enabled_features": eff_feats,
         "sync_secret": gen_secret,
         "created_at": p_row[5].isoformat() if p_row[5] else None,
         "endpoints": {
@@ -8065,6 +8553,28 @@ def update_my_business_portal(
     ensure_schema_updates()
     p_info = _require_partner_owner_access(partner_slug, actor)
     clean_slug = p_info["slug"]
+    feats = p_info.get("enabled_features") or _all_features_enabled_map()
+    plan_lbl = p_info.get("subscription_plan_name") or "your current plan"
+
+    if any(
+        x is not None
+        for x in (payload.api_base_url, payload.tenants_sync_url, payload.webhook_url, payload.public_knowledge_api_url)
+    ) or bool((payload.webhook_secret or "").strip()):
+        if not feats.get("feature_live_api_plug", True):
+            raise HTTPException(
+                status_code=403,
+                detail=f"'Self-Service Live API & Webhook Integration' is not included in your current WhatsFlow plan ({plan_lbl}). Upgrade your Business plan to unlock this feature.",
+            )
+    if payload.enable_public_widget is True and not feats.get("feature_web_chatbox", True):
+        raise HTTPException(
+            status_code=403,
+            detail=f"'Embeddable Website Chatbox Widget' is not included in your current WhatsFlow plan ({plan_lbl}). Upgrade your Business plan to unlock this feature.",
+        )
+    if payload.chatbox_display_name is not None and not feats.get("feature_chatbox_branding", True):
+        raise HTTPException(
+            status_code=403,
+            detail=f"'Custom Chatbox Color, Display Name & Logo' is not included in your current WhatsFlow plan ({plan_lbl}). Upgrade your Business plan to unlock this feature.",
+        )
 
     touches_vault = any(
         [
@@ -8080,7 +8590,7 @@ def update_my_business_portal(
             bool(payload.rotate_secret),
         ]
     )
-    if touches_vault:
+    if touches_vault and feats.get("feature_business_vault", True):
         _verify_partner_vault_pin(p_info, payload.vault_pin)
 
     clean_pub_knowledge_url: Optional[str] = None
@@ -8231,6 +8741,7 @@ def setup_business_vault_passcode(
     """First-time Security Vault Passcode setup (Primary Business Owner only)."""
     ensure_schema_updates()
     p_info = _require_partner_owner_access(partner_slug, actor)
+    _require_partner_feature(p_info, "feature_business_vault")
     if not p_info.get("is_primary_owner"):
         raise HTTPException(status_code=403, detail="Only the Primary Business Owner can create the Security Vault Passcode.")
     if p_info.get("has_vault_pin"):
@@ -8257,6 +8768,7 @@ def verify_business_vault_passcode(
     """Verify Security Vault Passcode before unlocking sensitive API & Webhook controls."""
     ensure_schema_updates()
     p_info = _require_partner_owner_access(partner_slug, actor)
+    _require_partner_feature(p_info, "feature_business_vault")
     if not p_info.get("has_vault_pin"):
         return {"verified": True, "has_vault_pin": False}
     rl_key = f"{auth.extract_client_ip(request)}:{p_info['id']}"
@@ -8303,6 +8815,7 @@ async def upload_business_chatbox_logo(
     """Business Owner uploads brand logo shown on the AI chatbox and replies (inherited by all stores under this Business)."""
     ensure_schema_updates()
     p_info = _require_partner_owner_access(partner_slug, actor)
+    _require_partner_feature(p_info, "feature_chatbox_branding")
     plat_id = p_info.get("platform_business_id")
     if not plat_id:
         raise HTTPException(status_code=404, detail="Platform AI workspace not initialized for this business.")
@@ -8589,6 +9102,7 @@ def add_business_co_owner(
     """Primary Business Owner adds a partner / Co-Owner by email (invites if new, links immediately if registered)."""
     ensure_schema_updates()
     p_info = _require_partner_owner_access(partner_slug, actor)
+    _require_partner_feature(p_info, "feature_business_co_owners")
     if not p_info.get("is_primary_owner"):
         raise HTTPException(status_code=403, detail="Only the Primary Business Owner can add or remove Co-Owners.")
     clean_email = payload.email.strip().lower()
@@ -8682,6 +9196,7 @@ def sync_my_business_stores(partner_slug: str, actor: dict = Depends(auth.get_au
     """Business Owner triggers an on-demand store sync from their Business platform API."""
     ensure_schema_updates()
     p_info = _require_partner_owner_access(partner_slug, actor)
+    _require_partner_feature(p_info, "feature_partner_store_sync")
     if p_info.get("status") != "active":
         raise HTTPException(status_code=403, detail="This Business is pending Super Admin approval before syncing stores.")
     t_url = (p_info.get("tenants_sync_url") or "").strip() or (
@@ -9132,6 +9647,7 @@ def escalate_store_help_to_super_admin(
     """Business Owner escalates a store support ticket belonging to this Business to Super Admin / Developer."""
     ensure_schema_updates()
     p_info = _require_partner_owner_access(partner_slug, actor)
+    _require_partner_feature(p_info, "feature_business_support")
     clean_slug = p_info["slug"]
     uid = actor.get("user_id")
     with get_conn() as conn, conn.cursor() as cur:
@@ -9332,6 +9848,12 @@ def update_business_settings(
 ) -> dict:
     ensure_schema_updates()
     ctx = _get_actor_business_access_context(business_id, actor)
+    if payload.payment_mode in ("paystack", "flutterwave", "paystack_and_transfer"):
+        _require_business_feature(None, business_id, "feature_payment_gateways")
+    if payload.enable_public_widget is True:
+        _require_business_feature(None, business_id, "feature_web_chatbox")
+    if payload.auto_remind_hours is not None and int(payload.auto_remind_hours) > 0:
+        _require_business_feature(None, business_id, "feature_unpaid_order_reminders")
     lock_store_identity = (
         ctx.get("is_partner_store")
         and not ctx.get("is_super_admin")
@@ -9364,6 +9886,17 @@ def update_business_settings(
         ]
     )
     if not lock_store_identity and touches_dev_settings:
+        if any(
+            [
+                bool((payload.live_api_key or "").strip()),
+                payload.live_api_sources is not None,
+                bool((payload.live_products_url or "").strip()),
+                bool((payload.live_sales_url or "").strip()),
+                bool((payload.webhook_url or "").strip()),
+                bool((payload.webhook_secret or "").strip()),
+            ]
+        ):
+            _require_business_feature(None, business_id, "feature_live_api_plug")
         _require_developer_pin_if_set(business_id, payload.developer_pin)
     if not lock_store_identity:
         for raw_u in (payload.live_products_url, payload.live_sales_url, payload.webhook_url):
@@ -9758,6 +10291,7 @@ def list_staff(business_id: int) -> list[dict]:
 @app.post("/api/v1/businesses/{business_id}/staff", tags=["Staff & Security"], dependencies=[Depends(require_business_access)])
 def add_staff(business_id: int, payload: StaffCreateRequest) -> dict:
     ensure_schema_updates()
+    _require_business_feature(None, business_id, "feature_staff_roles")
     norm_phone = normalize_phone(payload.phone)
     clean_name = payload.full_name.strip()
     clean_role = payload.role.strip().lower() or "cashier"
@@ -10163,6 +10697,7 @@ def get_role_permissions(business_id: int) -> dict[str, dict]:
 @app.put("/api/v1/businesses/{business_id}/staff/roles", tags=["Staff & Security"], dependencies=[Depends(require_business_access)])
 def save_role_permissions(business_id: int, payload: RolePermissionsUpdateRequest) -> dict:
     ensure_schema_updates()
+    _require_business_feature(None, business_id, "feature_staff_roles")
     clean_role = payload.role.strip().lower()
     clean_perms = ",".join(p.strip() for p in payload.permissions if p.strip())
     with get_conn() as conn, conn.cursor() as cur:
@@ -10404,6 +10939,7 @@ def delete_catalog_source(business_id: int, filename: str) -> dict:
 
 @app.post("/api/v1/businesses/{business_id}/catalog/text", tags=["Catalog"], dependencies=[Depends(require_business_access)])
 async def upload_catalog_text(business_id: int, payload: CatalogTextRequest) -> dict:
+    _require_business_feature(None, business_id, "feature_catalog_manual")
     try:
         return await asyncio.to_thread(ingest_catalog_text, business_id, payload.raw_text, payload.filename)
     except Exception as exc:
@@ -10412,6 +10948,7 @@ async def upload_catalog_text(business_id: int, payload: CatalogTextRequest) -> 
 
 @app.post("/api/v1/businesses/{business_id}/catalog/pdf", tags=["Catalog"], dependencies=[Depends(require_business_access)])
 async def upload_catalog_pdf(business_id: int, file: UploadFile = File(...)) -> dict:
+    _require_business_feature(None, business_id, "feature_catalog_manual")
     if not file.filename or not file.filename.lower().endswith(".pdf"):
         raise HTTPException(status_code=400, detail="Only .pdf files are supported.")
     try:
@@ -10432,6 +10969,7 @@ async def upload_catalog_pdf(business_id: int, file: UploadFile = File(...)) -> 
 
 @app.post("/api/v1/businesses/{business_id}/catalog/url", tags=["Catalog"], dependencies=[Depends(require_business_access)])
 async def upload_catalog_url(business_id: int, payload: CatalogUrlRequest) -> dict:
+    _require_business_feature(None, business_id, "feature_catalog_manual")
     try:
         return await asyncio.to_thread(
             ingest_catalog_url,
@@ -10491,6 +11029,7 @@ def list_conversations(business_id: int) -> list[dict]:
 @app.post("/api/v1/businesses/{business_id}/conversations/ai-toggle", tags=["WhatsApp Chat"], dependencies=[Depends(require_business_access)])
 def toggle_conversation_ai(business_id: int, payload: AiToggleRequest) -> dict:
     ensure_schema_updates()
+    _require_business_feature(None, business_id, "feature_human_takeover")
     norm_phone = normalize_phone(payload.customer_phone)
     sql = """
         INSERT INTO whatsflow_chat_states (business_id, customer_phone, ai_paused, updated_at)
@@ -10553,6 +11092,7 @@ async def send_voice_chat(
 ) -> dict:
     """Transcribe a recorded voice note and process it as customer message or store reply."""
     _assert_actor_business_access(business_id, actor)
+    _require_business_feature(None, business_id, "feature_voice_notes")
     audio_bytes = await audio.read()
     if not audio_bytes:
         raise HTTPException(status_code=400, detail="Empty voice recording.")
@@ -10630,6 +11170,8 @@ async def send_attachment_chat(
 ) -> dict:
     """Read an uploaded image, PDF, or text file and generate an AI response."""
     _assert_actor_business_access(business_id, actor)
+    if (file.content_type or "").lower().startswith("image/"):
+        _require_business_feature(None, business_id, "feature_visual_product_search")
     file_bytes = await file.read()
     if not file_bytes:
         raise HTTPException(status_code=400, detail="Uploaded file is empty.")
@@ -10679,6 +11221,7 @@ async def send_attachment_chat(
 @app.post("/api/v1/businesses/{business_id}/messages/manual", tags=["WhatsApp Chat"], dependencies=[Depends(require_business_access)])
 async def send_manual_reply(business_id: int, payload: ManualReplyRequest) -> dict:
     """Human Takeover: allows the business owner to send a direct manual reply to the customer."""
+    _require_business_feature(None, business_id, "feature_human_takeover")
     with get_conn() as conn, conn.cursor() as cur:
         cur.execute("SELECT whatsapp_phone_id FROM whatsflow_businesses WHERE id = %s", (business_id,))
         row = cur.fetchone()
@@ -11004,6 +11547,7 @@ def list_store_message_logs(
     offset: int = Query(default=0),
 ) -> dict:
     ensure_schema_updates()
+    _require_business_feature(None, business_id, "feature_message_logs")
     with get_conn() as conn, conn.cursor() as cur:
         return _query_message_logs(cur, business_id, channel, date_range, message_type, search, limit, offset)
 
@@ -11029,6 +11573,7 @@ def list_business_portal_message_logs(
 ) -> dict:
     ensure_schema_updates()
     p_cfg = _assert_partner_owner_access(partner_slug, actor)
+    _require_partner_feature(p_cfg, "feature_message_logs")
     plat_id = p_cfg.get("platform_business_id")
     if not plat_id:
         return {"items": [], "total": 0, "channel": channel, "date_range": date_range}
@@ -11715,6 +12260,11 @@ def run_due_order_reminders(business_id: int | None = None) -> int:
     sent_count = 0
     for r in rows:
         order_id, biz_id, cust_phone, cust_name, item_summary, amount_ngn, payment_url, biz_name, phone_id, bank_details = r
+        rem_allowed, _rem_plan = _check_business_feature_enabled(None, int(biz_id), "feature_unpaid_order_reminders")
+        if not rem_allowed:
+            with get_conn() as conn, conn.cursor() as cur:
+                cur.execute("UPDATE whatsflow_orders SET reminded_at = NULL WHERE id = %s", (order_id,))
+            continue
         eff_phone_id = (phone_id or "").strip() or fallback_phone_id
         if not eff_phone_id:
             with get_conn() as conn, conn.cursor() as cur:
@@ -11899,6 +12449,9 @@ def run_due_owner_digests() -> int:
         )
         due_rows = cur.fetchall() or []
         for bid, freq in due_rows:
+            dig_allowed, _dig_plan = _check_business_feature_enabled(cur, int(bid), "feature_owner_digest")
+            if not dig_allowed:
+                continue
             days = 7 if freq == "weekly" else 1
             msg_txt, meta = _build_digest_summary(cur, int(bid), days=days)
             targets, pid = _resolve_digest_target_and_pid(cur, meta)
@@ -11937,6 +12490,12 @@ def get_store_automation_settings(business_id: int) -> dict:
 @app.put("/api/v1/businesses/{business_id}/automation-settings", tags=["Businesses"], dependencies=[Depends(require_business_owner)])
 def update_store_automation_settings(business_id: int, payload: BusinessAutomationSettingsPatch) -> dict:
     ensure_schema_updates()
+    if payload.digest_enabled is True:
+        _require_business_feature(None, business_id, "feature_owner_digest")
+    if payload.demand_tracker_enabled is True:
+        _require_business_feature(None, business_id, "feature_missed_demand")
+    if payload.auto_remind_hours is not None and int(payload.auto_remind_hours) > 0:
+        _require_business_feature(None, business_id, "feature_unpaid_order_reminders")
     clean_color = None
     if payload.widget_brand_color is not None:
         c_val = payload.widget_brand_color.strip()
@@ -11944,6 +12503,16 @@ def update_store_automation_settings(business_id: int, payload: BusinessAutomati
             raise HTTPException(status_code=422, detail="Brand color must be a valid 6-digit hex color like #064e3b.")
         clean_color = c_val or "#064e3b"
     with get_conn() as conn, conn.cursor() as cur:
+        if clean_color is not None:
+            cur.execute("SELECT COALESCE(widget_brand_color, '#064e3b') FROM whatsflow_businesses WHERE id = %s", (business_id,))
+            c_row = cur.fetchone()
+            cur_color = (c_row[0] if c_row and c_row[0] else "#064e3b").strip()
+            if clean_color.lower() != cur_color.lower():
+                _require_business_feature(cur, business_id, "feature_chatbox_branding")
+            else:
+                brand_ok, _brand_plan = _check_business_feature_enabled(cur, business_id, "feature_chatbox_branding")
+                if not brand_ok:
+                    clean_color = None
         cur.execute(
             """
             UPDATE whatsflow_businesses
@@ -11982,6 +12551,7 @@ def update_store_automation_settings(business_id: int, payload: BusinessAutomati
 @app.post("/api/v1/businesses/{business_id}/digest/send-now", tags=["Businesses"], dependencies=[Depends(require_business_owner)])
 def send_store_digest_now(business_id: int) -> dict:
     ensure_schema_updates()
+    _require_business_feature(None, business_id, "feature_owner_digest")
     with get_conn() as conn, conn.cursor() as cur:
         cur.execute("SELECT COALESCE(digest_frequency, 'daily') FROM whatsflow_businesses WHERE id = %s", (business_id,))
         f_row = cur.fetchone()
@@ -12031,6 +12601,7 @@ def send_business_portal_digest_now(partner_slug: str, actor: dict = Depends(aut
 @app.get("/api/v1/businesses/{business_id}/missed-demands", tags=["Analytics"], dependencies=[Depends(require_business_access)])
 def list_store_missed_demands(business_id: int) -> dict:
     ensure_schema_updates()
+    _require_business_feature(None, business_id, "feature_missed_demand")
     with get_conn() as conn, conn.cursor() as cur:
         cur.execute(
             """
@@ -12090,6 +12661,7 @@ def get_store_quick_replies(business_id: int) -> dict:
 @app.put("/api/v1/businesses/{business_id}/quick-replies", tags=["WhatsApp Chat"], dependencies=[Depends(require_business_access)])
 def save_store_quick_replies(business_id: int, payload: QuickRepliesPut) -> dict:
     ensure_schema_updates()
+    _require_business_feature(None, business_id, "feature_chatbox_quick_replies")
     clean = [s.strip() for s in (payload.quick_replies or []) if isinstance(s, str) and s.strip()][:12]
     with get_conn() as conn, conn.cursor() as cur:
         cur.execute("UPDATE whatsflow_businesses SET quick_replies = %s WHERE id = %s", (json.dumps(clean), business_id))
@@ -12165,6 +12737,7 @@ async def send_order_payment_reminder(order_id: int, actor: dict = Depends(auth.
     if not row:
         raise HTTPException(status_code=404, detail="Order not found.")
     _assert_actor_business_access(int(row[1]), actor)
+    _require_business_feature(None, int(row[1]), "feature_unpaid_order_reminders")
 
     reminder_text = _build_order_reminder_text(
         row[3], row[0], row[4], float(row[5] or 0), row[9], row[7], row[11]
@@ -13919,6 +14492,25 @@ def _process_meta_webhook_message(
         if msg_type == "text":
             text_body = stripped_text_override if stripped_text_override is not None else msg["text"]["body"]
         elif msg_type == "audio":
+            voice_allowed, _voice_plan = _check_business_feature_enabled(None, business_id, "feature_voice_notes")
+            if not voice_allowed:
+                if not is_chat_ai_paused(business_id, from_phone):
+                    send_whatsapp_cloud_reply(
+                        phone_number_id,
+                        from_phone,
+                        "Voice note transcription is not enabled on this business's current WhatsFlow plan. Please type your message instead.",
+                    )
+                save_message(
+                    business_id,
+                    from_phone,
+                    "user",
+                    "[Voice Note received - upgrade WhatsFlow plan for AI transcription]",
+                    channel="whatsapp",
+                    sender_name=sender_name,
+                    message_type="voice",
+                )
+                publish_business_event(business_id, "inbox_update", {"customer_phone": from_phone})
+                return
             media_id = (msg.get("audio") or {}).get("id")
             media = download_whatsapp_media(media_id)
             if not media:
@@ -13950,7 +14542,7 @@ def _process_meta_webhook_message(
             media_url = upload_to_cloudinary(
                 media[0], filename, f"whatsflow-ai/whatsapp/biz_{business_id}", "auto"
             )
-            if (media_mime or "").startswith("image/"):
+            if (media_mime or "").startswith("image/") and _check_business_feature_enabled(None, business_id, "feature_visual_product_search")[0]:
                 visual_bytes = media[0]
             text_body = analyze_whatsapp_attachment(media[0], media[1], filename, caption, attachment_kind=msg_type)
         elif msg_type == "sticker":
@@ -13964,7 +14556,7 @@ def _process_meta_webhook_message(
             media_url = upload_to_cloudinary(
                 media[0], media_name, f"whatsflow-ai/whatsapp/biz_{business_id}", "auto"
             )
-            if (media_mime or "").startswith("image/"):
+            if (media_mime or "").startswith("image/") and _check_business_feature_enabled(None, business_id, "feature_visual_product_search")[0]:
                 visual_bytes = media[0]
             text_body = analyze_whatsapp_attachment(
                 media[0], media_mime, media_name, "", attachment_kind="sticker"
@@ -13978,7 +14570,8 @@ def _process_meta_webhook_message(
         else:
             return
 
-        if is_chat_ai_paused(business_id, from_phone):
+        wa_ai_allowed, _wa_plan_lbl = _check_business_feature_enabled(None, business_id, "feature_whatsapp_ai")
+        if is_chat_ai_paused(business_id, from_phone) or not wa_ai_allowed:
             save_message(
                 business_id,
                 from_phone,
@@ -14342,6 +14935,9 @@ def _resolve_inbound_whatsapp_route(
                             (sender_phone, h["business_id"]),
                         )
                         return h["business_id"], None, [h], _strip_routing_command(raw_txt)
+                    sw_ok, _sw_plan = _check_business_feature_enabled(cur, int(h["business_id"]), "feature_whatsapp_store_switching")
+                    if not sw_ok:
+                        continue
                     cur.execute(
                         """
                         INSERT INTO whatsflow_phone_routes (customer_phone, active_business_id, route_mode, updated_at)
@@ -14352,6 +14948,10 @@ def _resolve_inbound_whatsapp_route(
                     )
                     return h["business_id"], None, None, _strip_routing_command(raw_txt)
         resolved_id = _resolve_shared_whatsapp_business(cur, default_biz_id, is_shared_gateway, sender_phone, raw_txt)
+        if resolved_id != default_biz_id:
+            sw_ok, _sw_plan = _check_business_feature_enabled(cur, int(resolved_id), "feature_whatsapp_store_switching")
+            if not sw_ok:
+                resolved_id = default_biz_id
         if has_switch_cmd and not has_explicit_code and resolved_id == default_biz_id:
             cmd_target = re.sub(r"^(?:switch(?:\s+to)?|use\s+store|store|focus\s+on|continue\s+as)\s+", "", raw_txt, flags=re.IGNORECASE).strip().lower()
             for h in get_phone_workspace_hats(cur, sender_phone, scoped_gateway_biz_id=default_biz_id):

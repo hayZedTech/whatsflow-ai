@@ -6284,3 +6284,325 @@ def test_public_login_support_submission_and_admin_help_visibility():
         app.dependency_overrides.clear()
 
 
+def test_saas_plans_catalog_normalization_and_sql_migration():
+    from db import (
+        WHATSFLOW_SAAS_FEATURE_CATALOG,
+        DEFAULT_WHATSFLOW_SAAS_PLANS,
+        normalize_saas_plans_config,
+        resolve_effective_features_from_plan,
+        _run_schema_ddl,
+    )
+
+    # 1. Verify all 26 features across 8 distinct categories
+    assert len(WHATSFLOW_SAAS_FEATURE_CATALOG) == 26
+    keys = [item["key"] for item in WHATSFLOW_SAAS_FEATURE_CATALOG]
+    assert len(set(keys)) == 26
+    categories = {item["category"] for item in WHATSFLOW_SAAS_FEATURE_CATALOG}
+    assert categories == {
+        "tab_inbox",
+        "tab_chatbox",
+        "tab_orders",
+        "tab_catalog",
+        "tab_staff",
+        "tab_logs",
+        "tab_settings",
+        "tab_business_portal",
+    }
+
+    # 2. Scale (tier_3) enables all 26 features by default; Core & Pro gate selectively
+    assert set(DEFAULT_WHATSFLOW_SAAS_PLANS.keys()) == {"tier_1", "tier_2", "tier_3"}
+    assert all(DEFAULT_WHATSFLOW_SAAS_PLANS["tier_3"]["features"].values())
+    assert DEFAULT_WHATSFLOW_SAAS_PLANS["tier_1"]["features"]["feature_whatsapp_ai"] is True
+    assert DEFAULT_WHATSFLOW_SAAS_PLANS["tier_1"]["features"]["feature_live_api_plug"] is False
+    assert DEFAULT_WHATSFLOW_SAAS_PLANS["tier_2"]["features"]["feature_web_chatbox"] is True
+    assert DEFAULT_WHATSFLOW_SAAS_PLANS["tier_2"]["features"]["feature_business_vault"] is False
+
+    # 3. Partial edits preserve defaults cleanly & per-business overrides apply on top
+    cfg = normalize_saas_plans_config(
+        {
+            "plans": {
+                "tier_1": {
+                    "name": "Starter Plan",
+                    "price_ngn": 20000,
+                    "features": {"feature_web_chatbox": True},
+                }
+            }
+        }
+    )
+    assert cfg["plans"]["tier_1"]["name"] == "Starter Plan"
+    assert cfg["plans"]["tier_1"]["price_ngn"] == 20000
+    assert cfg["plans"]["tier_1"]["features"]["feature_web_chatbox"] is True
+    assert cfg["plans"]["tier_1"]["features"]["feature_whatsapp_ai"] is True
+
+    pk, pname, feats = resolve_effective_features_from_plan(
+        cfg, "tier_1", {"feature_live_api_plug": True, "feature_whatsapp_ai": False}
+    )
+    assert pk == "tier_1"
+    assert pname == "Starter Plan"
+    assert feats["feature_live_api_plug"] is True
+    assert feats["feature_whatsapp_ai"] is False
+
+    # 4. Schema migration backfills existing empty-plan businesses generically to tier_3 (never hardcoding any brand name)
+    from unittest.mock import MagicMock
+
+    executed = []
+    mock_conn = MagicMock()
+    mock_cur = MagicMock()
+    mock_conn.cursor.return_value.__enter__.return_value = mock_cur
+    mock_cur.execute.side_effect = lambda sql, params=None: executed.append(str(sql))
+    mock_cur.fetchone.return_value = (1,)
+    _run_schema_ddl(mock_conn)
+    backfill_sql = [s for s in executed if "UPDATE whatsflow_partner_platforms" in s and "subscription_plan" in s]
+    assert backfill_sql
+    assert "'tier_3'" in backfill_sql[0]
+    assert "COALESCE(subscription_plan, '') = ''" in backfill_sql[0]
+    assert "qidvent" not in backfill_sql[0].lower()
+
+
+def test_saas_plans_public_and_super_admin_endpoints_and_partner_plan_assignment():
+    import api as api_mod
+    import auth
+    from db import DEFAULT_WHATSFLOW_SAAS_PLANS
+    from unittest.mock import MagicMock
+    import copy
+
+    stored_cfg = {"plans": copy.deepcopy(DEFAULT_WHATSFLOW_SAAS_PLANS)}
+
+    class _PlanCur:
+        def __init__(self):
+            self._last_sql = ""
+            self._last_params = None
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return False
+
+        def execute(self, sql, params=None):
+            self._last_sql = str(sql)
+            self._last_params = params
+            if "INSERT INTO whatsflow_admin_settings" in self._last_sql and params:
+                raw_j = params[0] if len(params) == 1 else params[-1]
+                stored_cfg["plans"] = json.loads(raw_j)["plans"]
+
+        def fetchone(self):
+            if "setting_key = 'whatsflow_saas_plans'" in self._last_sql:
+                return (stored_cfg,)
+            if "UPDATE whatsflow_partner_platforms" in self._last_sql:
+                return ("acme", "Acme Stores", self._last_params[0], json.loads(self._last_params[1] or "{}"))
+            return None
+
+    class _PlanConn:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return False
+
+        def cursor(self):
+            return _PlanCur()
+
+    with patch("api.ensure_schema_updates"), patch("api.get_conn", return_value=_PlanConn()):
+        pub = client.get("/api/v1/public/saas-plans")
+        assert pub.status_code == 200
+        pub_json = pub.json()
+        assert pub_json["plan_order"] == ["tier_1", "tier_2", "tier_3"]
+        assert len(pub_json["feature_catalog"]) == 26
+        assert pub_json["plans"]["tier_1"]["name"] == "WhatsFlow Core"
+
+        owner_tok = auth.create_user_token(55, "owner@acme.com", "store_owner", "Owner")
+        denied = client.put(
+            "/api/v1/admin/saas-plans",
+            json={"plans": {"tier_1": {"price_ngn": 25000}}},
+            headers={"Authorization": f"Bearer {owner_tok}"},
+        )
+        assert denied.status_code == 403
+
+        admin_tok = auth.create_user_token(1, "admin@whatsflow.ai", "super_admin", "Admin")
+        upd = client.put(
+            "/api/v1/admin/saas-plans",
+            json={
+                "plans": {
+                    "tier_1": {
+                        "name": "WhatsFlow Essential",
+                        "price_ngn": 25000,
+                        "features": {"feature_web_chatbox": True},
+                    }
+                }
+            },
+            headers={"Authorization": f"Bearer {admin_tok}"},
+        )
+        assert upd.status_code == 200
+        u_json = upd.json()
+        assert u_json["plans"]["tier_1"]["name"] == "WhatsFlow Essential"
+        assert u_json["plans"]["tier_1"]["price_ngn"] == 25000
+        assert u_json["plans"]["tier_1"]["features"]["feature_web_chatbox"] is True
+
+        assign = client.patch(
+            "/api/v1/admin/partners/acme/plan",
+            json={"subscription_plan": "tier_1", "feature_overrides": {"feature_business_vault": True}},
+            headers={"Authorization": f"Bearer {admin_tok}"},
+        )
+        assert assign.status_code == 200
+        a_json = assign.json()
+        assert a_json["subscription_plan"] == "tier_1"
+        assert a_json["subscription_plan_name"] == "WhatsFlow Essential"
+        assert a_json["enabled_features"]["feature_business_vault"] is True
+        assert a_json["enabled_features"]["feature_live_api_plug"] is False
+
+        rst = client.post(
+            "/api/v1/admin/saas-plans/reset",
+            headers={"Authorization": f"Bearer {admin_tok}"},
+        )
+        assert rst.status_code == 200
+        assert rst.json()["plans"]["tier_1"]["name"] == "WhatsFlow Core"
+        assert rst.json()["plans"]["tier_1"]["features"]["feature_web_chatbox"] is False
+
+
+def test_saas_plan_feature_enforcement_and_unchanged_branding_save():
+    import auth
+    from db import DEFAULT_WHATSFLOW_SAAS_PLANS
+
+    plans_cfg_json = {"plans": DEFAULT_WHATSFLOW_SAAS_PLANS}
+
+    # 1. Partner Business on WhatsFlow Core (tier_1) blocks SSO, Co-Owners, Sync, Logo (403)
+    class _CorePartnerCur:
+        def __init__(self):
+            self._sql = ""
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return False
+
+        def execute(self, sql, params=None):
+            self._sql = str(sql)
+
+        def fetchone(self):
+            if "FROM whatsflow_partner_platforms p" in self._sql:
+                # Matches _require_partner_owner_access 19-col query with trailing saas_plans_cfg
+                return (
+                    10, "acme", "Acme Corp", "https://acme.com", "https://acme.com/sync", "",
+                    "sec_acme", 90, "+2348000000000", "active", 77, False, True, "", False, "",
+                    "tier_1", {}, plans_cfg_json,
+                )
+            if "FROM whatsflow_partner_platforms" in self._sql:
+                # Matches _resolve_partner_config 16-col query with trailing saas_plans_cfg
+                return (
+                    10, "acme", "Acme Corp", "https://acme.com", "https://acme.com/sync", "",
+                    "sec_acme", 90, "+2348000000000", "active", None, True, "",
+                    "tier_1", {}, plans_cfg_json,
+                )
+            return None
+
+    class _CorePartnerConn:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return False
+
+        def cursor(self):
+            return _CorePartnerCur()
+
+    owner_tok = auth.create_user_token(77, "boss@acme.com", "business_owner", "Acme Boss")
+    with patch("api.ensure_schema_updates"), patch("api.get_conn", return_value=_CorePartnerConn()):
+        sso_res = client.post("/api/v1/partners/acme/sso", json={"token": "header_payload.signature_123456"})
+        assert sso_res.status_code == 403
+        assert "upgrade" in sso_res.json()["detail"].lower()
+
+        co_res = client.post(
+            "/api/v1/business-portal/businesses/acme/co-owners",
+            json={"email": "partner@acme.com", "full_name": "Partner"},
+            headers={"Authorization": f"Bearer {owner_tok}"},
+        )
+        assert co_res.status_code == 403
+
+        sync_res = client.post(
+            "/api/v1/business-portal/businesses/acme/sync",
+            headers={"Authorization": f"Bearer {owner_tok}"},
+        )
+        assert sync_res.status_code == 403
+
+        logo_res = client.post(
+            "/api/v1/business-portal/businesses/acme/logo",
+            files={"file": ("logo.png", b"\x89PNG\r\n\x1a\n1234", "image/png")},
+            headers={"Authorization": f"Bearer {owner_tok}"},
+        )
+        assert logo_res.status_code == 403
+
+    # 2. Automation Settings: Core (tier_1) blocks enabling Owner Digest or changing Brand Color (403),
+    #    but allows saving non-gated/disabled values when Brand Color is unchanged (200).
+    class _CoreStoreAutoCur:
+        def __init__(self):
+            self._sql = ""
+            self._params = None
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return False
+
+        def execute(self, sql, params=None):
+            self._sql = str(sql)
+            self._params = params
+
+        def fetchone(self):
+            if "SELECT COALESCE(b.partner_slug" in self._sql:
+                return ("acme", "tier_1", {})
+            if "FROM whatsflow_businesses b" in self._sql and "WHERE b.id = %s" in self._sql:
+                return (77, False, "active", True, "growth", True, "store-91", "acme", True, "Acme Corp", "owner")
+            if "setting_key = 'whatsflow_saas_plans'" in self._sql:
+                return (plans_cfg_json,)
+            if "SELECT COALESCE(widget_brand_color" in self._sql:
+                return ("#059669",)
+            if "UPDATE whatsflow_businesses" in self._sql:
+                return (False, "daily", False, 0, "#059669")
+            return None
+
+    class _CoreStoreAutoConn:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return False
+
+        def cursor(self):
+            return _CoreStoreAutoCur()
+
+    store_tok = auth.create_user_token(77, "boss@acme.com", "store_owner", "Acme Boss")
+    with patch("api.ensure_schema_updates"), \
+         patch("api.get_conn", return_value=_CoreStoreAutoConn()):
+        digest_403 = client.put(
+            "/api/v1/businesses/91/automation-settings",
+            json={"digest_enabled": True},
+            headers={"Authorization": f"Bearer {store_tok}"},
+        )
+        assert digest_403.status_code == 403
+
+        color_403 = client.put(
+            "/api/v1/businesses/91/automation-settings",
+            json={"digest_enabled": False, "widget_brand_color": "#ff0000"},
+            headers={"Authorization": f"Bearer {store_tok}"},
+        )
+        assert color_403.status_code == 403
+
+        same_color_ok = client.put(
+            "/api/v1/businesses/91/automation-settings",
+            json={
+                "digest_enabled": False,
+                "digest_frequency": "daily",
+                "demand_tracker_enabled": False,
+                "auto_remind_hours": 0,
+                "widget_brand_color": "#059669",
+            },
+            headers={"Authorization": f"Bearer {store_tok}"},
+        )
+        assert same_color_ok.status_code == 200
+        assert same_color_ok.json()["ok"] is True
+
+
+

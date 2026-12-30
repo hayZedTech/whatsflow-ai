@@ -1,3 +1,4 @@
+import json
 import os
 import re
 import secrets
@@ -86,6 +87,316 @@ BUSINESS_DEFAULT_ROLE_PERMISSIONS: dict[str, list[str]] = {
         "share_onboarding_links",
     ],
 }
+
+WHATSFLOW_SAAS_FEATURE_CATALOG: list[dict[str, str]] = [
+    # 1. WhatsApp Inbox & Conversations
+    {
+        "key": "feature_whatsapp_ai",
+        "category": "tab_inbox",
+        "category_label": "WhatsApp Inbox & Messaging",
+        "label": "24/7 Automated WhatsApp AI Replies",
+        "description": "Automatically reply to customer questions on WhatsApp using connected catalogs and knowledge.",
+    },
+    {
+        "key": "feature_human_takeover",
+        "category": "tab_inbox",
+        "category_label": "WhatsApp Inbox & Messaging",
+        "label": "Live Human Takeover & Manual Reply",
+        "description": "Pause AI per thread and send manual agent text or media replies straight from Inbox.",
+    },
+    {
+        "key": "feature_voice_notes",
+        "category": "tab_inbox",
+        "category_label": "WhatsApp Inbox & Messaging",
+        "label": "Voice Note Recording & Audio Transcription",
+        "description": "Transcribe incoming WhatsApp/chatbox voice notes and record playable audio responses.",
+    },
+    {
+        "key": "feature_visual_product_search",
+        "category": "tab_inbox",
+        "category_label": "WhatsApp Inbox & Messaging",
+        "label": "Multimodal Product Photo Search",
+        "description": "Match customer product photos against store catalogs using visual + pixel comparison.",
+    },
+    {
+        "key": "feature_whatsapp_store_switching",
+        "category": "tab_inbox",
+        "category_label": "WhatsApp Inbox & Messaging",
+        "label": "WhatsApp #Code & Store Switching",
+        "description": "Let owners and visitors target or switch between connected stores on WhatsApp.",
+    },
+    # 2. Embeddable Web Chatbox
+    {
+        "key": "feature_web_chatbox",
+        "category": "tab_chatbox",
+        "category_label": "Embeddable Web Chatbox",
+        "label": "Embeddable Website Chatbox Widget",
+        "description": "Embed the floating AI chatbox widget onto external business websites.",
+    },
+    {
+        "key": "feature_chatbox_branding",
+        "category": "tab_chatbox",
+        "category_label": "Embeddable Web Chatbox",
+        "label": "Custom Chatbox Color, Display Name & Logo",
+        "description": "Customize website widget header name, uploaded business logo, and accent color.",
+    },
+    {
+        "key": "feature_chatbox_quick_replies",
+        "category": "tab_chatbox",
+        "category_label": "Embeddable Web Chatbox",
+        "label": "Custom Quick-Reply Chips & Prompts",
+        "description": "Configure clickable customer quick replies and guided onboarding prompts.",
+    },
+    # 3. Orders & Checkouts
+    {
+        "key": "feature_order_capture",
+        "category": "tab_orders",
+        "category_label": "Orders & Checkouts",
+        "label": "Conversational Order Capture & Duplicate Guard",
+        "description": "Automatically extract confirmed orders into the Orders tab with duplicate protection.",
+    },
+    {
+        "key": "feature_payment_gateways",
+        "category": "tab_orders",
+        "category_label": "Orders & Checkouts",
+        "label": "Online Payment Gateways (Paystack & Flutterwave)",
+        "description": "Generate instant Paystack/Flutterwave checkout links with auto-paid webhooks & receipts.",
+    },
+    {
+        "key": "feature_unpaid_order_reminders",
+        "category": "tab_orders",
+        "category_label": "Orders & Checkouts",
+        "label": "Smart Unpaid Order Auto-Reminders",
+        "description": "Automatically follow up on pending/unpaid customer orders on WhatsApp.",
+    },
+    # 4. Catalog & Live API Sync
+    {
+        "key": "feature_catalog_manual",
+        "category": "tab_catalog",
+        "category_label": "Catalog, Knowledge & Live API Sync",
+        "label": "PDF, Text & Website URL Knowledge Uploads",
+        "description": "Upload PDF price lists, text sheets, or website links into Hybrid RAG search.",
+    },
+    {
+        "key": "feature_live_api_plug",
+        "category": "tab_catalog",
+        "category_label": "Catalog, Knowledge & Live API Sync",
+        "label": "Self-Service Live API & Webhook Integration",
+        "description": "Connect custom REST endpoints, auth headers, tenants sync URLs, and webhooks directly.",
+    },
+    {
+        "key": "feature_partner_store_sync",
+        "category": "tab_catalog",
+        "category_label": "Catalog, Knowledge & Live API Sync",
+        "label": "Automated Parent-to-Store Sync",
+        "description": "Sync stores, catalogs, and staff in bulk from an integrated parent business backend.",
+    },
+    {
+        "key": "feature_missed_demand",
+        "category": "tab_catalog",
+        "category_label": "Catalog, Knowledge & Live API Sync",
+        "label": "Missed-Demand Analytics Tracker",
+        "description": "Track requested products not yet stocked so owners can restock and resolve demand.",
+    },
+    # 5. Staff, Roles & Linking Security
+    {
+        "key": "feature_staff_roles",
+        "category": "tab_staff",
+        "category_label": "Staff, Roles & Store Linking",
+        "label": "Staff Directory & Custom Role Permissions",
+        "description": "Manage store staff members and configure role-based AI data access controls.",
+    },
+    {
+        "key": "feature_store_otp_linking",
+        "category": "tab_staff",
+        "category_label": "Staff, Roles & Store Linking",
+        "label": "Multi-Store #Code & 6-Digit OTP Linking",
+        "description": "Generate and verify expiring 6-digit OTPs to link multiple stores under one owner.",
+    },
+    {
+        "key": "feature_sso_handoff",
+        "category": "tab_staff",
+        "category_label": "Staff, Roles & Store Linking",
+        "label": "Partner-to-WhatsFlow Single Sign-On (SSO)",
+        "description": "Allow signed one-click SSO launch from external ERP/POS portals into WhatsFlow.",
+    },
+    # 6. Message Logs & Data Exports
+    {
+        "key": "feature_message_logs",
+        "category": "tab_logs",
+        "category_label": "Message Logs & Data Exports",
+        "label": "WhatsApp & Chatbox Message Logs Viewer",
+        "description": "Filter daily/weekly inquiries across channels, inspect details, and manage escalations.",
+    },
+    {
+        "key": "feature_data_exports",
+        "category": "tab_logs",
+        "category_label": "Message Logs & Data Exports",
+        "label": "Multi-Format Exports (PDF, Excel & CSV)",
+        "description": "Export message logs, orders, missed demands, and help queues to PDF, Excel, and CSV.",
+    },
+    # 7. Store & AI Settings
+    {
+        "key": "feature_ai_tone_controls",
+        "category": "tab_settings",
+        "category_label": "Store & AI Settings",
+        "label": "AI Persona, Tone & Escalation Phones",
+        "description": "Customize assistant name, tone presets, welcome greetings, and multi-number escalations.",
+    },
+    {
+        "key": "feature_owner_digest",
+        "category": "tab_settings",
+        "category_label": "Store & AI Settings",
+        "label": "Automated Daily / Weekly WhatsApp Owner Digest",
+        "description": "Send scheduled KPI summaries (inquiries, orders, escalations) to owners on WhatsApp.",
+    },
+    {
+        "key": "feature_email_alerts",
+        "category": "tab_settings",
+        "category_label": "Store & AI Settings",
+        "label": "Security, OTP & Admin Email Alerts",
+        "description": "Deliver transactional login, verification, OTP, and security alert emails.",
+    },
+    # 8. Business Owner Portal Controls
+    {
+        "key": "feature_business_co_owners",
+        "category": "tab_business_portal",
+        "category_label": "Business Owner Portal Controls",
+        "label": "Business Co-Owners Management",
+        "description": "Invite and manage additional co-owners for a registered Business workspace.",
+    },
+    {
+        "key": "feature_business_vault",
+        "category": "tab_business_portal",
+        "category_label": "Business Owner Portal Controls",
+        "label": "Partner Secret Vault & Passcode Security",
+        "description": "PIN-protected API secrets, webhook key rotation, and reset workflow.",
+    },
+    {
+        "key": "feature_business_support",
+        "category": "tab_business_portal",
+        "category_label": "Business Owner Portal Controls",
+        "label": "Business Support & Super Admin Escalation",
+        "description": "In-portal support queue and direct escalation of store issues to platform admin.",
+    },
+]
+
+_ALL_SAAS_FEATURE_KEYS: list[str] = [item["key"] for item in WHATSFLOW_SAAS_FEATURE_CATALOG]
+
+_CORE_ENABLED = {
+    "feature_whatsapp_ai",
+    "feature_order_capture",
+    "feature_catalog_manual",
+    "feature_staff_roles",
+    "feature_message_logs",
+    "feature_ai_tone_controls",
+    "feature_email_alerts",
+    "feature_business_support",
+}
+
+_PRO_ENABLED = _CORE_ENABLED | {
+    "feature_human_takeover",
+    "feature_voice_notes",
+    "feature_visual_product_search",
+    "feature_whatsapp_store_switching",
+    "feature_web_chatbox",
+    "feature_chatbox_quick_replies",
+    "feature_payment_gateways",
+    "feature_unpaid_order_reminders",
+    "feature_missed_demand",
+    "feature_store_otp_linking",
+    "feature_data_exports",
+}
+
+DEFAULT_WHATSFLOW_SAAS_PLANS: dict[str, dict] = {
+    "tier_1": {
+        "key": "tier_1",
+        "name": "WhatsFlow Core",
+        "price_ngn": 15000,
+        "price_usd": 12,
+        "billing_label": "per month",
+        "badge": "Starter",
+        "tagline": "Essential WhatsApp AI replies, PDF/text catalog uploads, manual Transfer/POD orders & basic logs.",
+        "features": {k: (k in _CORE_ENABLED) for k in _ALL_SAAS_FEATURE_KEYS},
+    },
+    "tier_2": {
+        "key": "tier_2",
+        "name": "WhatsFlow Pro",
+        "price_ngn": 45000,
+        "price_usd": 35,
+        "billing_label": "per month",
+        "badge": "Most Popular",
+        "tagline": "Omnichannel WhatsApp + Embeddable Web Chatbox, photo & voice search, online payments & exports.",
+        "features": {k: (k in _PRO_ENABLED) for k in _ALL_SAAS_FEATURE_KEYS},
+    },
+    "tier_3": {
+        "key": "tier_3",
+        "name": "WhatsFlow Scale",
+        "price_ngn": 95000,
+        "price_usd": 75,
+        "billing_label": "per month",
+        "badge": "All Features",
+        "tagline": "Full enterprise platform: Live APIs & webhooks, store auto-sync, SSO, branding, Co-Owners, Vault & daily digest.",
+        "features": {k: True for k in _ALL_SAAS_FEATURE_KEYS},
+    },
+}
+
+
+def normalize_saas_plans_config(raw_cfg: dict | None = None) -> dict:
+    """Merge stored admin SaaS plan settings cleanly with default plan keys and catalog features."""
+    raw_plans = (raw_cfg or {}).get("plans") if isinstance(raw_cfg, dict) else None
+    ordered_keys = ("tier_1", "tier_2", "tier_3")
+    normalized_plans: dict[str, dict] = {}
+    for pk in ordered_keys:
+        base = DEFAULT_WHATSFLOW_SAAS_PLANS[pk]
+        inc = raw_plans.get(pk) if isinstance(raw_plans, dict) and isinstance(raw_plans.get(pk), dict) else {}
+        inc_feats = inc.get("features") if isinstance(inc.get("features"), dict) else {}
+        merged_feats = {
+            fk: bool(inc_feats[fk]) if fk in inc_feats else bool(base["features"].get(fk, False))
+            for fk in _ALL_SAAS_FEATURE_KEYS
+        }
+        try:
+            p_ngn = max(0, int(inc.get("price_ngn", base["price_ngn"])))
+        except (TypeError, ValueError):
+            p_ngn = base["price_ngn"]
+        try:
+            p_usd = max(0, int(inc.get("price_usd", base["price_usd"])))
+        except (TypeError, ValueError):
+            p_usd = base["price_usd"]
+        normalized_plans[pk] = {
+            "key": pk,
+            "name": (str(inc.get("name") or "").strip() or base["name"]),
+            "price_ngn": p_ngn,
+            "price_usd": p_usd,
+            "billing_label": (str(inc.get("billing_label") or "").strip() or base["billing_label"]),
+            "badge": (str(inc.get("badge") or "").strip() or base["badge"]),
+            "tagline": (str(inc.get("tagline") or "").strip() or base["tagline"]),
+            "features": merged_feats,
+        }
+    return {
+        "plans": normalized_plans,
+        "plan_order": list(ordered_keys),
+        "feature_catalog": WHATSFLOW_SAAS_FEATURE_CATALOG,
+    }
+
+
+def resolve_effective_features_from_plan(
+    plans_cfg: dict,
+    subscription_plan: str | None,
+    feature_overrides: dict | None = None,
+) -> tuple[str, str, dict[str, bool]]:
+    """Resolve (plan_key, plan_name, feature_flags) combining the plan tier with optional per-business overrides."""
+    clean_pk = (subscription_plan or "").strip().lower()
+    plans_map = plans_cfg.get("plans") or DEFAULT_WHATSFLOW_SAAS_PLANS
+    if clean_pk not in plans_map:
+        clean_pk = "tier_3"
+    plan_obj = plans_map[clean_pk]
+    feats = dict(plan_obj.get("features") or {})
+    if isinstance(feature_overrides, dict):
+        for fk, val in feature_overrides.items():
+            if fk in _ALL_SAAS_FEATURE_KEYS and isinstance(val, bool):
+                feats[fk] = val
+    return clean_pk, str(plan_obj.get("name") or clean_pk), feats
 
 _pool: ThreadedConnectionPool | None = None
 
@@ -499,6 +810,10 @@ def _run_schema_ddl(conn) -> None:
         cur.execute("ALTER TABLE whatsflow_partner_platforms ADD COLUMN IF NOT EXISTS vault_reset_requested BOOLEAN NOT NULL DEFAULT FALSE")
         cur.execute("ALTER TABLE whatsflow_partner_platforms ADD COLUMN IF NOT EXISTS vault_reset_requested_at TIMESTAMPTZ DEFAULT NULL")
         cur.execute("ALTER TABLE whatsflow_partner_platforms ADD COLUMN IF NOT EXISTS public_knowledge_api_url TEXT DEFAULT ''")
+        cur.execute("ALTER TABLE whatsflow_partner_platforms ADD COLUMN IF NOT EXISTS subscription_plan TEXT NOT NULL DEFAULT ''")
+        cur.execute("ALTER TABLE whatsflow_partner_platforms ADD COLUMN IF NOT EXISTS feature_overrides JSONB NOT NULL DEFAULT '{}'::jsonb")
+        # Assign highest plan cleanly to any existing pre-plan registered businesses without hardcoding tenant names
+        cur.execute("UPDATE whatsflow_partner_platforms SET subscription_plan = 'tier_3' WHERE COALESCE(subscription_plan, '') = ''")
         cur.execute(
             """
             CREATE TABLE IF NOT EXISTS whatsflow_partner_owners (
@@ -675,6 +990,14 @@ def _run_schema_ddl(conn) -> None:
                 updated_at TIMESTAMPTZ DEFAULT NOW()
             )
             """
+        )
+        cur.execute(
+            """
+            INSERT INTO whatsflow_admin_settings (setting_key, setting_value)
+            VALUES ('whatsflow_saas_plans', %s::jsonb)
+            ON CONFLICT (setting_key) DO NOTHING
+            """,
+            (json.dumps({"plans": DEFAULT_WHATSFLOW_SAAS_PLANS}),),
         )
         cur.execute(
             """

@@ -114,7 +114,31 @@ interface PartnerConnector {
   widget_enabled?: boolean;
   has_vault_pin?: boolean;
   vault_reset_requested?: boolean;
+  subscription_plan?: "tier_1" | "tier_2" | "tier_3";
+  subscription_plan_name?: string;
+  feature_overrides?: Record<string, boolean>;
+  enabled_features?: Record<string, boolean>;
   owners?: { user_id: number; email: string; full_name: string; role: string; is_primary?: boolean }[];
+}
+
+interface SaasFeatureItem {
+  key: string;
+  category?: string;
+  category_key?: string;
+  category_label: string;
+  label: string;
+  description: string;
+}
+
+interface SaasPlanConfig {
+  key: "tier_1" | "tier_2" | "tier_3" | string;
+  name: string;
+  badge: string;
+  tagline: string;
+  price_ngn: number;
+  price_usd: number;
+  billing_label?: string;
+  features: Record<string, boolean>;
 }
 
 interface PlatformBot {
@@ -312,7 +336,22 @@ export default function SuperAdminPage() {
   const [partnerApiBase, setPartnerApiBase] = useState("");
   const [partnerTenantsUrl, setPartnerTenantsUrl] = useState("");
   const [partnerWaNumber, setPartnerWaNumber] = useState("");
+  const [newPartnerPlan, setNewPartnerPlan] = useState<string>("tier_3");
   const [creatingPartner, setCreatingPartner] = useState(false);
+
+  // SaaS Plans & Feature Matrix states
+  const [saasPlans, setSaasPlans] = useState<Record<string, SaasPlanConfig> | null>(null);
+  const [savedSaasPlans, setSavedSaasPlans] = useState<Record<string, SaasPlanConfig> | null>(null);
+  const [saasPlanOrder, setSaasPlanOrder] = useState<string[]>([]);
+  const [saasFeatureCatalog, setSaasFeatureCatalog] = useState<SaasFeatureItem[]>([]);
+  const [selectedPlanTier, setSelectedPlanTier] = useState<string>("tier_1");
+  const [loadingSaasPlans, setLoadingSaasPlans] = useState(false);
+  const [savingSaasPlans, setSavingSaasPlans] = useState(false);
+  const [resettingSaasPlans, setResettingSaasPlans] = useState(false);
+  const [editingPartnerPlan, setEditingPartnerPlan] = useState<string>("tier_3");
+  const [editingPartnerOverrides, setEditingPartnerOverrides] = useState<Record<string, boolean>>({});
+  const [showPartnerOverrides, setShowPartnerOverrides] = useState(false);
+  const [savingPartnerPlanSlug, setSavingPartnerPlanSlug] = useState<string | null>(null);
   const [revealedPartnerCreds, setRevealedPartnerCreds] = useState<{
     slug: string;
     name: string;
@@ -454,7 +493,7 @@ export default function SuperAdminPage() {
   }, [loadBotCatalog]);
 
   const refreshSection = useCallback(
-    async (sections: ("overview" | "users" | "tenants" | "partners" | "help")[]) => {
+    async (sections: ("overview" | "users" | "tenants" | "partners" | "help" | "saas_plans")[]) => {
       const failedSections: string[] = [];
       const tasks: Promise<void>[] = [];
       if (sections.includes("overview")) {
@@ -514,6 +553,29 @@ export default function SuperAdminPage() {
               failedSections.push("partners");
             })
             .finally(() => setLoadingPartners(false))
+        );
+      }
+      if (sections.includes("saas_plans")) {
+        setLoadingSaasPlans(true);
+        tasks.push(
+          apiFetch("/api/v1/admin/saas-plans")
+            .then(async (r) => {
+              if (r.ok) {
+                const d = await r.json();
+                if (d?.plans && typeof d.plans === "object") {
+                  setSaasPlans(d.plans);
+                  setSavedSaasPlans(JSON.parse(JSON.stringify(d.plans)));
+                }
+                if (Array.isArray(d?.plan_order)) setSaasPlanOrder(d.plan_order);
+                if (Array.isArray(d?.feature_catalog)) setSaasFeatureCatalog(d.feature_catalog);
+              } else {
+                failedSections.push("SaaS plans");
+              }
+            })
+            .catch(() => {
+              failedSections.push("SaaS plans");
+            })
+            .finally(() => setLoadingSaasPlans(false))
         );
       }
       if (sections.includes("help")) {
@@ -639,7 +701,7 @@ export default function SuperAdminPage() {
       populateBotForm(bot);
       setCheckingAuth(false);
       // Fire each admin table fetch independently so completed sections unlock immediately
-      void refreshSection(["users", "tenants", "partners", "help"]);
+      void refreshSection(["users", "tenants", "partners", "help", "saas_plans"]);
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : "Failed to load admin console");
     } finally {
@@ -810,6 +872,111 @@ export default function SuperAdminPage() {
       setErrorMsg(err instanceof Error ? err.message : "Failed to save Super Admin permissions");
     } finally {
       setSavingAdminPerms(false);
+    }
+  }
+
+  const saasPlansDirty = useMemo(() => {
+    if (!saasPlans || !savedSaasPlans) return false;
+    return JSON.stringify(saasPlans) !== JSON.stringify(savedSaasPlans);
+  }, [saasPlans, savedSaasPlans]);
+
+  const groupedSaasCategories = useMemo(() => {
+    const groups: { key: string; label: string; items: SaasFeatureItem[] }[] = [];
+    const byKey: Record<string, { key: string; label: string; items: SaasFeatureItem[] }> = {};
+    for (const item of saasFeatureCatalog) {
+      const catKey = item.category || item.category_key || "general";
+      if (!byKey[catKey]) {
+        const g = { key: catKey, label: item.category_label, items: [] as SaasFeatureItem[] };
+        byKey[catKey] = g;
+        groups.push(g);
+      }
+      byKey[catKey].items.push(item);
+    }
+    return groups;
+  }, [saasFeatureCatalog]);
+
+  useEffect(() => {
+    if (!viewingBusinessSlug) {
+      setShowPartnerOverrides(false);
+      return;
+    }
+    const target = partners.find((item) => item.slug === viewingBusinessSlug);
+    if (target) {
+      setEditingPartnerPlan(target.subscription_plan || "tier_3");
+      setEditingPartnerOverrides({ ...(target.feature_overrides || {}) });
+    }
+  }, [viewingBusinessSlug, partners]);
+
+  async function handleSaveSaasPlans() {
+    if (!saasPlans) return;
+    setSavingSaasPlans(true);
+    setErrorMsg("");
+    setNotice("");
+    try {
+      const res = await apiFetch("/api/v1/admin/saas-plans", {
+        method: "PUT",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ plans: saasPlans }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(data.detail || `HTTP ${res.status}`);
+      if (data?.plans) {
+        setSaasPlans(data.plans);
+        setSavedSaasPlans(JSON.parse(JSON.stringify(data.plans)));
+      }
+      if (Array.isArray(data?.feature_catalog)) setSaasFeatureCatalog(data.feature_catalog);
+      setNotice("WhatsFlow SaaS plans and feature permissions updated across all workspaces.");
+      await refreshSection(["partners"]);
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : "Failed saving SaaS plans");
+    } finally {
+      setSavingSaasPlans(false);
+    }
+  }
+
+  async function handleResetSaasPlans() {
+    setResettingSaasPlans(true);
+    setErrorMsg("");
+    setNotice("");
+    try {
+      const res = await apiFetch("/api/v1/admin/saas-plans/reset", { method: "POST" });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(data.detail || `HTTP ${res.status}`);
+      if (data?.plans) {
+        setSaasPlans(data.plans);
+        setSavedSaasPlans(JSON.parse(JSON.stringify(data.plans)));
+      }
+      if (Array.isArray(data?.feature_catalog)) setSaasFeatureCatalog(data.feature_catalog);
+      setNotice("SaaS plans reset to default tier permissions.");
+      await refreshSection(["partners"]);
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : "Failed resetting SaaS plans");
+    } finally {
+      setResettingSaasPlans(false);
+    }
+  }
+
+  async function handleSavePartnerPlan(slug: string) {
+    setSavingPartnerPlanSlug(slug);
+    setErrorMsg("");
+    setNotice("");
+    try {
+      const res = await apiFetch(`/api/v1/admin/partners/${encodeURIComponent(slug)}/plan`, {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          subscription_plan: editingPartnerPlan || "tier_3",
+          feature_overrides: editingPartnerOverrides,
+        }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(data.detail || `HTTP ${res.status}`);
+      setNotice(`Updated subscription plan for "${slug}" to ${data.subscription_plan_name || editingPartnerPlan}.`);
+      await refreshSection(["partners"]);
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : "Failed updating business subscription plan");
+    } finally {
+      setSavingPartnerPlanSlug(null);
     }
   }
 
@@ -1333,6 +1500,7 @@ export default function SuperAdminPage() {
           api_base_url: partnerApiBase.trim() || undefined,
           tenants_sync_url: partnerTenantsUrl.trim() || undefined,
           whatsapp_number: partnerWaNumber.trim() || undefined,
+          subscription_plan: newPartnerPlan || "tier_3",
         }),
       });
       const data = await res.json();
@@ -3608,6 +3776,34 @@ export default function SuperAdminPage() {
                   selectClassName="bg-gray-50 dark:bg-slate-800 border border-gray-300 dark:border-slate-700 rounded-xl px-1.5 py-2 text-[11px] font-semibold shrink-0"
                 />
               </div>
+              {saasPlans && saasPlanOrder.length > 0 && (
+                <div className="flex flex-wrap items-center gap-2 pt-0.5">
+                  <span className="text-[11px] font-bold text-gray-600 dark:text-slate-300">
+                    WhatsFlow Subscription Plan:
+                  </span>
+                  <div className="flex flex-wrap gap-1.5">
+                    {saasPlanOrder.map((tKey) => {
+                      const pl = saasPlans[tKey];
+                      if (!pl) return null;
+                      const active = newPartnerPlan === tKey;
+                      return (
+                        <button
+                          key={tKey}
+                          type="button"
+                          onClick={() => setNewPartnerPlan(tKey)}
+                          className={`px-3 py-1 rounded-xl text-[11px] font-extrabold border transition cursor-pointer ${
+                            active
+                              ? "bg-indigo-600 text-white border-indigo-600 shadow-xs"
+                              : "bg-gray-50 dark:bg-slate-800 text-gray-700 dark:text-slate-200 border-gray-200 dark:border-slate-700 hover:bg-gray-100"
+                          }`}
+                        >
+                          {pl.name} (₦{Number(pl.price_ngn || 0).toLocaleString()}/mo)
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+              )}
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <button
                   type="submit"
@@ -3638,6 +3834,7 @@ export default function SuperAdminPage() {
                         { header: "WhatsApp", accessor: (p: PartnerConnector) => p.whatsapp_number || "", width: 15 },
                         { header: "Stores Count", accessor: (p: PartnerConnector) => p.tenant_count, width: 10 },
                         { header: "Status", accessor: (p: PartnerConnector) => p.status, width: 12 },
+                        { header: "Plan", accessor: (p: PartnerConnector) => p.subscription_plan_name || "WhatsFlow Scale", width: 16 },
                         { header: "Widget Enabled", accessor: (p: PartnerConnector) => Boolean(p.widget_enabled), width: 10 },
                         { header: "Created At", accessor: (p: PartnerConnector) => (p.created_at ? new Date(p.created_at).toLocaleString() : ""), width: 18 },
                       ],
@@ -3680,6 +3877,7 @@ export default function SuperAdminPage() {
                       subtitle={`${p.slug} · ${p.tenant_count} store(s)`}
                       badge={badge}
                       rows={[
+                        { label: "Plan", value: p.subscription_plan_name || "WhatsFlow Scale" },
                         { label: "Owner(s)", value: ownersList.join(", ") || p.primary_owner_name || "Unassigned" },
                         { label: "Email", value: p.primary_owner_email || "Not set" },
                         { label: "Phone", value: p.whatsapp_number || "Not set" },
@@ -3787,6 +3985,17 @@ export default function SuperAdminPage() {
                                     }`}
                                   >
                                     {p.status === "pending_review" ? "Pending" : p.status}
+                                  </span>
+                                  <span
+                                    className={`px-2 py-0.5 rounded-full text-[10px] font-extrabold ${
+                                      p.subscription_plan === "tier_1"
+                                        ? "bg-slate-100 text-slate-800 dark:bg-slate-800 dark:text-slate-200"
+                                        : p.subscription_plan === "tier_2"
+                                        ? "bg-sky-100 text-sky-800 dark:bg-sky-950/60 dark:text-sky-200"
+                                        : "bg-indigo-100 text-indigo-800 dark:bg-indigo-950/60 dark:text-indigo-200"
+                                    }`}
+                                  >
+                                    {p.subscription_plan_name || "WhatsFlow Scale"}
                                   </span>
                                   <span
                                     className={`px-2 py-0.5 rounded-full text-[10px] font-bold ${
@@ -4301,6 +4510,376 @@ export default function SuperAdminPage() {
               >
                 <ButtonLoader busy={savingAdminPerms} busyText="Saving Changes..." idleText="Save Changes" />
               </button>
+            </div>
+
+            {/* SaaS Subscription Plans & Categorized Feature Matrix */}
+            <div className="pt-5 border-t border-gray-200 dark:border-slate-800 space-y-4">
+              <div className="flex flex-wrap items-start justify-between gap-3">
+                <div>
+                  <h3 className="text-sm font-extrabold text-gray-900 dark:text-white">
+                    WhatsFlow SaaS Plans &amp; Categorized Feature Permissions
+                  </h3>
+                  <p className="text-xs text-gray-500 dark:text-slate-400">
+                    Customize the 3 SaaS subscription tiers, monthly prices (NGN &amp; USD), and toggle individual capabilities across every Store &amp; Business Portal tab.
+                  </p>
+                </div>
+                <div className="flex flex-wrap items-center gap-2">
+                  {saasPlansDirty && (
+                    <span className="px-2.5 py-1 rounded-full bg-amber-100 text-amber-900 border border-amber-300 text-[11px] font-extrabold">
+                      Unsaved Plan Changes
+                    </span>
+                  )}
+                  <button
+                    type="button"
+                    disabled={resettingSaasPlans || loadingSaasPlans}
+                    onClick={() => {
+                      setAdminConfirmNotes("");
+                      setAdminConfirm({
+                        title: "Reset SaaS Plans to Default?",
+                        message: "Restore all 3 WhatsFlow SaaS tiers, prices, and 26 feature switches back to factory defaults?",
+                        confirmLabel: "Reset Plans",
+                        tone: "amber",
+                        onConfirm: async () => handleResetSaasPlans(),
+                      });
+                    }}
+                    className="px-3 py-1.5 rounded-xl bg-gray-100 hover:bg-gray-200 dark:bg-slate-800 dark:hover:bg-slate-700 text-gray-700 dark:text-slate-200 text-xs font-extrabold cursor-pointer disabled:opacity-50"
+                  >
+                    <ButtonLoader busy={resettingSaasPlans} busyText="Resetting..." idleText="Reset Defaults" />
+                  </button>
+                  <button
+                    type="button"
+                    disabled={savingSaasPlans || !saasPlans || !saasPlansDirty}
+                    onClick={() => void handleSaveSaasPlans()}
+                    className="px-4 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-extrabold cursor-pointer disabled:opacity-50"
+                  >
+                    <ButtonLoader busy={savingSaasPlans} busyText="Saving Plans..." idleText="Save All Plans" />
+                  </button>
+                </div>
+              </div>
+
+              {loadingSaasPlans && !saasPlans ? (
+                <CardGridSkeleton count={3} label="Loading SaaS plans & feature catalog..." />
+              ) : !saasPlans || saasPlanOrder.length === 0 ? (
+                <div className="rounded-2xl border border-dashed border-gray-300 dark:border-slate-700 p-6 text-center text-xs text-gray-500 space-y-2">
+                  <p>Unable to load SaaS plans right now.</p>
+                  <button
+                    type="button"
+                    onClick={() => void refreshSection(["saas_plans"])}
+                    className="px-3 py-1.5 rounded-xl bg-indigo-600 text-white text-xs font-bold cursor-pointer"
+                  >
+                    Retry Loading Plans
+                  </button>
+                </div>
+              ) : (() => {
+                const activeTierKey = saasPlans[selectedPlanTier] ? selectedPlanTier : saasPlanOrder[0];
+                const activePlan = saasPlans[activeTierKey];
+                const totalCatalogCount = saasFeatureCatalog.length;
+                return (
+                  <div className="space-y-4">
+                    {/* Plan Tier Switcher Cards */}
+                    <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
+                      {saasPlanOrder.map((tKey) => {
+                        const pl = saasPlans[tKey];
+                        if (!pl) return null;
+                        const selected = tKey === activeTierKey;
+                        const enabledCount = saasFeatureCatalog.filter((f) => Boolean(pl.features?.[f.key])).length;
+                        return (
+                          <button
+                            key={tKey}
+                            type="button"
+                            onClick={() => setSelectedPlanTier(tKey)}
+                            className={`text-left rounded-2xl border p-3.5 transition cursor-pointer ${
+                              selected
+                                ? "border-indigo-600 bg-indigo-50/70 dark:bg-indigo-950/35 ring-2 ring-indigo-500/30"
+                                : "border-gray-200 dark:border-slate-700 bg-gray-50/60 dark:bg-slate-800/40 hover:border-indigo-300"
+                            }`}
+                          >
+                            <div className="flex items-center justify-between gap-2">
+                              <span className="text-sm font-black text-gray-900 dark:text-white">{pl.name}</span>
+                              {pl.badge && (
+                                <span className="px-2 py-0.5 rounded-full text-[10px] font-black uppercase bg-indigo-100 text-indigo-800 dark:bg-indigo-900/60 dark:text-indigo-200">
+                                  {pl.badge}
+                                </span>
+                              )}
+                            </div>
+                            <div className="mt-1 flex items-baseline gap-2">
+                              <span className="text-base font-black text-emerald-700 dark:text-emerald-300">
+                                ₦{Number(pl.price_ngn || 0).toLocaleString()}
+                              </span>
+                              <span className="text-xs font-bold text-gray-500 dark:text-slate-400">
+                                / ${Number(pl.price_usd || 0).toLocaleString()} monthly
+                              </span>
+                            </div>
+                            <p className="mt-1 text-[11px] text-gray-600 dark:text-slate-300 line-clamp-1">
+                              {pl.tagline}
+                            </p>
+                            <div className="mt-2 inline-flex items-center gap-1.5 px-2 py-0.5 rounded-full bg-white dark:bg-slate-900 border border-gray-200 dark:border-slate-700 text-[10px] font-extrabold text-gray-700 dark:text-slate-200">
+                              <span className="w-1.5 h-1.5 rounded-full bg-emerald-500" />
+                              {enabledCount} / {totalCatalogCount} features enabled
+                            </div>
+                          </button>
+                        );
+                      })}
+                    </div>
+
+                    {/* Editable Plan Details */}
+                    {activePlan && (
+                      <div className="rounded-2xl border border-indigo-200/80 dark:border-indigo-800/50 bg-indigo-50/30 dark:bg-slate-800/50 p-4 space-y-3">
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <span className="text-xs font-extrabold uppercase tracking-wide text-indigo-900 dark:text-indigo-200">
+                            Editing Plan: {activePlan.name} ({activeTierKey})
+                          </span>
+                          <div className="flex items-center gap-2">
+                            <button
+                              type="button"
+                              onClick={() => {
+                                const allOn: Record<string, boolean> = {};
+                                for (const f of saasFeatureCatalog) allOn[f.key] = true;
+                                setSaasPlans((prev) =>
+                                  prev ? { ...prev, [activeTierKey]: { ...prev[activeTierKey], features: allOn } } : prev
+                                );
+                              }}
+                              className="px-2.5 py-1 rounded-lg bg-emerald-100 hover:bg-emerald-200 text-emerald-900 text-[11px] font-extrabold cursor-pointer"
+                            >
+                              Enable All Features
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                const allOff: Record<string, boolean> = {};
+                                for (const f of saasFeatureCatalog) allOff[f.key] = false;
+                                setSaasPlans((prev) =>
+                                  prev ? { ...prev, [activeTierKey]: { ...prev[activeTierKey], features: allOff } } : prev
+                                );
+                              }}
+                              className="px-2.5 py-1 rounded-lg bg-rose-100 hover:bg-rose-200 text-rose-900 text-[11px] font-extrabold cursor-pointer"
+                            >
+                              Disable All
+                            </button>
+                          </div>
+                        </div>
+                        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-2.5">
+                          <label className="space-y-1">
+                            <span className="text-[11px] font-bold text-gray-600 dark:text-slate-300">Plan Name</span>
+                            <input
+                              type="text"
+                              value={activePlan.name}
+                              onChange={(e) =>
+                                setSaasPlans((prev) =>
+                                  prev
+                                    ? { ...prev, [activeTierKey]: { ...prev[activeTierKey], name: e.target.value } }
+                                    : prev
+                                )
+                              }
+                              className="w-full bg-white dark:bg-slate-900 border border-gray-300 dark:border-slate-700 rounded-xl px-3 py-1.5 text-xs font-bold"
+                            />
+                          </label>
+                          <label className="space-y-1">
+                            <span className="text-[11px] font-bold text-gray-600 dark:text-slate-300">Monthly Price (NGN)</span>
+                            <input
+                              type="number"
+                              min={0}
+                              value={activePlan.price_ngn}
+                              onChange={(e) =>
+                                setSaasPlans((prev) =>
+                                  prev
+                                    ? {
+                                        ...prev,
+                                        [activeTierKey]: {
+                                          ...prev[activeTierKey],
+                                          price_ngn: Math.max(0, Number(e.target.value) || 0),
+                                        },
+                                      }
+                                    : prev
+                                )
+                              }
+                              className="w-full bg-white dark:bg-slate-900 border border-gray-300 dark:border-slate-700 rounded-xl px-3 py-1.5 text-xs font-mono font-bold"
+                            />
+                          </label>
+                          <label className="space-y-1">
+                            <span className="text-[11px] font-bold text-gray-600 dark:text-slate-300">Monthly Price (USD)</span>
+                            <input
+                              type="number"
+                              min={0}
+                              value={activePlan.price_usd}
+                              onChange={(e) =>
+                                setSaasPlans((prev) =>
+                                  prev
+                                    ? {
+                                        ...prev,
+                                        [activeTierKey]: {
+                                          ...prev[activeTierKey],
+                                          price_usd: Math.max(0, Number(e.target.value) || 0),
+                                        },
+                                      }
+                                    : prev
+                                )
+                              }
+                              className="w-full bg-white dark:bg-slate-900 border border-gray-300 dark:border-slate-700 rounded-xl px-3 py-1.5 text-xs font-mono font-bold"
+                            />
+                          </label>
+                          <label className="space-y-1">
+                            <span className="text-[11px] font-bold text-gray-600 dark:text-slate-300">Badge Label</span>
+                            <input
+                              type="text"
+                              value={activePlan.badge || ""}
+                              onChange={(e) =>
+                                setSaasPlans((prev) =>
+                                  prev
+                                    ? { ...prev, [activeTierKey]: { ...prev[activeTierKey], badge: e.target.value } }
+                                    : prev
+                                )
+                              }
+                              placeholder="e.g. Most Popular"
+                              className="w-full bg-white dark:bg-slate-900 border border-gray-300 dark:border-slate-700 rounded-xl px-3 py-1.5 text-xs font-semibold"
+                            />
+                          </label>
+                          <label className="space-y-1 sm:col-span-2 lg:col-span-1">
+                            <span className="text-[11px] font-bold text-gray-600 dark:text-slate-300">Tagline</span>
+                            <input
+                              type="text"
+                              value={activePlan.tagline || ""}
+                              onChange={(e) =>
+                                setSaasPlans((prev) =>
+                                  prev
+                                    ? { ...prev, [activeTierKey]: { ...prev[activeTierKey], tagline: e.target.value } }
+                                    : prev
+                                )
+                              }
+                              className="w-full bg-white dark:bg-slate-900 border border-gray-300 dark:border-slate-700 rounded-xl px-3 py-1.5 text-xs"
+                            />
+                          </label>
+                        </div>
+
+                        {/* Categorized Feature Toggles (8 Categories) */}
+                        <div className="space-y-3 pt-2">
+                          {groupedSaasCategories.map((cat) => {
+                            const catEnabled = cat.items.filter((f) => Boolean(activePlan.features?.[f.key])).length;
+                            return (
+                              <div
+                                key={cat.key}
+                                className="rounded-2xl border border-gray-200 dark:border-slate-700 bg-white dark:bg-slate-900 p-3.5 space-y-2.5"
+                              >
+                                <div className="flex flex-wrap items-center justify-between gap-2 border-b border-gray-100 dark:border-slate-800 pb-2">
+                                  <div className="flex items-center gap-2">
+                                    <span className="text-xs font-black text-gray-900 dark:text-white">
+                                      {cat.label}
+                                    </span>
+                                    <span className="px-2 py-0.5 rounded-full bg-slate-100 dark:bg-slate-800 text-[10px] font-extrabold text-slate-700 dark:text-slate-300">
+                                      {catEnabled}/{cat.items.length} ON
+                                    </span>
+                                  </div>
+                                  <div className="flex items-center gap-1.5">
+                                    <button
+                                      type="button"
+                                      onClick={() => {
+                                        setSaasPlans((prev) => {
+                                          if (!prev) return prev;
+                                          const nextFeats = { ...(prev[activeTierKey]?.features || {}) };
+                                          for (const f of cat.items) nextFeats[f.key] = true;
+                                          return {
+                                            ...prev,
+                                            [activeTierKey]: { ...prev[activeTierKey], features: nextFeats },
+                                          };
+                                        });
+                                      }}
+                                      className="px-2 py-0.5 rounded-lg bg-emerald-50 hover:bg-emerald-100 dark:bg-emerald-950/40 text-emerald-700 dark:text-emerald-300 text-[10px] font-extrabold cursor-pointer"
+                                    >
+                                      All ON
+                                    </button>
+                                    <button
+                                      type="button"
+                                      onClick={() => {
+                                        setSaasPlans((prev) => {
+                                          if (!prev) return prev;
+                                          const nextFeats = { ...(prev[activeTierKey]?.features || {}) };
+                                          for (const f of cat.items) nextFeats[f.key] = false;
+                                          return {
+                                            ...prev,
+                                            [activeTierKey]: { ...prev[activeTierKey], features: nextFeats },
+                                          };
+                                        });
+                                      }}
+                                      className="px-2 py-0.5 rounded-lg bg-amber-50 hover:bg-amber-100 dark:bg-amber-950/40 text-amber-800 dark:text-amber-300 text-[10px] font-extrabold cursor-pointer"
+                                    >
+                                      All OFF
+                                    </button>
+                                  </div>
+                                </div>
+                                <div className="grid grid-cols-1 md:grid-cols-2 gap-2.5">
+                                  {cat.items.map((feat) => {
+                                    const isOn = Boolean(activePlan.features?.[feat.key]);
+                                    return (
+                                      <div
+                                        key={feat.key}
+                                        className={`rounded-xl border p-2.5 flex items-start justify-between gap-2.5 transition ${
+                                          isOn
+                                            ? "border-emerald-200 dark:border-emerald-800/50 bg-emerald-50/40 dark:bg-emerald-950/20"
+                                            : "border-gray-200 dark:border-slate-800 bg-gray-50/60 dark:bg-slate-800/30"
+                                        }`}
+                                      >
+                                        <div className="space-y-0.5">
+                                          <div className="flex flex-wrap items-center gap-1.5">
+                                            <span className="text-xs font-bold text-gray-900 dark:text-white">
+                                              {feat.label}
+                                            </span>
+                                            <span
+                                              className={`px-1.5 py-0.5 rounded-full text-[9px] font-black uppercase ${
+                                                isOn
+                                                  ? "bg-emerald-100 text-emerald-800 dark:bg-emerald-900/60 dark:text-emerald-200"
+                                                  : "bg-gray-200 text-gray-600 dark:bg-slate-700 dark:text-slate-300"
+                                              }`}
+                                            >
+                                              {isOn ? "ON" : "OFF"}
+                                            </span>
+                                          </div>
+                                          <p className="text-[11px] text-gray-600 dark:text-slate-300 leading-snug">
+                                            {feat.description}
+                                          </p>
+                                        </div>
+                                        <button
+                                          type="button"
+                                          role="switch"
+                                          aria-checked={isOn}
+                                          onClick={() =>
+                                            setSaasPlans((prev) => {
+                                              if (!prev) return prev;
+                                              const curPlan = prev[activeTierKey];
+                                              return {
+                                                ...prev,
+                                                [activeTierKey]: {
+                                                  ...curPlan,
+                                                  features: {
+                                                    ...(curPlan?.features || {}),
+                                                    [feat.key]: !isOn,
+                                                  },
+                                                },
+                                              };
+                                            })
+                                          }
+                                          className={`relative inline-flex h-5 w-9 shrink-0 cursor-pointer rounded-full border-2 border-transparent transition-colors ${
+                                            isOn ? "bg-emerald-600" : "bg-gray-300 dark:bg-slate-700"
+                                          }`}
+                                        >
+                                          <span
+                                            className={`pointer-events-none inline-block h-4 w-4 transform rounded-full bg-white shadow transition ${
+                                              isOn ? "translate-x-4" : "translate-x-0"
+                                            }`}
+                                          />
+                                        </button>
+                                      </div>
+                                    );
+                                  })}
+                                </div>
+                              </div>
+                            );
+                          })}
+                        </div>
+                      </div>
+                    )}
+                  </div>
+                );
+              })()}
             </div>
 
             <div className="pt-4 border-t border-gray-200 dark:border-slate-800 space-y-3">
@@ -5442,6 +6021,112 @@ export default function SuperAdminPage() {
                     <ButtonLoader busy={assigningOwnerSlug === p.slug} busyText="Adding..." idleText="+ Assign" />
                   </button>
                 </div>
+              </div>
+
+              {/* Subscription Plan & Feature Overrides */}
+              <div className="rounded-xl bg-indigo-50/50 dark:bg-indigo-950/20 border border-indigo-200/80 dark:border-indigo-800/50 p-3 space-y-2.5">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div>
+                    <span className="text-[11px] font-extrabold uppercase text-indigo-900 dark:text-indigo-200">
+                      Subscription Plan &amp; Feature Access
+                    </span>
+                    <p className="text-[11px] text-gray-600 dark:text-slate-300">
+                      Current Plan: <strong>{p.subscription_plan_name || "WhatsFlow Scale"}</strong> ({Object.keys(editingPartnerOverrides).length} custom override(s))
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => setShowPartnerOverrides((v) => !v)}
+                    className="px-2.5 py-1 rounded-lg bg-white dark:bg-slate-900 border border-indigo-200 dark:border-indigo-700 text-indigo-700 dark:text-indigo-200 text-[11px] font-bold cursor-pointer"
+                  >
+                    {showPartnerOverrides ? "Hide Custom Overrides" : "Customize Features"}
+                  </button>
+                </div>
+                <div className="flex flex-wrap items-center gap-2">
+                  <select
+                    value={editingPartnerPlan}
+                    onChange={(e) => setEditingPartnerPlan(e.target.value)}
+                    className="flex-1 min-w-[200px] bg-white dark:bg-slate-900 border border-indigo-200 dark:border-slate-700 rounded-xl px-3 py-1.5 text-xs font-bold"
+                  >
+                    {saasPlanOrder.length > 0 ? (
+                      saasPlanOrder.map((tKey) => {
+                        const pl = saasPlans?.[tKey];
+                        if (!pl) return null;
+                        return (
+                          <option key={tKey} value={tKey}>
+                            {pl.name} (₦{Number(pl.price_ngn || 0).toLocaleString()} / ${Number(pl.price_usd || 0).toLocaleString()}/mo)
+                          </option>
+                        );
+                      })
+                    ) : (
+                      <option value={editingPartnerPlan}>{p.subscription_plan_name || editingPartnerPlan}</option>
+                    )}
+                  </select>
+                  <button
+                    type="button"
+                    disabled={savingPartnerPlanSlug === p.slug}
+                    onClick={() => void handleSavePartnerPlan(p.slug)}
+                    className="px-3.5 py-1.5 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-extrabold cursor-pointer disabled:opacity-50"
+                  >
+                    <ButtonLoader
+                      busy={savingPartnerPlanSlug === p.slug}
+                      busyText="Saving Plan..."
+                      idleText="Save Business Plan"
+                    />
+                  </button>
+                </div>
+                {showPartnerOverrides && saasFeatureCatalog.length > 0 && (
+                  <div className="pt-2 border-t border-indigo-200/70 dark:border-indigo-800/40 space-y-2 max-h-60 overflow-y-auto pr-1">
+                    <div className="flex items-center justify-between text-[11px]">
+                      <span className="font-bold text-gray-600 dark:text-slate-300">
+                        Per-Business Overrides (override plan defaults for {p.name} only)
+                      </span>
+                      {Object.keys(editingPartnerOverrides).length > 0 && (
+                        <button
+                          type="button"
+                          onClick={() => setEditingPartnerOverrides({})}
+                          className="text-rose-600 hover:underline font-bold cursor-pointer"
+                        >
+                          Clear Overrides
+                        </button>
+                      )}
+                    </div>
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5">
+                      {saasFeatureCatalog.map((feat) => {
+                        const baseVal = Boolean(saasPlans?.[editingPartnerPlan]?.features?.[feat.key] ?? true);
+                        const hasOv = Object.prototype.hasOwnProperty.call(editingPartnerOverrides, feat.key);
+                        const ovMode = hasOv ? (editingPartnerOverrides[feat.key] ? "on" : "off") : "inherit";
+                        return (
+                          <div
+                            key={feat.key}
+                            className="flex items-center justify-between gap-2 bg-white dark:bg-slate-900 border border-gray-200 dark:border-slate-700 rounded-lg px-2.5 py-1.5 text-[11px]"
+                          >
+                            <span className="font-semibold text-gray-800 dark:text-slate-200 truncate" title={feat.description}>
+                              {feat.label}
+                            </span>
+                            <select
+                              value={ovMode}
+                              onChange={(e) => {
+                                const val = e.target.value;
+                                setEditingPartnerOverrides((prev) => {
+                                  const next = { ...prev };
+                                  if (val === "inherit") delete next[feat.key];
+                                  else next[feat.key] = val === "on";
+                                  return next;
+                                });
+                              }}
+                              className="bg-gray-50 dark:bg-slate-800 border border-gray-300 dark:border-slate-700 rounded-md px-1.5 py-0.5 text-[10px] font-bold shrink-0"
+                            >
+                              <option value="inherit">Plan ({baseVal ? "ON" : "OFF"})</option>
+                              <option value="on">Force ON</option>
+                              <option value="off">Force OFF</option>
+                            </select>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  </div>
+                )}
               </div>
 
               {/* Business Actions */}

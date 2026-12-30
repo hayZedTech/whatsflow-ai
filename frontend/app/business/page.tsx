@@ -58,6 +58,30 @@ interface BusinessPortalPlatform {
   chatbox_display_name?: string;
   effective_chatbox_display_name?: string;
   brand_initials?: string;
+  subscription_plan?: "tier_1" | "tier_2" | "tier_3";
+  subscription_plan_name?: string;
+  feature_overrides?: Record<string, boolean>;
+  enabled_features?: Record<string, boolean>;
+}
+
+interface PublicSaasFeatureItem {
+  key: string;
+  category?: string;
+  category_key?: string;
+  category_label: string;
+  label: string;
+  description: string;
+}
+
+interface PublicSaasPlan {
+  key: string;
+  name: string;
+  badge: string;
+  tagline: string;
+  price_ngn: number;
+  price_usd: number;
+  billing_label?: string;
+  features: Record<string, boolean>;
 }
 
 interface VaultKnowledgeSource {
@@ -264,7 +288,12 @@ export default function BusinessOwnerPortalPage() {
   const [newBizApiBase, setNewBizApiBase] = useState("");
   const [newBizTenantsUrl, setNewBizTenantsUrl] = useState("");
   const [newBizWaNumber, setNewBizWaNumber] = useState("");
+  const [newBizPlan, setNewBizPlan] = useState<string>("tier_1");
   const [registeringBiz, setRegisteringBiz] = useState(false);
+  const [publicPlans, setPublicPlans] = useState<Record<string, PublicSaasPlan> | null>(null);
+  const [publicPlanOrder, setPublicPlanOrder] = useState<string[]>([]);
+  const [publicFeatureCatalog, setPublicFeatureCatalog] = useState<PublicSaasFeatureItem[]>([]);
+  const [loadingPublicPlans, setLoadingPublicPlans] = useState(false);
   const [revealedSecretCreds, setRevealedSecretCreds] = useState<{
     slug: string;
     name: string;
@@ -315,6 +344,14 @@ export default function BusinessOwnerPortalPage() {
   const activeBiz = useMemo(
     () => businesses.find((b) => b.slug === selectedSlug) || businesses[0] || null,
     [businesses, selectedSlug]
+  );
+
+  const hasBizFeature = useCallback(
+    (key: string) => {
+      if (!activeBiz?.enabled_features) return true;
+      return activeBiz.enabled_features[key] !== false;
+    },
+    [activeBiz]
   );
 
   const populateConfigForm = useCallback((biz: BusinessPortalPlatform | null) => {
@@ -553,6 +590,19 @@ export default function BusinessOwnerPortalPage() {
       }
     }
     void loadPortalData();
+    setLoadingPublicPlans(true);
+    void apiFetch("/api/v1/public/saas-plans")
+      .then(async (r) => (r.ok ? r.json() : null))
+      .then((d) => {
+        if (d?.plans && typeof d.plans === "object") setPublicPlans(d.plans);
+        if (Array.isArray(d?.plan_order)) {
+          setPublicPlanOrder(d.plan_order);
+          if (d.plan_order.length > 0) setNewBizPlan(d.plan_order[0]);
+        }
+        if (Array.isArray(d?.feature_catalog)) setPublicFeatureCatalog(d.feature_catalog);
+      })
+      .catch(() => {})
+      .finally(() => setLoadingPublicPlans(false));
     return () => {
       if (timer) clearTimeout(timer);
     };
@@ -682,6 +732,7 @@ export default function BusinessOwnerPortalPage() {
           api_base_url: newBizApiBase.trim() || undefined,
           tenants_sync_url: newBizTenantsUrl.trim() || undefined,
           whatsapp_number: newBizWaNumber.trim() || undefined,
+          subscription_plan: newBizPlan || "tier_1",
         }),
       });
       const data = await res.json();
@@ -1555,15 +1606,20 @@ export default function BusinessOwnerPortalPage() {
                   Business Owner Console
                 </h1>
                 {activeBiz && (
-                  <span
-                    className={`px-2 py-0.5 rounded-full text-[10px] font-bold uppercase ${
-                      activeBiz.status === "active"
-                        ? "bg-emerald-100 text-emerald-800 dark:bg-emerald-950/60 dark:text-emerald-200"
-                        : "bg-amber-100 text-amber-800 dark:bg-amber-950/60 dark:text-amber-200"
-                    }`}
-                  >
-                    {activeBiz.status === "pending_review" ? "Pending Admin Approval" : activeBiz.status}
-                  </span>
+                  <>
+                    <span
+                      className={`px-2 py-0.5 rounded-full text-[10px] font-bold uppercase ${
+                        activeBiz.status === "active"
+                          ? "bg-emerald-100 text-emerald-800 dark:bg-emerald-950/60 dark:text-emerald-200"
+                          : "bg-amber-100 text-amber-800 dark:bg-amber-950/60 dark:text-amber-200"
+                      }`}
+                    >
+                      {activeBiz.status === "pending_review" ? "Pending Admin Approval" : activeBiz.status}
+                    </span>
+                    <span className="px-2.5 py-0.5 rounded-full text-[10px] font-extrabold bg-indigo-100 text-indigo-800 dark:bg-indigo-950/60 dark:text-indigo-200">
+                      Plan: {activeBiz.subscription_plan_name || "WhatsFlow Scale"}
+                    </span>
+                  </>
                 )}
               </div>
               <p className="text-[11px] text-gray-500 dark:text-slate-400 truncate">
@@ -1890,18 +1946,24 @@ export default function BusinessOwnerPortalPage() {
               </div>
 
               {(activeBiz.tenants_sync_url || activeBiz.api_base_url) && activeBiz.status === "active" && (
-                <button
-                  type="button"
-                  disabled={syncingStores}
-                  onClick={() => void handleSyncStoresNow()}
-                  className="px-3.5 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-extrabold cursor-pointer disabled:opacity-60"
-                >
-                  <ButtonLoader
-                    busy={syncingStores}
-                    busyText={`Syncing ${activeBiz.name}...`}
-                    idleText={`Sync Stores from ${activeBiz.name}`}
-                  />
-                </button>
+                hasBizFeature("feature_partner_store_sync") ? (
+                  <button
+                    type="button"
+                    disabled={syncingStores}
+                    onClick={() => void handleSyncStoresNow()}
+                    className="px-3.5 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-extrabold cursor-pointer disabled:opacity-60"
+                  >
+                    <ButtonLoader
+                      busy={syncingStores}
+                      busyText={`Syncing ${activeBiz.name}...`}
+                      idleText={`Sync Stores from ${activeBiz.name}`}
+                    />
+                  </button>
+                ) : (
+                  <span className="px-3 py-1.5 rounded-xl bg-amber-50 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-800/50 text-amber-900 dark:text-amber-200 text-[11px] font-bold">
+                    Store Auto-Sync requires higher WhatsFlow plan
+                  </span>
+                )
               )}
             </div>
 
@@ -1943,7 +2005,8 @@ export default function BusinessOwnerPortalPage() {
                     <SectionSyncBadge busy={loadingStores && stores.length > 0} label="Refreshing stores..." />
                     <button
                       type="button"
-                      disabled={filteredStores.length === 0}
+                      disabled={!hasBizFeature("feature_data_exports") || filteredStores.length === 0}
+                      title={!hasBizFeature("feature_data_exports") ? "Upgrade your WhatsFlow plan to unlock data exports" : undefined}
                       onClick={() =>
                         setExportDataset({
                           title: `${activeBiz.name} Synced Stores`,
@@ -1967,7 +2030,7 @@ export default function BusinessOwnerPortalPage() {
                       }
                       className="px-3.5 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-extrabold cursor-pointer disabled:opacity-40"
                     >
-                      Export
+                      {hasBizFeature("feature_data_exports") ? "Export" : "Export (Upgrade Plan)"}
                     </button>
                   </div>
                 </div>
@@ -2581,41 +2644,49 @@ export default function BusinessOwnerPortalPage() {
                       </div>
                     </div>
                     <div className="flex items-center gap-2 shrink-0">
-                      <label className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-slate-900 hover:bg-slate-800 text-white text-xs font-bold cursor-pointer shadow-2xs">
-                        <svg className="w-3.5 h-3.5" fill="none" stroke="currentColor" strokeWidth={2.2} viewBox="0 0 24 24">
-                          <path strokeLinecap="round" strokeLinejoin="round" d="M3 16.5v2.25A2.25 2.25 0 005.25 21h13.5A2.25 2.25 0 0021 18.75V16.5m-13.5-9L12 3m0 0l4.5 4.5M12 3v13.5" />
-                        </svg>
-                        <input
-                          type="file"
-                          accept="image/*"
-                          className="hidden"
-                          disabled={uploadingLogo}
-                          onChange={(e) => {
-                            const f = e.target.files?.[0] || null;
-                            e.target.value = "";
-                            if (f) void handleUploadBusinessLogo(f);
-                          }}
-                        />
-                        <ButtonLoader busy={uploadingLogo} busyText="Uploading..." idleText={activeBiz.logo_url ? "Change Logo" : "Upload Logo"} />
-                      </label>
-                      {activeBiz.logo_url && (
-                        <button
-                          type="button"
-                          disabled={uploadingLogo}
-                          onClick={() => {
-                            setConfirmNotes("");
-                            setConfirmState({
-                              title: `Remove ${activeBiz.name} Chatbox Logo?`,
-                              message: "Your chatbox will fall back to clean brand initials until you upload a new logo.",
-                              confirmLabel: "Yes, Remove Logo",
-                              tone: "rose",
-                              onConfirm: async () => handleRemoveBusinessLogo(),
-                            });
-                          }}
-                          className="px-3 py-1.5 rounded-xl bg-rose-50 dark:bg-rose-950/40 text-rose-700 dark:text-rose-300 border border-rose-200 dark:border-rose-500/30 text-xs font-bold cursor-pointer disabled:opacity-50"
-                        >
-                          Remove
-                        </button>
+                      {!hasBizFeature("feature_chatbox_branding") ? (
+                        <span className="px-2.5 py-1 rounded-xl bg-amber-50 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-800/50 text-amber-900 dark:text-amber-200 text-[11px] font-bold">
+                          Logo Branding requires higher plan
+                        </span>
+                      ) : (
+                        <>
+                          <label className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-slate-900 hover:bg-slate-800 text-white text-xs font-bold cursor-pointer shadow-2xs">
+                            <svg className="w-3.5 h-3.5" fill="none" stroke="currentColor" strokeWidth={2.2} viewBox="0 0 24 24">
+                              <path strokeLinecap="round" strokeLinejoin="round" d="M3 16.5v2.25A2.25 2.25 0 005.25 21h13.5A2.25 2.25 0 0021 18.75V16.5m-13.5-9L12 3m0 0l4.5 4.5M12 3v13.5" />
+                            </svg>
+                            <input
+                              type="file"
+                              accept="image/*"
+                              className="hidden"
+                              disabled={uploadingLogo}
+                              onChange={(e) => {
+                                const f = e.target.files?.[0] || null;
+                                e.target.value = "";
+                                if (f) void handleUploadBusinessLogo(f);
+                              }}
+                            />
+                            <ButtonLoader busy={uploadingLogo} busyText="Uploading..." idleText={activeBiz.logo_url ? "Change Logo" : "Upload Logo"} />
+                          </label>
+                          {activeBiz.logo_url && (
+                            <button
+                              type="button"
+                              disabled={uploadingLogo}
+                              onClick={() => {
+                                setConfirmNotes("");
+                                setConfirmState({
+                                  title: `Remove ${activeBiz.name} Chatbox Logo?`,
+                                  message: "Your chatbox will fall back to clean brand initials until you upload a new logo.",
+                                  confirmLabel: "Yes, Remove Logo",
+                                  tone: "rose",
+                                  onConfirm: async () => handleRemoveBusinessLogo(),
+                                });
+                              }}
+                              className="px-3 py-1.5 rounded-xl bg-rose-50 dark:bg-rose-950/40 text-rose-700 dark:text-rose-300 border border-rose-200 dark:border-rose-500/30 text-xs font-bold cursor-pointer disabled:opacity-50"
+                            >
+                              Remove
+                            </button>
+                          )}
+                        </>
                       )}
                     </div>
                   </div>
@@ -2646,17 +2717,18 @@ export default function BusinessOwnerPortalPage() {
                     </div>
                     <div className="space-y-1.5">
                       <label className="block text-[11px] font-bold">
-                        Chatbox Display Name
+                        Chatbox Display Name {!hasBizFeature("feature_chatbox_branding") && <span className="text-amber-700">(Upgrade Plan)</span>}
                       </label>
                       <input
                         value={cfgChatboxName}
+                        disabled={!hasBizFeature("feature_chatbox_branding")}
                         onChange={(e) => setCfgChatboxName(e.target.value)}
                         placeholder={activeBiz.effective_chatbox_display_name || `${activeBiz.name.split(/\s+/)[0]} Desk`}
-                        className="w-full bg-sky-50/70 dark:bg-sky-950/30 border border-sky-300 dark:border-sky-500/40 rounded-xl px-3 py-2 text-xs font-bold"
+                        className="w-full bg-sky-50/70 dark:bg-sky-950/30 border border-sky-300 dark:border-sky-500/40 rounded-xl px-3 py-2 text-xs font-bold disabled:opacity-50"
                       />
                       <button
                         type="button"
-                        disabled={savingConfig || savingFieldKey === "chatbox_display_name"}
+                        disabled={!hasBizFeature("feature_chatbox_branding") || savingConfig || savingFieldKey === "chatbox_display_name"}
                         onClick={() =>
                           void handlePatchSingleField(
                             "chatbox_display_name",
@@ -2695,11 +2767,14 @@ export default function BusinessOwnerPortalPage() {
                       </button>
                     </div>
                     <div className="space-y-1.5">
-                      <label className="block text-[11px] font-bold">Business Brand AI Tone</label>
+                      <label className="block text-[11px] font-bold">
+                        Business Brand AI Tone {!hasBizFeature("feature_ai_tone_controls") && <span className="text-amber-700">(Upgrade Plan)</span>}
+                      </label>
                       <select
                         value={cfgTone}
+                        disabled={!hasBizFeature("feature_ai_tone_controls")}
                         onChange={(e) => setCfgTone(e.target.value)}
-                        className="w-full bg-gray-50 dark:bg-slate-800 border border-gray-300 dark:border-slate-700 rounded-xl px-3 py-2 text-xs font-semibold"
+                        className="w-full bg-gray-50 dark:bg-slate-800 border border-gray-300 dark:border-slate-700 rounded-xl px-3 py-2 text-xs font-semibold disabled:opacity-50"
                       >
                         <option value="formal">Formal / Corporate (Default SaaS)</option>
                         <option value="friendly_lagos">Warm &amp; Friendly</option>
@@ -2710,7 +2785,7 @@ export default function BusinessOwnerPortalPage() {
                       </select>
                       <button
                         type="button"
-                        disabled={savingConfig || savingFieldKey === "ai_tone"}
+                        disabled={!hasBizFeature("feature_ai_tone_controls") || savingConfig || savingFieldKey === "ai_tone"}
                         onClick={() =>
                           void handlePatchSingleField(
                             "ai_tone",
@@ -2859,82 +2934,97 @@ export default function BusinessOwnerPortalPage() {
                       <div className="flex items-center gap-2">
                         <h3 className="text-sm font-extrabold">Business Owners &amp; Co-Owners ({coOwners.length})</h3>
                         <SectionSyncBadge busy={loadingCoOwners} label="Loading..." />
+                        {!hasBizFeature("feature_business_co_owners") && (
+                          <span className="px-2 py-0.5 rounded-full bg-amber-100 text-amber-900 text-[10px] font-black uppercase">
+                            Upgrade Plan
+                          </span>
+                        )}
                       </div>
                       <p className="text-xs text-gray-500 dark:text-slate-400">
-                        {activeBiz.is_primary_owner
+                        {!hasBizFeature("feature_business_co_owners")
+                          ? `Adding Business Co-Owners is included on higher WhatsFlow plans (${activeBiz.subscription_plan_name || "Current Plan"} supports Primary Owner only).`
+                          : activeBiz.is_primary_owner
                           ? "As Primary Owner, you can add or remove partners/co-owners anytime. Share the Security Vault Passcode separately only with co-owners who should edit APIs."
                           : "Only the Primary Business Owner can add or remove Co-Owners."}
                       </p>
                     </div>
                   </div>
 
-                  <div className="grid sm:grid-cols-2 gap-2">
-                    {coOwners.map((co) => (
-                      <div
-                        key={co.user_id}
-                        className="flex items-center justify-between gap-2 rounded-xl border border-gray-200 dark:border-slate-700 bg-gray-50 dark:bg-slate-800/60 px-3 py-2 text-xs"
-                      >
-                        <div className="min-w-0">
-                          <div className="font-extrabold flex items-center gap-1.5 flex-wrap">
-                            <span className="truncate">{co.full_name || co.email}</span>
-                            {co.is_primary ? (
-                              <span className="px-2 py-0.5 rounded-full text-[10px] font-black uppercase bg-indigo-100 text-indigo-800 dark:bg-indigo-950/60 dark:text-indigo-200">
-                                Primary Owner
-                              </span>
-                            ) : (
-                              <span className="px-2 py-0.5 rounded-full text-[10px] font-bold uppercase bg-sky-100 text-sky-800 dark:bg-sky-950/60 dark:text-sky-200">
-                                Co-Owner
-                              </span>
+                  {!hasBizFeature("feature_business_co_owners") ? (
+                    <div className="rounded-xl border border-amber-200 dark:border-amber-800/50 bg-amber-50/60 dark:bg-amber-950/20 p-3 text-xs font-semibold text-amber-900 dark:text-amber-200">
+                      Upgrade your Business subscription plan via Super Admin to invite additional Co-Owners.
+                    </div>
+                  ) : (
+                    <>
+                      <div className="grid sm:grid-cols-2 gap-2">
+                        {coOwners.map((co) => (
+                          <div
+                            key={co.user_id}
+                            className="flex items-center justify-between gap-2 rounded-xl border border-gray-200 dark:border-slate-700 bg-gray-50 dark:bg-slate-800/60 px-3 py-2 text-xs"
+                          >
+                            <div className="min-w-0">
+                              <div className="font-extrabold flex items-center gap-1.5 flex-wrap">
+                                <span className="truncate">{co.full_name || co.email}</span>
+                                {co.is_primary ? (
+                                  <span className="px-2 py-0.5 rounded-full text-[10px] font-black uppercase bg-indigo-100 text-indigo-800 dark:bg-indigo-950/60 dark:text-indigo-200">
+                                    Primary Owner
+                                  </span>
+                                ) : (
+                                  <span className="px-2 py-0.5 rounded-full text-[10px] font-bold uppercase bg-sky-100 text-sky-800 dark:bg-sky-950/60 dark:text-sky-200">
+                                    Co-Owner
+                                  </span>
+                                )}
+                              </div>
+                              <div className="text-[11px] text-gray-500 truncate">{co.email}</div>
+                            </div>
+                            {activeBiz.is_primary_owner && !co.is_primary && (
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setConfirmNotes("");
+                                  setConfirmState({
+                                    title: `Remove Co-Owner "${co.full_name || co.email}"?`,
+                                    message: `Revoke Co-Owner access for ${co.email} from ${activeBiz.name}?`,
+                                    confirmLabel: "Yes, Remove",
+                                    tone: "rose",
+                                    onConfirm: async () => handleRemoveCoOwner(co.user_id),
+                                  });
+                                }}
+                                className="px-2.5 py-1 rounded-lg bg-rose-50 text-rose-700 border border-rose-200 text-[11px] font-bold cursor-pointer shrink-0"
+                              >
+                                Remove
+                              </button>
                             )}
                           </div>
-                          <div className="text-[11px] text-gray-500 truncate">{co.email}</div>
-                        </div>
-                        {activeBiz.is_primary_owner && !co.is_primary && (
-                          <button
-                            type="button"
-                            onClick={() => {
-                              setConfirmNotes("");
-                              setConfirmState({
-                                title: `Remove Co-Owner "${co.full_name || co.email}"?`,
-                                message: `Revoke Co-Owner access for ${co.email} from ${activeBiz.name}?`,
-                                confirmLabel: "Yes, Remove",
-                                tone: "rose",
-                                onConfirm: async () => handleRemoveCoOwner(co.user_id),
-                              });
-                            }}
-                            className="px-2.5 py-1 rounded-lg bg-rose-50 text-rose-700 border border-rose-200 text-[11px] font-bold cursor-pointer shrink-0"
-                          >
-                            Remove
-                          </button>
-                        )}
+                        ))}
                       </div>
-                    ))}
-                  </div>
 
-                  {activeBiz.is_primary_owner && (
-                    <form onSubmit={handleAddCoOwner} className="grid sm:grid-cols-12 gap-2 pt-1">
-                      <input
-                        type="email"
-                        required
-                        value={coOwnerEmail}
-                        onChange={(e) => setCoOwnerEmail(e.target.value)}
-                        placeholder="Partner / Co-Owner email *"
-                        className="sm:col-span-5 bg-gray-50 dark:bg-slate-800 border border-gray-300 dark:border-slate-700 rounded-xl px-3 py-2 text-xs"
-                      />
-                      <input
-                        value={coOwnerName}
-                        onChange={(e) => setCoOwnerName(e.target.value)}
-                        placeholder="Full name (if new account)"
-                        className="sm:col-span-4 bg-gray-50 dark:bg-slate-800 border border-gray-300 dark:border-slate-700 rounded-xl px-3 py-2 text-xs"
-                      />
-                      <button
-                        type="submit"
-                        disabled={addingCoOwner}
-                        className="sm:col-span-3 px-3 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-extrabold cursor-pointer disabled:opacity-60"
-                      >
-                        <ButtonLoader busy={addingCoOwner} busyText="Adding..." idleText="+ Add Co-Owner" />
-                      </button>
-                    </form>
+                      {activeBiz.is_primary_owner && (
+                        <form onSubmit={handleAddCoOwner} className="grid sm:grid-cols-12 gap-2 pt-1">
+                          <input
+                            type="email"
+                            required
+                            value={coOwnerEmail}
+                            onChange={(e) => setCoOwnerEmail(e.target.value)}
+                            placeholder="Partner / Co-Owner email *"
+                            className="sm:col-span-5 bg-gray-50 dark:bg-slate-800 border border-gray-300 dark:border-slate-700 rounded-xl px-3 py-2 text-xs"
+                          />
+                          <input
+                            value={coOwnerName}
+                            onChange={(e) => setCoOwnerName(e.target.value)}
+                            placeholder="Full name (if new account)"
+                            className="sm:col-span-4 bg-gray-50 dark:bg-slate-800 border border-gray-300 dark:border-slate-700 rounded-xl px-3 py-2 text-xs"
+                          />
+                          <button
+                            type="submit"
+                            disabled={addingCoOwner}
+                            className="sm:col-span-3 px-3 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-extrabold cursor-pointer disabled:opacity-60"
+                          >
+                            <ButtonLoader busy={addingCoOwner} busyText="Adding..." idleText="+ Add Co-Owner" />
+                          </button>
+                        </form>
+                      )}
+                    </>
                   )}
                 </div>
 
@@ -2977,7 +3067,13 @@ export default function BusinessOwnerPortalPage() {
                     )}
                   </div>
 
-                  {!activeBiz.has_vault_pin && !unlockedVaultPin ? (
+                  {!hasBizFeature("feature_business_vault") ? (
+                    <div className="rounded-xl border border-amber-200 dark:border-amber-800/50 bg-amber-50/60 dark:bg-amber-950/20 p-3 text-xs font-semibold text-amber-900 dark:text-amber-200">
+                      Security Vault Passcode protection, API Secret Rotation &amp; Webhooks are included on higher WhatsFlow plans ({activeBiz.subscription_plan_name || "Current Plan"}).
+                    </div>
+                  ) : null}
+
+                  {hasBizFeature("feature_business_vault") && !activeBiz.has_vault_pin && !unlockedVaultPin ? (
                     activeBiz.is_primary_owner ? (
                       <form onSubmit={handleSetupVaultPin} autoComplete="off" className="rounded-xl bg-amber-50/70 dark:bg-amber-950/20 border border-amber-200 dark:border-amber-500/30 p-4 space-y-3">
                         <div className="text-xs font-extrabold text-amber-950 dark:text-amber-100">
@@ -3528,23 +3624,32 @@ export default function BusinessOwnerPortalPage() {
                           <div>
                             <div className="flex items-center gap-2">
                               <span className="text-xs font-extrabold">Business Website Chatbox Widget</span>
-                              <span
-                                className={`px-2 py-0.5 rounded-full text-[10px] font-bold uppercase ${
-                                  activeBiz.widget_enabled !== false
-                                    ? "bg-emerald-100 text-emerald-800"
-                                    : "bg-rose-100 text-rose-800"
-                                }`}
-                              >
-                                {activeBiz.widget_enabled !== false ? "Active & Visible" : "Hidden / Maintenance"}
-                              </span>
+                              {!hasBizFeature("feature_web_chatbox") ? (
+                                <span className="px-2 py-0.5 rounded-full text-[10px] font-black uppercase bg-amber-100 text-amber-900">
+                                  Upgrade Plan
+                                </span>
+                              ) : (
+                                <span
+                                  className={`px-2 py-0.5 rounded-full text-[10px] font-bold uppercase ${
+                                    activeBiz.widget_enabled !== false
+                                      ? "bg-emerald-100 text-emerald-800"
+                                      : "bg-rose-100 text-rose-800"
+                                  }`}
+                                >
+                                  {activeBiz.widget_enabled !== false ? "Active & Visible" : "Hidden / Maintenance"}
+                                </span>
+                              )}
                             </div>
                             <div className="text-[11px] text-gray-500 dark:text-slate-400">
-                              Disable anytime during maintenance to hide the chat widget on {activeBiz.name}&apos;s site; enable again when ready.
+                              {!hasBizFeature("feature_web_chatbox")
+                                ? "Embeddable Website Chatbox Widget requires a WhatsFlow plan with Web Chatbox enabled."
+                                : `Disable anytime during maintenance to hide the chat widget on ${activeBiz.name}'s site; enable again when ready.`}
                             </div>
                           </div>
-                          <button
-                            type="button"
-                            disabled={togglingWidget}
+                          {hasBizFeature("feature_web_chatbox") && (
+                            <button
+                              type="button"
+                              disabled={togglingWidget}
                             onClick={() => {
                               const currentlyEnabled = activeBiz.widget_enabled !== false;
                               setConfirmNotes("");
@@ -3572,8 +3677,9 @@ export default function BusinessOwnerPortalPage() {
                               idleText={activeBiz.widget_enabled !== false ? "Disable Widget" : "Enable Widget"}
                             />
                           </button>
+                          )}
                         </div>
-                        {activeBiz.widget_key && activeBiz.widget_enabled !== false && (
+                        {hasBizFeature("feature_web_chatbox") && activeBiz.widget_key && activeBiz.widget_enabled !== false && (
                           <div className="flex items-center gap-2">
                             <input
                               readOnly
@@ -3661,6 +3767,7 @@ export default function BusinessOwnerPortalPage() {
                   digestNowUrl={`/api/v1/business-portal/businesses/${encodeURIComponent(activeBiz.slug)}/digest/send-now`}
                   title={`${activeBiz.name} Smart Automations, Digest & Chatbox Color`}
                   subtitle="Configure automated daily/weekly WhatsApp owner digests, missed-demand tracking, unpaid order reminders, and website chatbox accent color for your business."
+                  enabledFeatures={activeBiz.enabled_features}
                 />
               </div>
             )}
@@ -3678,7 +3785,8 @@ export default function BusinessOwnerPortalPage() {
                   <div className="flex flex-wrap items-center gap-2">
                     <button
                       type="button"
-                      disabled={helpRequests.length === 0}
+                      disabled={!hasBizFeature("feature_data_exports") || helpRequests.length === 0}
+                      title={!hasBizFeature("feature_data_exports") ? "Upgrade your WhatsFlow plan to export tickets" : undefined}
                       onClick={() =>
                         setExportDataset({
                           title: `${activeBiz.name} Support Tickets`,
@@ -3701,14 +3809,16 @@ export default function BusinessOwnerPortalPage() {
                       }
                       className="px-3.5 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-extrabold cursor-pointer disabled:opacity-40"
                     >
-                      Export Tickets
+                      {hasBizFeature("feature_data_exports") ? "Export Tickets" : "Export (Upgrade Plan)"}
                     </button>
                     <button
                       type="button"
+                      disabled={!hasBizFeature("feature_business_support")}
+                      title={!hasBizFeature("feature_business_support") ? "Direct Super Admin escalation requires a higher plan" : undefined}
                       onClick={() => setShowEscalateModal(true)}
-                      className="px-4 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-extrabold cursor-pointer"
+                      className="px-4 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-extrabold cursor-pointer disabled:opacity-50"
                     >
-                      Escalate Issue to Super Admin
+                      {hasBizFeature("feature_business_support") ? "Escalate Issue to Super Admin" : "Super Admin Escalation (Upgrade Plan)"}
                     </button>
                   </div>
                 </div>
@@ -3793,7 +3903,7 @@ export default function BusinessOwnerPortalPage() {
                               Resolve
                             </button>
                           )}
-                          {!hr.escalated_to_super_admin && (
+                          {!hr.escalated_to_super_admin && hasBizFeature("feature_business_support") && (
                             <button
                               type="button"
                               onClick={() => {
@@ -3837,12 +3947,24 @@ export default function BusinessOwnerPortalPage() {
             )}
 
             {activeTab === "messages" && (
-              <MessageLogPanel
-                listUrl={`/api/v1/business-portal/businesses/${encodeURIComponent(activeBiz.slug)}/message-logs`}
-                deleteUrl={`/api/v1/business-portal/businesses/${encodeURIComponent(activeBiz.slug)}/message-logs/delete`}
-                title={`${activeBiz.name} Message Log`}
-                subtitle={`Inquiries and messages sent to ${activeBiz.name} via WhatsApp and Web Chatbox.`}
-              />
+              hasBizFeature("feature_message_logs") ? (
+                <MessageLogPanel
+                  listUrl={`/api/v1/business-portal/businesses/${encodeURIComponent(activeBiz.slug)}/message-logs`}
+                  deleteUrl={`/api/v1/business-portal/businesses/${encodeURIComponent(activeBiz.slug)}/message-logs/delete`}
+                  title={`${activeBiz.name} Message Log`}
+                  subtitle={`Inquiries and messages sent to ${activeBiz.name} via WhatsApp and Web Chatbox.`}
+                  canExport={hasBizFeature("feature_data_exports")}
+                />
+              ) : (
+                <div className="bg-white dark:bg-slate-900 rounded-2xl border border-amber-200 dark:border-amber-800/50 p-6 text-center space-y-2">
+                  <div className="text-sm font-extrabold text-amber-900 dark:text-amber-200">
+                    Message Log Requires Plan Upgrade
+                  </div>
+                  <p className="text-xs text-gray-600 dark:text-slate-300 max-w-md mx-auto">
+                    Your current plan ({activeBiz.subscription_plan_name || "Current Plan"}) does not include the full Message Log &amp; Audit History. Contact Super Admin to upgrade your Business plan.
+                  </p>
+                </div>
+              )
             )}
           </>
         )}
@@ -4133,6 +4255,58 @@ export default function BusinessOwnerPortalPage() {
                 placeholder="https://acme-commerce.example/api/whatsflow/tenants"
                 className="w-full bg-gray-50 dark:bg-slate-800 border border-gray-300 dark:border-slate-700 rounded-xl px-3 py-2 text-xs font-mono"
               />
+            </div>
+            <div>
+              <label className="block text-[11px] font-bold mb-1.5">Choose WhatsFlow Plan *</label>
+              {loadingPublicPlans && !publicPlans ? (
+                <div className="rounded-xl border border-dashed border-gray-300 dark:border-slate-700 p-3 text-center text-[11px] text-gray-500">
+                  Loading WhatsFlow subscription plans...
+                </div>
+              ) : !publicPlans || publicPlanOrder.length === 0 ? (
+                <div className="rounded-xl border border-amber-200 dark:border-amber-800/50 bg-amber-50/50 dark:bg-amber-950/20 p-2.5 text-[11px] text-amber-800 dark:text-amber-200">
+                  Plan list is unavailable right now; your Business will start on the starter tier cleanly.
+                </div>
+              ) : (
+                <div className="grid grid-cols-1 gap-2">
+                  {publicPlanOrder.map((tKey) => {
+                    const pl = publicPlans[tKey];
+                    if (!pl) return null;
+                    const active = newBizPlan === tKey;
+                    const enabledLabels = publicFeatureCatalog
+                      .filter((f) => Boolean(pl.features?.[f.key]))
+                      .map((f) => f.label);
+                    return (
+                      <button
+                        key={tKey}
+                        type="button"
+                        onClick={() => setNewBizPlan(tKey)}
+                        className={`text-left rounded-xl border p-2.5 transition cursor-pointer ${
+                          active
+                            ? "border-sky-600 bg-sky-50/70 dark:bg-sky-950/35 ring-2 ring-sky-500/30"
+                            : "border-gray-200 dark:border-slate-700 bg-gray-50/60 dark:bg-slate-800/40 hover:border-sky-300"
+                        }`}
+                      >
+                        <div className="flex items-center justify-between gap-2">
+                          <div className="flex items-center gap-1.5">
+                            <span className="text-xs font-extrabold text-gray-900 dark:text-white">{pl.name}</span>
+                            {pl.badge && (
+                              <span className="px-1.5 py-0.5 rounded-full text-[9px] font-black uppercase bg-indigo-100 text-indigo-800 dark:bg-indigo-900/60 dark:text-indigo-200">
+                                {pl.badge}
+                              </span>
+                            )}
+                          </div>
+                          <span className="text-xs font-black text-emerald-700 dark:text-emerald-300">
+                            ₦{Number(pl.price_ngn || 0).toLocaleString()} / ${Number(pl.price_usd || 0).toLocaleString()}/mo
+                          </span>
+                        </div>
+                        <div className="text-[11px] text-gray-600 dark:text-slate-300 mt-0.5">
+                          {pl.tagline} ({enabledLabels.length}/{publicFeatureCatalog.length} features included)
+                        </div>
+                      </button>
+                    );
+                  })}
+                </div>
+              )}
             </div>
             <div>
               <label className="block text-[11px] font-bold mb-1">AI WhatsApp Number (Optional)</label>

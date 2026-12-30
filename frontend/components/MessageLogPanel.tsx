@@ -55,6 +55,7 @@ interface MessageLogPanelProps {
   title?: string;
   subtitle?: string;
   showWorkspaceFilter?: boolean;
+  canExport?: boolean;
 }
 
 const DATE_RANGES = [
@@ -107,6 +108,7 @@ export default function MessageLogPanel({
   title = "Message Log",
   subtitle = "Review incoming WhatsApp messages, Web Chatbox inquiries, and unresolved escalations.",
   showWorkspaceFilter = false,
+  canExport = true,
 }: MessageLogPanelProps) {
   const [subTab, setSubTab] = useState<"whatsapp" | "chatbox" | "escalations">("whatsapp");
   const [dateRange, setDateRange] = useState<string>("today");
@@ -454,11 +456,12 @@ export default function MessageLogPanel({
           )}
           <button
             type="button"
-            disabled={subTab === "escalations" ? escalations.length === 0 : items.length === 0}
+            disabled={!canExport || (subTab === "escalations" ? escalations.length === 0 : items.length === 0)}
+            title={!canExport ? "Upgrade your WhatsFlow plan to export logs" : undefined}
             onClick={openExportModal}
             className="px-3 py-1.5 rounded-xl bg-emerald-50 dark:bg-emerald-950/30 border border-emerald-200 dark:border-emerald-800 text-emerald-700 dark:text-emerald-300 text-xs font-bold cursor-pointer disabled:opacity-50"
           >
-            Export
+            {canExport ? "Export" : "Export (Upgrade Plan)"}
           </button>
           <button
             type="button"

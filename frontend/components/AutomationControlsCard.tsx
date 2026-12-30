@@ -23,6 +23,7 @@ interface AutomationControlsCardProps {
   resolveDemandUrlBase?: string;
   title?: string;
   subtitle?: string;
+  enabledFeatures?: Record<string, boolean>;
 }
 
 const COLOR_SWATCHES = [
@@ -41,7 +42,17 @@ export default function AutomationControlsCard({
   resolveDemandUrlBase,
   title = "Smart Automations, Owner Digest & Chatbox Branding",
   subtitle = "Toggle automated WhatsApp owner digests, missed-demand tracking, unpaid order reminders, and your website chatbox accent color. Click Save to apply changes.",
+  enabledFeatures,
 }: AutomationControlsCardProps) {
+  const featEnabled = useCallback(
+    (key: string) => (!enabledFeatures ? true : enabledFeatures[key] !== false),
+    [enabledFeatures]
+  );
+  const canDigest = featEnabled("feature_owner_digest");
+  const canMissedDemand = featEnabled("feature_missed_demand");
+  const canReminders = featEnabled("feature_unpaid_order_reminders");
+  const canBranding = featEnabled("feature_chatbox_branding");
+  const canExport = featEnabled("feature_data_exports");
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
   const [sendingDigest, setSendingDigest] = useState(false);
@@ -102,10 +113,10 @@ export default function AutomationControlsCard({
   }, [loadSettings]);
 
   useEffect(() => {
-    if (missedDemandsUrl) {
+    if (missedDemandsUrl && canMissedDemand) {
       void loadDemands();
     }
-  }, [missedDemandsUrl, loadDemands]);
+  }, [missedDemandsUrl, canMissedDemand, loadDemands]);
 
   async function handleSave() {
     setSaving(true);
@@ -113,16 +124,19 @@ export default function AutomationControlsCard({
       const cleanHex = /^#[0-9a-fA-F]{6}$/.test(widgetBrandColor.trim())
         ? widgetBrandColor.trim().toLowerCase()
         : "#059669";
+      const bodyPayload: Record<string, unknown> = {
+        digest_enabled: canDigest ? digestEnabled : false,
+        digest_frequency: digestFrequency,
+        demand_tracker_enabled: canMissedDemand ? demandTrackerEnabled : false,
+        auto_remind_hours: canReminders ? autoRemindHours : 0,
+      };
+      if (canBranding) {
+        bodyPayload.widget_brand_color = cleanHex;
+      }
       const res = await apiFetch(settingsUrl, {
         method: "PUT",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          digest_enabled: digestEnabled,
-          digest_frequency: digestFrequency,
-          demand_tracker_enabled: demandTrackerEnabled,
-          auto_remind_hours: autoRemindHours,
-          widget_brand_color: cleanHex,
-        }),
+        body: JSON.stringify(bodyPayload),
       });
       const data = await res.json().catch(() => ({}));
       if (!res.ok) {
@@ -216,18 +230,26 @@ export default function AutomationControlsCard({
         <div className="rounded-xl border border-gray-200 dark:border-slate-800 bg-gray-50/70 dark:bg-slate-800/40 p-3.5 space-y-2.5">
           <div className="flex items-start justify-between gap-3">
             <div>
-              <div className="text-xs font-extrabold text-gray-900 dark:text-white">
-                Automated WhatsApp Owner Digest
+              <div className="flex items-center gap-2 flex-wrap">
+                <span className="text-xs font-extrabold text-gray-900 dark:text-white">
+                  Automated WhatsApp Owner Digest
+                </span>
+                {!canDigest && (
+                  <span className="px-2 py-0.5 rounded-full bg-amber-100 text-amber-900 text-[10px] font-black uppercase">
+                    Upgrade Plan
+                  </span>
+                )}
               </div>
               <p className="text-[11px] text-gray-500 dark:text-slate-400 mt-0.5">
                 Sends a concise summary of inquiries, voice notes, pending orders, and missed demand to your escalation WhatsApp number.
               </p>
             </div>
-            <label className="relative inline-flex items-center cursor-pointer shrink-0">
+            <label className={`relative inline-flex items-center shrink-0 ${canDigest ? "cursor-pointer" : "opacity-45 cursor-not-allowed"}`}>
               <input
                 type="checkbox"
                 className="sr-only peer"
-                checked={digestEnabled}
+                disabled={!canDigest}
+                checked={canDigest && digestEnabled}
                 onChange={(e) => setDigestEnabled(e.target.checked)}
               />
               <div className="w-9 h-5 bg-gray-300 dark:bg-slate-700 peer-focus:outline-none rounded-full peer peer-checked:bg-emerald-600 after:content-[''] after:absolute after:top-[2px] after:left-[2px] after:bg-white after:rounded-full after:h-4 after:w-4 after:transition-all peer-checked:after:translate-x-4" />
@@ -236,7 +258,7 @@ export default function AutomationControlsCard({
           <div className="flex flex-wrap items-center gap-2 pt-1">
             <select
               value={digestFrequency}
-              disabled={!digestEnabled}
+              disabled={!canDigest || !digestEnabled}
               onChange={(e) => setDigestFrequency(e.target.value === "weekly" ? "weekly" : "daily")}
               className="px-2.5 py-1.5 rounded-lg border border-gray-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs font-semibold disabled:opacity-50"
             >
@@ -246,10 +268,10 @@ export default function AutomationControlsCard({
             <button
               type="button"
               onClick={handleSendDigestNow}
-              disabled={sendingDigest}
-              className="px-3 py-1.5 rounded-lg border border-emerald-300 dark:border-emerald-700 bg-emerald-50 dark:bg-emerald-950/40 text-emerald-700 dark:text-emerald-300 text-xs font-bold hover:bg-emerald-100 dark:hover:bg-emerald-900/60 cursor-pointer disabled:opacity-60"
+              disabled={sendingDigest || !canDigest}
+              className="px-3 py-1.5 rounded-lg border border-emerald-300 dark:border-emerald-700 bg-emerald-50 dark:bg-emerald-950/40 text-emerald-700 dark:text-emerald-300 text-xs font-bold hover:bg-emerald-100 dark:hover:bg-emerald-900/60 cursor-pointer disabled:opacity-50"
             >
-              <ButtonLoader busy={sendingDigest} busyText="Sending..." idleText="Send Digest Now" />
+              <ButtonLoader busy={sendingDigest} busyText="Sending..." idleText={canDigest ? "Send Digest Now" : "Locked on Current Plan"} />
             </button>
           </div>
         </div>
@@ -258,42 +280,58 @@ export default function AutomationControlsCard({
         <div className="rounded-xl border border-gray-200 dark:border-slate-800 bg-gray-50/70 dark:bg-slate-800/40 p-3.5 space-y-2.5">
           <div className="flex items-start justify-between gap-3">
             <div>
-              <div className="text-xs font-extrabold text-gray-900 dark:text-white">
-                Missed Demand Tracker (&quot;What Customers Ask For&quot;)
+              <div className="flex items-center gap-2 flex-wrap">
+                <span className="text-xs font-extrabold text-gray-900 dark:text-white">
+                  Missed Demand Tracker (&quot;What Customers Ask For&quot;)
+                </span>
+                {!canMissedDemand && (
+                  <span className="px-2 py-0.5 rounded-full bg-amber-100 text-amber-900 text-[10px] font-black uppercase">
+                    Upgrade Plan
+                  </span>
+                )}
               </div>
               <p className="text-[11px] text-gray-500 dark:text-slate-400 mt-0.5">
                 Records products or questions visitors asked about that were not found in your catalog so you can stock or teach them.
               </p>
             </div>
-            <label className="relative inline-flex items-center cursor-pointer shrink-0">
+            <label className={`relative inline-flex items-center shrink-0 ${canMissedDemand ? "cursor-pointer" : "opacity-45 cursor-not-allowed"}`}>
               <input
                 type="checkbox"
                 className="sr-only peer"
-                checked={demandTrackerEnabled}
+                disabled={!canMissedDemand}
+                checked={canMissedDemand && demandTrackerEnabled}
                 onChange={(e) => setDemandTrackerEnabled(e.target.checked)}
               />
               <div className="w-9 h-5 bg-gray-300 dark:bg-slate-700 peer-focus:outline-none rounded-full peer peer-checked:bg-emerald-600 after:content-[''] after:top-[2px] after:left-[2px] after:absolute after:bg-white after:rounded-full after:h-4 after:w-4 after:transition-all peer-checked:after:translate-x-4" />
             </label>
           </div>
           <div className="text-[11px] font-semibold text-gray-600 dark:text-slate-300">
-            Status: {demandTrackerEnabled ? "Active — logging unmatched customer searches" : "Paused — unmatched searches will not be recorded"}
+            Status: {!canMissedDemand ? "Upgrade your WhatsFlow plan to unlock Missed Demand tracking" : demandTrackerEnabled ? "Active — logging unmatched customer searches" : "Paused — unmatched searches will not be recorded"}
           </div>
         </div>
 
         {/* 3. Smart Unpaid Order Reminder */}
         <div className="rounded-xl border border-gray-200 dark:border-slate-800 bg-gray-50/70 dark:bg-slate-800/40 p-3.5 space-y-2">
-          <div className="text-xs font-extrabold text-gray-900 dark:text-white">
-            Smart Unpaid Order Follow-Up Reminder
+          <div className="flex items-center gap-2 flex-wrap">
+            <span className="text-xs font-extrabold text-gray-900 dark:text-white">
+              Smart Unpaid Order Follow-Up Reminder
+            </span>
+            {!canReminders && (
+              <span className="px-2 py-0.5 rounded-full bg-amber-100 text-amber-900 text-[10px] font-black uppercase">
+                Upgrade Plan
+              </span>
+            )}
           </div>
           <p className="text-[11px] text-gray-500 dark:text-slate-400">
             Automatically sends a gentle WhatsApp reminder inside the 24-hour customer care window for pending orders awaiting payment.
           </p>
           <select
-            value={autoRemindHours}
+            value={canReminders ? autoRemindHours : 0}
+            disabled={!canReminders}
             onChange={(e) => setAutoRemindHours(Number(e.target.value))}
-            className="w-full sm:w-auto px-3 py-1.5 rounded-lg border border-gray-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs font-semibold"
+            className="w-full sm:w-auto px-3 py-1.5 rounded-lg border border-gray-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs font-semibold disabled:opacity-50"
           >
-            <option value={0}>Off (Manual follow-up only)</option>
+            <option value={0}>{canReminders ? "Off (Manual follow-up only)" : "Locked on Current Plan"}</option>
             <option value={2}>Remind after 2 hours</option>
             <option value={6}>Remind after 6 hours (Recommended)</option>
             <option value={12}>Remind after 12 hours</option>
@@ -303,13 +341,20 @@ export default function AutomationControlsCard({
 
         {/* 4. Chatbox Brand Color Customizer */}
         <div className="rounded-xl border border-gray-200 dark:border-slate-800 bg-gray-50/70 dark:bg-slate-800/40 p-3.5 space-y-2">
-          <div className="text-xs font-extrabold text-gray-900 dark:text-white">
-            Website Chatbox Accent Color
+          <div className="flex items-center gap-2 flex-wrap">
+            <span className="text-xs font-extrabold text-gray-900 dark:text-white">
+              Website Chatbox Accent Color
+            </span>
+            {!canBranding && (
+              <span className="px-2 py-0.5 rounded-full bg-amber-100 text-amber-900 text-[10px] font-black uppercase">
+                Upgrade Plan
+              </span>
+            )}
           </div>
           <p className="text-[11px] text-gray-500 dark:text-slate-400">
             Styles your embedded chat launcher button, header, and send icon to match your brand.
           </p>
-          <div className="flex flex-wrap items-center gap-2">
+          <div className={`flex flex-wrap items-center gap-2 ${!canBranding ? "opacity-50 pointer-events-none" : ""}`}>
             <input
               type="color"
               value={/^#[0-9a-fA-F]{6}$/.test(widgetBrandColor) ? widgetBrandColor : "#059669"}
@@ -370,7 +415,7 @@ export default function AutomationControlsCard({
             <div className="flex items-center gap-2">
               <button
                 type="button"
-                disabled={demands.length === 0}
+                disabled={!canExport || demands.length === 0}
                 onClick={() =>
                   setExportDataset({
                     title: "Customer Missed Demands",
@@ -389,20 +434,24 @@ export default function AutomationControlsCard({
                 }
                 className="px-2.5 py-1 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-[11px] font-bold cursor-pointer disabled:opacity-40"
               >
-                Export
+                {canExport ? "Export" : "Export (Locked)"}
               </button>
               <button
                 type="button"
                 onClick={() => void loadDemands()}
-                disabled={loadingDemands}
-                className="px-2.5 py-1 rounded-lg border border-gray-300 dark:border-slate-700 text-[11px] font-bold hover:bg-gray-50 dark:hover:bg-slate-800 cursor-pointer"
+                disabled={loadingDemands || !canMissedDemand}
+                className="px-2.5 py-1 rounded-lg border border-gray-300 dark:border-slate-700 text-[11px] font-bold hover:bg-gray-50 dark:hover:bg-slate-800 cursor-pointer disabled:opacity-50"
               >
                 {loadingDemands ? "Refreshing..." : "Refresh"}
               </button>
             </div>
           </div>
 
-          {demands.length === 0 ? (
+          {!canMissedDemand ? (
+            <div className="rounded-xl border border-amber-200 dark:border-amber-800/50 bg-amber-50/60 dark:bg-amber-950/20 p-4 text-center text-xs font-semibold text-amber-900 dark:text-amber-200">
+              Missed Demand tracking &amp; insights require upgrading your WhatsFlow Business plan.
+            </div>
+          ) : demands.length === 0 ? (
             <div className="rounded-xl border border-dashed border-gray-200 dark:border-slate-800 p-4 text-center text-xs text-gray-500 dark:text-slate-400">
               No unresolved missed demands right now.
             </div>

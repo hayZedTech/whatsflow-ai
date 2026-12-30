@@ -91,6 +91,9 @@ interface Business {
   partner_name?: string | null;
   is_partner_store?: boolean;
   admin_support_view?: boolean;
+  subscription_plan?: string | null;
+  subscription_plan_name?: string | null;
+  enabled_features?: Record<string, boolean>;
 }
 
 interface StaffMember {
@@ -3605,6 +3608,13 @@ export default function WhatsFlowDashboard() {
   const activeBiz = businesses.find((b) => b.id === selectedBizId);
   const isPartnerStore = Boolean(activeBiz?.is_partner_store || activeBiz?.external_store_id || activeBiz?.partner_slug);
   const partnerBrandName = activeBiz?.partner_name || "Business Platform";
+  const hasStoreFeature = useCallback(
+    (key: string) => {
+      if (!activeBiz?.enabled_features) return true;
+      return activeBiz.enabled_features[key] !== false;
+    },
+    [activeBiz]
+  );
 
   const filteredOrders = useMemo(() => {
     const q = orderSearch.trim().toLowerCase();
@@ -3729,6 +3739,11 @@ export default function WhatsFlowDashboard() {
                   <span className="hidden xl:inline-flex text-[10px] font-bold uppercase tracking-wide bg-emerald-50 dark:bg-emerald-500/20 text-emerald-700 dark:text-emerald-200 border border-emerald-200 dark:border-emerald-500/40 px-2 py-0.5 rounded-full whitespace-nowrap">
                     Multi-Tenant
                   </span>
+                  {activeBiz?.subscription_plan_name && (
+                    <span className="hidden lg:inline-flex text-[10px] font-extrabold bg-indigo-100 dark:bg-indigo-950/60 text-indigo-800 dark:text-indigo-200 border border-indigo-200 dark:border-indigo-700/50 px-2 py-0.5 rounded-full whitespace-nowrap">
+                      Plan: {activeBiz.subscription_plan_name}
+                    </span>
+                  )}
                 </div>
                 <p className="text-[11px] text-gray-500 dark:text-slate-200 whitespace-nowrap">WhatsApp &amp; Web Chatbox AI Hub</p>
               </div>
@@ -4839,9 +4854,9 @@ export default function WhatsFlowDashboard() {
                     {!isDemoSandbox && (
                       <button
                         type="button"
-                        disabled={messages.length === 0}
+                        disabled={!hasStoreFeature("feature_data_exports") || messages.length === 0}
                         onClick={() => {
-                          if (!messages.length) return;
+                          if (!messages.length || !hasStoreFeature("feature_data_exports")) return;
                           setExportDataset({
                             title: `Chat Transcript — ${customerPhone || "Customer"}`,
                             subtitle: activeBiz?.name || "WhatsFlow Store",
@@ -4857,9 +4872,9 @@ export default function WhatsFlowDashboard() {
                           });
                         }}
                         className="text-[11px] bg-white/15 hover:bg-white/25 text-white px-2.5 py-1.5 rounded-lg font-semibold cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed shrink-0 transition"
-                        title="Export this customer conversation"
+                        title={!hasStoreFeature("feature_data_exports") ? "Upgrade your WhatsFlow plan to export chat transcripts" : "Export this customer conversation"}
                       >
-                        Export Chat
+                        {hasStoreFeature("feature_data_exports") ? "Export Chat" : "Export (Locked)"}
                       </button>
                     )}
                     <button
@@ -5207,8 +5222,14 @@ export default function WhatsFlowDashboard() {
                             </button>
                             <button
                               type="button"
+                              disabled={!hasStoreFeature("feature_human_takeover")}
+                              title={
+                                !hasStoreFeature("feature_human_takeover")
+                                  ? "Human Takeover & Direct Store Reply requires upgrading your WhatsFlow plan"
+                                  : undefined
+                              }
                               onClick={() => {
-                                if (composerMode === "human_reply") return;
+                                if (!hasStoreFeature("feature_human_takeover") || composerMode === "human_reply") return;
                                 confirmAction({
                                   title: "Switch to Reply as Store?",
                                   message: `Messages sent in Reply as Store mode go directly to ${customerPhone || "this customer"} on WhatsApp as your business.`,
@@ -5221,12 +5242,14 @@ export default function WhatsFlowDashboard() {
                                   },
                                 });
                               }}
-                              className={`px-2.5 py-1.5 sm:py-1 rounded-md font-semibold cursor-pointer truncate ${
+                              className={`px-2.5 py-1.5 sm:py-1 rounded-md font-semibold cursor-pointer truncate disabled:opacity-40 disabled:cursor-not-allowed ${
                                 composerMode === "human_reply" ? "bg-gray-900 dark:bg-slate-700 text-white" : "text-gray-600 dark:text-slate-100"
                               }`}
                             >
-                              <span className="sm:hidden">Reply as Store</span>
-                              <span className="hidden sm:inline">Human Takeover (Reply as Store)</span>
+                              <span className="sm:hidden">{hasStoreFeature("feature_human_takeover") ? "Reply as Store" : "Takeover (Locked)"}</span>
+                              <span className="hidden sm:inline">
+                                {hasStoreFeature("feature_human_takeover") ? "Human Takeover (Reply as Store)" : "Human Takeover (Upgrade Plan)"}
+                              </span>
                             </button>
                           </div>
                         </div>
@@ -5310,10 +5333,12 @@ export default function WhatsFlowDashboard() {
                         ))}
                         <button
                           type="button"
+                          disabled={!hasStoreFeature("feature_chatbox_quick_replies")}
+                          title={!hasStoreFeature("feature_chatbox_quick_replies") ? "Editing custom quick replies requires a higher WhatsFlow plan" : undefined}
                           onClick={() => setEditingQuickReplies((v) => !v)}
-                          className="shrink-0 px-2.5 py-1 rounded-full border border-dashed border-gray-300 dark:border-slate-600 text-gray-500 dark:text-slate-300 hover:text-emerald-600 font-semibold cursor-pointer"
+                          className="shrink-0 px-2.5 py-1 rounded-full border border-dashed border-gray-300 dark:border-slate-600 text-gray-500 dark:text-slate-300 hover:text-emerald-600 font-semibold cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed"
                         >
-                          {editingQuickReplies ? "Done Editing" : "Edit Quick Replies"}
+                          {editingQuickReplies ? "Done Editing" : hasStoreFeature("feature_chatbox_quick_replies") ? "Edit Quick Replies" : "Quick Replies (Upgrade)"}
                         </button>
                       </div>
                       {editingQuickReplies && (
@@ -5402,12 +5427,14 @@ export default function WhatsFlowDashboard() {
                         <>
                           <label
                             title={
-                              composerMode === "human_reply"
+                              !hasStoreFeature("feature_visual_product_search")
+                                ? "Upgrade your WhatsFlow plan for product photo & file scanning"
+                                : composerMode === "human_reply"
                                 ? "Send image, PDF, or document directly to customer on WhatsApp"
                                 : "Attach image, PDF, or text file for AI to read"
                             }
                             className={`p-2.5 rounded-xl bg-white dark:bg-slate-800 border border-gray-300 dark:border-slate-700 text-gray-600 dark:text-slate-200 hover:text-emerald-600 dark:hover:text-emerald-300 transition shrink-0 ${
-                              !customerPhone || sendingChat
+                              !customerPhone || sendingChat || !hasStoreFeature("feature_visual_product_search")
                                 ? "opacity-40 pointer-events-none"
                                 : "cursor-pointer"
                             }`}
@@ -5418,7 +5445,7 @@ export default function WhatsFlowDashboard() {
                             <input
                               type="file"
                               accept=".png,.jpg,.jpeg,.webp,.pdf,.txt,.csv,.md"
-                              disabled={!customerPhone || sendingChat}
+                              disabled={!customerPhone || sendingChat || !hasStoreFeature("feature_visual_product_search")}
                               onChange={(e) => {
                                 const f = e.target.files?.[0] || null;
                                 e.target.value = "";
@@ -5429,9 +5456,9 @@ export default function WhatsFlowDashboard() {
                           </label>
                           <button
                             type="button"
-                            disabled={!customerPhone || sendingChat}
+                            disabled={!customerPhone || sendingChat || !hasStoreFeature("feature_voice_notes")}
                             onClick={startVoiceRecording}
-                            title="Record a voice note"
+                            title={!hasStoreFeature("feature_voice_notes") ? "Voice notes require upgrading your WhatsFlow plan" : "Record a voice note"}
                             aria-label="Record voice note"
                             className="p-2.5 rounded-xl bg-white dark:bg-slate-800 border border-gray-300 dark:border-slate-700 text-gray-600 dark:text-slate-200 hover:text-rose-600 dark:hover:text-rose-300 disabled:opacity-40 disabled:cursor-not-allowed cursor-pointer shrink-0 transition"
                           >
@@ -5527,10 +5554,11 @@ export default function WhatsFlowDashboard() {
                   <button
                     type="button"
                     onClick={handleOpenOrdersExport}
-                    disabled={filteredOrders.length === 0}
+                    disabled={!hasStoreFeature("feature_data_exports") || filteredOrders.length === 0}
+                    title={!hasStoreFeature("feature_data_exports") ? "Upgrade your WhatsFlow plan to export orders" : undefined}
                     className="px-3.5 py-2 text-xs font-semibold bg-emerald-600 hover:bg-emerald-700 text-white rounded-xl disabled:opacity-40 cursor-pointer"
                   >
-                    Export
+                    {hasStoreFeature("feature_data_exports") ? "Export" : "Export (Upgrade Plan)"}
                   </button>
                 </div>
               </div>
@@ -5806,7 +5834,13 @@ export default function WhatsFlowDashboard() {
               </p>
             </div>
 
-            <div className="grid md:grid-cols-2 gap-4 sm:gap-5">
+            {!hasStoreFeature("feature_catalog_manual") && (
+              <div className="rounded-2xl border border-amber-200 dark:border-amber-800/50 bg-amber-50/70 dark:bg-amber-950/25 p-4 text-xs font-semibold text-amber-900 dark:text-amber-200">
+                Manual PDF, Text &amp; Website Knowledge Uploads are locked on your current plan ({activeBiz?.subscription_plan_name || "Current Plan"}). Upgrade your Business plan via Super Admin to add or replace custom catalog sources.
+              </div>
+            )}
+
+            <div className={`grid md:grid-cols-2 gap-4 sm:gap-5 ${!hasStoreFeature("feature_catalog_manual") ? "opacity-50 pointer-events-none select-none" : ""}`}>
               <form
                 onSubmit={handleSaveCatalogText}
                 className="bg-white dark:bg-slate-900 rounded-2xl border border-gray-200 dark:border-slate-700/80 p-4 sm:p-5 shadow-2xs space-y-3.5"
@@ -5921,7 +5955,7 @@ export default function WhatsFlowDashboard() {
 
             <form
               onSubmit={handleImportCatalogUrl}
-              className="bg-white dark:bg-slate-900 rounded-2xl border border-gray-200 dark:border-slate-700/80 p-4 sm:p-5 shadow-2xs space-y-3"
+              className={`bg-white dark:bg-slate-900 rounded-2xl border border-gray-200 dark:border-slate-700/80 p-4 sm:p-5 shadow-2xs space-y-3 ${!hasStoreFeature("feature_catalog_manual") ? "opacity-50 pointer-events-none select-none" : ""}`}
             >
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <div>
@@ -5969,7 +6003,8 @@ export default function WhatsFlowDashboard() {
                   <SectionSyncBadge busy={(loadingBusinesses || loadingCatalog) && catalogSources.length > 0} label="Syncing sources..." />
                   <button
                     type="button"
-                    disabled={catalogSources.length === 0}
+                    disabled={!hasStoreFeature("feature_data_exports") || catalogSources.length === 0}
+                    title={!hasStoreFeature("feature_data_exports") ? "Upgrade your WhatsFlow plan to export catalog sources" : undefined}
                     onClick={() =>
                       setExportDataset({
                         title: `${activeBiz?.name || "Store"} — Knowledge Base Sources`,
@@ -5987,7 +6022,7 @@ export default function WhatsFlowDashboard() {
                     }
                     className="px-3 py-1.5 text-xs font-bold bg-emerald-600 hover:bg-emerald-700 text-white rounded-xl disabled:opacity-40 cursor-pointer"
                   >
-                    Export
+                    {hasStoreFeature("feature_data_exports") ? "Export" : "Export (Locked)"}
                   </button>
                 </div>
               </div>
@@ -6158,7 +6193,8 @@ export default function WhatsFlowDashboard() {
                 <div className="flex flex-wrap items-center gap-2">
                   <button
                     type="button"
-                    disabled={syncingLiveStaff}
+                    disabled={syncingLiveStaff || !hasStoreFeature("feature_live_api_plug") || !hasStoreFeature("feature_staff_roles")}
+                    title={!hasStoreFeature("feature_live_api_plug") ? "Live API Staff Sync requires a higher WhatsFlow plan" : undefined}
                     onClick={() => {
                       if (!staffBranchesUrlInput.trim() && !staffApiUrlInput.trim()) {
                         setShowStaffSyncBar(true);
@@ -6166,14 +6202,15 @@ export default function WhatsFlowDashboard() {
                       }
                       void handleSyncLiveFacilitiesAndStaff(false);
                     }}
-                    className="px-3.5 py-2 rounded-xl text-xs font-bold cursor-pointer bg-indigo-600 hover:bg-indigo-700 text-white disabled:opacity-60 transition"
+                    className="px-3.5 py-2 rounded-xl text-xs font-bold cursor-pointer bg-indigo-600 hover:bg-indigo-700 text-white disabled:opacity-50 transition"
                   >
                     <ButtonLoader busy={syncingLiveStaff} busyText="Syncing..." idleText="Sync Facilities & Staff" />
                   </button>
                   <button
                     type="button"
+                    disabled={!hasStoreFeature("feature_live_api_plug") || !hasStoreFeature("feature_staff_roles")}
                     onClick={() => setShowStaffSyncBar((v) => !v)}
-                    className={`px-3.5 py-2 rounded-xl text-xs font-bold cursor-pointer border transition ${
+                    className={`px-3.5 py-2 rounded-xl text-xs font-bold cursor-pointer border transition disabled:opacity-50 ${
                       showStaffSyncBar
                         ? "bg-indigo-50 dark:bg-indigo-950/60 text-indigo-700 dark:text-indigo-200 border-indigo-300 dark:border-indigo-500/60"
                         : "bg-gray-50 dark:bg-slate-800 text-gray-800 dark:text-white border-gray-200 dark:border-slate-700 hover:bg-gray-100 dark:hover:bg-slate-700"
@@ -6183,6 +6220,8 @@ export default function WhatsFlowDashboard() {
                   </button>
                   <button
                     type="button"
+                    disabled={!hasStoreFeature("feature_staff_roles")}
+                    title={!hasStoreFeature("feature_staff_roles") ? "Staff Management & Role Permissions require a higher WhatsFlow plan" : undefined}
                     onClick={() => {
                       setEditingStaffId(null);
                       setEditStaffFacilityAnchor(null);
@@ -6192,18 +6231,19 @@ export default function WhatsFlowDashboard() {
                       setStaffRoleInput("cashier");
                       setStaffPanelMode(staffPanelMode === "add" ? "list" : "add");
                     }}
-                    className={`px-3.5 py-2 rounded-xl text-xs font-bold cursor-pointer transition ${
+                    className={`px-3.5 py-2 rounded-xl text-xs font-bold cursor-pointer transition disabled:opacity-50 ${
                       staffPanelMode === "add"
                         ? "bg-emerald-700 text-white"
                         : "bg-emerald-600 hover:bg-emerald-700 text-white"
                     }`}
                   >
-                    + Add New Staff
+                    {hasStoreFeature("feature_staff_roles") ? "+ Add New Staff" : "Add Staff (Upgrade Plan)"}
                   </button>
                   <button
                     type="button"
+                    disabled={!hasStoreFeature("feature_staff_roles")}
                     onClick={() => setStaffPanelMode(staffPanelMode === "roles" ? "list" : "roles")}
-                    className={`px-3.5 py-2 rounded-xl text-xs font-bold cursor-pointer border transition ${
+                    className={`px-3.5 py-2 rounded-xl text-xs font-bold cursor-pointer border transition disabled:opacity-50 ${
                       staffPanelMode === "roles"
                         ? "bg-sky-600 text-white border-sky-600"
                         : "bg-gray-50 dark:bg-slate-800 text-gray-800 dark:text-white border-gray-200 dark:border-slate-700 hover:bg-gray-100 dark:hover:bg-slate-700"
@@ -7025,6 +7065,11 @@ export default function WhatsFlowDashboard() {
               )}
 
               {!isDemoSandbox && selectedBizId > 0 && (
+                !hasStoreFeature("feature_store_otp_linking") ? (
+                  <div className="rounded-2xl border border-amber-200 dark:border-amber-800/50 bg-amber-50/60 dark:bg-amber-950/20 p-4 text-xs font-semibold text-amber-900 dark:text-amber-200">
+                    Store Verification OTP Linking across emails &amp; Business accounts is available on higher WhatsFlow plans ({activeBiz?.subscription_plan_name || "Current Plan"}).
+                  </div>
+                ) : (
                 <div className="rounded-2xl border border-indigo-200 dark:border-indigo-500/40 bg-indigo-50/50 dark:bg-indigo-950/20 p-4 space-y-3">
                   <div className="flex flex-wrap items-center justify-between gap-2">
                     <div>
@@ -7098,6 +7143,7 @@ export default function WhatsFlowDashboard() {
                     </button>
                   </div>
                 </div>
+                )
               )}
 
               {(liveFacilities.length > 0 || staffList.some((s) => (s.branch_name || "").trim() !== "")) && (() => {
@@ -7207,7 +7253,8 @@ export default function WhatsFlowDashboard() {
                     <SectionSyncBadge busy={(loadingBusinesses || loadingStaff) && staffList.length > 0} label="Syncing staff..." />
                     <button
                       type="button"
-                      disabled={filteredStaff.length === 0}
+                      disabled={!hasStoreFeature("feature_data_exports") || filteredStaff.length === 0}
+                      title={!hasStoreFeature("feature_data_exports") ? "Upgrade your WhatsFlow plan to export staff" : undefined}
                       onClick={() =>
                         setExportDataset({
                           title: `${activeBiz?.name || "Store"} — Registered Staff`,
@@ -7225,7 +7272,7 @@ export default function WhatsFlowDashboard() {
                       }
                       className="px-3 py-1.5 text-xs font-bold bg-emerald-600 hover:bg-emerald-700 text-white rounded-xl disabled:opacity-40 cursor-pointer"
                     >
-                      Export
+                      {hasStoreFeature("feature_data_exports") ? "Export" : "Export (Locked)"}
                     </button>
                   </div>
                 </div>
@@ -7534,11 +7581,14 @@ export default function WhatsFlowDashboard() {
                 )}
 
                 <div>
-                  <label className="block text-xs font-semibold text-gray-700 dark:text-slate-100 mb-1">AI Sales Tone</label>
+                  <label className="block text-xs font-semibold text-gray-700 dark:text-slate-100 mb-1">
+                    AI Sales Tone {!hasStoreFeature("feature_ai_tone_controls") && <span className="text-amber-700 font-bold">(Upgrade Plan)</span>}
+                  </label>
                   <select
                     value={settingsTone}
+                    disabled={!hasStoreFeature("feature_ai_tone_controls")}
                     onChange={(e) => setSettingsTone(e.target.value as AiTone)}
-                    className="w-full bg-gray-50 dark:bg-slate-800 border border-gray-300 dark:border-slate-700 text-gray-900 dark:text-white placeholder-gray-400 dark:placeholder-slate-300 rounded-xl px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-emerald-500"
+                    className="w-full bg-gray-50 dark:bg-slate-800 border border-gray-300 dark:border-slate-700 text-gray-900 dark:text-white placeholder-gray-400 dark:placeholder-slate-300 rounded-xl px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-emerald-500 disabled:opacity-50"
                   >
                     <option value="playful">Funny &amp; Playful (Witty &amp; Light)</option>
                     <option value="informal">Casual &amp; Informal (Relaxed Chat)</option>
@@ -7633,9 +7683,15 @@ export default function WhatsFlowDashboard() {
                     className="w-full bg-gray-50 dark:bg-slate-800 border border-gray-300 dark:border-slate-700 text-gray-900 dark:text-white rounded-xl px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-emerald-500"
                   >
                     <option value="bank_transfer">Direct Bank Transfer (No Gateway Needed)</option>
-                    <option value="paystack">Paystack Checkout Link + Auto-Paid Webhook</option>
-                    <option value="flutterwave">Flutterwave Checkout Link + Auto-Paid Webhook</option>
-                    <option value="paystack_and_transfer">Paystack Link + Bank Transfer Fallback</option>
+                    <option value="paystack" disabled={!hasStoreFeature("feature_payment_gateways")}>
+                      {hasStoreFeature("feature_payment_gateways") ? "Paystack Checkout Link + Auto-Paid Webhook" : "Paystack Checkout (Upgrade Plan)"}
+                    </option>
+                    <option value="flutterwave" disabled={!hasStoreFeature("feature_payment_gateways")}>
+                      {hasStoreFeature("feature_payment_gateways") ? "Flutterwave Checkout Link + Auto-Paid Webhook" : "Flutterwave Checkout (Upgrade Plan)"}
+                    </option>
+                    <option value="paystack_and_transfer" disabled={!hasStoreFeature("feature_payment_gateways")}>
+                      {hasStoreFeature("feature_payment_gateways") ? "Paystack Link + Bank Transfer Fallback" : "Paystack + Transfer (Upgrade Plan)"}
+                    </option>
                     <option value="cash_on_delivery">Pay on Delivery (Cash / POS)</option>
                   </select>
                 </div>
@@ -7815,13 +7871,22 @@ export default function WhatsFlowDashboard() {
               <details className="rounded-xl border border-gray-200 dark:border-slate-700/80 bg-gray-50/70 dark:bg-slate-800/50 p-3.5">
                 <summary className="cursor-pointer text-xs font-bold text-gray-700 dark:text-slate-200 flex items-center justify-between">
                   <span>Live Database API (Any Tables: {settingsLiveSources.length})</span>
-                  {settingsLiveSources.length > 0 && (
+                  {!hasStoreFeature("feature_live_api_plug") ? (
+                    <span className="text-[10px] font-black uppercase px-2 py-0.5 rounded-full bg-amber-100 text-amber-900">
+                      Upgrade Plan
+                    </span>
+                  ) : settingsLiveSources.length > 0 && (
                     <span className="text-[10px] font-bold uppercase px-2 py-0.5 rounded-full bg-emerald-100 dark:bg-emerald-500/20 text-emerald-700 dark:text-emerald-200 border border-emerald-200 dark:border-emerald-500/40">
                       Linked
                     </span>
                   )}
                 </summary>
-                <div className="mt-3 space-y-2.5">
+                <div className={`mt-3 space-y-2.5 ${!hasStoreFeature("feature_live_api_plug") ? "opacity-50 pointer-events-none select-none" : ""}`}>
+                  {!hasStoreFeature("feature_live_api_plug") && (
+                    <div className="rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-[11px] font-bold text-amber-900">
+                      Live Database API connectors require upgrading your WhatsFlow Business plan.
+                    </div>
+                  )}
                   <p className="text-[11px] text-gray-500 dark:text-slate-300">
                     Connect any database table endpoints for this business (e.g. products, sales, services, bookings, rooms) so the AI fetches live records directly.
                   </p>
@@ -8154,7 +8219,11 @@ export default function WhatsFlowDashboard() {
               <details className="rounded-xl border border-sky-200 dark:border-sky-500/40 bg-sky-50/40 dark:bg-slate-800/50 p-3.5">
                 <summary className="cursor-pointer text-xs font-bold text-sky-900 dark:text-sky-200 flex items-center justify-between">
                   <span>Website Chatbox Embed (Floating AI + Chat on WhatsApp Widget)</span>
-                  {activeBiz?.widget_key && (
+                  {!hasStoreFeature("feature_web_chatbox") ? (
+                    <span className="text-[10px] font-black uppercase px-2 py-0.5 rounded-full bg-amber-100 text-amber-900">
+                      Upgrade Plan
+                    </span>
+                  ) : activeBiz?.widget_key && (
                     <span className="text-[10px] font-bold uppercase px-2 py-0.5 rounded-full bg-sky-100 dark:bg-sky-500/20 text-sky-700 dark:text-sky-200 border border-sky-200 dark:border-sky-500/40">
                       Active
                     </span>
@@ -8163,15 +8232,17 @@ export default function WhatsFlowDashboard() {
                 <div className="mt-3 space-y-2.5">
                   <div className="flex flex-wrap items-center justify-between gap-2">
                     <p className="text-[11px] text-gray-600 dark:text-slate-300 max-w-xl">
-                      {activeBiz?.external_store_id
+                      {!hasStoreFeature("feature_web_chatbox")
+                        ? `Your current plan (${activeBiz?.subscription_plan_name || "Current Plan"}) does not include the embeddable Website Chatbox Widget.`
+                        : activeBiz?.external_store_id
                         ? `Put a floating AI assistant with a direct Chat on WhatsApp button (#${activeBiz?.store_code || "CODE"}) on your website.`
                         : "Put a floating AI assistant on your website (WordPress, Shopify, React, HTML). Connect your Business WhatsApp Number below to activate Chat on WhatsApp."}
                     </p>
                     <button
                       type="button"
-                      disabled={togglingWidget}
+                      disabled={togglingWidget || !hasStoreFeature("feature_web_chatbox")}
                       onClick={() => void handleTogglePublicWidget()}
-                      className={`px-3.5 py-1.5 rounded-xl text-xs font-bold border transition cursor-pointer disabled:opacity-60 ${
+                      className={`px-3.5 py-1.5 rounded-xl text-xs font-bold border transition cursor-pointer disabled:opacity-50 ${
                         activeBiz?.widget_key
                           ? "bg-rose-50 dark:bg-rose-950/50 text-rose-700 dark:text-rose-200 border-rose-200 dark:border-rose-500/40"
                           : "bg-sky-600 text-white border-sky-600 hover:bg-sky-700"
@@ -8180,7 +8251,7 @@ export default function WhatsFlowDashboard() {
                       <ButtonLoader
                         busy={togglingWidget}
                         busyText="Updating..."
-                        idleText={activeBiz?.widget_key ? "Disable Website Widget" : "Enable Website Widget"}
+                        idleText={!hasStoreFeature("feature_web_chatbox") ? "Locked (Upgrade Plan)" : activeBiz?.widget_key ? "Disable Website Widget" : "Enable Website Widget"}
                       />
                     </button>
                   </div>
@@ -8417,6 +8488,7 @@ export default function WhatsFlowDashboard() {
                   digestNowUrl={`/api/v1/businesses/${selectedBizId}/digest/send-now`}
                   missedDemandsUrl={`/api/v1/businesses/${selectedBizId}/missed-demands`}
                   resolveDemandUrlBase={`/api/v1/businesses/${selectedBizId}/missed-demands`}
+                  enabledFeatures={activeBiz?.enabled_features}
                 />
               </div>
             )}
@@ -8465,12 +8537,22 @@ export default function WhatsFlowDashboard() {
               onTryDemo={() => setActiveTab("chat")}
               onUnlock={() => setShowUnlockModal(true)}
             />
+          ) : !hasStoreFeature("feature_message_logs") ? (
+            <div className="bg-white dark:bg-slate-900 rounded-2xl border border-amber-200 dark:border-amber-800/50 p-6 text-center space-y-2">
+              <div className="text-sm font-extrabold text-amber-900 dark:text-amber-200">
+                Message Log Requires Plan Upgrade
+              </div>
+              <p className="text-xs text-gray-600 dark:text-slate-300 max-w-md mx-auto">
+                Your current WhatsFlow plan ({activeBiz?.subscription_plan_name || "Current Plan"}) does not include the full Store Message Log &amp; Escalation history.
+              </p>
+            </div>
           ) : (
             <MessageLogPanel
               listUrl={`/api/v1/businesses/${selectedBizId}/message-logs`}
               deleteUrl={`/api/v1/businesses/${selectedBizId}/message-logs/delete`}
               title={`${activeBiz?.name || "Store"} Message Log`}
               subtitle="Review incoming WhatsApp messages and Web Chatbox inquiries for this store by day."
+              canExport={hasStoreFeature("feature_data_exports")}
             />
           ))}
         </>

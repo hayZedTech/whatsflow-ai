@@ -4005,7 +4005,7 @@ export default function SuperAdminPage() {
                 />
                 <span>Allow AI assistant &amp; Help Center to share Developer Name publicly</span>
               </label>
-              <div>
+              <div className="flex flex-wrap items-center gap-2">
                 <button
                   type="submit"
                   disabled={savingBot}
@@ -4013,6 +4013,34 @@ export default function SuperAdminPage() {
                 >
                   <ButtonLoader busy={savingBot} busyText="Saving..." idleText="Save Platform AI" />
                 </button>
+                {!(platformBot.partner_slug || "").trim() && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setBotName("WhatsFlow Platform AI");
+                      setBotAssistant("WhatsFlow AI");
+                      setBotWelcome(
+                        "Hello! Welcome to WhatsFlow AI. Ask me how our WhatsApp & Web Chatbox AI works, how to set up your business or store, or how to get started."
+                      );
+                      setBotSummary(
+                        "WhatsFlow AI is a 4-tier multi-tenant SaaS platform combining Meta WhatsApp Cloud API automation and an embeddable Website Chatbox Widget (<script src='.../embed/widget.js'>) for businesses and multi-branch stores. Supports live REST/webhook catalog syncing, PDF/text Hybrid RAG knowledge bases, product photo search, playable voice notes with transcription, OTP store linking vaults & SSO, Paystack/Flutterwave/Bank Transfer checkout, self-teaching AI memory with rollback, and PDF/Excel/CSV exports."
+                      );
+                      setFaqFilename("whatsflow_complete_guide.txt");
+                      setFaqText(
+                        [
+                          "WHAT IS WHATSFLOW AI: WhatsFlow AI is a multi-tenant AI customer support and sales automation platform built to serve businesses across Meta WhatsApp Cloud API and an embeddable Website Chatbox Widget.",
+                          "ONBOARDING & GETTING STARTED: 1) Create an account with Full Name, Email, required WhatsApp Phone Number (which links your stores & businesses on WhatsApp), and Password. 2) Confirm your email address and await Admin approval. 3) Register your Business under the Business Portal (and connect live API/webhook catalog feeds or embed your widget key) or manage individual Store workspaces and link stores safely via #Code + 6-digit OTP.",
+                          "LIVE CAPABILITIES: Multimodal product image search (JPG, PNG, WebP, JFIF, HEIC), playable voice notes & speech transcription, real-time SSE dashboard Inbox, human agent takeover, Paystack/Flutterwave/Bank Transfer/Pay on Delivery order capture, missed-demand tracking, Cloudinary media cleanup, self-teaching Admin AI memory with Previous vs Latest rollback, and PDF/Excel/CSV exports.",
+                          "SUPPORT & CUSTOM BUILDS: Need help configuring your business or building a custom integration? Use Contact Support on the login screen (WhatsApp or Support Form) or drop your WhatsApp/email here to reach our team."
+                        ].join("\n\n")
+                      );
+                      setNotice("Loaded built-in WhatsFlow product guide into the fields below. Review and click Save Platform AI / Save & Index Knowledge.");
+                    }}
+                    className="px-3.5 py-2 rounded-xl border border-indigo-200 dark:border-indigo-500/40 bg-indigo-50/70 dark:bg-indigo-950/40 text-indigo-700 dark:text-indigo-200 text-xs font-extrabold hover:bg-indigo-100 dark:hover:bg-indigo-900/50 cursor-pointer"
+                  >
+                    Load Built-in WhatsFlow Guide
+                  </button>
+                )}
               </div>
             </form>
 

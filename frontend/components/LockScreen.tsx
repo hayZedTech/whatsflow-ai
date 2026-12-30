@@ -1,7 +1,7 @@
 "use client";
 
 import React, { useEffect, useRef, useState } from "react";
-import { apiFetch, AuthStatus, setOwnerToken } from "../lib/auth";
+import { API_BASE, apiFetch, AuthStatus, setOwnerToken } from "../lib/auth";
 import PasswordInput from "./PasswordInput";
 import PhoneInput from "./PhoneInput";
 import { emitPopupAlert, emitToastAlert } from "./AlertSystem";
@@ -34,6 +34,100 @@ export default function LockScreen({ isModal = false, onUnlocked, onCloseModal, 
     email: "",
     verified: false,
   });
+  const [fetchedAuthStatus, setFetchedAuthStatus] = useState<AuthStatus | null>(null);
+  const [showSupportModal, setShowSupportModal] = useState(false);
+  const [supportStep, setSupportStep] = useState<"choose" | "email">("choose");
+  const [suppName, setSuppName] = useState("");
+  const [suppEmail, setSuppEmail] = useState("");
+  const [suppPhone, setSuppPhone] = useState("");
+  const [suppTopic, setSuppTopic] = useState<"login_help" | "signup_help" | "verification_email" | "general">("login_help");
+  const [suppMessage, setSuppMessage] = useState("");
+  const [sendingSupport, setSendingSupport] = useState(false);
+
+  const effectiveAuthStatus = authStatus ?? fetchedAuthStatus;
+  const platInfo = effectiveAuthStatus?.platform_info;
+  const supportWhatsAppRaw =
+    platInfo?.support_whatsapp || effectiveAuthStatus?.admin_whatsapp_number || "";
+  const supportWhatsAppDigits = supportWhatsAppRaw.replace(/\D/g, "");
+  const supportEmailAddr = platInfo?.support_email || "";
+  const platformWidgetKey = platInfo?.platform_widget_key || "";
+
+  useEffect(() => {
+    if (authStatus?.platform_info?.platform_widget_key) return;
+    let cancelled = false;
+    apiFetch("/api/v1/auth/status")
+      .then((res) => (res.ok ? res.json() : null))
+      .then((data: AuthStatus | null) => {
+        if (!cancelled && data) setFetchedAuthStatus(data);
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, [authStatus?.platform_info?.platform_widget_key]);
+
+  useEffect(() => {
+    if (isModal || !platformWidgetKey || typeof document === "undefined") return;
+    const prev = document.getElementById("wf-login-widget-script");
+    if (prev) prev.remove();
+    const wObj = window as unknown as { __wfDestroyWidget?: () => void };
+    if (typeof wObj.__wfDestroyWidget === "function") {
+      wObj.__wfDestroyWidget();
+    }
+    const script = document.createElement("script");
+    script.id = "wf-login-widget-script";
+    script.src = `${API_BASE}/embed/widget.js`;
+    script.setAttribute("data-key", platformWidgetKey);
+    script.setAttribute("data-api", API_BASE);
+    if (supportWhatsAppDigits) {
+      script.setAttribute("data-wa", supportWhatsAppDigits);
+    }
+    script.async = true;
+    document.body.appendChild(script);
+    return () => {
+      script.remove();
+      const wClean = window as unknown as { __wfDestroyWidget?: () => void };
+      if (typeof wClean.__wfDestroyWidget === "function") {
+        wClean.__wfDestroyWidget();
+      }
+    };
+  }, [isModal, platformWidgetKey, supportWhatsAppDigits]);
+
+  async function handleSubmitSupport(e: React.FormEvent) {
+    e.preventDefault();
+    setSendingSupport(true);
+    try {
+      const res = await apiFetch("/api/v1/public/support", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          name: suppName.trim() || fullName.trim() || "WhatsFlow Visitor",
+          email: suppEmail.trim() || email.trim(),
+          phone: suppPhone.trim() || phone.trim(),
+          topic: suppTopic,
+          message: suppMessage.trim(),
+        }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(data.detail || "Could not send support message.");
+      setShowSupportModal(false);
+      setSupportStep("choose");
+      setSuppMessage("");
+      emitToastAlert({
+        variant: "success",
+        title: "Support Message Sent",
+        message: data.message || "Our support team received your message and will reply shortly.",
+      });
+    } catch (err) {
+      emitPopupAlert({
+        variant: "error",
+        title: "Support Request Failed",
+        message: err instanceof Error ? err.message : "Could not send your support request.",
+      });
+    } finally {
+      setSendingSupport(false);
+    }
+  }
 
   useEffect(() => {
     if (!error) return;
@@ -289,7 +383,11 @@ export default function LockScreen({ isModal = false, onUnlocked, onCloseModal, 
               WhatsFlow AI
             </h2>
             <p className="text-xs text-gray-500 dark:text-slate-300 mt-0.5">
-              Sign in to manage your WhatsApp AI assistant, catalog &amp; orders
+              {view === "signup"
+                ? "Create an account to launch your WhatsApp AI & Web Chatbox"
+                : view === "forgot" || view === "reset"
+                ? "Recover access to your WhatsFlow AI workspace"
+                : "Sign in to manage your WhatsApp AI, Web Chatbox, catalogs & orders"}
             </p>
           </div>
         </div>
@@ -511,7 +609,7 @@ export default function LockScreen({ isModal = false, onUnlocked, onCloseModal, 
         )}
       </form>
 
-      {authStatus?.has_super_admin === false && view !== "bootstrap" && (
+      {effectiveAuthStatus?.has_super_admin === false && view !== "bootstrap" && (
         <div className="pt-2 border-t border-gray-100 dark:border-slate-800 text-center">
           <button
             type="button"
@@ -522,8 +620,199 @@ export default function LockScreen({ isModal = false, onUnlocked, onCloseModal, 
           </button>
         </div>
       )}
+
+      <div className="pt-2 border-t border-gray-100 dark:border-slate-800 flex items-center justify-between gap-2 text-[11px]">
+        <span className="text-gray-500 dark:text-slate-400">Unable to sign in or sign up?</span>
+        <button
+          type="button"
+          onClick={() => {
+            setSupportStep("choose");
+            setSuppEmail((prev) => prev || email.trim());
+            setSuppName((prev) => prev || fullName.trim());
+            setSuppPhone((prev) => prev || phone.trim());
+            setSuppTopic(view === "signup" ? "signup_help" : "login_help");
+            setShowSupportModal(true);
+          }}
+          className="font-bold text-emerald-700 dark:text-emerald-300 hover:underline cursor-pointer"
+        >
+          Contact Support
+        </button>
+      </div>
     </div>
   );
+
+  const waSupportHref = supportWhatsAppDigits
+    ? `https://wa.me/${supportWhatsAppDigits}?text=${encodeURIComponent(
+        `Hello WhatsFlow Support, I need help with ${
+          view === "signup" ? "signing up" : "signing in"
+        }${email.trim() ? ` (${email.trim()})` : ""}.`
+      )}`
+    : "";
+
+  const supportModal = showSupportModal ? (
+    <div className="fixed inset-0 z-50 bg-slate-950/70 backdrop-blur-xs flex items-center justify-center p-4">
+      <div className="w-full max-w-md bg-white dark:bg-slate-900 rounded-3xl border border-gray-200 dark:border-slate-700 shadow-2xl p-6 space-y-4">
+        <div className="flex items-start justify-between gap-3">
+          <div>
+            <h3 className="text-base font-extrabold text-gray-900 dark:text-white">Contact WhatsFlow Support</h3>
+            <p className="text-xs text-gray-500 dark:text-slate-300 mt-0.5">
+              Choose how you&apos;d like to reach us for login, sign-up, or account help.
+            </p>
+          </div>
+          <button
+            type="button"
+            onClick={() => setShowSupportModal(false)}
+            className="text-gray-400 hover:text-gray-700 dark:hover:text-white text-lg font-bold px-2 cursor-pointer"
+            aria-label="Close support dialog"
+          >
+            &times;
+          </button>
+        </div>
+
+        {supportStep === "choose" ? (
+          <div className="space-y-2.5">
+            {waSupportHref ? (
+              <a
+                href={waSupportHref}
+                target="_blank"
+                rel="noopener noreferrer"
+                onClick={() => setShowSupportModal(false)}
+                className="w-full flex items-center justify-between gap-3 rounded-2xl border border-emerald-200 dark:border-emerald-500/40 bg-emerald-50 dark:bg-emerald-950/40 hover:bg-emerald-100/80 dark:hover:bg-emerald-900/50 p-3.5 text-left transition-colors"
+              >
+                <div>
+                  <div className="text-xs font-extrabold text-emerald-900 dark:text-emerald-200">
+                    Message on WhatsApp
+                  </div>
+                  <div className="text-[11px] text-emerald-700 dark:text-emerald-300 mt-0.5">
+                    Chat directly with support on WhatsApp for fast help
+                  </div>
+                </div>
+                <span className="text-xs font-extrabold text-emerald-700 dark:text-emerald-300 shrink-0">
+                  Open &rarr;
+                </span>
+              </a>
+            ) : (
+              <div className="rounded-2xl border border-gray-200 dark:border-slate-700 bg-gray-50 dark:bg-slate-800/60 p-3.5 text-[11px] text-gray-500 dark:text-slate-400">
+                Direct WhatsApp support number is not configured yet — send an email message below and our team will respond promptly.
+              </div>
+            )}
+
+            <button
+              type="button"
+              onClick={() => setSupportStep("email")}
+              className="w-full flex items-center justify-between gap-3 rounded-2xl border border-indigo-200 dark:border-indigo-500/40 bg-indigo-50/80 dark:bg-indigo-950/40 hover:bg-indigo-100/80 dark:hover:bg-indigo-900/50 p-3.5 text-left cursor-pointer transition-colors"
+            >
+              <div>
+                <div className="text-xs font-extrabold text-indigo-900 dark:text-indigo-200">
+                  Send Support Email / Message
+                </div>
+                <div className="text-[11px] text-indigo-700 dark:text-indigo-300 mt-0.5">
+                  Send your issue straight to our support inbox{supportEmailAddr ? ` (${supportEmailAddr})` : ""}
+                </div>
+              </div>
+              <span className="text-xs font-extrabold text-indigo-700 dark:text-indigo-300 shrink-0">
+                Write &rarr;
+              </span>
+            </button>
+
+            {supportEmailAddr && (
+              <div className="text-center pt-1">
+                <a
+                  href={`mailto:${encodeURIComponent(supportEmailAddr)}?subject=${encodeURIComponent("WhatsFlow Support Request")}`}
+                  className="text-[11px] font-bold text-gray-500 dark:text-slate-400 hover:underline"
+                >
+                  Or open your default mail app ({supportEmailAddr})
+                </a>
+              </div>
+            )}
+          </div>
+        ) : (
+          <form onSubmit={handleSubmitSupport} className="space-y-3">
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+              <div>
+                <label className="block text-[11px] font-bold text-gray-700 dark:text-slate-200 mb-1">Your Name *</label>
+                <input
+                  type="text"
+                  required
+                  minLength={2}
+                  value={suppName}
+                  onChange={(e) => setSuppName(e.target.value)}
+                  placeholder="Full name"
+                  className="w-full bg-gray-50 dark:bg-slate-800 border border-gray-300 dark:border-slate-700 text-gray-900 dark:text-white rounded-xl px-3 py-2 text-xs"
+                />
+              </div>
+              <div>
+                <label className="block text-[11px] font-bold text-gray-700 dark:text-slate-200 mb-1">Email Address *</label>
+                <input
+                  type="email"
+                  required
+                  value={suppEmail}
+                  onChange={(e) => setSuppEmail(e.target.value)}
+                  placeholder="you@example.com"
+                  className="w-full bg-gray-50 dark:bg-slate-800 border border-gray-300 dark:border-slate-700 text-gray-900 dark:text-white rounded-xl px-3 py-2 text-xs"
+                />
+              </div>
+            </div>
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+              <div>
+                <label className="block text-[11px] font-bold text-gray-700 dark:text-slate-200 mb-1">Phone / WhatsApp (Optional)</label>
+                <input
+                  type="text"
+                  value={suppPhone}
+                  onChange={(e) => setSuppPhone(e.target.value)}
+                  placeholder="+23480..."
+                  className="w-full bg-gray-50 dark:bg-slate-800 border border-gray-300 dark:border-slate-700 text-gray-900 dark:text-white rounded-xl px-3 py-2 text-xs"
+                />
+              </div>
+              <div>
+                <label className="block text-[11px] font-bold text-gray-700 dark:text-slate-200 mb-1">Issue Type</label>
+                <select
+                  value={suppTopic}
+                  onChange={(e) =>
+                    setSuppTopic(e.target.value as "login_help" | "signup_help" | "verification_email" | "general")
+                  }
+                  className="w-full bg-gray-50 dark:bg-slate-800 border border-gray-300 dark:border-slate-700 text-gray-900 dark:text-white rounded-xl px-3 py-2 text-xs"
+                >
+                  <option value="login_help">Can&apos;t Sign In</option>
+                  <option value="signup_help">Sign Up / Approval Help</option>
+                  <option value="verification_email">Verification Email Issue</option>
+                  <option value="general">General Question</option>
+                </select>
+              </div>
+            </div>
+            <div>
+              <label className="block text-[11px] font-bold text-gray-700 dark:text-slate-200 mb-1">Message *</label>
+              <textarea
+                rows={3}
+                required
+                minLength={5}
+                value={suppMessage}
+                onChange={(e) => setSuppMessage(e.target.value)}
+                placeholder="Briefly describe the issue you ran into..."
+                className="w-full bg-gray-50 dark:bg-slate-800 border border-gray-300 dark:border-slate-700 text-gray-900 dark:text-white rounded-xl px-3 py-2 text-xs"
+              />
+            </div>
+            <div className="flex items-center justify-between gap-2 pt-1">
+              <button
+                type="button"
+                onClick={() => setSupportStep("choose")}
+                className="text-xs font-bold text-gray-500 hover:text-gray-800 dark:text-slate-300 cursor-pointer"
+              >
+                &larr; Back
+              </button>
+              <button
+                type="submit"
+                disabled={sendingSupport}
+                className="px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-extrabold cursor-pointer disabled:opacity-60"
+              >
+                <ButtonLoader busy={sendingSupport} busyText="Sending..." idleText="Send Support Message" />
+              </button>
+            </div>
+          </form>
+        )}
+      </div>
+    </div>
+  ) : null;
 
   const reviewModal = underReviewModal.open ? (
     <div className="fixed inset-0 z-50 bg-slate-950/75 backdrop-blur-xs flex items-center justify-center p-4">
@@ -553,6 +842,7 @@ export default function LockScreen({ isModal = false, onUnlocked, onCloseModal, 
           {card}
         </div>
         {reviewModal}
+        {supportModal}
       </>
     );
   }
@@ -561,6 +851,7 @@ export default function LockScreen({ isModal = false, onUnlocked, onCloseModal, 
     <div className="min-h-screen bg-gradient-to-br from-slate-50 via-emerald-50/30 to-slate-100 dark:from-slate-950 dark:via-slate-900 dark:to-slate-950 flex flex-col items-center justify-center p-4">
       {card}
       {reviewModal}
+      {supportModal}
     </div>
   );
 }

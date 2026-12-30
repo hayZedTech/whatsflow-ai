@@ -6146,3 +6146,141 @@ def test_global_whatsapp_teach_permission_timeout_and_bg_fallback():
         assert mock_send.called
         assert not mock_save.called
 
+
+def test_public_login_support_submission_and_admin_help_visibility():
+    from fastapi.testclient import TestClient
+    import api as api_mod
+    from api import app
+
+    client = TestClient(app)
+
+    # 1. Invalid email fails cleanly with 400
+    bad = client.post(
+        "/api/v1/public/support",
+        json={
+            "name": "Ada Visitor",
+            "email": "not-an-email",
+            "topic": "login_help",
+            "message": "Unable to sign into my store account",
+        },
+    )
+    assert bad.status_code == 400
+
+    # 2. Valid public support submission stores contact fields & notifies admins
+    executed_sql = []
+
+    class _SuppCursor:
+        def __init__(self):
+            self._rows = []
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return False
+
+        def execute(self, sql, params=None):
+            s = str(sql)
+            executed_sql.append((s, params))
+            if "FROM whatsflow_businesses" in s:
+                self._rows = [(138, "2348072178062", "2348072178062")]
+            elif "INSERT INTO whatsflow_setup_requests" in s:
+                self._rows = [(701, None)]
+            else:
+                self._rows = []
+
+        def fetchone(self):
+            return self._rows[0] if self._rows else None
+
+    class _SuppConn:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return False
+
+        def cursor(self):
+            return _SuppCursor()
+
+    with patch("api.ensure_schema_updates"), \
+         patch("api.get_conn", return_value=_SuppConn()), \
+         patch("api._notify_admins") as mock_notify, \
+         patch("api.auth.check_public_widget_rate_limit"):
+        ok = client.post(
+            "/api/v1/public/support",
+            json={
+                "name": "Ada Visitor",
+                "email": "ada@example.com",
+                "phone": "+2348011112222",
+                "topic": "signup_help",
+                "message": "Didn't receive confirmation email after registering.",
+            },
+        )
+    assert ok.status_code == 200
+    body = ok.json()
+    assert body["ok"] is True
+    assert body["id"] == 701
+    assert mock_notify.called
+    insert_calls = [p for s, p in executed_sql if "INSERT INTO whatsflow_setup_requests" in s]
+    assert insert_calls and "ada@example.com" in insert_calls[0]
+
+    # 3. list_admin_help_requests surfaces contact_name/contact_email cleanly when requester_user_id == 0
+    class _HelpAdminCursor:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return False
+
+        def execute(self, sql, params=None):
+            pass
+
+        def fetchall(self):
+            return [
+                (
+                    701,
+                    138,
+                    "WhatsFlow Platform AI",
+                    "WHATSFLOW",
+                    0,
+                    "ada@example.com",
+                    "Ada Visitor",
+                    "signup_help",
+                    "Didn't receive confirmation email after registering.",
+                    False,
+                    "open",
+                    "",
+                    None,
+                    None,
+                    "",
+                    True,
+                    None,
+                    "+2348011112222",
+                    "login_support",
+                )
+            ]
+
+    class _HelpAdminConn:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return False
+
+        def cursor(self):
+            return _HelpAdminCursor()
+
+    app.dependency_overrides[api_mod.auth.require_super_admin] = lambda: {"user_id": 1, "role": "super_admin"}
+    try:
+        with patch("api.ensure_schema_updates"), \
+             patch("api.get_conn", return_value=_HelpAdminConn()):
+            res_help = client.get("/api/v1/admin/help-requests")
+        assert res_help.status_code == 200
+        rows = res_help.json()
+        assert rows[0]["requester_email"] == "ada@example.com"
+        assert rows[0]["requester_name"] == "Ada Visitor"
+        assert rows[0]["source_channel"] == "login_support"
+    finally:
+        app.dependency_overrides.clear()
+
+

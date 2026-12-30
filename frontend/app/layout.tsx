@@ -14,9 +14,9 @@ const geistMono = Geist_Mono({
 });
 
 export const metadata: Metadata = {
-  title: "WhatsFlow AI | WhatsApp & Voice AI Assistant",
+  title: "WhatsFlow AI | Multi-Tenant WhatsApp & Web Chatbox AI",
   description:
-    "Multi-tenant WhatsApp & Voice AI sales assistant with live catalog search, automatic order capture, and Paystack & Flutterwave checkout.",
+    "Multi-tenant WhatsApp & embeddable Web Chatbox AI platform with live catalog sync, product photo search, voice notes, order capture, and Paystack & Flutterwave checkout.",
 };
 
 export default function RootLayout({ children }: LayoutProps<"/">) {

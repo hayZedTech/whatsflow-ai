@@ -59,6 +59,7 @@ export interface AuthStatus {
     support_email?: string | null;
     support_whatsapp?: string | null;
     share_developer_in_ai?: boolean;
+    platform_widget_key?: string | null;
   } | null;
   user?: AuthUser | null;
 }

@@ -515,6 +515,10 @@ def _run_schema_ddl(conn) -> None:
         cur.execute("ALTER TABLE whatsflow_setup_requests ADD COLUMN IF NOT EXISTS escalated_to_super_admin BOOLEAN NOT NULL DEFAULT FALSE")
         cur.execute("ALTER TABLE whatsflow_setup_requests ADD COLUMN IF NOT EXISTS escalated_at TIMESTAMPTZ DEFAULT NULL")
         cur.execute("ALTER TABLE whatsflow_setup_requests ADD COLUMN IF NOT EXISTS escalated_by_user_id INTEGER DEFAULT NULL")
+        cur.execute("ALTER TABLE whatsflow_setup_requests ADD COLUMN IF NOT EXISTS contact_name TEXT DEFAULT ''")
+        cur.execute("ALTER TABLE whatsflow_setup_requests ADD COLUMN IF NOT EXISTS contact_email TEXT DEFAULT ''")
+        cur.execute("ALTER TABLE whatsflow_setup_requests ADD COLUMN IF NOT EXISTS contact_phone TEXT DEFAULT ''")
+        cur.execute("ALTER TABLE whatsflow_setup_requests ADD COLUMN IF NOT EXISTS source_channel TEXT DEFAULT 'dashboard'")
         cur.execute(
             """
             CREATE UNIQUE INDEX IF NOT EXISTS idx_whatsflow_biz_partner_ext

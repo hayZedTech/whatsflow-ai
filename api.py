@@ -416,6 +416,14 @@ class SetupHelpCreateRequest(BaseModel):
     allow_admin_access: bool = True
 
 
+class PublicSupportRequest(BaseModel):
+    name: str = Field(..., min_length=2, max_length=120)
+    email: str = Field(..., min_length=4, max_length=160)
+    phone: str = Field(default="", max_length=40)
+    topic: Literal["login_help", "signup_help", "verification_email", "general"] = "login_help"
+    message: str = Field(..., min_length=5, max_length=1200)
+
+
 class SetupHelpUpdateRequest(BaseModel):
     status: Optional[Literal["open", "in_progress", "resolved"]] = None
     admin_notes: Optional[str] = None
@@ -1255,6 +1263,7 @@ def _load_platform_developer_info(cur=None, admin_wa: str = "") -> dict:
     """Resolve configurable platform developer & support credits dynamically from DB or env (never hardcoded per-tenant)."""
     dev_name = os.getenv("WHATSFLOW_DEVELOPER_NAME", "").strip()
     supp_email = os.getenv("WHATSFLOW_SUPPORT_EMAIL", "").strip()
+    plat_widget_key = ""
     share_in_ai = True
     if not os.getenv("PYTEST_CURRENT_TEST"):
         try:
@@ -1262,13 +1271,23 @@ def _load_platform_developer_info(cur=None, admin_wa: str = "") -> dict:
                 c.execute(
                     """
                     SELECT COALESCE(developer_name, ''), COALESCE(support_email, ''),
-                           COALESCE(share_developer_in_ai, TRUE), COALESCE(owner_name, '')
+                           COALESCE(share_developer_in_ai, TRUE), COALESCE(owner_name, ''),
+                           COALESCE(widget_key, ''), id
                     FROM whatsflow_businesses
                     WHERE COALESCE(is_platform_bot, FALSE) = TRUE
+                      AND COALESCE(partner_slug, '') = ''
                     ORDER BY id ASC LIMIT 1
                     """
                 )
                 bot_r = c.fetchone()
+                if bot_r and not (bot_r[4] or "").strip():
+                    gen_k = "wf_" + hashlib.sha256(f"platform:{bot_r[5]}:{time.time()}".encode()).hexdigest()[:16]
+                    c.execute(
+                        "UPDATE whatsflow_businesses SET widget_key = %s WHERE id = %s AND COALESCE(widget_key, '') = '' RETURNING widget_key",
+                        (gen_k, bot_r[5]),
+                    )
+                    upd = c.fetchone()
+                    bot_r = (*bot_r[:4], (upd[0] if upd else gen_k), bot_r[5])
                 c.execute(
                     """
                     SELECT COALESCE(full_name, ''), COALESCE(email, '')
@@ -1298,6 +1317,8 @@ def _load_platform_developer_info(cur=None, admin_wa: str = "") -> dict:
                 if (bot_r[1] or "").strip():
                     supp_email = bot_r[1].strip()
                 share_in_ai = bool(bot_r[2])
+                if len(bot_r) > 4 and (bot_r[4] or "").strip():
+                    plat_widget_key = bot_r[4].strip()
             if supp_r and isinstance(supp_r[0], dict) and (supp_r[0].get("email") or "").strip():
                 supp_email = (supp_r[0].get("email") or "").strip()
             if not dev_name and user_r and (user_r[0] or "").strip():
@@ -1309,6 +1330,7 @@ def _load_platform_developer_info(cur=None, admin_wa: str = "") -> dict:
         "support_email": supp_email or None,
         "support_whatsapp": admin_wa or None,
         "share_developer_in_ai": share_in_ai,
+        "platform_widget_key": plat_widget_key or None,
     }
 
 
@@ -1490,6 +1512,87 @@ def get_auth_status(authorization: Optional[str] = Header(default=None)) -> dict
         "admin_whatsapp_number": admin_wa or None,
         "platform_info": platform_info,
         "user": user_info,
+    }
+
+
+@app.post("/api/v1/public/support", tags=["Auth"])
+async def submit_public_support_ticket(
+    payload: PublicSupportRequest,
+    request: Request,
+    background_tasks: BackgroundTasks = None,
+) -> dict:
+    """Allow visitors or users unable to log in/sign up to message support for Email & Admin Setup Help review."""
+    ensure_schema_updates()
+    client_ip = auth.extract_client_ip(request)
+    auth.check_public_widget_rate_limit(client_ip)
+    clean_email = (payload.email or "").strip().lower()
+    if "@" not in clean_email or "." not in clean_email.split("@")[-1]:
+        raise HTTPException(status_code=400, detail="Please enter a valid email address so support can reply.")
+    clean_name = payload.name.strip()
+    clean_phone = normalize_phone(payload.phone.strip()) if payload.phone.strip() else ""
+    clean_msg = payload.message.strip()
+
+    with get_conn() as conn, conn.cursor() as cur:
+        cur.execute(
+            """
+            SELECT id, COALESCE(escalation_phone, ''), COALESCE(whatsapp_display_number, '')
+            FROM whatsflow_businesses
+            WHERE COALESCE(is_platform_bot, FALSE) = TRUE
+              AND COALESCE(partner_slug, '') = ''
+            ORDER BY id ASC LIMIT 1
+            """
+        )
+        p_row = cur.fetchone()
+        plat_id = int(p_row[0]) if p_row else 0
+        plat_esc = (p_row[1] or p_row[2] or "") if p_row else ""
+        cur.execute(
+            """
+            INSERT INTO whatsflow_setup_requests (
+                business_id, requester_user_id, topic, message, allow_admin_access, status,
+                partner_slug, escalated_to_super_admin, escalated_at,
+                contact_name, contact_email, contact_phone, source_channel
+            )
+            VALUES (%s, 0, %s, %s, FALSE, 'open', '', TRUE, NOW(), %s, %s, %s, 'login_support')
+            RETURNING id, created_at
+            """,
+            (plat_id, payload.topic, clean_msg, clean_name, clean_email, clean_phone),
+        )
+        sr_row = cur.fetchone()
+
+    topic_label = payload.topic.replace("_", " ").title()
+    _notify_admins(
+        f"Support Request ({topic_label}): {clean_name}",
+        "Login / Sign-Up Support Request",
+        [
+            f"From: <strong>{clean_name}</strong> ({clean_email})",
+            f"Phone: {clean_phone or 'Not provided'}",
+            f"Topic: <strong>{topic_label}</strong>",
+            f"Message: {clean_msg}",
+        ],
+        pref_key="notify_setup_help",
+    )
+    esc_target = plat_esc or _get_admin_whatsapp_contact()
+    if esc_target and not os.getenv("PYTEST_CURRENT_TEST"):
+        esc_msg = (
+            f"[WhatsFlow Support Inquiry]\n"
+            f"Topic: {topic_label}\n"
+            f"Name: {clean_name}\n"
+            f"Email: {clean_email}\n"
+            + (f"Phone: {clean_phone}\n" if clean_phone else "")
+            + f"Message: {clean_msg}"
+        )
+        esc_payload = {"escalation_alert": {"escalation_phone": esc_target, "message": esc_msg}}
+        if background_tasks is not None:
+            background_tasks.add_task(_dispatch_escalation_whatsapp, esc_payload)
+        else:
+            _dispatch_escalation_whatsapp(esc_payload)
+
+    return {
+        "ok": True,
+        "id": sr_row[0],
+        "status": "open",
+        "created_at": sr_row[1].isoformat() if sr_row and sr_row[1] else None,
+        "message": "Your support message has been sent to our team. We'll reach out via email or WhatsApp shortly.",
     }
 
 
@@ -3697,7 +3800,11 @@ def serve_universal_widget_script(request: Request) -> Response:
       titleEl.textContent = deskName;
       if (subEl) subEl.textContent = hasStores() ? 'Platform Guide & Support' : 'Online';
     }
-    if (btnLabelEl) btnLabelEl.textContent = deskName || ('Chat with ' + brandWord);
+    if (btnLabelEl) {
+      btnLabelEl.textContent = (!hasStores() && cfg.is_platform_bot)
+        ? 'Ask WhatsFlow AI'
+        : (deskName || ('Chat with ' + brandWord));
+    }
     if (cfg.widget_brand_color && /^#[0-9a-fA-F]{6}$/.test(cfg.widget_brand_color)) {
       var bc = cfg.widget_brand_color;
       var hdrEl = box.firstElementChild;
@@ -4037,13 +4144,22 @@ def serve_universal_widget_script(request: Request) -> Response:
     box.style.display = 'none';
     dismissBtn.style.display = 'flex';
   };
-  document.addEventListener('keydown', function(ev) {
+  function onKeyDown(ev) {
     if (open && ev.key === 'Escape') {
       open = false;
       box.style.display = 'none';
       dismissBtn.style.display = 'flex';
     }
-  });
+  }
+  document.addEventListener('keydown', onKeyDown);
+  window.__wfDestroyWidget = function() {
+    try { document.removeEventListener('keydown', onKeyDown); } catch (e) {}
+    try { stopStreamTracks(); } catch (e) {}
+    try { clearPendingFile(true); } catch (e) {}
+    try { if (wrap && wrap.parentNode) wrap.parentNode.removeChild(wrap); } catch (e) {}
+    window.__wfWidgetLoaded = false;
+    try { delete window.__wfDestroyWidget; } catch (e) { window.__wfDestroyWidget = undefined; }
+  };
   expBtn.onclick = function() {
     expanded = !expanded;
     box.style.width = expanded ? '490px' : '378px';
@@ -5457,10 +5573,10 @@ def get_admin_overview(actor: dict = Depends(auth.get_auth_actor)) -> dict:
                 VALUES (
                     'WhatsFlow Platform AI',
                     'software_saas',
-                    'Hello! Welcome to WhatsFlow AI. Ask me about our multi-tenant WhatsApp & web AI platform, plans, onboarding, or connecting your business.',
+                    'Hello! Welcome to WhatsFlow AI. Ask me about our multi-tenant WhatsApp & Web Chatbox AI platform, features, plans, onboarding, or connecting your business.',
                     'formal',
                     'WhatsFlow AI',
-                    'WhatsFlow AI is a multi-tenant SaaS platform that powers WhatsApp and web AI sales and customer support assistants for businesses and multi-branch stores. Answer general platform onboarding, plan, and feature inquiries clearly without inventing private merchant or store records.',
+                    'WhatsFlow AI is a 4-tier multi-tenant SaaS automation platform combining Meta WhatsApp Cloud API and an embeddable Website Chatbox Widget for businesses and multi-branch stores. Supports live catalog/webhook syncing, PDF/text RAG knowledge bases, product photo search, voice-note transcription, Paystack/Flutterwave/Bank Transfer checkout, and PDF/Excel/CSV exports. Answer general product, onboarding, and setup questions clearly without inventing private merchant or store records.',
                     'Azeez Ololade Musa',
                     TRUE,
                     'WHATSFLOW',
@@ -6596,12 +6712,16 @@ def list_admin_help_requests() -> list[dict]:
         cur.execute(
             """
             SELECT sr.id, sr.business_id, b.name, COALESCE(b.store_code, ''),
-                   sr.requester_user_id, COALESCE(u.email, ''), COALESCE(u.full_name, ''),
+                   sr.requester_user_id,
+                   COALESCE(NULLIF(u.email, ''), COALESCE(sr.contact_email, '')),
+                   COALESCE(NULLIF(u.full_name, ''), COALESCE(sr.contact_name, '')),
                    sr.topic, sr.message, sr.allow_admin_access, sr.status,
                    COALESCE(sr.admin_notes, ''), sr.created_at, sr.updated_at,
                    COALESCE(sr.partner_slug, COALESCE(b.partner_slug, '')),
                    COALESCE(sr.escalated_to_super_admin, FALSE),
-                   sr.escalated_at
+                   sr.escalated_at,
+                   COALESCE(sr.contact_phone, ''),
+                   COALESCE(sr.source_channel, 'dashboard')
             FROM whatsflow_setup_requests sr
             LEFT JOIN whatsflow_businesses b ON b.id = sr.business_id
             LEFT JOIN whatsflow_users u ON u.id = sr.requester_user_id
@@ -6628,6 +6748,8 @@ def list_admin_help_requests() -> list[dict]:
             "partner_slug": (r[14] or "") if len(r) > 14 else "",
             "escalated_to_super_admin": bool(r[15]) if len(r) > 15 else False,
             "escalated_at": r[16].isoformat() if (len(r) > 16 and r[16]) else None,
+            "contact_phone": (r[17] or "") if len(r) > 17 else "",
+            "source_channel": (r[18] or "dashboard") if len(r) > 18 else "dashboard",
         }
         for r in rows
     ]

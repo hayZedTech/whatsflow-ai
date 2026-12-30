@@ -32,6 +32,10 @@ import {
 
 type TabId = "chat" | "voice" | "orders" | "catalog" | "staff" | "messages" | "connect";
 
+// Live Voice AI (SIP / LiveKit / Modal) is paused until paid telephony/GPU keys are configured;
+// Voice Note recording & transcription inside WhatsApp and Web Chatbox remain live.
+const LIVE_VOICE_AI_ENABLED = false;
+
 type AiTone =
   | "friendly_lagos"
   | "playful"
@@ -3726,7 +3730,7 @@ export default function WhatsFlowDashboard() {
                     Multi-Tenant
                   </span>
                 </div>
-                <p className="text-[11px] text-gray-500 dark:text-slate-200 whitespace-nowrap">WhatsApp AI Sales &amp; Order Hub</p>
+                <p className="text-[11px] text-gray-500 dark:text-slate-200 whitespace-nowrap">WhatsApp &amp; Web Chatbox AI Hub</p>
               </div>
             </div>
 
@@ -4103,14 +4107,18 @@ export default function WhatsFlowDashboard() {
                 loading: !isDemoSandbox && (loadingBusinesses || loadingConversations),
                 hasCount: true,
               },
-              {
-                id: "voice" as TabId,
-                mobileLabel: "Voice AI",
-                label: "Voice AI & Calls",
-                count: voiceCallCount,
-                loading: false,
-                hasCount: voiceCallCount > 0,
-              },
+              ...(LIVE_VOICE_AI_ENABLED
+                ? [
+                    {
+                      id: "voice" as TabId,
+                      mobileLabel: "Voice AI",
+                      label: "Voice AI & Calls",
+                      count: voiceCallCount,
+                      loading: false,
+                      hasCount: voiceCallCount > 0,
+                    },
+                  ]
+                : []),
               {
                 id: "orders" as TabId,
                 mobileLabel: "Orders",
@@ -8415,8 +8423,8 @@ export default function WhatsFlowDashboard() {
           </section>
           ))}
 
-        {/* TAB 6: VOICE AI & CALLS */}
-        {activeTab === "voice" &&
+        {/* TAB 6: VOICE AI & CALLS (Pinned off while LiveKit/Modal/SIP keys are unconfigured) */}
+        {LIVE_VOICE_AI_ENABLED && activeTab === "voice" &&
           (isDemoSandbox ? (
             <LockedOwnerPanel
               badge="Owner Protected"

@@ -2237,7 +2237,7 @@ def _build_platform_store_tools(
     tools: list = [list_registered_partner_stores] if can_show_stores else []
     if not bot_partner_slug and can_show_stores:
         def lookup_registered_business(business_name: str = "") -> dict:
-            """Look up registered parent Businesses/SaaS platforms on WhatsFlow (e.g. Qidvent) and list which public stores belong under them."""
+            """Look up registered parent Businesses/SaaS platforms on WhatsFlow and list which public stores belong under them."""
             clean_q = (business_name or "").strip().lower()
             try:
                 with get_conn() as conn, conn.cursor() as cur:
@@ -4052,6 +4052,22 @@ PLATFORM_ONBOARDING_ARCHITECTURE_TRUTH = (
     "Stores managed under a registered Business do not build manual inventories from scratch; PDF or text catalog uploads are mainly for businesses or stores that do not use live APIs."
 )
 
+WHATSFLOW_BUILDER_APP_KNOWLEDGE = (
+    "WHATSFLOW AI COMPLETE PLATFORM GUIDE (FOR BUILDERS, PROSPECTIVE CLIENTS & ONBOARDING VISITORS):\n"
+    "- What WhatsFlow AI Is: A 4-tier multi-tenant SaaS automation platform uniting Meta WhatsApp Cloud API automation and an embeddable Website Chatbox Widget (<script src='.../embed/widget.js'>) for multi-branch businesses, retail/wholesale stores, and service teams.\n"
+    "- User Tiers: Super Admin / Platform Builder Console, Registered Business Owners (Business Portal), Individual Store Owners & Staff (Store Dashboard), and End Customers (WhatsApp + Web Chatbox).\n"
+    "- Core Live Capabilities:\n"
+    "  1. Omnichannel WhatsApp + Embeddable Web Chatbox: 24/7 customer Q&A, product lookup, branch info, contextual follow-up suggestions, and one-click Chat on WhatsApp handoff.\n"
+    "  2. Multimodal Product Photo Search & Voice Notes: Customers can upload product images (JPG/PNG/WebP/JFIF/HEIC verified against catalog photos via SHA-256 + Gemini Vision) or record playable WebM voice notes with speech transcription and collapsible text view.\n"
+    "  3. Live Webhook / REST API Catalog Sync & Hybrid RAG Fallback: Connected parent Businesses sync live stores, products, staff, and sales tables automatically; standalone stores can upload PDF brochures, URLs, or text price lists indexed via PostgreSQL pgvector + tsvector Hybrid RAG.\n"
+    "  4. Store Linking & SSO Security: Multi-store linking via Store #Code + 6-digit OTP vaults (with live expiry timer), PIN/passkey security, and optional Business-to-WhatsFlow Single Sign-On.\n"
+    "  5. Orders, Checkouts & Escalations: Automated order capture, 10-minute duplicate order protection, Paystack (HMAC-SHA512), Flutterwave (verif-hash), Bank Transfer, Pay on Delivery, live SSE dashboard updates, human takeover inbox, missed-demand tracking, and lead/support escalation to WhatsApp & Email.\n"
+    "  6. Self-Teaching Admin AI Memory & Exports: Authorized admins can teach response rules directly on WhatsApp or in the console with Previous vs Latest memory diff rollback, automatic Cloudinary asset cleanup, and multi-format PDF / Excel (.xlsx) / CSV exports.\n"
+    "- How to Get Started: Click Create Account -> enter Full Name, Email, required WhatsApp Phone Number (which links all owned businesses/stores to WhatsFlow on WhatsApp), and Password -> confirm verification email -> await quick Admin approval -> register/connect your Business or Store.\n"
+    "- Scope & Isolation Rule: Focus on explaining WhatsFlow AI as a SaaS product, its features, onboarding, and setup troubleshooting. Do NOT list or reveal client business names or private tenant stores unless a visitor explicitly asks about a specific public directory.\n"
+    "- Do NOT claim LiveKit SIP/phone calling is active (real-time telephony is currently paused; voice-note recording & audio transcription are live)."
+)
+
 
 def _resolve_memory_scope_ids(
     business_id: int,
@@ -5614,7 +5630,7 @@ def handle_whatsapp_message(
     )
     learned_memory_block = format_ai_memory_rules_prompt(memory_ids_wa)
     platform_truth_block = (
-        f"{PLATFORM_ONBOARDING_ARCHITECTURE_TRUTH}\n\n"
+        f"{PLATFORM_ONBOARDING_ARCHITECTURE_TRUTH}\n\n{WHATSFLOW_BUILDER_APP_KNOWLEDGE}\n\n"
         if business.get("is_platform_bot") and not (business.get("partner_slug") or "").strip()
         else ""
     )
@@ -6542,7 +6558,7 @@ def handle_widget_chat(
     )
     widget_learned_memory_block = format_ai_memory_rules_prompt(widget_memory_ids)
     widget_platform_truth_block = (
-        f"{PLATFORM_ONBOARDING_ARCHITECTURE_TRUTH}\n\n"
+        f"{PLATFORM_ONBOARDING_ARCHITECTURE_TRUTH}\n\n{WHATSFLOW_BUILDER_APP_KNOWLEDGE}\n\n"
         if business.get("is_platform_bot") and not (business.get("partner_slug") or "").strip()
         else ""
     )

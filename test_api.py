@@ -6605,4 +6605,342 @@ def test_saas_plan_feature_enforcement_and_unchanged_branding_save():
         assert same_color_ok.json()["ok"] is True
 
 
+def test_widget_js_emits_starter_suggestions_for_platform_and_standalone_widgets():
+    res = client.get("/embed/widget.js")
+    assert res.status_code == 200
+    js = res.text
+    # Starter pills no longer blocked by hasStores() on first load
+    assert "if (!activeTabSending && list.length === 1) {" in js
+    assert "else if (cfg.is_platform_bot && !cfg.partner_slug)" in js
+    assert "'Compare ' + brandWord + ' plans'" in js
+    assert "'What products or services do you offer?'" in js
+    assert "starters.slice(0, 3).forEach" in js
+
+
+def test_platform_bot_business_discovery_respects_permissions_and_isolation():
+    import sales_agent
+    from unittest.mock import MagicMock
+
+    class _DiscCur:
+        def __init__(self):
+            self._sql = ""
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return False
+
+        def execute(self, sql, params=None):
+            self._sql = str(sql)
+
+        def fetchall(self):
+            if "FROM whatsflow_partner_platforms p" in self._sql:
+                return [
+                    (
+                        "openco",
+                        "OpenCo Commerce",
+                        "POS & multi-branch software by Founder Ada.",
+                        "",
+                        "+2348011112222",
+                        201,
+                        "Founder Ada",
+                        "help@openco.com",
+                        "Dev Team",
+                        "+2348011112222",
+                        "",
+                        "",
+                        "share_public_stores,share_support_contact,share_pricing_plans,share_owner_name",
+                    ),
+                    (
+                        "privateco",
+                        "PrivateCo SaaS",
+                        "Owned by Secret Owner John.",
+                        "",
+                        "+2348099998888",
+                        202,
+                        "Secret Owner John",
+                        "ceo@privateco.com",
+                        "Dev Team",
+                        "+2348099998888",
+                        "",
+                        "",
+                        "share_pricing_plans",  # share_public_stores, share_owner_name, share_support_contact disabled
+                    ),
+                ]
+            if "FROM whatsflow_businesses b" in self._sql:
+                return [
+                    (301, "Open Shop", "OPENSHOP1", True, True, "retail", "Sells phones", "+2348011112222", "OpenCo Commerce", "share_public_stores,share_support_contact"),
+                    (302, "Hidden Under PrivateCo", "PRIVSHOP2", True, True, "retail", "Sells laptops", "", "PrivateCo SaaS", "share_pricing_plans"),
+                ]
+            return []
+
+    class _DiscConn:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return False
+
+        def cursor(self):
+            return _DiscCur()
+
+    with patch("sales_agent.get_conn", return_value=_DiscConn()):
+        tools = sales_agent._build_platform_store_tools("", include_public_store_lookup=True)
+        lookup_fn = next(t for t in tools if t.__name__ == "lookup_registered_business")
+        out = lookup_fn("")
+        assert out["ok"] is True
+        by_name = {b["business_name"]: b for b in out["matched_businesses"]}
+        assert by_name["OpenCo Commerce"]["allows_public_stores"] is True
+        assert by_name["OpenCo Commerce"]["public_stores_under_business"] == ["Open Shop"]
+        assert by_name["OpenCo Commerce"]["public_whatsapp"] == "+2348011112222"
+
+        assert by_name["PrivateCo SaaS"]["allows_public_stores"] is False
+        assert by_name["PrivateCo SaaS"]["public_stores_under_business"] == []
+        assert "public_whatsapp" not in by_name["PrivateCo SaaS"]
+        assert "Secret Owner John" not in by_name["PrivateCo SaaS"]["overview"]
+
+        cross_pub = sales_agent._query_public_partner_stores("")
+        assert [s["store_name"] for s in cross_pub["public_stores"]] == ["Open Shop"]
+
+    # Verify prompt isolation: pure WhatsFlow vs Partner Business widget
+    captured_systems: list[str] = []
+    captured_contents: list[str] = []
+
+    class _MockAiResp:
+        text = "Here are the plans.\n[SUGGESTIONS: Compare WhatsFlow plans | How do I get started?]"
+        candidates = []
+
+    class _WidgetBizCur:
+        def __init__(self, row):
+            self._row = row
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return False
+
+        def execute(self, sql, params=None):
+            pass
+
+        def fetchone(self):
+            return self._row
+
+        def fetchall(self):
+            return []
+
+    class _WidgetBizConn:
+        def __init__(self, row):
+            self._row = row
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return False
+
+        def cursor(self):
+            return _WidgetBizCur(self._row)
+
+    def _capture_gen(*args, **kwargs):
+        cfg = kwargs.get("config")
+        captured_systems.append(str(getattr(cfg, "system_instruction", "")))
+        captured_contents.append(str(kwargs.get("contents", "")))
+        return _MockAiResp()
+
+    pure_row = (
+        1, "WhatsFlow Platform AI", "software_saas", "Welcome!", "formal", "", "Lina",
+        "Official WhatsFlow platform.", "", "", "", "", "Founder", True, "WHATSFLOW",
+        "x_api_key", "", "", "", "", "Dev Name", "sup@wf.ai", True, "", "WhatsFlow",
+    )
+    partner_row = (
+        50, "Kedav Platform AI", "software_saas", "Welcome to Kedav!", "formal", "", "Zara",
+        "Official Kedav app.", "", "", "", "", "Kedav Founder", True, "KEDAV",
+        "x_api_key", "", "", "", "kedav", "Dev Name", "sup@kedav.com", True, "", "Kedav",
+    )
+    with patch("sales_agent.search_business_catalog", return_value=[]), \
+         patch.object(sales_agent.client.models, "generate_content", side_effect=_capture_gen):
+        with patch("sales_agent.get_conn", return_value=_WidgetBizConn(pure_row)):
+            sales_agent.handle_widget_chat(1, "What are your pricing plans?")
+        with patch("sales_agent.get_conn", return_value=_WidgetBizConn(partner_row)):
+            sales_agent.handle_widget_chat(50, "What are your pricing plans?")
+
+    assert "BRAND & PLAN SEPARATION RULE (WhatsFlow Platform AI)" in captured_systems[0]
+    assert "LIVE WHATSFLOW SAAS SUBSCRIPTION PLANS" in captured_contents[0]
+    assert "BUSINESS ISOLATION RULE (Kedav Only)" in captured_systems[1]
+    assert "NEVER mention WhatsFlow SaaS pricing" in captured_systems[1]
+    assert "LIVE WHATSFLOW SAAS SUBSCRIPTION PLANS" not in captured_contents[1]
+    assert "WHATSFLOW AI COMPLETE PLATFORM GUIDE" not in captured_contents[1]
+
+
+def test_admin_overview_and_platform_bot_settings_save_avoid_deadlock_and_preserve_fields():
+    import api
+
+    app_client = TestClient(api.app)
+    super_tok = api.auth.create_user_token(
+        user_id=4,
+        email="admin@whatsflow.test",
+        role="super_admin",
+        full_name="Azeez Ololade Musa",
+    )
+
+    plat_38_row = (
+        138, "WhatsFlow Platform AI", "software_saas", "phone_id_1", "Welcome to WhatsFlow AI",
+        "formal", "+2348072178062", "bank_transfer", None, None, "Zara",
+        "Multi-tenant platform summary", "serious_buyer,urgent_or_complaint,human_requested",
+        0, "", "", None, "", None, None, "Azeez Ololade Musa", "WHATSFLOW",
+        "enterprise", True, "active", True, None, 50000, "+2349031610338",
+        "x_api_key", "", "", None, "wf_plat1", "", "Azeez Ololade Musa",
+        "ololadeazeez.m@gmail.com", True,
+    )
+
+    class _OverviewCur:
+        def __init__(self):
+            self._sql = ""
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return False
+
+        def execute(self, sql, params=None):
+            self._sql = str(sql)
+
+        def fetchone(self):
+            s = self._sql.lower()
+            if "count(*) filter" in s:
+                return (3, 3, 0, 1, 20)
+            if "whatsflow_admin_settings" in s:
+                return None
+            if "from whatsflow_businesses" in s and "developer_name" in s:
+                return ("Azeez Ololade Musa", "ololadeazeez.m@gmail.com", True)
+            return None
+
+        def fetchall(self):
+            s = self._sql.lower()
+            if "where coalesce(is_platform_bot, false) = true" in s:
+                return [plat_38_row]
+            return []
+
+    class _OverviewConn:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return False
+
+        def cursor(self):
+            return _OverviewCur()
+
+    with patch("auth.fetch_live_user_auth_state", return_value=None), \
+         patch("api.get_conn", return_value=_OverviewConn()), \
+         patch("api.ensure_schema_updates"):
+        ov_res = app_client.get(
+            "/api/v1/admin/overview",
+            headers={"Authorization": f"Bearer {super_tok}"},
+        )
+    assert ov_res.status_code == 200
+    ov_bot = ov_res.json()["platform_bot"]
+    assert ov_bot["assistant_name"] == "Zara"
+    assert ov_bot["support_email"] == "ololadeazeez.m@gmail.com"
+    assert ov_bot["developer_name"] == "Azeez Ololade Musa"
+    assert ov_bot["partner_name"] is None
+
+    # Verify update_business_settings clears cached_catalog_json inside the same UPDATE,
+    # invokes invalidate_store_catalog_cache(..., clear_db=False) AFTER commit, and returns developer fields
+    call_order: list[str] = []
+    updated_35_row = plat_38_row[:35]
+
+    class _SaveCur:
+        def __init__(self):
+            self._mode = ""
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return False
+
+        def execute(self, sql, params=None):
+            s = str(sql)
+            if "SELECT b.owner_user_id" in s:
+                self._mode = "ctx"
+            elif "SELECT COALESCE(b.partner_slug" in s:
+                self._mode = "feat"
+            elif "SET name = COALESCE" in s:
+                assert "cached_catalog_json = ''" in s
+                assert "cached_catalog_synced_at = NULL" in s
+                self._mode = "main_upd"
+            elif "SET developer_name = COALESCE" in s:
+                self._mode = "dev_upd"
+            else:
+                self._mode = ""
+
+        def fetchone(self):
+            if self._mode == "ctx":
+                return (None, True, "active", True, "enterprise", False, "", "", False, "", "")
+            if self._mode == "feat":
+                return ("", "", {})
+            if self._mode == "main_upd":
+                return updated_35_row
+            if self._mode == "dev_upd":
+                return ("Azeez Musa", "team@whatsflow.ai", False)
+            return None
+
+        def fetchall(self):
+            return []
+
+    class _SaveConn:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            call_order.append("conn_exit")
+            return False
+
+        def cursor(self):
+            return _SaveCur()
+
+    def _track_invalidate(biz_id, *, clear_db=True):
+        call_order.append(f"invalidate:{biz_id}:{clear_db}")
+
+    with patch("auth.fetch_live_user_auth_state", return_value=None), \
+         patch("api.get_conn", return_value=_SaveConn()), \
+         patch("api.ensure_schema_updates"), \
+         patch("api.invalidate_store_catalog_cache", side_effect=_track_invalidate):
+        save_res = app_client.patch(
+            "/api/v1/businesses/138/settings",
+            headers={"Authorization": f"Bearer {super_tok}"},
+            json={
+                "name": "WhatsFlow Platform AI",
+                "assistant_name": "Zara",
+                "industry": "software_saas",
+                "ai_tone": "formal",
+                "welcome_message": "Welcome to WhatsFlow AI",
+                "escalation_phone": "+2348072178062",
+                "whatsapp_phone_id": None,
+                "whatsapp_display_number": "+2349031610338",
+                "payment_mode": "bank_transfer",
+                "owner_name": "Azeez Ololade Musa",
+                "business_summary": "Multi-tenant platform summary",
+                "developer_name": "Azeez Musa",
+                "support_email": "team@whatsflow.ai",
+                "share_developer_in_ai": False,
+            },
+        )
+    assert save_res.status_code == 200
+    body = save_res.json()
+    assert body["assistant_name"] == "Zara"
+    assert body["developer_name"] == "Azeez Musa"
+    assert body["support_email"] == "team@whatsflow.ai"
+    assert body["share_developer_in_ai"] is False
+    # Must commit main UPDATE transaction BEFORE calling invalidate_store_catalog_cache(..., clear_db=False)
+    assert "invalidate:138:False" in call_order
+    assert call_order.index("invalidate:138:False") > call_order.index("conn_exit")
+
+
+
+
 

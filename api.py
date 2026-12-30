@@ -4198,25 +4198,48 @@ def serve_universal_widget_script(request: Request) -> Response:
       sendBtn.style.cursor = activeTabSending ? 'not-allowed' : 'pointer';
     }
 
-    if (!activeTabSending && list.length === 1 && hasStores()) {
+    if (!activeTabSending && list.length === 1) {
       var brandWord = getBrandWord();
-      var starters = mode === 'directory'
-        ? ['What stores are on ' + brandWord + '?', 'Does a store have branches?', 'Check if a store sells a product']
-        : []
-            .concat(cfg.can_share_plans !== false ? ['Tell me about your pricing plans'] : [])
-            .concat(['Explore key features'])
-            .concat(cfg.can_share_links !== false ? ['How do I get started?'] : []);
-      var pWrap = document.createElement('div');
-      pWrap.style.cssText = 'display:flex;flex-wrap:wrap;gap:6px;padding-top:2px;';
-      starters.forEach(function(qTxt) {
-        var pb = document.createElement('button');
-        pb.type = 'button';
-        pb.textContent = qTxt;
-        pb.style.cssText = 'font-size:11.5px;font-weight:600;background:#fff;color:#1e293b;border:1px solid #cbd5e1;border-radius:999px;padding:6px 12px;cursor:pointer;box-shadow:0 1px 2px rgba(15,23,42,.04);';
-        pb.onclick = function() { sendUserText(qTxt); };
-        pWrap.appendChild(pb);
-      });
-      msgsEl.appendChild(pWrap);
+      var starters = [];
+      if (mode === 'directory' && hasStores()) {
+        starters = [
+          'What stores are on ' + brandWord + '?',
+          'Does a store have branches?',
+          'Check if a store sells a product'
+        ];
+      } else if (cfg.is_platform_bot && !cfg.partner_slug) {
+        starters = []
+          .concat(['What can ' + brandWord + ' do?'])
+          .concat(cfg.can_share_plans !== false ? ['Compare ' + brandWord + ' plans'] : [])
+          .concat(cfg.can_share_links !== false ? ['How do I get started?'] : []);
+        if (starters.length < 3) {
+          starters.push('Explore live features');
+        }
+      } else if (cfg.is_platform_bot) {
+        starters = []
+          .concat(cfg.can_share_plans !== false ? ['Tell me about your pricing plans'] : [])
+          .concat(['Explore key features'])
+          .concat(cfg.can_share_links !== false ? ['How do I get started?'] : []);
+      } else {
+        starters = [
+          'What products or services do you offer?',
+          'Check prices & availability',
+          'Payment & delivery options'
+        ];
+      }
+      if (starters.length > 0) {
+        var pWrap = document.createElement('div');
+        pWrap.style.cssText = 'display:flex;flex-wrap:wrap;gap:6px;padding-top:2px;';
+        starters.slice(0, 3).forEach(function(qTxt) {
+          var pb = document.createElement('button');
+          pb.type = 'button';
+          pb.textContent = qTxt;
+          pb.style.cssText = 'font-size:11.5px;font-weight:600;background:#fff;color:#1e293b;border:1px solid #cbd5e1;border-radius:999px;padding:6px 12px;cursor:pointer;box-shadow:0 1px 2px rgba(15,23,42,.04);';
+          pb.onclick = function() { sendUserText(qTxt); };
+          pWrap.appendChild(pb);
+        });
+        msgsEl.appendChild(pWrap);
+      }
     }
 
     if (activeTabSending) {
@@ -5902,7 +5925,8 @@ def get_admin_overview(actor: dict = Depends(auth.get_auth_actor)) -> dict:
             ]
     serialized_bots = [
         {
-            **_serialize_business_row(br),
+            # Slice to 35 columns so _serialize_business_row does not confuse developer_name/support_email with partner_name/assistant_name
+            **_serialize_business_row(br[:35] if isinstance(br, (tuple, list)) else br),
             "partner_slug": (br[34] or "") if len(br) > 34 else "",
             "developer_name": (br[35] or "") if len(br) > 35 else "",
             "support_email": (br[36] or "") if len(br) > 36 else "",
@@ -9953,7 +9977,9 @@ def update_business_settings(
             webhook_secret = COALESCE(NULLIF(%s, ''), webhook_secret),
             owner_name = COALESCE(%s, owner_name),
             store_code = COALESCE(NULLIF(%s, ''), store_code),
-            whatsapp_display_number = COALESCE(%s, whatsapp_display_number)
+            whatsapp_display_number = COALESCE(%s, whatsapp_display_number),
+            cached_catalog_json = '',
+            cached_catalog_synced_at = NULL
             {widget_sql_frag}
         WHERE id = %s
         RETURNING id, name, industry, whatsapp_phone_id, welcome_message, ai_tone, escalation_phone, payment_mode, bank_details, created_at, COALESCE(assistant_name, ''), COALESCE(business_summary, ''), COALESCE(escalation_stages, 'serious_buyer,urgent_or_complaint,human_requested'), COALESCE(auto_remind_hours, 0), COALESCE(live_products_url, ''), COALESCE(live_sales_url, ''), live_api_key, COALESCE(live_api_sources, ''), staff_pin_hash, developer_pin_hash, COALESCE(owner_name, ''), COALESCE(store_code, ''), COALESCE(plan_tier, 'growth'), COALESCE(ai_enabled, TRUE), COALESCE(status, 'active'), COALESCE(is_platform_bot, FALSE), COALESCE(external_store_id, ''), COALESCE(monthly_message_limit, 2000), COALESCE(whatsapp_display_number, ''), COALESCE(live_api_auth_type, 'x_api_key'), COALESCE(live_api_auth_header, ''), COALESCE(webhook_url, ''), COALESCE(webhook_secret, ''), COALESCE(widget_key, ''), COALESCE(partner_slug, '')
@@ -9975,6 +10001,7 @@ def update_business_settings(
         if (lock_unified_assistant or payload.assistant_name is None)
         else ((payload.assistant_name or "").strip() or None)
     )
+    dev_row = None
     try:
         with get_conn() as conn, conn.cursor() as cur:
             cur.execute(
@@ -10010,13 +10037,6 @@ def update_business_settings(
             r = cur.fetchone()
             if r and not lock_store_identity and payload.live_api_sources is not None:
                 _sync_public_read_customer_permissions(cur, business_id, payload.live_api_sources)
-            invalidate_store_catalog_cache(business_id)
-            if not lock_store_identity and not os.getenv("PYTEST_CURRENT_TEST"):
-                threading.Thread(
-                    target=warm_all_store_catalog_caches,
-                    kwargs={"max_stores": 25, "warm_images": True},
-                    daemon=True,
-                ).start()
             owner_clean = "" if lock_store_identity else (payload.owner_name or "").strip()
             if r and len(owner_clean) >= 2:
                 _insert_owner_staff_safely(cur, business_id, owner_clean, "")
@@ -10032,6 +10052,7 @@ def update_business_settings(
                         support_email = COALESCE(%s, support_email),
                         share_developer_in_ai = COALESCE(%s, share_developer_in_ai)
                     WHERE id = %s
+                    RETURNING COALESCE(developer_name, ''), COALESCE(support_email, ''), COALESCE(share_developer_in_ai, TRUE)
                     """,
                     (
                         payload.developer_name.strip() if payload.developer_name is not None else None,
@@ -10040,12 +10061,43 @@ def update_business_settings(
                         business_id,
                     ),
                 )
+                dev_row = cur.fetchone()
     except Exception as exc:
-        print(f"[CREATE BUSINESS ERROR] {type(exc).__name__}: {exc}")
-        raise HTTPException(status_code=400, detail="Could not create business. Verify that the store code or WhatsApp number is not already in use.") from exc
+        print(f"[UPDATE BUSINESS SETTINGS ERROR] biz={business_id} {type(exc).__name__}: {exc}")
+        err_l = str(exc).lower()
+        if "whatsapp_phone_id" in err_l or "whatsflow_businesses_whatsapp_phone_id_key" in err_l:
+            detail_msg = "That Meta WhatsApp Phone Number ID is already connected to another workspace. Disconnect it there first before assigning it here."
+        elif "store_code" in err_l or "idx_whatsflow_biz_store_code" in err_l:
+            detail_msg = "That Store Code is already in use by another workspace."
+        else:
+            detail_msg = "Could not save settings. Verify that the WhatsApp Phone Number ID or store code is not already in use."
+        raise HTTPException(status_code=400, detail=detail_msg) from exc
     if not r:
         raise HTTPException(status_code=404, detail="Business not found.")
+    # Clear RAM cache after the transaction commits; cached_catalog_json was already cleared in the UPDATE above (avoids self-deadlock on the row lock)
+    invalidate_store_catalog_cache(business_id, clear_db=False)
+    if not lock_store_identity and not os.getenv("PYTEST_CURRENT_TEST"):
+        threading.Thread(
+            target=warm_all_store_catalog_caches,
+            kwargs={"max_stores": 25, "warm_images": True},
+            daemon=True,
+        ).start()
     serialized = _serialize_business_row(r)
+    if isinstance(dev_row, (tuple, list)) and len(dev_row) >= 3:
+        serialized["developer_name"] = dev_row[0] or ""
+        serialized["support_email"] = dev_row[1] or ""
+        serialized["share_developer_in_ai"] = bool(dev_row[2])
+    elif not lock_store_identity and (
+        payload.developer_name is not None
+        or payload.support_email is not None
+        or payload.share_developer_in_ai is not None
+    ):
+        if payload.developer_name is not None:
+            serialized["developer_name"] = payload.developer_name.strip()
+        if payload.support_email is not None:
+            serialized["support_email"] = payload.support_email.strip().lower()
+        if payload.share_developer_in_ai is not None:
+            serialized["share_developer_in_ai"] = bool(payload.share_developer_in_ai)
     if ctx.get("is_partner_store") and ctx.get("partner_slug"):
         try:
             with get_conn() as conn, conn.cursor() as cur:

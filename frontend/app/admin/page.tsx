@@ -1226,33 +1226,67 @@ export default function SuperAdminPage() {
     setNotice("");
     setErrorMsg("");
     try {
+      const payload = {
+        name: botName.trim() || "WhatsFlow Platform AI",
+        assistant_name: botAssistant.trim() || "WhatsFlow AI",
+        industry: "software_saas",
+        ai_tone: platformBot.ai_tone || "formal",
+        welcome_message:
+          botWelcome.trim() ||
+          "Hello! Welcome to WhatsFlow AI. Ask me about multi-tenant WhatsApp & web AI assistants, business plans, onboarding, or connecting your store.",
+        escalation_phone: botEscalations.map((s) => s.trim()).filter(Boolean).slice(0, 5).join(", ") || null,
+        whatsapp_phone_id: botSharedPhoneId.trim() || null,
+        whatsapp_display_number: botDisplayNumber.trim() || "",
+        payment_mode: platformBot.payment_mode || "paystack",
+        owner_name: botOwnerName.trim() || "WhatsFlow Admin",
+        business_summary: botSummary.trim() || null,
+        developer_name: botDeveloperName.trim(),
+        support_email: botSupportEmail.trim(),
+        share_developer_in_ai: botShareDevInAi,
+      };
       const res = await apiFetch(`/api/v1/businesses/${platformBot.id}/settings`, {
         method: "PATCH",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          name: botName.trim() || "WhatsFlow Platform AI",
-          assistant_name: botAssistant.trim() || "WhatsFlow AI",
-          industry: "software_saas",
-          ai_tone: platformBot.ai_tone || "formal",
-          welcome_message:
-            botWelcome.trim() ||
-            "Hello! Welcome to WhatsFlow AI. Ask me about multi-tenant WhatsApp & web AI assistants, business plans, onboarding, or connecting your store.",
-          escalation_phone: botEscalations.map((s) => s.trim()).filter(Boolean).slice(0, 5).join(", ") || null,
-          whatsapp_phone_id: botSharedPhoneId.trim() || null,
-          whatsapp_display_number: botDisplayNumber.trim() || "",
-          payment_mode: platformBot.payment_mode || "paystack",
-          owner_name: botOwnerName.trim() || "WhatsFlow Admin",
-          business_summary: botSummary.trim() || null,
-          developer_name: botDeveloperName.trim(),
-          support_email: botSupportEmail.trim(),
-          share_developer_in_ai: botShareDevInAi,
-        }),
+        body: JSON.stringify(payload),
       });
-      const data = await res.json();
-      if (!res.ok) throw new Error(data.detail || "Failed saving Platform Assistant settings");
-      setPlatformBot(data);
-      setPlatformBots((prev) => prev.map((b) => (b.id === data.id ? { ...b, ...data } : b)));
+      const rawText = await res.text();
+      let data: Record<string, unknown> = {};
+      if (rawText) {
+        try {
+          data = JSON.parse(rawText) as Record<string, unknown>;
+        } catch {
+          data = {};
+        }
+      }
+      if (!res.ok) {
+        throw new Error(
+          (typeof data.detail === "string" && data.detail) ||
+            (rawText && !rawText.trim().startsWith("<") ? rawText.slice(0, 200) : "") ||
+            `Failed saving Platform Assistant settings (HTTP ${res.status})`
+        );
+      }
+      const mergedBot: PlatformBot = {
+        ...platformBot,
+        ...(data as unknown as Partial<PlatformBot>),
+        developer_name:
+          typeof data.developer_name === "string" ? data.developer_name : payload.developer_name,
+        support_email:
+          typeof data.support_email === "string" ? data.support_email : payload.support_email,
+        share_developer_in_ai:
+          typeof data.share_developer_in_ai === "boolean"
+            ? data.share_developer_in_ai
+            : payload.share_developer_in_ai,
+      };
+      populateBotForm(mergedBot);
+      setPlatformBots((prev) => prev.map((b) => (b.id === mergedBot.id ? { ...b, ...mergedBot } : b)));
       setBotSharedPhoneId("");
+      if (typeof window !== "undefined") {
+        try {
+          window.sessionStorage.removeItem("whatsflow_admin_boot_v1");
+        } catch {
+          // ignore storage errors
+        }
+      }
       setNotice("Platform Assistant settings updated cleanly.");
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : "Save failed");

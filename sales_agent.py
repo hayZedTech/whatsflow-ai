@@ -434,9 +434,11 @@ def _query_public_partner_stores(partner_slug: str = "") -> dict:
                     SELECT b.id, b.name, COALESCE(b.store_code, ''), COALESCE(b.ai_enabled, TRUE),
                            COALESCE(b.directory_visible, TRUE), COALESCE(b.industry, 'retail'),
                            COALESCE(b.business_summary, ''), COALESCE(b.whatsapp_display_number, ''),
-                           COALESCE(NULLIF(p.name, ''), INITCAP(COALESCE(b.partner_slug, '')))
+                           COALESCE(NULLIF(p.name, ''), INITCAP(COALESCE(b.partner_slug, ''))),
+                           rp.permissions
                     FROM whatsflow_businesses b
                     LEFT JOIN whatsflow_partner_platforms p ON LOWER(p.slug) = LOWER(COALESCE(b.partner_slug, ''))
+                    LEFT JOIN whatsflow_role_permissions rp ON rp.business_id = p.platform_business_id AND rp.role = 'customer'
                     WHERE COALESCE(b.is_platform_bot, FALSE) = FALSE
                       AND COALESCE(b.status, 'active') = 'active'
                       AND COALESCE(b.external_store_id, '') <> ''
@@ -451,12 +453,15 @@ def _query_public_partner_stores(partner_slug: str = "") -> dict:
                     SELECT b.id, b.name, COALESCE(b.store_code, ''), COALESCE(b.ai_enabled, TRUE),
                            COALESCE(b.directory_visible, TRUE), COALESCE(b.industry, 'retail'),
                            COALESCE(b.business_summary, ''), COALESCE(b.whatsapp_display_number, ''),
-                           COALESCE(NULLIF(p.name, ''), INITCAP(COALESCE(b.partner_slug, '')))
+                           COALESCE(NULLIF(p.name, ''), INITCAP(COALESCE(b.partner_slug, ''))),
+                           rp.permissions
                     FROM whatsflow_businesses b
                     LEFT JOIN whatsflow_partner_platforms p ON LOWER(p.slug) = LOWER(COALESCE(b.partner_slug, ''))
+                    LEFT JOIN whatsflow_role_permissions rp ON rp.business_id = p.platform_business_id AND rp.role = 'customer'
                     WHERE COALESCE(b.is_platform_bot, FALSE) = FALSE
                       AND COALESCE(b.status, 'active') = 'active'
                       AND COALESCE(b.external_store_id, '') <> ''
+                      AND (p.id IS NULL OR COALESCE(p.status, 'active') = 'active')
                     ORDER BY b.id ASC
                     """
                 )
@@ -468,7 +473,13 @@ def _query_public_partner_stores(partner_slug: str = "") -> dict:
     hidden_count = 0
     for row in rows:
         parent_biz = ""
-        if len(row) >= 9:
+        biz_allows_stores = True
+        if len(row) >= 10:
+            bid, name, code, ai_enabled, dir_visible, industry, summary, wa_disp, parent_biz, rp_raw = row[:10]
+            if rp_raw is not None:
+                biz_perm_set = {x.strip() for x in str(rp_raw).split(",") if x.strip()}
+                biz_allows_stores = "share_public_stores" in biz_perm_set
+        elif len(row) >= 9:
             bid, name, code, ai_enabled, dir_visible, industry, summary, wa_disp, parent_biz = row[:9]
         elif len(row) >= 8:
             bid, name, code, ai_enabled, dir_visible, industry, summary, wa_disp = row[:8]
@@ -476,7 +487,7 @@ def _query_public_partner_stores(partner_slug: str = "") -> dict:
             bid = None
             name, code, ai_enabled, dir_visible = row[:4]
             industry, summary, wa_disp = "retail", "", ""
-        if dir_visible:
+        if dir_visible and biz_allows_stores:
             wa_digits = "".join(ch for ch in str(wa_disp or "") if ch.isdigit())
             clean_summary = " ".join(str(summary or "").split())[:160]
             public_stores.append(
@@ -546,20 +557,24 @@ def _search_public_partner_stores(
             params: list[object] = [clean_slug] if clean_slug else []
             cur.execute(
                 f"""
-                SELECT id, name, COALESCE(store_code, ''), COALESCE(live_products_url, ''),
-                       COALESCE(live_sales_url, ''), COALESCE(live_api_key, ''),
-                       COALESCE(live_api_sources, ''), COALESCE(live_api_auth_type, 'x_api_key'),
-                       COALESCE(live_api_auth_header, ''), COALESCE(industry, 'retail'),
-                       COALESCE(business_summary, ''), COALESCE(ai_enabled, TRUE),
-                       COALESCE(whatsapp_display_number, '')
-                FROM whatsflow_businesses
-                WHERE COALESCE(is_platform_bot, FALSE) = FALSE
-                  AND COALESCE(status, 'active') = 'active'
-                  AND COALESCE(directory_visible, TRUE) = TRUE
-                  AND COALESCE(external_store_id, '') <> ''
+                SELECT b.id, b.name, COALESCE(b.store_code, ''), COALESCE(b.live_products_url, ''),
+                       COALESCE(b.live_sales_url, ''), COALESCE(b.live_api_key, ''),
+                       COALESCE(b.live_api_sources, ''), COALESCE(b.live_api_auth_type, 'x_api_key'),
+                       COALESCE(b.live_api_auth_header, ''), COALESCE(b.industry, 'retail'),
+                       COALESCE(b.business_summary, ''), COALESCE(b.ai_enabled, TRUE),
+                       COALESCE(b.whatsapp_display_number, ''),
+                       rp.permissions
+                FROM whatsflow_businesses b
+                LEFT JOIN whatsflow_partner_platforms p ON LOWER(p.slug) = LOWER(COALESCE(b.partner_slug, ''))
+                LEFT JOIN whatsflow_role_permissions rp ON rp.business_id = p.platform_business_id AND rp.role = 'customer'
+                WHERE COALESCE(b.is_platform_bot, FALSE) = FALSE
+                  AND COALESCE(b.status, 'active') = 'active'
+                  AND COALESCE(b.directory_visible, TRUE) = TRUE
+                  AND COALESCE(b.external_store_id, '') <> ''
+                  AND (p.id IS NULL OR COALESCE(p.status, 'active') = 'active')
                   {ai_clause}
-                  {partner_clause}
-                ORDER BY id ASC
+                  {partner_clause.replace('COALESCE(partner_slug,', 'COALESCE(b.partner_slug,')}
+                ORDER BY b.id ASC
                 """,
                 tuple(params),
             )
@@ -572,6 +587,10 @@ def _search_public_partner_stores(
     for r in rows:
         if not isinstance(r, (list, tuple)) or len(r) < 10 or not isinstance(r[0], int):
             continue
+        if len(r) >= 14 and r[13] is not None:
+            biz_perm_set = {x.strip() for x in str(r[13]).split(",") if x.strip()}
+            if "share_public_stores" not in biz_perm_set:
+                continue
         bid, bname, bcode = r[0], str(r[1] or ""), str(r[2] or "")
         name_l = bname.lower()
         code_l = bcode.lower()
@@ -1848,11 +1867,11 @@ def _compact_catalog_items_for_cache(items: list, source_api_url: str | None) ->
     return compact
 
 
-def invalidate_store_catalog_cache(business_id: int | None = None) -> None:
-    """Clear RAM catalog snapshot cache (and DB snapshot for a single store when settings update)."""
+def invalidate_store_catalog_cache(business_id: int | None = None, *, clear_db: bool = True) -> None:
+    """Clear RAM catalog snapshot cache (and optionally DB snapshot when not already cleared inside the caller's transaction)."""
     with _PUBLIC_CATALOG_LOCK:
         _PUBLIC_CATALOG_CACHE.clear()
-    if business_id is not None and not os.getenv("PYTEST_CURRENT_TEST"):
+    if clear_db and business_id is not None and not os.getenv("PYTEST_CURRENT_TEST"):
         try:
             with get_conn() as conn, conn.cursor() as cur:
                 cur.execute(
@@ -2272,16 +2291,21 @@ def _build_platform_store_tools(
     tools: list = [list_registered_partner_stores] if can_show_stores else []
     if not bot_partner_slug and can_show_stores:
         def lookup_registered_business(business_name: str = "") -> dict:
-            """Look up registered parent Businesses/SaaS platforms on WhatsFlow and list which public stores belong under them."""
+            """Look up active registered parent Businesses on WhatsFlow, sharing ONLY details and stores allowed by each Business Owner's customer permissions."""
             clean_q = (business_name or "").strip().lower()
             try:
                 with get_conn() as conn, conn.cursor() as cur:
                     cur.execute(
                         """
                         SELECT p.slug, p.name, COALESCE(pb.business_summary, ''), COALESCE(pb.welcome_message, ''),
-                               COALESCE(pb.whatsapp_display_number, '')
+                               COALESCE(pb.whatsapp_display_number, ''), pb.id,
+                               COALESCE(pb.owner_name, ''), COALESCE(pb.support_email, ''),
+                               COALESCE(pb.developer_name, ''), COALESCE(pb.escalation_phone, ''),
+                               COALESCE(p.public_knowledge_api_url, ''), COALESCE(p.sync_secret, ''),
+                               rp.permissions
                         FROM whatsflow_partner_platforms p
                         LEFT JOIN whatsflow_businesses pb ON pb.id = p.platform_business_id
+                        LEFT JOIN whatsflow_role_permissions rp ON rp.business_id = p.platform_business_id AND rp.role = 'customer'
                         WHERE COALESCE(p.status, 'active') = 'active'
                         ORDER BY p.id ASC
                         """
@@ -2291,29 +2315,73 @@ def _build_platform_store_tools(
                 return {"ok": False, "error": str(exc)}
             all_stores = _query_public_partner_stores("")
             pub_stores = all_stores.get("public_stores") or []
+            default_cust_perms = set(BUSINESS_DEFAULT_ROLE_PERMISSIONS.get("customer", []))
             businesses: list[dict] = []
-            for p_slug, p_name, p_summary, p_welcome, p_wa in p_rows:
+            for prow in p_rows:
+                p_slug, p_name, p_summary, p_welcome, p_wa = prow[:5]
+                pb_owner = prow[6] if len(prow) > 6 else ""
+                pb_email = prow[7] if len(prow) > 7 else ""
+                pb_dev = prow[8] if len(prow) > 8 else ""
+                pb_esc = prow[9] if len(prow) > 9 else ""
+                p_hook_url = (prow[10] or "").strip() if len(prow) > 10 else ""
+                p_secret = (prow[11] or "") if len(prow) > 11 else ""
+                rp_raw = prow[12] if len(prow) > 12 else None
+                biz_allowed = (
+                    {x.strip() for x in str(rp_raw).split(",") if x.strip()}
+                    if rp_raw is not None
+                    else default_cust_perms
+                )
                 slug_l = (p_slug or "").strip().lower()
                 name_l = (p_name or "").strip().lower()
                 if clean_q and clean_q not in name_l and clean_q not in slug_l:
                     continue
-                child_stores = [
-                    s["store_name"]
-                    for s in pub_stores
-                    if (s.get("parent_business") or "").strip().lower() in (name_l, slug_l)
-                ]
-                businesses.append(
-                    {
-                        "business_name": p_name,
-                        "overview": (p_summary or p_welcome or "").strip(),
-                        "public_stores_under_business": child_stores,
-                        "public_store_count": len(child_stores),
-                    }
+                allows_stores = "share_public_stores" in biz_allowed
+                child_stores = (
+                    [
+                        s["store_name"]
+                        for s in pub_stores
+                        if (s.get("parent_business") or "").strip().lower() in (name_l, slug_l)
+                    ]
+                    if allows_stores
+                    else []
                 )
+                raw_ov = (p_summary or p_welcome or "").strip()
+                safe_ov = _scrub_text_by_disclosure(
+                    raw_ov,
+                    biz_allowed,
+                    owner_name=pb_owner,
+                    developer_name=pb_dev,
+                    support_email=pb_email,
+                    escalation_phone=pb_esc,
+                )
+                entry: dict = {
+                    "business_name": p_name,
+                    "overview": safe_ov,
+                    "allows_public_stores": allows_stores,
+                    "public_stores_under_business": child_stores,
+                    "public_store_count": len(child_stores),
+                }
+                if "share_support_contact" in biz_allowed and (p_wa or "").strip():
+                    entry["public_whatsapp"] = p_wa.strip()
+                if clean_q and p_hook_url and not os.getenv("PYTEST_CURRENT_TEST"):
+                    try:
+                        hk = fetch_platform_public_knowledge_feed(p_hook_url, p_secret)
+                        if hk.get("ok"):
+                            entry["permitted_public_details"] = _filter_public_hook_data_by_perms(
+                                hk.get("data"),
+                                biz_allowed,
+                                owner_name=pb_owner,
+                                developer_name=pb_dev,
+                                support_email=pb_email,
+                                escalation_phone=pb_esc,
+                            )
+                    except Exception:
+                        pass
+                businesses.append(entry)
             return {
                 "ok": True,
                 "matched_businesses": businesses,
-                "note": "Share store names cleanly WITHOUT store codes unless the user specifically asks for store codes or needs a code to switch/connect.",
+                "note": "Share ONLY permitted public details and public stores for each Business, keeping WhatsFlow SaaS plans distinct from individual Business offerings. Omit store #codes unless asked.",
             }
 
         tools.append(lookup_registered_business)
@@ -4099,7 +4167,7 @@ WHATSFLOW_BUILDER_APP_KNOWLEDGE = (
     "  5. Orders, Checkouts & Escalations: Automated order capture, 10-minute duplicate order protection, Paystack (HMAC-SHA512), Flutterwave (verif-hash), Bank Transfer, Pay on Delivery, live SSE dashboard updates, human takeover inbox, missed-demand tracking, and lead/support escalation to WhatsApp & Email.\n"
     "  6. Self-Teaching Admin AI Memory & Exports: Authorized admins can teach response rules directly on WhatsApp or in the console with Previous vs Latest memory diff rollback, automatic Cloudinary asset cleanup, and multi-format PDF / Excel (.xlsx) / CSV exports.\n"
     "- How to Get Started: Click Create Account -> enter Full Name, Email, required WhatsApp Phone Number (which links all owned businesses/stores to WhatsFlow on WhatsApp), and Password -> confirm verification email -> await quick Admin approval -> register/connect your Business or Store.\n"
-    "- Scope & Isolation Rule: Focus on explaining WhatsFlow AI as a SaaS product, its features, onboarding, and setup troubleshooting. Do NOT list or reveal client business names or private tenant stores unless a visitor explicitly asks about a specific public directory.\n"
+    "- Scope & Brand Separation Rule: Focus primarily on explaining WhatsFlow AI as a SaaS product (WhatsFlow plans, features, onboarding, and setup). Do NOT list client businesses or tenant stores unless a visitor asks which businesses/stores run on WhatsFlow or asks about a specific registered Business/store; when they do, use lookup_registered_business / list_registered_partner_stores to share ONLY permitted public details and public stores without mixing up WhatsFlow plans with a Business's own offerings.\n"
     "- Do NOT claim LiveKit SIP/phone calling is active (real-time telephony is currently paused; voice-note recording & audio transcription are live)."
 )
 
@@ -5591,8 +5659,18 @@ def handle_whatsapp_message(
             "Only share private platform-wide tenant metrics with this verified platform admin/developer."
         )
     elif business.get("is_platform_bot"):
+        is_pure_platform = not (business.get("partner_slug") or "").strip()
+        scope_separation_wa = (
+            f"BRAND & PLAN SEPARATION RULE ({brand_name} SaaS Platform): "
+            "Focus primarily on explaining WhatsFlow AI itself (its features, onboarding, and WhatsFlow SaaS plans). "
+            "If the user asks about pricing or plans WITHOUT naming a registered Business, ALWAYS explain WhatsFlow SaaS plans (`WhatsFlow Core`, `WhatsFlow Pro`, `WhatsFlow Scale`). "
+            "Do NOT volunteer client Businesses or stores unless the user asks whether any businesses/stores run on the app or asks about a specific registered Business/store — when they do, call lookup_registered_business / list_registered_partner_stores and share ONLY what that Business Owner and its store owners allow publicly. "
+            if is_pure_platform
+            else f"BUSINESS SCOPE RULE ({brand_name} Only): Focus strictly on {brand_name} and its own stores, pricing, and offerings. NEVER discuss WhatsFlow SaaS pricing or unrelated businesses registered on other platforms. "
+        )
         platform_bot_rule = (
             f"PLATFORM ASSISTANT MODE ({brand_name}): You are the official onboarding and support assistant for {brand_name}. "
+            f"{scope_separation_wa}"
             "Answer general questions about platform plans, pricing, supported hardware, features, links, and getting started as a business owner (call fetch_platform_public_knowledge() first whenever available). "
             "PLAN & FEATURE ACCURACY RULE: Whenever asked whether a feature, module, or AI assistant is included in a particular plan tier, strictly verify both its included features/flags and excluded/locked features from fetch_platform_public_knowledge(). NEVER guess or claim an entry or lower tier includes an AI assistant or gated module if it is omitted from that plan or listed under locked_features; clearly say No and state which tier unlocks it. "
             "Close helpful answers with one concise follow-up question or tailored plan recommendation when appropriate. "
@@ -6436,8 +6514,17 @@ def handle_widget_chat(
             "STRICT PRIVACY: NEVER reveal hidden store names, private sales, revenue, customers, or staff records."
         )
     elif business["is_platform_bot"]:
+        is_pure_widget_platform = not (business.get("partner_slug") or "").strip()
+        scope_separation_widget = (
+            "BRAND & PLAN SEPARATION RULE (WhatsFlow Platform AI): Focus primarily on explaining WhatsFlow AI (WhatsFlow features, onboarding, connecting a business, and WhatsFlow SaaS subscription plans). "
+            "When someone asks about pricing or plans WITHOUT naming a specific registered Business, ALWAYS explain WhatsFlow SaaS plans (do NOT mix them up with any tenant Business's software plans). "
+            "Only bring up registered Businesses or public stores if the visitor asks which businesses run on WhatsFlow or asks about a specific Business/store (via lookup_registered_business / list_registered_partner_stores), and share ONLY permitted public details and public stores allowed by each owner. "
+            if is_pure_widget_platform
+            else f"BUSINESS ISOLATION RULE ({brand_name} Only): You represent {brand_name} exclusively. Focus strictly on {brand_name}'s own software/products, plans, and registered stores; NEVER mention WhatsFlow SaaS pricing or unrelated Businesses. "
+        )
         platform_guard = (
             f"You are {business['assistant_name']}, the official assistant for {brand_name}. "
+            f"{scope_separation_widget}"
             f"Give direct, thorough, grounded answers about {brand_name}, its owner/founder (only the company {brand_name}, never calling it '{brand_name} Platform AI'), pricing plans, hardware, features, onboarding steps, downloads, affiliate details, printer guides, FAQs, and public links strictly from BUSINESS PROFILE & OVERVIEW, LIVE PUBLIC KNOWLEDGE HOOK, and KNOWLEDGE BASE & FAQ MATCHES (and call fetch_platform_public_knowledge() if available whenever asked about pricing, links, hardware, services, affiliate terms, or FAQs). "
             "PLAN & FEATURE ACCURACY RULE: When asked whether any specific feature, module, or AI assistant is included on a given plan tier, strictly verify BOTH its included `features`/`highlights`/feature flags AND its excluded `locked_features` in LIVE PUBLIC KNOWLEDGE HOOK and KNOWLEDGE BASE & FAQ MATCHES. NEVER assume or claim that an entry/lower tier includes an AI assistant or gated feature if it is omitted from that plan or listed under `locked_features`; answer clearly No and specify which tier(s) include it. Use the latest dynamic contact phone/email from LIVE PUBLIC KNOWLEDGE HOOK whenever allowed by privacy settings. "
             "Even if the visitor started on the general overview tab, if they ask about any public store, store branches, or products sold by a store, IMMEDIATELY use list_registered_partner_stores(), search_public_stores(), check_public_store_branches(), or search_public_store_products() to answer directly! "

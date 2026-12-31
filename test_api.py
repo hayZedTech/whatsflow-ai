@@ -8233,6 +8233,12 @@ def test_partner_copilot_module_role_isolation_and_history_persistence():
                 mem["m_seq"] += 1
                 role = "user" if "'user'" in s else "assistant"
                 mem["messages"].append({"id": mem["m_seq"], "thread_id": int(params[0]), "actor_key": params[1], "role": role, "content": params[2]})
+            elif "DELETE FROM whatsflow_copilot_threads WHERE actor_key = %s RETURNING id" in s:
+                ak = params[0]
+                d_ids = [(t["id"],) for t in mem["threads"] if t["actor_key"] == ak]
+                mem["threads"] = [t for t in mem["threads"] if t["actor_key"] != ak]
+                mem["messages"] = [m for m in mem["messages"] if m["actor_key"] != ak]
+                self._all = d_ids
                 self._rows = []
             elif "SELECT id, portal_scope, workspace_id, title" in s:
                 self._rows = [(t["id"], "partner:acme", 12, t["title"], "2026-12-31", "2026-12-31", 2) for t in mem["threads"] if t["actor_key"] == params[0]]
@@ -8384,6 +8390,13 @@ def test_unified_widget_portal_branding_media_and_wa_handoff():
     assert "window.__wfRefreshConfig = function()" in js
     assert "'Ask WhatsFlow AI'" not in js
     assert "Boolean(cfg.partner_slug) && Array.isArray(cfg.public_stores)" in js
+    assert "function openWidgetConfirm(opts)" in js
+    assert "Delete this chat?" in js
+    assert "Clear All Chats" in js
+    assert "wf-clear-all-btn" in js
+    assert "Clear all saved chats?" in js
+    assert "! How may I help you today?" in js
+    assert "Ask me to explain any page or setting in your workspace" not in js
 
     super_tok = auth_mod.create_user_token(1, "admin@whatsflow.test", "super_admin", "Super Admin")
 
@@ -8443,6 +8456,12 @@ def test_unified_widget_portal_branding_media_and_wa_handoff():
                 mem["m_seq"] += 1
                 role = "user" if "'user'" in s else "assistant"
                 mem["messages"].append({"id": mem["m_seq"], "thread_id": int(params[0]), "actor_key": params[1], "role": role, "content": params[2]})
+            elif "DELETE FROM whatsflow_copilot_threads WHERE actor_key = %s RETURNING id" in s:
+                ak = params[0]
+                d_ids = [(t["id"],) for t in mem["threads"] if t["actor_key"] == ak]
+                mem["threads"] = [t for t in mem["threads"] if t["actor_key"] != ak]
+                mem["messages"] = [m for m in mem["messages"] if m["actor_key"] != ak]
+                self._all = d_ids
             elif "INSERT INTO whatsflow_wa_handoffs" in s:
                 mem["handoffs"][(int(params[0]), params[1])] = json.loads(params[3])
             elif "FROM whatsflow_wa_handoffs" in s:
@@ -8527,10 +8546,87 @@ def test_unified_widget_portal_branding_media_and_wa_handoff():
         )
         assert ho_res.status_code == 200 and ho_res.json()["saved"] is True
 
+        clr_res = client.delete(
+            "/api/v1/copilot/threads",
+            headers={"Authorization": f"Bearer {owner_tok}"},
+        )
+        assert clr_res.status_code == 200 and clr_res.json()["deleted_count"] == 1
+        assert mem["threads"] == []
+
+    # 3. Partner Clear All Chats enforces copilot session and wipes only caller threads
+    partner_mem = {"threads": [{"id": 10, "actor_key": "partner:qidvent:9"}, {"id": 11, "actor_key": "partner:qidvent:88"}]}
+
+    class _PartnerClearCur:
+        def __init__(self):
+            self._all = []
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return False
+
+        def execute(self, sql, params=None):
+            if "DELETE FROM whatsflow_copilot_threads WHERE actor_key = %s RETURNING id" in " ".join((sql or "").split()):
+                ak = params[0]
+                self._all = [(t["id"],) for t in partner_mem["threads"] if t["actor_key"] == ak]
+                partner_mem["threads"] = [t for t in partner_mem["threads"] if t["actor_key"] != ak]
+
+        def fetchall(self):
+            return self._all
+
+    class _PartnerClearConn:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return False
+
+        def cursor(self):
+            return _PartnerClearCur()
+
+    with patch("api.ensure_schema_updates"), \
+         patch("api.get_conn", side_effect=lambda: _PartnerClearConn()), \
+         patch("api._resolve_partner_config", return_value={"slug": "qidvent", "status": "active", "name": "Qidvent"}), \
+         patch("api._verify_partner_widget_session_eligibility", return_value=("guest", None, True)):
+        deny_res = client.delete("/api/v1/partners/qidvent/copilot/threads")
+        assert deny_res.status_code == 403
+
+    with patch("api.ensure_schema_updates"), \
+         patch("api.get_conn", side_effect=lambda: _PartnerClearConn()), \
+         patch("api._resolve_partner_config", return_value={"slug": "qidvent", "status": "active", "name": "Qidvent"}), \
+         patch("api._verify_partner_widget_session_eligibility", return_value=("copilot", {"user_id": 9, "role_key": "owner"}, False)), \
+         patch("api._partner_session_actor_key", return_value="partner:qidvent:9"):
+        ok_res = client.delete("/api/v1/partners/qidvent/copilot/threads", headers={"x-partner-session": "tok"})
+        assert ok_res.status_code == 200 and ok_res.json()["deleted_count"] == 1
+        assert [t["id"] for t in partner_mem["threads"]] == [11]
+
     with patch("sales_agent.get_conn", side_effect=lambda: _PortalConn()):
         loaded_same = sa.load_active_wa_handoff_turns(50, "08099988777")
         loaded_other_biz = sa.load_active_wa_handoff_turns(99, "08099988777")
         assert len(loaded_same) >= 2 and loaded_other_biz == []
+
+    # 4. Copilot replies strip repeated greetings and widget renders clickable + copyable relative links
+    s1 = sa._strip_redundant_copilot_greeting(
+        "Hello Jimoh Abdulquadri! You are currently on the Purchases page (`/purchases`).",
+        "Explain this page to me",
+    )
+    assert s1 == "You are currently on the Purchases page (`/purchases`)."
+    s2 = sa._strip_redundant_copilot_greeting(
+        "Hello Jimoh Abdulquadri! \n\nTo change roles and permissions, open `/roles-permissions`.",
+        "So, if I want to change the roles and permission, can you show me the page link?",
+    )
+    assert s2 == "To change roles and permissions, open `/roles-permissions`."
+    s3 = sa._strip_redundant_copilot_greeting("Hello Jimoh! How can I help you today?", "hello")
+    assert s3.startswith("Hello Jimoh!")
+    assert "makeCopyBtn(fullUrl, isUser, 'Copy')" in js
+    assert "window.location.origin" in js
+
+    # 5. Partner Copilot query tool and system rules explicitly advertise live branches & low_stock queries
+    src_sa = open("sales_agent.py", encoding="utf-8").read()
+    assert '"branches" or "stores"' in src_sa
+    assert '"low_stock" or "stock" or "products"' in src_sa
+    assert "metric_type='branches'" in src_sa
 
 
 

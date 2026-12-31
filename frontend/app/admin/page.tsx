@@ -4370,7 +4370,16 @@ export default function SuperAdminPage() {
                       <button
                         type="button"
                         disabled={uploadingBotLogo}
-                        onClick={() => void handleRemovePlatformLogo()}
+                        onClick={() => {
+                          setAdminConfirmNotes("");
+                          setAdminConfirm({
+                            title: "Remove WhatsFlow Chatbox Logo?",
+                            message: "Remove the custom WhatsFlow chatbox logo? The widget will display brand initials instead.",
+                            confirmLabel: "Yes, Remove Logo",
+                            tone: "rose",
+                            onConfirm: async () => handleRemovePlatformLogo(),
+                          });
+                        }}
                         className="px-2.5 py-1.5 rounded-lg border border-rose-200 dark:border-rose-700 text-[11px] font-bold text-rose-600 dark:text-rose-300 hover:bg-rose-50 dark:hover:bg-rose-950/30 cursor-pointer disabled:opacity-50"
                       >
                         Remove Logo

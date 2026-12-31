@@ -3242,6 +3242,30 @@ def delete_partner_copilot_thread(
     return {"ok": True, "deleted_id": int(deleted[0])}
 
 
+@app.delete("/api/v1/partners/{partner_slug}/copilot/threads", tags=["Partner Connectors"])
+def delete_all_partner_copilot_threads(
+    partner_slug: str,
+    x_partner_session: Optional[str] = Header(default=None),
+) -> dict:
+    """Clear all saved conversation threads belonging strictly to the verified partner user."""
+    ensure_schema_updates()
+    clean_slug = _normalize_partner_slug(partner_slug)
+    with get_conn() as conn, conn.cursor() as cur:
+        p_cfg = _resolve_partner_config(cur, clean_slug)
+        if not p_cfg or p_cfg.get("status") != "active":
+            raise HTTPException(status_code=404, detail="Partner not found.")
+        session_mode, claims, _ = _verify_partner_widget_session_eligibility(cur, clean_slug, p_cfg, x_partner_session)
+        if session_mode != "copilot" or not claims:
+            raise HTTPException(status_code=403, detail="Active AI-enabled signed session required.")
+        a_key = _partner_session_actor_key(clean_slug, claims)
+        cur.execute(
+            "DELETE FROM whatsflow_copilot_threads WHERE actor_key = %s RETURNING id",
+            (a_key,),
+        )
+        deleted_rows = cur.fetchall() or []
+    return {"ok": True, "deleted_count": len(deleted_rows)}
+
+
 @app.put("/api/v1/partners/{partner_slug}/copilot/modules", tags=["Partner Connectors"])
 def push_partner_copilot_modules(
     partner_slug: str,
@@ -4422,6 +4446,7 @@ def serve_universal_widget_script(request: Request) -> Response:
       + '#wf-box.wf-dark .wf-help-btn{background:#1e293b !important;border-color:#334155 !important;color:#f8fafc !important;}'
       + '#wf-box.wf-dark #wf-hist-drawer{background:#0f172a !important;border-color:#334155 !important;color:#f1f5f9 !important;}'
       + '#wf-box.wf-dark .wf-hist-item{background:#1e293b !important;border-color:#334155 !important;color:#f1f5f9 !important;}'
+      + '#wf-box.wf-dark #wf-clear-all-btn{background:#450a0a !important;border-color:#7f1d1d !important;color:#fecaca !important;}'
       + '#wf-box.wf-dark #wf-copilot-bar{background:#0f172a !important;border-color:#334155 !important;color:#e2e8f0 !important;}'
       + '#wf-box.wf-dark #wf-role-pill{background:#064e3b !important;border-color:#059669 !important;color:#a7f3d0 !important;}'
       + '#wf-box.wf-dark #wf-thread-lbl{color:#94a3b8 !important;}'
@@ -5093,22 +5118,38 @@ def serve_universal_widget_script(request: Request) -> Response:
       }
       var raw = item.audioUrl ? String(item.transcript || '') : String(item.text || '');
       if (!item.audioUrl) {
-        var rx = /\[([^\]]+)\]\((https?:\/\/[^\s)]+)\)|(https?:\/\/[^\s<>"')\]]+)/g;
+        var rx = /\[([^\]]+)\]\((https?:\/\/[^\s)]+|\/[a-zA-Z0-9][^\s)]*)\)|(https?:\/\/[^\s<>"')\]]+)|`(\/[a-zA-Z][a-zA-Z0-9_-]*(?:\/[a-zA-Z0-9_.-]+)*(?:[?#][a-zA-Z0-9_=&%.-]+)?)`|(^|[\s(\["':])(\/[a-zA-Z][a-zA-Z0-9_-]{1,}(?:\/[a-zA-Z0-9_.-]+)*(?:[?#][a-zA-Z0-9_=&%.-]+)?)/g;
+        var originBase = (typeof window !== 'undefined' && window.location && /^https?:\/\//i.test(window.location.origin || '')) ? window.location.origin : '';
         var last = 0, m;
         while ((m = rx.exec(raw)) !== null) {
           if (m.index > last) appendFormattedText(d, raw.slice(last, m.index));
-          var url = m[2] || m[3] || '';
+          if (m[5]) d.appendChild(document.createTextNode(m[5]));
+          var rawUrl = m[2] || m[3] || m[4] || m[6] || '';
           var trail = '';
-          if (!m[1]) {
-            var cm = url.match(/^(.*?)([.,!?;:*]+)$/);
-            if (cm) { url = cm[1]; trail = cm[2]; }
+          if (!m[1] && !m[4]) {
+            var cm = rawUrl.match(/^(.*?)([.,!?;:*]+)$/);
+            if (cm) { rawUrl = cm[1]; trail = cm[2]; }
           }
+          var fullUrl = (rawUrl.charAt(0) === '/' && originBase) ? (originBase + rawUrl) : rawUrl;
           var a = document.createElement('a');
-          a.href = url; a.target = '_blank'; a.rel = 'noopener noreferrer';
-          a.textContent = m[1] || url;
-          a.style.cssText = 'font-weight:600;text-decoration:underline;word-break:break-all;color:' + (isUser ? '#e0e7ff;' : '#4338ca;');
+          a.href = fullUrl;
+          a.target = '_blank';
+          a.rel = 'noopener noreferrer';
+          a.textContent = m[1] || rawUrl;
+          a.title = 'Open ' + fullUrl;
+          a.style.cssText = 'font-weight:600;text-decoration:underline;word-break:break-word;color:' + (isUser ? '#e0e7ff;' : '#4338ca;');
+          if (rawUrl.charAt(0) === '/') {
+            (function(relPath) {
+              a.onclick = function(ev) {
+                if (typeof window !== 'undefined' && window.matchMedia && window.matchMedia('(display-mode: standalone)').matches) {
+                  ev.preventDefault();
+                  window.location.assign(relPath);
+                }
+              };
+            })(rawUrl);
+          }
           d.appendChild(a);
-          d.appendChild(makeCopyBtn(url, isUser, 'Copy'));
+          d.appendChild(makeCopyBtn(fullUrl, isUser, 'Copy'));
           if (trail) d.appendChild(document.createTextNode(trail));
           last = rx.lastIndex;
         }
@@ -5427,13 +5468,13 @@ def serve_universal_widget_script(request: Request) -> Response:
     var brandWord = getBrandWord();
     tabMsgs.platform = [{
       role: 'assistant',
-      text: cfg.welcome_message || ('Hi! Ask anything about ' + brandWord + ' or switch to WhatsApp anytime.'),
+      text: cfg.welcome_message || 'Hi! How may I help you today?',
       ts: fmtTime(),
       suggestions: []
     }];
     tabMsgs.directory = [{
       role: 'assistant',
-      text: 'Hi! Ask me about stores on ' + brandWord + ', whether a store has branches, or if they carry a product you are looking for.',
+      text: 'Hi! Ask me about stores or products on ' + brandWord + '.',
       ts: fmtTime(),
       suggestions: []
     }];
@@ -5504,15 +5545,17 @@ def serve_universal_widget_script(request: Request) -> Response:
   }
 
   function copilotThreadApi(thId, methodName) {
+    var hasId = thId !== null && thId !== undefined && thId !== '';
+    var suffix = hasId ? ('/' + thId) : '';
     var cKind = getCopilotKind();
     if (cKind === 'portal') {
-      return fetch(base + '/api/v1/copilot/threads/' + thId, {
+      return fetch(base + '/api/v1/copilot/threads' + suffix, {
         method: methodName || 'GET',
         headers: { 'Authorization': 'Bearer ' + portalToken }
       });
     }
     if (cKind === 'partner' && partner && partnerSessionToken) {
-      return fetch(base + '/api/v1/partners/' + encodeURIComponent(partner) + '/copilot/threads/' + thId, {
+      return fetch(base + '/api/v1/partners/' + encodeURIComponent(partner) + '/copilot/threads' + suffix, {
         method: methodName || 'GET',
         headers: { 'x-partner-session': partnerSessionToken }
       });
@@ -5529,18 +5572,46 @@ def serve_universal_widget_script(request: Request) -> Response:
     histDrawerEl.innerHTML = '';
     histDrawerEl.style.display = 'flex';
     var topRow = document.createElement('div');
-    topRow.style.cssText = 'display:flex;align-items:center;justify-content:space-between;padding-bottom:8px;border-bottom:1px solid #e2e8f0;margin-bottom:4px;';
+    topRow.style.cssText = 'display:flex;align-items:center;justify-content:space-between;gap:8px;padding-bottom:8px;border-bottom:1px solid #e2e8f0;margin-bottom:4px;flex-wrap:wrap;';
     var hdrLbl = document.createElement('span');
     hdrLbl.style.cssText = 'font-size:12px;font-weight:800;letter-spacing:.02em;';
     hdrLbl.textContent = 'Saved Conversations (' + copilotThreads.length + ')';
+    var topActions = document.createElement('div');
+    topActions.style.cssText = 'display:flex;align-items:center;gap:6px;flex-shrink:0;';
+    if (copilotThreads.length) {
+      var clearAllBtn = document.createElement('button');
+      clearAllBtn.id = 'wf-clear-all-btn';
+      clearAllBtn.type = 'button';
+      clearAllBtn.textContent = 'Clear All Chats';
+      clearAllBtn.style.cssText = 'background:#fef2f2;border:1px solid #fecaca;border-radius:8px;padding:4px 9px;font-size:10.5px;font-weight:700;color:#dc2626;cursor:pointer;';
+      clearAllBtn.onclick = function() {
+        openWidgetConfirm({
+          title: 'Clear all saved chats?',
+          subtitle: 'This will permanently delete all ' + copilotThreads.length + ' saved conversations in your history. This cannot be undone.',
+          confirmLabel: 'Yes, Clear All',
+          confirmBg: '#dc2626',
+          onConfirm: function() {
+            copilotThreadApi(null, 'DELETE').then(function(r) {
+              if (!r || !r.ok) return;
+              copilotThreads = [];
+              startFreshCopilotThread();
+              renderCopilotHeaderControls();
+              renderHistDrawer();
+            }).catch(function() {});
+          }
+        });
+      };
+      topActions.appendChild(clearAllBtn);
+    }
     var clsBtn = document.createElement('button');
     clsBtn.type = 'button';
     clsBtn.className = 'wf-back-btn';
     clsBtn.textContent = 'Back to Chat';
     clsBtn.style.cssText = 'background:#fff;border:1px solid #cbd5e1;border-radius:8px;padding:4px 10px;font-size:11px;font-weight:700;color:#334155;cursor:pointer;';
     clsBtn.onclick = function() { setWidgetView('chat'); };
+    topActions.appendChild(clsBtn);
     topRow.appendChild(hdrLbl);
-    topRow.appendChild(clsBtn);
+    topRow.appendChild(topActions);
     histDrawerEl.appendChild(topRow);
 
     if (!copilotThreads.length) {
@@ -5585,13 +5656,21 @@ def serve_universal_widget_script(request: Request) -> Response:
       delBtn.style.cssText = 'background:none;border:none;font-size:10.5px;font-weight:700;color:#dc2626;cursor:pointer;flex-shrink:0;';
       delBtn.onclick = function(ev) {
         ev.stopPropagation();
-        copilotThreadApi(th.id, 'DELETE').then(function(r) {
-          if (!r || !r.ok) return;
-          copilotThreads = copilotThreads.filter(function(x) { return x.id !== th.id; });
-          if (copilotThreadId === th.id) startFreshCopilotThread();
-          renderCopilotHeaderControls();
-          renderHistDrawer();
-        }).catch(function() {});
+        openWidgetConfirm({
+          title: 'Delete this chat?',
+          subtitle: 'Remove "' + (th.title || 'Conversation') + '" permanently from your saved history?',
+          confirmLabel: 'Yes, Delete',
+          confirmBg: '#dc2626',
+          onConfirm: function() {
+            copilotThreadApi(th.id, 'DELETE').then(function(r) {
+              if (!r || !r.ok) return;
+              copilotThreads = copilotThreads.filter(function(x) { return x.id !== th.id; });
+              if (copilotThreadId === th.id) startFreshCopilotThread();
+              renderCopilotHeaderControls();
+              renderHistDrawer();
+            }).catch(function() {});
+          }
+        });
       };
       item.onclick = function() {
         setWidgetView('chat');
@@ -5616,10 +5695,9 @@ def serve_universal_widget_script(request: Request) -> Response:
   function startFreshCopilotThread() {
     copilotThreadId = null;
     copilotThreadTitle = 'New conversation';
-    var brandWord = getBrandWord();
     var greet = (copilotMode && copilotMeta)
-      ? ('Hi ' + (copilotMeta.display_name || 'there') + '! Ask me to explain any page or setting in your workspace, check live records, upload an image/document, send a voice note, or continue on WhatsApp.')
-      : (cfg.welcome_message || ('Hi! Ask anything about ' + brandWord + ' or switch to WhatsApp anytime.'));
+      ? ('Hi ' + (copilotMeta.display_name || 'there') + '! How may I help you today?')
+      : (cfg.welcome_message || 'Hi! How may I help you today?');
     tabMsgs.platform = [{ role: 'assistant', text: greet, ts: fmtTime(), suggestions: [] }];
     renderCopilotHeaderControls();
     renderMessages('top');
@@ -5733,7 +5811,7 @@ def serve_universal_widget_script(request: Request) -> Response:
     var existing = box.querySelector('#wf-new-confirm');
     if (existing) existing.remove();
   }
-  function openNewChatConfirm() {
+  function openWidgetConfirm(opts) {
     closeNewChatConfirm();
     var ov = document.createElement('div');
     ov.id = 'wf-new-confirm';
@@ -5742,37 +5820,48 @@ def serve_universal_widget_script(request: Request) -> Response:
     card.id = 'wf-new-confirm-card';
     card.style.cssText = 'background:#fff;border:1px solid #e2e8f0;border-radius:16px;padding:16px;max-width:300px;width:100%;box-shadow:0 22px 48px rgba(15,23,42,.28);color:#0f172a;display:flex;flex-direction:column;gap:12px;box-sizing:border-box;';
     var qTitle = document.createElement('div');
-    qTitle.textContent = 'Do you want to start a new chat?';
+    qTitle.textContent = (opts && opts.title) || 'Are you sure?';
     qTitle.style.cssText = 'font-size:13.5px;font-weight:800;line-height:1.35;';
     var qSub = document.createElement('div');
     qSub.className = 'wf-set-sub';
-    qSub.textContent = 'Your previous conversation stays saved in History.';
+    qSub.textContent = (opts && opts.subtitle) || '';
     qSub.style.cssText = 'font-size:11.5px;color:#64748b;line-height:1.4;';
     var btnRow = document.createElement('div');
     btnRow.style.cssText = 'display:flex;align-items:center;justify-content:flex-end;gap:8px;margin-top:2px;';
     var cancelBtn = document.createElement('button');
     cancelBtn.type = 'button';
     cancelBtn.className = 'wf-back-btn';
-    cancelBtn.textContent = 'Cancel';
+    cancelBtn.textContent = (opts && opts.cancelLabel) || 'Cancel';
     cancelBtn.style.cssText = 'background:#fff;border:1px solid #cbd5e1;color:#334155;border-radius:10px;padding:7px 12px;font-size:12px;font-weight:700;cursor:pointer;';
     cancelBtn.onclick = closeNewChatConfirm;
     var okBtn = document.createElement('button');
     okBtn.type = 'button';
-    okBtn.textContent = 'Yes, Start New';
-    okBtn.style.cssText = 'background:#065f46;border:none;color:#fff;border-radius:10px;padding:7px 13px;font-size:12px;font-weight:700;cursor:pointer;';
+    okBtn.textContent = (opts && opts.confirmLabel) || 'Confirm';
+    okBtn.style.cssText = 'background:' + ((opts && opts.confirmBg) || '#065f46') + ';border:none;color:#fff;border-radius:10px;padding:7px 13px;font-size:12px;font-weight:700;cursor:pointer;';
     okBtn.onclick = function() {
       closeNewChatConfirm();
-      setWidgetView('chat');
-      startFreshCopilotThread();
+      if (opts && typeof opts.onConfirm === 'function') opts.onConfirm();
     };
     btnRow.appendChild(cancelBtn);
     btnRow.appendChild(okBtn);
     card.appendChild(qTitle);
-    card.appendChild(qSub);
+    if (qSub.textContent) card.appendChild(qSub);
     card.appendChild(btnRow);
     ov.appendChild(card);
     ov.onclick = function(ev) { if (ev.target === ov) closeNewChatConfirm(); };
     box.appendChild(ov);
+  }
+  function openNewChatConfirm() {
+    openWidgetConfirm({
+      title: 'Do you want to start a new chat?',
+      subtitle: 'Your previous conversation stays saved in History.',
+      confirmLabel: 'Yes, Start New',
+      confirmBg: '#065f46',
+      onConfirm: function() {
+        setWidgetView('chat');
+        startFreshCopilotThread();
+      }
+    });
   }
 
   function applyPartnerSession(sess) {
@@ -18005,6 +18094,22 @@ def delete_copilot_thread(
     if not deleted:
         raise HTTPException(status_code=404, detail="Conversation thread not found.")
     return {"ok": True, "deleted_id": int(deleted[0])}
+
+
+@app.delete("/api/v1/copilot/threads", tags=["Portal Copilot"], dependencies=[Depends(auth.require_owner)])
+def delete_all_copilot_threads(
+    actor: dict = Depends(auth.get_auth_actor),
+) -> dict:
+    """Clear all saved Copilot conversation threads belonging strictly to the signed-in caller."""
+    ensure_schema_updates()
+    a_key = _copilot_actor_key(actor)
+    with get_conn() as conn, conn.cursor() as cur:
+        cur.execute(
+            "DELETE FROM whatsflow_copilot_threads WHERE actor_key = %s RETURNING id",
+            (a_key,),
+        )
+        deleted_rows = cur.fetchall() or []
+    return {"ok": True, "deleted_count": len(deleted_rows)}
 
 
 def _prepare_portal_copilot_user_turn(

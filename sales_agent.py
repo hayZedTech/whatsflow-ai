@@ -8897,7 +8897,9 @@ def handle_portal_copilot_chat(
         f"- Forbidden Sections / Actions for This Session: {denied_note}\n"
         "- NEVER reveal UI navigation steps, live metrics, user lists, or store records outside this session's permitted scope. If they ask about anything above their role, clearly state in a friendly sentence that their account only has access to their permitted workspace ("
         f"{tier_label}) and ask a manager, business owner, or administrator.\n"
-        "- For LIVE FACTS (user counts, Balogun/store lists, sales, orders, branches): ALWAYS call the matching tool before answering. Never guess or make up database numbers.\n"
+        "- For LIVE FACTS (user counts, stores, branches, warehouses, low-stock items, products, purchases, sales, orders, escalations): ALWAYS call the matching live tool before answering, and list the actual records returned directly in chat. Never guess numbers, and NEVER say you can only guide navigation or cannot list branches/stores in chat when a live tool exists.\n"
+        "- GREETING RULE (CRITICAL): The chatbox already greeted the user by name at the start of the conversation. NEVER start any reply with 'Hello', 'Hi', 'Hey', or repeat the user's name as a greeting. Jump straight into answering cleanly.\n"
+        "- PAGE LINK RULE: Whenever mentioning any permitted page, route, or URL, format it cleanly as a clickable Markdown link with its exact path (e.g. [Open Business Console](/business), [Open Admin Console](/admin)) without wrapping it in backticks or ** asterisks.\n"
         "- Keep replies natural, clear, structured, and concise (use simple numbered steps or bullet points; NO raw Markdown pipe tables, NO em-dashes).\n"
         "- At the end of every reply, add one line formatted exactly as `[SUGGESTIONS: Q1 | Q2 | Q3]` with 2 or 3 useful follow-up prompts inside their permitted role.\n\n"
         "PERMITTED PAGE & FEATURE GUIDES:\n"
@@ -8943,6 +8945,7 @@ def handle_portal_copilot_chat(
 
     raw_reply = (response.text or "").strip() or "I am ready to help you navigate or check live records in your workspace."
     raw_reply = re.sub(r"\s*[—–]\s*", ", ", raw_reply)
+    raw_reply = _strip_redundant_copilot_greeting(raw_reply, clean_msg)
     clean_reply, suggestions = _extract_and_build_widget_suggestions(
         clean_msg,
         raw_reply,
@@ -8960,6 +8963,25 @@ def handle_portal_copilot_chat(
         "tier": tier,
         "tier_label": tier_label,
     }
+
+
+def _strip_redundant_copilot_greeting(text: str, user_msg: str = "") -> str:
+    """Strip redundant 'Hello/Hi <Name>!' prefixes in ongoing logged-in Copilot turns."""
+    clean = (text or "").strip()
+    if not clean:
+        return clean
+    if re.match(r"^(?:hi|hello|hey|good\s+(?:morning|afternoon|evening)|greetings)[\s!?.]*$", (user_msg or "").strip(), re.I):
+        return clean
+    m = re.match(
+        r"^(?:hello|hi|hey|good\s+(?:morning|afternoon|evening)|welcome(?:\s+back)?)\b(?:\s+(?:there|[A-Z0-9][^\n,!?.]{0,55}))?[,!.]+\s*(?:\n+)?",
+        clean,
+        re.I,
+    )
+    if m:
+        tail = clean[m.end():].lstrip()
+        if len(tail) >= 12:
+            return tail[0].upper() + tail[1:]
+    return clean
 
 
 # ==============================================================================
@@ -9338,7 +9360,15 @@ def handle_partner_app_copilot_chat(
 
     if (copilot_query_url or "").strip():
         def query_business_app_live_data(metric_type: str = "summary", date_range: str = "7d", search: str = "") -> dict:
-            """Query live store or platform operational data (sales, stock, transfers, purchases) scoped strictly to the signed user's verified role and store."""
+            """Query live store or platform operational data scoped strictly to the signed user's verified role and store.
+
+            metric_type options:
+            - "branches" or "stores": list accessible stores, physical branches, outlets, and warehouses.
+            - "low_stock" or "stock" or "products": check low-stock alerts, out-of-stock items, and product inventory levels.
+            - "sales" or "summary" or "profit" or "financial_summary": revenue totals and completed order counts.
+            - "purchases": recent inward supplies and purchase orders.
+            - "transfers": recent branch/warehouse stock transfers.
+            """
             try:
                 clean_q_url = _validate_outbound_url_ssrf(copilot_query_url.strip())
                 payload_body = {
@@ -9404,9 +9434,11 @@ def handle_partner_app_copilot_chat(
         f"2) Restricted modules NOT permitted for {role_label}: {', '.join(denied_titles) if denied_titles else 'None'}. "
         "Whenever lookup_permitted_app_guide returns permitted=false OR the user asks about restricted reports/pages/profits/admin areas outside their role, politely tell them their current role does not have access and advise them to ask their superior / manager / store owner.\n"
         "3) PIN SECURITY: If a permitted module notes Manager/Owner PIN dual-control, mention cleanly that an authorized Manager/Owner PIN is required to complete it; NEVER reveal or attempt to bypass PINs.\n"
-        "4) LIVE STORE QUERIES: If asked for live numbers (sales, stock, pending purchases, transfers), call query_business_app_live_data if available. If it returns permitted=false or an error, explain clearly.\n"
-        "5) Clear plain English, concise bulleted steps, no Markdown pipe tables, no em-dashes.\n"
-        "6) End every reply with one line formatted exactly as `[SUGGESTIONS: Q1 | Q2 | Q3]` using follow-up questions strictly allowed for their role.\n\n"
+        "4) LIVE DATA & LIST QUERIES (CRITICAL): Whenever the user asks to show, list, or check live sales, revenue, profit, branches, stores, warehouses, low-stock alerts, stock quantities, recent purchases, or transfers, ALWAYS call query_business_app_live_data FIRST (using metric_type='branches', 'stores', 'low_stock', 'stock', 'sales', 'purchases', or 'transfers') and present the real live records directly in your reply (before adding helpful page links). NEVER claim you are only a navigation guide or cannot display branch/store/stock lists in chat unless the tool explicitly returns permitted=false.\n"
+        "5) GREETING RULE (CRITICAL): The chatbox already greeted the user at the start of the conversation. NEVER begin any reply with 'Hello', 'Hi', 'Hey', or repeat the user's name as a greeting. Jump straight into the answer.\n"
+        "6) PAGE LINK RULE: Whenever mentioning any permitted page, route, or URL, format it cleanly as a clickable Markdown link with its exact path (e.g. [Open Roles & Permissions](/roles-permissions) or [Open Purchases](/purchases)) without wrapping it in backticks or ** asterisks.\n"
+        "7) Clear plain English, concise bulleted steps, no Markdown pipe tables, no em-dashes.\n"
+        "8) End every reply with one line formatted exactly as `[SUGGESTIONS: Q1 | Q2 | Q3]` using follow-up questions strictly allowed for their role.\n\n"
         "USER PERMITTED APP MODULES SUMMARY:\n"
         + permitted_list_txt
     )
@@ -9445,8 +9477,9 @@ def handle_partner_app_copilot_chat(
     if response is None:
         raise RuntimeError("Assistant is temporarily busy. Please try again.") from last_err
 
-    raw_reply = (response.text or "").strip() or f"Hi {display_name}! Ask me how to use this page or anything available for your {role_label} role."
+    raw_reply = (response.text or "").strip() or f"Ask me how to use this page or anything available for your {role_label} role."
     raw_reply = re.sub(r"\s*[—–]\s*", ", ", raw_reply)
+    raw_reply = _strip_redundant_copilot_greeting(raw_reply, clean_msg)
     clean_reply, suggestions = _extract_and_build_widget_suggestions(
         clean_msg,
         raw_reply,

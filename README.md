@@ -25,6 +25,11 @@
 - **Human Takeover & Escalations**: Pause AI per conversation, capture unresolved escalations and missed customer demands, and export operational tables in **PDF**, **Excel (`.xlsx`)**, or **CSV**.
 - **2-Step Admin AI Teaching**: Super Admins can teach or revert AI knowledge rules via the console or WhatsApp with explicit **Previous vs. New** `YES`/`NO` confirmation and revision rollback.
 
+### 5. Installable Mobile, iPhone & Desktop Apps (`/downloads`)
+- **Touch & Go Instant Install (PWA)**: Manifest (`manifest.json`), service worker (`sw.js`), and cross-browser install prompts supporting Android Chrome/Edge, iPhone/iPad Safari (*Share -> Add to Home Screen*), and Desktop Chrome/Edge.
+- **Android APK (`frontend/android/`, `frontend/public/downloads/WhatsFlow.apk`)**: Capacitor 6 live-hosted Android wrapper targeting the live frontend URL with offline fallback, mic/camera/media permissions, and native file sharing/export hooks.
+- **Windows Desktop App (`desktop/`)**: Electron desktop wrapper with single-instance lock, media permissions, native save dialogs for exports, and NSIS installer build scripts (`npm run build:win`).
+
 ---
 
 ## Repository Structure
@@ -43,11 +48,15 @@ whatsflow-ai/
 ├── requirements.txt        # Python backend dependencies
 ├── .env.example            # Environment variable template
 ├── voice_worker/           # Optional real-time telephony worker (currently paused)
+├── desktop/                # Electron Windows desktop wrapper & NSIS installer config
 └── frontend/               # Next.js 16 + React 19 + TypeScript + Tailwind CSS UI
+    ├── android/            # Capacitor 6 Android native project
+    ├── public/downloads/   # Signed standalone WhatsFlow.apk distribution
     └── app/
         ├── page.tsx        # Store Owner Dashboard
         ├── business/       # Business Owner Console
-        └── admin/          # Super Admin Console
+        ├── admin/          # Super Admin Console
+        └── downloads/      # Mobile, iPhone & Desktop Apps Hub (/downloads)
 ```
 
 ---

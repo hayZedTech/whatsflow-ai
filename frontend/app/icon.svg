@@ -1,6 +1,19 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" fill="none">
-  <rect width="64" height="64" rx="16" fill="#059669"/>
-  <path d="M32 13C20.954 13 12 21.059 12 31c0 3.74 1.266 7.213 3.432 10.09L13.5 50.5l9.78-2.46A21.2 21.2 0 0 0 32 49c11.046 0 20-8.059 20-18s-8.954-18-20-18Z" fill="#FFFFFF"/>
-  <path d="M22.5 26.5l3.2 10.5 3.8-7.5 3.8 7.5 3.2-10.5" stroke="#059669" stroke-width="2.9" stroke-linecap="round" stroke-linejoin="round"/>
-  <circle cx="42.5" cy="24.5" r="2.6" fill="#10B981"/>
+  <defs>
+    <linearGradient id="wfTileGrad" x1="4" y1="4" x2="60" y2="60" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#0F172A"/>
+      <stop offset="52%" stop-color="#065F46"/>
+      <stop offset="100%" stop-color="#3730A3"/>
+    </linearGradient>
+    <linearGradient id="wfRibbonGrad" x1="12" y1="22" x2="42" y2="42" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#FFFFFF"/>
+      <stop offset="100%" stop-color="#D1FAE5"/>
+    </linearGradient>
+  </defs>
+  <rect width="64" height="64" rx="16" fill="url(#wfTileGrad)"/>
+  <rect x="1.25" y="1.25" width="61.5" height="61.5" rx="14.75" stroke="#FFFFFF" stroke-opacity="0.16" stroke-width="1.2"/>
+  <path d="M12.5 23.5L19.5 41L27 26L34.5 41L41.5 23.5" stroke="url(#wfRibbonGrad)" stroke-width="4.5" stroke-linecap="round" stroke-linejoin="round"/>
+  <path d="M48 11L49.55 15L53.5 16.5L49.55 18L48 22L46.45 18L42.5 16.5L46.45 15L48 11Z" fill="#34D399"/>
+  <rect x="42" y="42" width="14" height="14" rx="4.2" fill="#10B981" stroke="#0F172A" stroke-width="1.4"/>
+  <path d="M46.4 45.4V52.6M51.6 45.4V52.6M46.4 49H51.6" stroke="#06281E" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round"/>
 </svg>

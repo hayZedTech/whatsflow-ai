@@ -141,7 +141,7 @@ export default function DownloadsPage() {
         <div className="max-w-6xl mx-auto flex items-center justify-between gap-3">
           <Link href="/" className="flex items-center gap-2.5">
             <img
-              src="/icon-192.png?v=1"
+              src="/icon-192.png?v=2"
               alt="WhatsFlow AI"
               className="w-9 h-9 rounded-xl shadow-sm"
             />
@@ -193,7 +193,7 @@ export default function DownloadsPage() {
           <div className="mt-6 bg-white/10 backdrop-blur-md border border-white/15 rounded-3xl p-5 sm:p-6 max-w-2xl mx-auto text-left flex flex-col sm:flex-row items-center justify-between gap-4 shadow-2xl">
             <div className="flex items-center gap-3.5">
               <img
-                src="/icon-192.png?v=1"
+                src="/icon-192.png?v=2"
                 alt="WhatsFlow App Icon"
                 className="w-14 h-14 rounded-2xl shadow-lg shrink-0"
               />

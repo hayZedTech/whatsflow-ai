@@ -1,12 +1,12 @@
 // WhatsFlow AI Service Worker — Lightweight App-Shell & Static Asset Cache
-const CACHE_NAME = 'whatsflow-shell-v1';
+const CACHE_NAME = 'whatsflow-shell-v2';
 const SHELL_URLS = [
   '/',
   '/downloads',
-  '/manifest.json?v=1',
-  '/icon-192.png?v=1',
-  '/icon-512.png?v=1',
-  '/apple-touch-icon.png?v=1',
+  '/manifest.json?v=2',
+  '/icon-192.png?v=2',
+  '/icon-512.png?v=2',
+  '/apple-touch-icon.png?v=2',
 ];
 
 self.addEventListener('install', (event) => {

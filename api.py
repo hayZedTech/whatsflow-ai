@@ -3898,17 +3898,17 @@ def serve_universal_widget_script(request: Request) -> Response:
       + '#wf-box.wf-dark .wf-set-row{background:#1e293b !important;border-color:#334155 !important;color:#f1f5f9 !important;}'
       + '#wf-box.wf-dark .wf-set-sub{color:#94a3b8 !important;}'
       + '#wf-box.wf-dark .wf-help-btn{background:#1e293b !important;border-color:#334155 !important;color:#f8fafc !important;}'
-      + '@media (max-width:520px){#wf-wrap{bottom:12px !important;right:12px !important;}#wf-box{width:calc(100vw - 24px) !important;max-width:calc(100vw - 24px) !important;height:calc(100dvh - 88px) !important;max-height:calc(100dvh - 88px) !important;}#wf-in,#wf-wa-search{font-size:16px !important;}#wf-exp{display:none !important;}}';
+      + '@media (max-width:520px){#wf-wrap{bottom:68px !important;right:12px !important;}#wf-box{width:calc(100vw - 24px) !important;max-width:calc(100vw - 24px) !important;height:calc(100dvh - 128px) !important;max-height:calc(100dvh - 128px) !important;}#wf-in,#wf-wa-search{font-size:16px !important;}#wf-exp{display:none !important;}}';
     (document.head || document.documentElement).appendChild(st);
   }
 
   var wrap = document.createElement('div');
   wrap.id = 'wf-wrap';
-  wrap.style.cssText = "position:fixed;bottom:20px;right:20px;z-index:2147483000;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,'Helvetica Neue',Arial,sans-serif;-webkit-font-smoothing:antialiased;display:none;flex-direction:column;align-items:flex-end;";
+  wrap.style.cssText = "position:fixed;bottom:64px;right:20px;z-index:2147483000;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,'Helvetica Neue',Arial,sans-serif;-webkit-font-smoothing:antialiased;display:none;flex-direction:column;align-items:flex-end;";
 
   var box = document.createElement('div');
   box.id = 'wf-box';
-  box.style.cssText = 'display:none;flex-direction:column;width:378px;max-width:calc(100vw - 24px);height:496px;max-height:calc(100dvh - 96px);background:#fff;border:1px solid #cbd5e1;border-radius:20px;box-shadow:0 28px 70px -12px rgba(6,78,59,.28),0 14px 32px -8px rgba(55,48,163,.22),0 0 0 1px rgba(15,23,42,.08);overflow:hidden;margin-bottom:12px;position:relative;';
+  box.style.cssText = 'display:none;flex-direction:column;width:378px;max-width:calc(100vw - 24px);height:496px;max-height:calc(100dvh - 132px);background:#fff;border:1px solid #cbd5e1;border-radius:20px;box-shadow:0 28px 70px -12px rgba(6,78,59,.28),0 14px 32px -8px rgba(55,48,163,.22),0 0 0 1px rgba(15,23,42,.08);overflow:hidden;margin-bottom:12px;position:relative;';
   box.innerHTML = ''
     + '<div style="background:linear-gradient(135deg,#064e3b 0%,#0d4b4a 45%,#3730a3 100%);color:#fff;padding:13px 15px;display:flex;justify-content:space-between;align-items:center;gap:10px;flex-shrink:0;border-bottom:1px solid rgba(255,255,255,.12);">'
     +   '<div style="display:flex;align-items:center;gap:10px;min-width:0;">'
@@ -4885,7 +4885,7 @@ def serve_universal_widget_script(request: Request) -> Response:
     sLbl.style.cssText = 'font-size:12px;font-weight:700;';
     var sSub = document.createElement('div');
     sSub.className = 'wf-set-sub';
-    sSub.textContent = adminSoundAllowed ? 'Beep when AI replies (saved in browser)' : 'Disabled by workspace administrator';
+    sSub.textContent = adminSoundAllowed ? 'Beep when AI replies' : 'Disabled by workspace administrator';
     sSub.style.cssText = 'font-size:10.5px;color:#64748b;margin-top:2px;';
     sInfo.appendChild(sLbl);
     sInfo.appendChild(sSub);
@@ -4915,7 +4915,7 @@ def serve_universal_widget_script(request: Request) -> Response:
     dLbl.style.cssText = 'font-size:12px;font-weight:700;';
     var dSub = document.createElement('div');
     dSub.className = 'wf-set-sub';
-    dSub.textContent = 'Easy-on-the-eyes theme (saved in browser)';
+    dSub.textContent = 'Easy-on-the-eyes dark theme';
     dSub.style.cssText = 'font-size:10.5px;color:#64748b;margin-top:2px;';
     dInfo.appendChild(dLbl);
     dInfo.appendChild(dSub);
@@ -5045,7 +5045,6 @@ def serve_universal_widget_script(request: Request) -> Response:
     dismissBtn.style.display = open ? 'none' : 'flex';
     if (open) {
       probeConnectivity(false);
-      if (inEl) { setTimeout(function() { try { inEl.focus(); } catch (e) {} }, 50); }
     }
   };
   box.querySelector('#wf-close').onclick = function() {
@@ -5473,7 +5472,6 @@ def serve_universal_widget_script(request: Request) -> Response:
       }
       pendingFile = { file: f, previewUrl: pUrl, isImage: isImgFile };
       renderStageBar();
-      if (inEl) { setTimeout(function() { try { inEl.focus(); } catch (e) {} }, 40); }
     };
   }
 })();"""
@@ -6604,7 +6602,7 @@ def get_admin_overview(actor: dict = Depends(auth.get_auth_actor)) -> dict:
                     'Hello! Welcome to WhatsFlow AI. Ask me about our multi-tenant WhatsApp & Web Chatbox AI platform, features, plans, onboarding, or connecting your business.',
                     'formal',
                     'Lina',
-                    'WhatsFlow AI is a 4-tier multi-tenant SaaS automation platform combining Meta WhatsApp Cloud API and an embeddable Website Chatbox Widget for businesses and multi-branch stores. Supports live catalog/webhook syncing, PDF/text RAG knowledge bases, product photo search, voice-note transcription, Paystack/Flutterwave/Bank Transfer checkout, and PDF/Excel/CSV exports. Answer general product, onboarding, and setup questions clearly without inventing private merchant or store records.',
+                    'WhatsFlow AI is a 4-tier multi-tenant SaaS automation platform combining Meta WhatsApp Cloud API, an embeddable Website Chatbox Widget, and installable Mobile/Desktop apps (/downloads: Instant PWA on Android/iOS/Desktop, signed Android APK, and Windows .exe installer) for businesses and multi-branch stores. Supports live catalog/webhook syncing, PDF/text RAG knowledge bases, product photo search, voice-note transcription, Paystack/Flutterwave/Bank Transfer checkout, and PDF/Excel/CSV exports. Answer general product, onboarding, app download, and setup questions clearly without inventing private merchant or store records.',
                     'Azeez Ololade Musa',
                     TRUE,
                     'WHATSFLOW',

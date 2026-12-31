@@ -25,7 +25,7 @@ export const metadata: Metadata = {
   title: "WhatsFlow AI | Multi-Tenant WhatsApp & Web Chatbox AI",
   description:
     "Multi-tenant WhatsApp & embeddable Web Chatbox AI platform with live catalog sync, product photo search, voice notes, order capture, and Paystack & Flutterwave checkout.",
-  manifest: "/manifest.json?v=1",
+  manifest: "/manifest.json?v=2",
   appleWebApp: {
     capable: true,
     statusBarStyle: "default",
@@ -33,11 +33,11 @@ export const metadata: Metadata = {
   },
   icons: {
     icon: [
-      { url: "/favicon.ico?v=1", sizes: "any" },
-      { url: "/icon-192.png?v=1", sizes: "192x192", type: "image/png" },
-      { url: "/icon-512.png?v=1", sizes: "512x512", type: "image/png" },
+      { url: "/favicon.ico?v=2", sizes: "any" },
+      { url: "/icon-192.png?v=2", sizes: "192x192", type: "image/png" },
+      { url: "/icon-512.png?v=2", sizes: "512x512", type: "image/png" },
     ],
-    apple: [{ url: "/apple-touch-icon.png?v=1", sizes: "180x180", type: "image/png" }],
+    apple: [{ url: "/apple-touch-icon.png?v=2", sizes: "180x180", type: "image/png" }],
   },
 };
 

@@ -62,6 +62,9 @@ from sales_agent import (
     build_brand_initials,
     build_chatbox_display_name,
     build_multi_hat_picker_message,
+    build_public_businesses_list_reply,
+    build_public_customer_picker_message,
+    build_public_stores_list_reply,
     dispatch_business_webhook,
     fetch_live_business_data,
     fetch_platform_public_knowledge_feed,
@@ -2761,6 +2764,141 @@ def _load_widget_branding(cur, bot_id: int | None, fallback_name: str) -> dict:
     }
 
 
+def _resolve_widget_sound_and_help(
+    target_biz_id: int | None,
+    *,
+    partner_slug: str = "",
+    is_platform_bot: bool = False,
+    can_show_contact: bool = True,
+    allowed_perms: set[str] | None = None,
+    fallback_brand_name: str = "Support",
+    fallback_wa_digits: str = "",
+) -> tuple[bool, dict]:
+    """Resolve role/plan chatbox reply sound toggle and workspace-isolated Contact Help details."""
+    clean_slug = (partner_slug or "").strip().lower()
+    clean_brand = _clean_brand_display_name(fallback_brand_name, bool(is_platform_bot)) or "Support"
+    scope = "business" if clean_slug else ("platform" if is_platform_bot else "store")
+
+    role_sound_ok = True if allowed_perms is None else ("chatbox_reply_sound" in allowed_perms)
+    feat_sound_ok = True
+    sa_sound_ok = True
+    admin_wa_digits = "".join(ch for ch in (fallback_wa_digits or "") if ch.isdigit())
+    support_email = ""
+    brand_label = clean_brand
+
+    try:
+        with get_conn() as conn, conn.cursor() as cur:
+            if clean_slug:
+                feat_sound_ok, _pn = _check_business_feature_enabled(
+                    cur, clean_slug, "feature_chatbox_reply_sound", is_slug=True
+                )
+            elif target_biz_id is not None and not is_platform_bot:
+                feat_sound_ok, _pn = _check_business_feature_enabled(
+                    cur, int(target_biz_id), "feature_chatbox_reply_sound", is_slug=False
+                )
+
+            if is_platform_bot and not clean_slug:
+                sa_perms = _load_super_admin_permissions(cur, None)
+                sa_sound_ok = bool(sa_perms.get("enable_platform_chatbox_sound", True))
+
+            if clean_slug:
+                cur.execute(
+                    """
+                    SELECT COALESCE(p.name, ''), COALESCE(p.whatsapp_number, ''),
+                           COALESCE(pb.escalation_phone, ''), COALESCE(pb.whatsapp_display_number, ''),
+                           COALESCE(pb.support_email, ''), COALESCE(u.email, '')
+                    FROM whatsflow_partner_platforms p
+                    LEFT JOIN whatsflow_businesses pb ON pb.id = p.platform_business_id
+                    LEFT JOIN whatsflow_users u ON u.id = p.owner_user_id
+                    WHERE LOWER(p.slug) = LOWER(%s)
+                    LIMIT 1
+                    """,
+                    (clean_slug,),
+                )
+                row = cur.fetchone()
+                if isinstance(row, (tuple, list)) and len(row) >= 6:
+                    p_name = str(row[0] or "").strip() if isinstance(row[0], str) else ""
+                    if p_name:
+                        brand_label = _clean_brand_display_name(p_name, True) or p_name
+                    raw_esc = (str(row[2] or "").split(",")[0].strip()) if isinstance(row[2], str) else ""
+                    raw_pwa = str(row[1] or "").strip() if isinstance(row[1], str) else ""
+                    raw_disp = str(row[3] or "").strip() if isinstance(row[3], str) else ""
+                    wa_cand = "".join(ch for ch in (raw_esc or raw_pwa or raw_disp) if ch.isdigit())
+                    if wa_cand:
+                        admin_wa_digits = wa_cand
+                    supp_raw = (str(row[4] or "").strip() if isinstance(row[4], str) else "") or (
+                        str(row[5] or "").strip() if isinstance(row[5], str) else ""
+                    )
+                    if "@" in supp_raw:
+                        support_email = supp_raw
+            elif is_platform_bot and target_biz_id is not None:
+                cur.execute(
+                    """
+                    SELECT COALESCE(escalation_phone, ''), COALESCE(whatsapp_display_number, ''),
+                           COALESCE(support_email, '')
+                    FROM whatsflow_businesses
+                    WHERE id = %s
+                    LIMIT 1
+                    """,
+                    (int(target_biz_id),),
+                )
+                row = cur.fetchone()
+                if isinstance(row, (tuple, list)) and len(row) >= 3:
+                    raw_esc = (str(row[0] or "").split(",")[0].strip()) if isinstance(row[0], str) else ""
+                    raw_disp = str(row[1] or "").strip() if isinstance(row[1], str) else ""
+                    wa_cand = "".join(ch for ch in raw_esc if ch.isdigit()) or _get_admin_whatsapp_contact(cur) or "".join(
+                        ch for ch in raw_disp if ch.isdigit()
+                    )
+                    if wa_cand:
+                        admin_wa_digits = wa_cand
+                    supp_raw = (str(row[2] or "").strip() if isinstance(row[2], str) else "") or _load_platform_support_email(cur)
+                    if "@" in supp_raw:
+                        support_email = supp_raw
+                else:
+                    supp_fallback = _load_platform_support_email(cur)
+                    if "@" in supp_fallback:
+                        support_email = supp_fallback
+            elif target_biz_id is not None:
+                cur.execute(
+                    """
+                    SELECT COALESCE(b.name, ''), COALESCE(b.escalation_phone, ''),
+                           COALESCE(b.whatsapp_display_number, ''), COALESCE(b.support_email, ''),
+                           COALESCE(u.email, '')
+                    FROM whatsflow_businesses b
+                    LEFT JOIN whatsflow_users u ON u.id = b.owner_user_id
+                    WHERE b.id = %s
+                    LIMIT 1
+                    """,
+                    (int(target_biz_id),),
+                )
+                row = cur.fetchone()
+                if isinstance(row, (tuple, list)) and len(row) >= 5:
+                    s_name = str(row[0] or "").strip() if isinstance(row[0], str) else ""
+                    if s_name:
+                        brand_label = s_name
+                    raw_esc = (str(row[1] or "").split(",")[0].strip()) if isinstance(row[1], str) else ""
+                    raw_disp = str(row[2] or "").strip() if isinstance(row[2], str) else ""
+                    wa_cand = "".join(ch for ch in (raw_esc or raw_disp) if ch.isdigit())
+                    if wa_cand:
+                        admin_wa_digits = wa_cand
+                    supp_raw = (str(row[3] or "").strip() if isinstance(row[3], str) else "") or (
+                        str(row[4] or "").strip() if isinstance(row[4], str) else ""
+                    )
+                    if "@" in supp_raw:
+                        support_email = supp_raw
+    except Exception:
+        pass
+
+    reply_sound_enabled = bool(role_sound_ok and feat_sound_ok and sa_sound_ok)
+    help_contact = {
+        "scope": scope,
+        "brand_label": brand_label,
+        "whatsapp_number": (admin_wa_digits or None) if can_show_contact else None,
+        "support_email": (support_email or None) if can_show_contact else None,
+    }
+    return reply_sound_enabled, help_contact
+
+
 @app.get("/api/v1/partners/{partner_slug}/widget/config", tags=["Partner Connectors"])
 def get_partner_widget_config(partner_slug: str) -> dict:
     """Return widget config and public active stores for any registered Partner SaaS platform."""
@@ -2775,6 +2913,15 @@ def get_partner_widget_config(partner_slug: str) -> dict:
     can_show_contact = allowed_p is None or "share_support_contact" in allowed_p
     can_show_plans = allowed_p is None or "share_pricing_plans" in allowed_p
     can_show_links = allowed_p is None or "share_onboarding_links" in allowed_p
+    reply_sound_enabled, help_contact = _resolve_widget_sound_and_help(
+        plat_id,
+        partner_slug=clean_slug,
+        is_platform_bot=True,
+        can_show_contact=can_show_contact,
+        allowed_perms=allowed_p,
+        fallback_brand_name=bot_name,
+        fallback_wa_digits=wa_digits,
+    )
     public_stores = []
     if can_show_stores and not os.getenv("PYTEST_CURRENT_TEST"):
         dir_res = _query_public_partner_stores(clean_slug)
@@ -2806,6 +2953,8 @@ def get_partner_widget_config(partner_slug: str) -> dict:
         "whatsapp_number": (wa_digits or None) if can_show_contact else None,
         "can_share_plans": can_show_plans,
         "can_share_links": can_show_links,
+        "reply_sound_enabled": reply_sound_enabled,
+        "help_contact": help_contact,
         "widget_enabled": True,
         "public_stores": public_stores,
     }
@@ -2962,6 +3111,15 @@ def get_public_widget_config(
         can_show_links_wk = plat_ap is None or "share_onboarding_links" in plat_ap
         own_wa = "".join(ch for ch in (b_row[5] or "") if ch.isdigit())
         biz_wa = ((own_wa or shared_wa) if (is_shared_tenant or is_plat_bot) else own_wa) if can_show_contact_wk else ""
+        reply_sound_enabled_wk, help_contact_wk = _resolve_widget_sound_and_help(
+            b_row[0],
+            partner_slug=p_slug_val,
+            is_platform_bot=is_plat_bot,
+            can_show_contact=can_show_contact_wk,
+            allowed_perms=plat_ap,
+            fallback_brand_name=(p_brand[2] if p_brand and (p_brand[2] or "").strip() else b_row[1]),
+            fallback_wa_digits=biz_wa,
+        )
         resolved_logo = (p_brand[0] if p_brand and (p_brand[0] or "").strip() else (b_row[7] if len(b_row) > 7 else "")) or None
         resolved_chatbox = build_chatbox_display_name(
             (p_brand[2] if p_brand and (p_brand[2] or "").strip() else b_row[1]),
@@ -2999,6 +3157,8 @@ def get_public_widget_config(
             "use_code_prefix": is_shared_tenant or is_plat_bot,
             "can_share_plans": can_show_plans_wk,
             "can_share_links": can_show_links_wk,
+            "reply_sound_enabled": reply_sound_enabled_wk,
+            "help_contact": help_contact_wk,
             "widget_enabled": True,
             "widget_key": clean_key,
             "public_stores": pub_stores_list,
@@ -3014,6 +3174,15 @@ def get_public_widget_config(
     can_def_contact = def_ap is None or "share_support_contact" in def_ap
     can_def_plans = def_ap is None or "share_pricing_plans" in def_ap
     can_def_links = def_ap is None or "share_onboarding_links" in def_ap
+    reply_sound_enabled_def, help_contact_def = _resolve_widget_sound_and_help(
+        plat_id,
+        partner_slug=bot_slug,
+        is_platform_bot=True,
+        can_show_contact=can_def_contact,
+        allowed_perms=def_ap,
+        fallback_brand_name=bot_name,
+        fallback_wa_digits=wa_digits,
+    )
     public_stores = []
     if can_def_stores and not os.getenv("PYTEST_CURRENT_TEST") and bot_slug:
         dir_res = _query_public_partner_stores(bot_slug)
@@ -3044,6 +3213,8 @@ def get_public_widget_config(
         "whatsapp_number": (wa_digits or None) if can_def_contact else None,
         "can_share_plans": can_def_plans,
         "can_share_links": can_def_links,
+        "reply_sound_enabled": reply_sound_enabled_def,
+        "help_contact": help_contact_def,
         "widget_enabled": True,
         "public_stores": public_stores,
     }
@@ -3673,7 +3844,36 @@ def serve_universal_widget_script(request: Request) -> Response:
   if (!document.getElementById('wf-widget-styles')) {
     var st = document.createElement('style');
     st.id = 'wf-widget-styles';
-    st.textContent = '@keyframes wfDotWave{0%,60%,100%{transform:translateY(0);opacity:.4;}30%{transform:translateY(-4px);opacity:1;}}@keyframes wfLivePulse{0%,100%{transform:scale(1);opacity:1;}50%{transform:scale(1.28);opacity:.6;}}@media (max-width:520px){#wf-wrap{bottom:12px !important;right:12px !important;}#wf-box{width:calc(100vw - 24px) !important;max-width:calc(100vw - 24px) !important;height:calc(100dvh - 88px) !important;max-height:calc(100dvh - 88px) !important;}#wf-in,#wf-wa-search{font-size:16px !important;}#wf-exp{display:none !important;}}';
+    st.textContent = '@keyframes wfDotWave{0%,60%,100%{transform:translateY(0);opacity:.4;}30%{transform:translateY(-4px);opacity:1;}}@keyframes wfLivePulse{0%,100%{transform:scale(1);opacity:1;}50%{transform:scale(1.28);opacity:.6;}}'
+      + '#wf-box.wf-dark{background:#0f172a !important;border-color:#334155 !important;color:#f1f5f9 !important;}'
+      + '#wf-box.wf-dark #wf-tabs{background:#1e293b !important;border-color:#334155 !important;}'
+      + '#wf-box.wf-dark #wf-msgs{background:#0b1120 !important;}'
+      + '#wf-box.wf-dark #wf-footer{background:#0f172a !important;border-color:#334155 !important;}'
+      + '#wf-box.wf-dark #wf-in{background:#1e293b !important;border-color:#334155 !important;color:#f8fafc !important;}'
+      + '#wf-box.wf-dark #wf-in::placeholder{color:#94a3b8 !important;}'
+      + '#wf-box.wf-dark #wf-attach,#wf-box.wf-dark #wf-mic{background:#1e293b !important;border-color:#334155 !important;color:#cbd5e1 !important;}'
+      + '#wf-box.wf-dark .wf-bot-name{color:#e2e8f0 !important;}'
+      + '#wf-box.wf-dark .wf-bot-msg{background:#1e293b !important;border-color:#334155 !important;color:#f1f5f9 !important;}'
+      + '#wf-box.wf-dark .wf-bot-msg a{color:#a5b4fc !important;}'
+      + '#wf-box.wf-dark .wf-sug-btn{background:#1e293b !important;border-color:#4338ca !important;color:#c7d2fe !important;}'
+      + '#wf-box.wf-dark .wf-starter-btn{background:#1e293b !important;border-color:#334155 !important;color:#e2e8f0 !important;}'
+      + '#wf-box.wf-dark .wf-meta-row,#wf-box.wf-dark .wf-meta-copy{color:#94a3b8 !important;}'
+      + '#wf-box.wf-dark .wf-copy-sep{border-color:#334155 !important;}'
+      + '#wf-box.wf-dark .wf-bot-copy{background:#0f172a !important;border-color:#334155 !important;color:#cbd5e1 !important;}'
+      + '#wf-box.wf-dark .wf-typing-dots{background:#1e293b !important;border-color:#334155 !important;}'
+      + '#wf-box.wf-dark #wf-stage-bar{background:#1e293b !important;border-color:#334155 !important;color:#e2e8f0 !important;}'
+      + '#wf-box.wf-dark #wf-wa-picker{background:#052e16 !important;border-color:#166534 !important;}'
+      + '#wf-box.wf-dark #wf-wa-picker-title{color:#bbf7d0 !important;}'
+      + '#wf-box.wf-dark #wf-wa-picker-close{color:#86efac !important;}'
+      + '#wf-box.wf-dark #wf-wa-search{background:#0f172a !important;border-color:#166534 !important;color:#f8fafc !important;}'
+      + '#wf-box.wf-dark .wf-wa-row{background:#0f172a !important;border-color:#166534 !important;color:#f8fafc !important;}'
+      + '#wf-box.wf-dark .wf-wa-row-sub{color:#94a3b8 !important;}'
+      + '#wf-box.wf-dark #wf-rec-bar{background:#450a0a !important;border-color:#7f1d1d !important;}'
+      + '#wf-box.wf-dark #wf-settings-card,#wf-box.wf-dark #wf-wa-notice-card{background:#0f172a !important;border-color:#334155 !important;color:#f1f5f9 !important;}'
+      + '#wf-box.wf-dark .wf-set-row{background:#1e293b !important;border-color:#334155 !important;color:#f1f5f9 !important;}'
+      + '#wf-box.wf-dark .wf-set-sub{color:#94a3b8 !important;}'
+      + '#wf-box.wf-dark .wf-help-btn{background:#1e293b !important;border-color:#334155 !important;color:#f8fafc !important;}'
+      + '@media (max-width:520px){#wf-wrap{bottom:12px !important;right:12px !important;}#wf-box{width:calc(100vw - 24px) !important;max-width:calc(100vw - 24px) !important;height:calc(100dvh - 88px) !important;max-height:calc(100dvh - 88px) !important;}#wf-in,#wf-wa-search{font-size:16px !important;}#wf-exp{display:none !important;}}';
     (document.head || document.documentElement).appendChild(st);
   }
 
@@ -3690,10 +3890,11 @@ def serve_universal_widget_script(request: Request) -> Response:
     +     '<div id="wf-hdr-avatar" style="width:36px;height:36px;border-radius:10px;background:rgba(255,255,255,.14);color:#fff;font-size:12px;line-height:1;font-weight:700;display:flex;align-items:center;justify-content:center;padding:2px;box-sizing:border-box;overflow:hidden;flex-shrink:0;border:1px solid rgba(255,255,255,.26);">WF</div>'
     +     '<div style="min-width:0;display:flex;flex-direction:column;gap:2px;">'
     +       '<div id="wf-title" style="font-weight:700;font-size:13.5px;line-height:1.25;letter-spacing:-0.01em;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">Support Desk</div>'
-    +       '<div id="wf-sub" style="display:inline-flex;align-items:center;gap:5px;font-size:11px;line-height:1.2;color:#a7f3d0;font-weight:600;"><span style="width:6px;height:6px;border-radius:999px;background:#34d399;display:inline-block;flex-shrink:0;animation:wfLivePulse 2s infinite ease-in-out;"></span><span id="wf-sub-txt">Online</span></div>'
+    +       '<div id="wf-sub" style="display:inline-flex;align-items:center;gap:5px;font-size:11px;line-height:1.2;color:#a7f3d0;font-weight:600;"><span id="wf-sub-dot" style="width:6px;height:6px;border-radius:999px;background:#34d399;display:inline-block;flex-shrink:0;animation:wfLivePulse 2s infinite ease-in-out;"></span><span id="wf-sub-txt">Online</span></div>'
     +     '</div>'
     +   '</div>'
     +   '<div style="display:flex;align-items:center;gap:6px;flex-shrink:0;">'
+    +     '<button id="wf-settings" type="button" title="Chat settings & help" aria-label="Chat settings" style="background:rgba(255,255,255,.12);border:1px solid rgba(255,255,255,.2);color:#fff;border-radius:8px;width:28px;height:28px;padding:0;cursor:pointer;display:inline-flex;align-items:center;justify-content:center;"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1 0 2.83 2 2 0 0 1-2.83 0l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-2 2 2 2 0 0 1-2-2v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83 0 2 2 0 0 1 0-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1-2-2 2 2 0 0 1 2-2h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 0-2.83 2 2 0 0 1 2.83 0l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 2-2 2 2 0 0 1 2 2v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 0 2 2 0 0 1 0 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 2 2 2 2 0 0 1-2 2h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg></button>'
     +     '<button id="wf-exp" type="button" title="Expand chat" aria-label="Expand chat" style="background:rgba(255,255,255,.12);border:1px solid rgba(255,255,255,.2);color:#fff;border-radius:8px;width:28px;height:28px;padding:0;cursor:pointer;display:inline-flex;align-items:center;justify-content:center;"><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><polyline points="15 3 21 3 21 9"/><polyline points="9 21 3 21 3 15"/><line x1="21" y1="3" x2="14" y2="10"/><line x1="3" y1="21" x2="10" y2="14"/></svg></button>'
     +     '<button id="wf-close" type="button" title="Minimize chat" aria-label="Minimize chat" style="background:rgba(255,255,255,.12);border:1px solid rgba(255,255,255,.2);color:#fff;border-radius:8px;width:28px;height:28px;padding:0;cursor:pointer;display:inline-flex;align-items:center;justify-content:center;"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg></button>'
     +   '</div>'
@@ -3703,10 +3904,10 @@ def serve_universal_widget_script(request: Request) -> Response:
     +   '<button id="wf-tab-dir" type="button" style="flex:1;padding:7px 10px;border-radius:9px;border:1px solid transparent;font-size:11.5px;font-weight:700;cursor:pointer;background:transparent;color:#64748b;text-align:center;line-height:1.25;">Ask About a Store</button>'
     + '</div>'
     + '<div id="wf-msgs" style="position:relative;flex:1;min-height:0;overflow-y:auto;padding:14px;background:#f8fafc;display:flex;flex-direction:column;gap:12px;font-size:13px;line-height:1.5;"></div>'
-    + '<div style="padding:11px 12px;border-top:1px solid #e2e8f0;background:#fff;display:flex;flex-direction:column;gap:8px;flex-shrink:0;">'
+    + '<div id="wf-footer" style="padding:11px 12px;border-top:1px solid #e2e8f0;background:#fff;display:flex;flex-direction:column;gap:8px;flex-shrink:0;">'
     +   '<div id="wf-wa-picker" style="display:none;border:1px solid #bbf7d0;background:#f0fdf4;border-radius:14px;padding:9px;">'
     +     '<div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:6px;padding:0 2px;">'
-    +       '<span style="font-size:11px;font-weight:700;color:#064e3b;">Who do you want to chat with on WhatsApp?</span>'
+    +       '<span id="wf-wa-picker-title" style="font-size:11px;font-weight:700;color:#064e3b;">Who do you want to chat with on WhatsApp?</span>'
     +       '<button id="wf-wa-picker-close" type="button" style="background:none;border:none;color:#065f46;font-size:11px;font-weight:700;cursor:pointer;padding:2px 4px;">Close</button>'
     +     '</div>'
     +     '<input id="wf-wa-search" type="text" placeholder="Search store name or #CODE..." style="width:100%;box-sizing:border-box;background:#fff;border:1px solid #bbf7d0;border-radius:10px;padding:7px 10px;font-size:11.5px;margin-bottom:6px;outline:none;color:#0f172a;" />'
@@ -3726,7 +3927,7 @@ def serve_universal_widget_script(request: Request) -> Response:
   var btn = document.createElement('button');
   btn.type = 'button';
   btn.style.cssText = 'background:linear-gradient(135deg,#064e3b 0%,#0d4b4a 45%,#3730a3 100%);color:#fff;border:1px solid rgba(255,255,255,.22);border-radius:999px;padding:11px 18px;font-weight:700;font-size:13px;letter-spacing:-0.01em;cursor:pointer;display:inline-flex;align-items:center;gap:8px;box-shadow:0 16px 36px -6px rgba(6,78,59,.45),0 8px 18px -4px rgba(55,48,163,.3);';
-  btn.innerHTML = '<span style="position:relative;display:inline-flex;align-items:center;justify-content:center;flex-shrink:0;"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/></svg><span style="position:absolute;top:-3px;right:-3px;width:8px;height:8px;border-radius:999px;background:#34d399;border:1.5px solid #064e3b;animation:wfLivePulse 2s infinite ease-in-out;"></span></span><span id="wf-btn-label">Chat with Us</span>';
+  btn.innerHTML = '<span style="position:relative;display:inline-flex;align-items:center;justify-content:center;flex-shrink:0;"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/></svg><span id="wf-btn-dot" style="position:absolute;top:-3px;right:-3px;width:8px;height:8px;border-radius:999px;background:#34d399;border:1.5px solid #064e3b;animation:wfLivePulse 2s infinite ease-in-out;"></span></span><span id="wf-btn-label">Chat with Us</span>';
   var dismissBtn = document.createElement('button');
   dismissBtn.type = 'button';
   dismissBtn.title = 'Hide until page refresh';
@@ -3763,18 +3964,177 @@ def serve_universal_widget_script(request: Request) -> Response:
   var waEl = box.querySelector('#wf-wa');
   var waLabelEl = box.querySelector('#wf-wa-label');
   var titleEl = box.querySelector('#wf-title');
+  var subWrapEl = box.querySelector('#wf-sub');
+  var subDotEl = box.querySelector('#wf-sub-dot');
   var subEl = box.querySelector('#wf-sub-txt');
   var hdrAvEl = box.querySelector('#wf-hdr-avatar');
+  var btnDotEl = btn.querySelector('#wf-btn-dot');
   var btnLabelEl = btn.querySelector('#wf-btn-label');
+  var browserOnline = (typeof navigator === 'undefined' || navigator.onLine !== false);
+  var serverReachable = browserOnline;
+  var probeInFlight = false;
+  var lastProbeAt = 0;
+  var offlineRetryTimer = null;
+
+  function isWidgetOnline() {
+    var navOk = (typeof navigator === 'undefined' || navigator.onLine !== false);
+    return Boolean(navOk && browserOnline && serverReachable);
+  }
+  function syncOnlineStatus() {
+    var live = isWidgetOnline();
+    if (subWrapEl) subWrapEl.style.color = live ? '#a7f3d0' : '#fecaca';
+    if (subDotEl) {
+      subDotEl.style.background = live ? '#34d399' : '#f87171';
+      subDotEl.style.animation = live ? 'wfLivePulse 2s infinite ease-in-out' : 'none';
+    }
+    if (btnDotEl) {
+      btnDotEl.style.background = live ? '#34d399' : '#f87171';
+      btnDotEl.style.animation = live ? 'wfLivePulse 2s infinite ease-in-out' : 'none';
+    }
+    if (subEl) {
+      if (!live) {
+        subEl.textContent = 'Offline';
+      } else if (mode === 'directory' && hasStores()) {
+        subEl.textContent = 'Public Store Finder';
+      } else {
+        subEl.textContent = hasStores() ? 'Platform Guide & Support' : 'Online';
+      }
+    }
+  }
+  function clearOfflineRetry() {
+    if (offlineRetryTimer) {
+      clearTimeout(offlineRetryTimer);
+      offlineRetryTimer = null;
+    }
+  }
+  function scheduleOfflineRetry() {
+    clearOfflineRetry();
+    var isHidden = typeof document !== 'undefined' && document.visibilityState === 'hidden';
+    if (isHidden && !open) return;
+    offlineRetryTimer = setTimeout(function() {
+      offlineRetryTimer = null;
+      probeConnectivity(true);
+    }, 8000);
+  }
+  function probeConnectivity(force) {
+    if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+      browserOnline = false;
+      serverReachable = false;
+      syncOnlineStatus();
+      scheduleOfflineRetry();
+      return;
+    }
+    var now = Date.now();
+    if (probeInFlight || (!force && now - lastProbeAt < 4000)) return;
+    probeInFlight = true;
+    lastProbeAt = now;
+    var pCtrl = typeof AbortController !== 'undefined' ? new AbortController() : null;
+    var pTimer = pCtrl ? setTimeout(function() { try { pCtrl.abort(); } catch (e) {} }, 4500) : null;
+    fetch(base + '/health', {
+      method: 'GET',
+      cache: 'no-store',
+      signal: pCtrl ? pCtrl.signal : undefined
+    }).then(function(r) {
+      if (pTimer) clearTimeout(pTimer);
+      probeInFlight = false;
+      if (r && r.ok) {
+        browserOnline = true;
+        serverReachable = true;
+        clearOfflineRetry();
+      } else {
+        serverReachable = false;
+        scheduleOfflineRetry();
+      }
+      syncOnlineStatus();
+    }).catch(function() {
+      if (pTimer) clearTimeout(pTimer);
+      probeInFlight = false;
+      serverReachable = false;
+      syncOnlineStatus();
+      scheduleOfflineRetry();
+    });
+  }
   var tabsEl = box.querySelector('#wf-tabs');
   var tabPlatBtn = box.querySelector('#wf-tab-plat');
   var tabDirBtn = box.querySelector('#wf-tab-dir');
+  var settingsBtn = box.querySelector('#wf-settings');
   var expBtn = box.querySelector('#wf-exp');
   var waPickerEl = box.querySelector('#wf-wa-picker');
   var waSearchEl = box.querySelector('#wf-wa-search');
   var waListEl = box.querySelector('#wf-wa-list');
   var waPickerCloseBtn = box.querySelector('#wf-wa-picker-close');
   var waNoticeTimer = null;
+  var PREF_STORAGE_KEY = 'wf_widget_prefs_v1';
+  var wfAudioCtx = null;
+
+  function loadWidgetPrefs() {
+    var def = { sound: true, dark: false };
+    try {
+      if (typeof window !== 'undefined' && window.localStorage) {
+        var raw = window.localStorage.getItem(PREF_STORAGE_KEY);
+        if (raw) {
+          var parsed = JSON.parse(raw);
+          if (parsed && typeof parsed === 'object') {
+            return { sound: parsed.sound !== false, dark: Boolean(parsed.dark) };
+          }
+        }
+      }
+    } catch (e) {}
+    return def;
+  }
+  var widgetPrefs = loadWidgetPrefs();
+  function saveWidgetPrefs(nextPrefs) {
+    widgetPrefs = { sound: nextPrefs.sound !== false, dark: Boolean(nextPrefs.dark) };
+    try {
+      if (typeof window !== 'undefined' && window.localStorage) {
+        window.localStorage.setItem(PREF_STORAGE_KEY, JSON.stringify(widgetPrefs));
+      }
+    } catch (e) {}
+  }
+  function applyWidgetTheme() {
+    if (box && box.classList) {
+      box.classList.toggle('wf-dark', Boolean(widgetPrefs.dark));
+    }
+  }
+  applyWidgetTheme();
+  function ensureAudioCtx() {
+    if (typeof window === 'undefined') return null;
+    var Ctx = window.AudioContext || window.webkitAudioContext;
+    if (!Ctx) return null;
+    if (!wfAudioCtx) {
+      try { wfAudioCtx = new Ctx(); } catch (e) { return null; }
+    }
+    if (wfAudioCtx && wfAudioCtx.state === 'suspended' && typeof wfAudioCtx.resume === 'function') {
+      try { wfAudioCtx.resume(); } catch (e) {}
+    }
+    return wfAudioCtx;
+  }
+  function isReplySoundAllowed() {
+    return cfg.reply_sound_enabled !== false && widgetPrefs.sound !== false;
+  }
+  function playReplyChime(forcePreview) {
+    if (!forcePreview && !isReplySoundAllowed()) return;
+    try {
+      var ctx = ensureAudioCtx();
+      if (!ctx) return;
+      var t0 = ctx.currentTime + 0.01;
+      function playNote(freq, startAt, dur, vol) {
+        var osc = ctx.createOscillator();
+        var gain = ctx.createGain();
+        osc.type = 'sine';
+        osc.frequency.setValueAtTime(freq, startAt);
+        gain.gain.setValueAtTime(0.0001, startAt);
+        gain.gain.exponentialRampToValueAtTime(vol, startAt + 0.012);
+        gain.gain.exponentialRampToValueAtTime(0.0001, startAt + dur);
+        osc.connect(gain);
+        gain.connect(ctx.destination);
+        osc.start(startAt);
+        osc.stop(startAt + dur + 0.02);
+      }
+      playNote(587.33, t0, 0.075, 0.11);
+      playNote(880.0, t0 + 0.07, 0.115, 0.12);
+    } catch (e) {}
+  }
 
   function fmtTime() {
     try { return new Date().toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' }); } catch (e) { return ''; }
@@ -3799,12 +4159,14 @@ def serve_universal_widget_script(request: Request) -> Response:
     ov.id = 'wf-wa-notice';
     ov.style.cssText = 'position:absolute;inset:0;background:rgba(15,23,42,.45);display:flex;align-items:center;justify-content:center;padding:16px;z-index:20;';
     var card = document.createElement('div');
+    card.id = 'wf-wa-notice-card';
     card.style.cssText = 'background:#fff;border-radius:16px;padding:16px;max-width:280px;width:100%;text-align:center;box-shadow:0 20px 40px rgba(15,23,42,.25);border:1px solid #e2e8f0;';
     var ttl = document.createElement('div');
     ttl.textContent = 'WhatsApp Unavailable';
-    ttl.style.cssText = 'font-size:13px;font-weight:800;color:#0f172a;margin-bottom:6px;';
+    ttl.style.cssText = 'font-size:13px;font-weight:800;margin-bottom:6px;';
     var msg = document.createElement('div');
     msg.textContent = 'WhatsApp chat is not available at the moment. Please try again later.';
+    msg.className = 'wf-set-sub';
     msg.style.cssText = 'font-size:12px;color:#475569;line-height:1.4;margin-bottom:12px;';
     var ok = document.createElement('button');
     ok.type = 'button';
@@ -3887,6 +4249,7 @@ def serve_universal_widget_script(request: Request) -> Response:
     var lbl = idleLabel || 'Copy';
     var copyIcon = '<svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="flex-shrink:0;"><rect x="9" y="9" width="13" height="13" rx="2" ry="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>';
     cb.innerHTML = copyIcon + '<span>' + lbl + '</span>';
+    cb.className = isUser ? 'wf-user-copy' : 'wf-bot-copy';
     cb.style.cssText = 'margin-left:5px;padding:2px 7px;border-radius:6px;font-size:10.5px;font-weight:600;cursor:pointer;display:inline-flex;align-items:center;gap:4px;vertical-align:middle;border:1px solid ' + (isUser ? 'rgba(255,255,255,.32);background:rgba(255,255,255,.16);color:#fff;' : '#e2e8f0;background:#f8fafc;color:#475569;');
     cb.onclick = function(ev) {
       ev.stopPropagation();
@@ -3924,6 +4287,7 @@ def serve_universal_widget_script(request: Request) -> Response:
     if (mainHref && (!q || mainHay.indexOf(q) !== -1)) {
       var aMain = document.createElement('a');
       aMain.href = mainHref; aMain.target = '_blank'; aMain.rel = 'noopener noreferrer';
+      aMain.className = 'wf-wa-row';
       aMain.style.cssText = 'display:flex;align-items:center;justify-content:space-between;gap:8px;background:#fff;border:1px solid #a7f3d0;border-radius:10px;padding:7px 9px;text-decoration:none;color:#0f172a;font-size:11.5px;';
       var mLeft = document.createElement('div');
       mLeft.style.cssText = 'min-width:0;';
@@ -3931,6 +4295,7 @@ def serve_universal_widget_script(request: Request) -> Response:
       mTitle.style.cssText = 'font-weight:800;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;';
       mTitle.textContent = brandWord + ' Rep';
       var mSub = document.createElement('div');
+      mSub.className = 'wf-wa-row-sub';
       mSub.style.cssText = 'font-size:10px;color:#64748b;';
       mSub.textContent = 'General inquiries, setup & support';
       mLeft.appendChild(mTitle); mLeft.appendChild(mSub);
@@ -3956,6 +4321,7 @@ def serve_universal_widget_script(request: Request) -> Response:
       var isMentioned = recentTxt.indexOf(String(st.store_name || '').toLowerCase()) !== -1 || (st.store_code && recentTxt.indexOf(String(st.store_code).toLowerCase()) !== -1);
       var row = document.createElement('a');
       row.href = href; row.target = '_blank'; row.rel = 'noopener noreferrer';
+      row.className = 'wf-wa-row';
       row.style.cssText = 'display:flex;align-items:center;justify-content:space-between;gap:8px;border:1px solid ' + (isMentioned ? '#34d399' : '#a7f3d0') + ';background:' + (isMentioned ? '#d1fae5' : '#fff') + ';border-radius:10px;padding:7px 9px;text-decoration:none;color:#0f172a;font-size:11.5px;';
       var left = document.createElement('div');
       left.style.cssText = 'min-width:0;';
@@ -3963,6 +4329,7 @@ def serve_universal_widget_script(request: Request) -> Response:
       tDiv.style.cssText = 'font-weight:800;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;';
       tDiv.textContent = st.store_name;
       var sDiv = document.createElement('div');
+      sDiv.className = 'wf-wa-row-sub';
       sDiv.style.cssText = 'font-size:10px;color:#475569;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;';
       sDiv.textContent = isMentioned ? 'Discussed in this chat' : (st.what_they_do || st.industry || 'Partner store');
       left.appendChild(tDiv); left.appendChild(sDiv);
@@ -4012,11 +4379,10 @@ def serve_universal_widget_script(request: Request) -> Response:
     var deskName = cfg.chatbox_display_name || (brandWord + ' Desk');
     if (mode === 'directory' && hasStores()) {
       titleEl.textContent = (cfg.assistant_name || 'Lina') + ' \u2022 Store Finder';
-      if (subEl) subEl.textContent = 'Public Store Finder';
     } else {
       titleEl.textContent = deskName;
-      if (subEl) subEl.textContent = hasStores() ? 'Platform Guide & Support' : 'Online';
     }
+    syncOnlineStatus();
     if (btnLabelEl) {
       btnLabelEl.textContent = (!hasStores() && cfg.is_platform_bot)
         ? 'Ask WhatsFlow AI'
@@ -4031,21 +4397,28 @@ def serve_universal_widget_script(request: Request) -> Response:
     }
     if (hdrAvEl) { hdrAvEl.innerHTML = ''; hdrAvEl.appendChild(makeBrandAvatar(36, true)); }
     if (hasStores()) {
+      var darkOn = Boolean(widgetPrefs.dark);
+      var actBg = darkOn ? '#0f172a' : '#fff';
+      var actBrd = darkOn ? '#334155' : '#e2e8f0';
+      var platCol = darkOn ? '#c7d2fe' : '#3730a3';
+      var dirCol = darkOn ? '#6ee7b7' : '#065f46';
+      var idleCol = darkOn ? '#94a3b8' : '#64748b';
       tabsEl.style.display = 'flex';
       tabPlatBtn.textContent = 'About ' + brandWord;
-      tabPlatBtn.style.background = mode === 'platform' ? '#fff' : 'transparent';
-      tabPlatBtn.style.color = mode === 'platform' ? '#3730a3' : '#64748b';
-      tabPlatBtn.style.borderColor = mode === 'platform' ? '#e2e8f0' : 'transparent';
+      tabPlatBtn.style.background = mode === 'platform' ? actBg : 'transparent';
+      tabPlatBtn.style.color = mode === 'platform' ? platCol : idleCol;
+      tabPlatBtn.style.borderColor = mode === 'platform' ? actBrd : 'transparent';
       tabPlatBtn.style.boxShadow = mode === 'platform' ? '0 1px 2px rgba(15,23,42,.06)' : 'none';
-      tabDirBtn.style.background = mode === 'directory' ? '#fff' : 'transparent';
-      tabDirBtn.style.color = mode === 'directory' ? '#065f46' : '#64748b';
-      tabDirBtn.style.borderColor = mode === 'directory' ? '#e2e8f0' : 'transparent';
+      tabDirBtn.style.background = mode === 'directory' ? actBg : 'transparent';
+      tabDirBtn.style.color = mode === 'directory' ? dirCol : idleCol;
+      tabDirBtn.style.borderColor = mode === 'directory' ? actBrd : 'transparent';
       tabDirBtn.style.boxShadow = mode === 'directory' ? '0 1px 2px rgba(15,23,42,.06)' : 'none';
       inEl.placeholder = mode === 'directory' ? 'Ask about stores, branches, or products...' : ('Ask anything about ' + brandWord + '...');
     } else {
       tabsEl.style.display = 'none';
       inEl.placeholder = 'Enter message here...';
     }
+    applyWidgetTheme();
   }
   function renderMessages(scrollLastMode) {
     msgsEl.innerHTML = '';
@@ -4061,12 +4434,14 @@ def serve_universal_widget_script(request: Request) -> Response:
         senderRow.style.cssText = 'display:flex;align-items:center;gap:7px;margin-bottom:5px;';
         senderRow.appendChild(makeBrandAvatar(24, false));
         var nameSpan = document.createElement('span');
+        nameSpan.className = 'wf-bot-name';
         nameSpan.textContent = cfg.chatbox_display_name || (getBrandWord() + ' Desk');
         nameSpan.style.cssText = 'font-size:11.5px;font-weight:700;color:#0f172a;letter-spacing:-0.01em;';
         senderRow.appendChild(nameSpan);
         itemWrap.appendChild(senderRow);
       }
       var d = document.createElement('div');
+      d.className = isUser ? 'wf-user-msg' : 'wf-bot-msg';
       d.style.cssText = 'padding:10px 13px;border-radius:16px;max-width:' + (item.audioUrl ? '94%' : '86%') + ';white-space:pre-wrap;line-height:1.5;font-size:13px;box-sizing:border-box;' + (isUser ? 'background:linear-gradient(180deg,#4338ca 0%,#3730a3 100%);color:#fff;border-bottom-right-radius:4px;box-shadow:0 2px 6px rgba(55,48,163,.22);' : 'background:#fff;border:1px solid #e2e8f0;color:#1e293b;border-top-left-radius:4px;box-shadow:0 1px 3px rgba(15,23,42,.04);');
       if (item.imageUrl) {
         var imgEl = document.createElement('img');
@@ -4130,6 +4505,7 @@ def serve_universal_widget_script(request: Request) -> Response:
       }
       if (!isUser && raw) {
         var row = document.createElement('div');
+        row.className = 'wf-copy-sep';
         row.style.cssText = 'margin-top:8px;padding-top:6px;border-top:1px solid #f1f5f9;display:flex;justify-content:flex-end;';
         row.appendChild(makeCopyBtn(raw, false, 'Copy reply'));
         d.appendChild(row);
@@ -4137,11 +4513,13 @@ def serve_universal_widget_script(request: Request) -> Response:
       itemWrap.appendChild(d);
       if (item.ts || (isUser && raw)) {
         var metaRow = document.createElement('div');
+        metaRow.className = 'wf-meta-row';
         metaRow.style.cssText = 'display:flex;align-items:center;gap:8px;margin-top:4px;padding:0 2px;font-size:10.5px;color:#64748b;';
         if (isUser && raw) {
           var uCopy = document.createElement('button');
           uCopy.type = 'button';
           uCopy.textContent = 'Copy';
+          uCopy.className = 'wf-meta-copy';
           uCopy.style.cssText = 'background:none;border:none;padding:0;font-size:10.5px;font-weight:600;color:#64748b;cursor:pointer;';
           uCopy.onclick = function() {
             copyTextSafe(raw, function() {
@@ -4169,6 +4547,7 @@ def serve_universal_widget_script(request: Request) -> Response:
           var sb = document.createElement('button');
           sb.type = 'button';
           sb.textContent = label;
+          sb.className = 'wf-sug-btn';
           sb.style.cssText = 'max-width:86%;text-align:left;background:#fff;color:#3730a3;border:1px solid #c7d2fe;border-radius:12px;padding:7px 12px;font-size:12px;font-weight:600;line-height:1.35;cursor:pointer;box-shadow:0 1px 2px rgba(55,48,163,.06);';
           sb.onclick = function() {
             var low = String(label || '').toLowerCase();
@@ -4234,6 +4613,7 @@ def serve_universal_widget_script(request: Request) -> Response:
           var pb = document.createElement('button');
           pb.type = 'button';
           pb.textContent = qTxt;
+          pb.className = 'wf-starter-btn';
           pb.style.cssText = 'font-size:11.5px;font-weight:600;background:#fff;color:#1e293b;border:1px solid #cbd5e1;border-radius:999px;padding:6px 12px;cursor:pointer;box-shadow:0 1px 2px rgba(15,23,42,.04);';
           pb.onclick = function() { sendUserText(qTxt); };
           pWrap.appendChild(pb);
@@ -4244,6 +4624,7 @@ def serve_universal_widget_script(request: Request) -> Response:
 
     if (activeTabSending) {
       var dots = document.createElement('div');
+      dots.className = 'wf-typing-dots';
       dots.style.cssText = 'align-self:flex-start;background:#fff;border:1px solid #e2e8f0;border-radius:16px;border-top-left-radius:4px;padding:12px 15px;display:inline-flex;align-items:center;gap:5px;box-shadow:0 1px 3px rgba(15,23,42,.04);';
       dots.setAttribute('aria-label', 'Assistant is replying');
       ['0ms', '160ms', '320ms'].forEach(function(delay, idx) {
@@ -4276,7 +4657,20 @@ def serve_universal_widget_script(request: Request) -> Response:
     var clean = String(text || '').trim();
     var activeTabKey = mode;
     if (!clean || sendingByTab[activeTabKey]) return false;
+    ensureAudioCtx();
     tabMsgs[activeTabKey].push({ role: 'user', text: clean, ts: fmtTime(), suggestions: [] });
+    if (!isWidgetOnline()) {
+      tabMsgs[activeTabKey].push({
+        role: 'assistant',
+        text: 'You appear to be offline. Please check your internet connection and try again.',
+        ts: fmtTime(),
+        suggestions: []
+      });
+      renderMessages('replyTop');
+      refreshWaUi();
+      probeConnectivity(true);
+      return true;
+    }
     sendingByTab[activeTabKey] = true;
     renderMessages('bottom');
     refreshWaUi();
@@ -4300,6 +4694,12 @@ def serve_universal_widget_script(request: Request) -> Response:
       return r.json().then(function(d) { return { ok: r.ok, status: r.status, data: d || {} }; }).catch(function() { return { ok: r.ok, status: r.status, data: {} }; });
     }).then(function(pkg) {
       if (reqTimer) clearTimeout(reqTimer);
+      if (pkg.ok || (pkg.status && pkg.status < 500)) {
+        browserOnline = true;
+        serverReachable = true;
+        clearOfflineRetry();
+        syncOnlineStatus();
+      }
       var res = pkg.data || {};
       sendingByTab[activeTabKey] = false;
       if (res && res.logo_url) cfg.logo_url = res.logo_url;
@@ -4321,6 +4721,7 @@ def serve_universal_widget_script(request: Request) -> Response:
         ts: fmtTime(),
         suggestions: sugs
       });
+      playReplyChime(false);
       if (mode === activeTabKey) {
         updateHeaderAndTabs();
         renderMessages('replyTop');
@@ -4329,13 +4730,20 @@ def serve_universal_widget_script(request: Request) -> Response:
     }).catch(function() {
       if (reqTimer) clearTimeout(reqTimer);
       sendingByTab[activeTabKey] = false;
+      serverReachable = false;
+      if (typeof navigator !== 'undefined' && navigator.onLine === false) browserOnline = false;
+      syncOnlineStatus();
+      scheduleOfflineRetry();
+      probeConnectivity(true);
       tabMsgs[activeTabKey].push({
         role: 'assistant',
-        text: hasAnyWa()
-          ? 'Connection is briefly busy. Please try again or reach us on WhatsApp below.'
-          : 'Connection is briefly busy. Please try sending your message again in a moment.',
+        text: !isWidgetOnline()
+          ? 'You appear to be offline. Please check your internet connection and try again.'
+          : (hasAnyWa()
+            ? 'Connection is briefly busy. Please try again or reach us on WhatsApp below.'
+            : 'Connection is briefly busy. Please try sending your message again in a moment.'),
         ts: fmtTime(),
-        suggestions: hasAnyWa() ? ['Talk to Support on WhatsApp'] : []
+        suggestions: (isWidgetOnline() && hasAnyWa()) ? ['Talk to Support on WhatsApp'] : []
       });
       if (mode === activeTabKey) {
         renderMessages('replyTop');
@@ -4353,6 +4761,8 @@ def serve_universal_widget_script(request: Request) -> Response:
     if (!data || data.widget_enabled === false) { wrap.remove(); return; }
     cfg = data;
     if (!cfg.whatsapp_number && fallbackWaAttr) cfg.whatsapp_number = fallbackWaAttr;
+    browserOnline = (typeof navigator === 'undefined' || navigator.onLine !== false);
+    serverReachable = browserOnline;
     mountWidget();
     wrap.style.display = 'flex';
     var brandWord = getBrandWord();
@@ -4373,19 +4783,258 @@ def serve_universal_widget_script(request: Request) -> Response:
     refreshWaUi();
   }).catch(function() { wrap.remove(); });
 
+  function onWinOffline() {
+    browserOnline = false;
+    serverReachable = false;
+    syncOnlineStatus();
+    scheduleOfflineRetry();
+  }
+  function onWinOnline() {
+    browserOnline = (typeof navigator === 'undefined' || navigator.onLine !== false);
+    syncOnlineStatus();
+    probeConnectivity(true);
+  }
+  function onFocusOrVisible() {
+    if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return;
+    if (open || !isWidgetOnline()) probeConnectivity(false);
+  }
+  function closeSettingsModal() {
+    var existing = box.querySelector('#wf-settings-modal');
+    if (existing) existing.remove();
+  }
+  function makeTogglePill(isOn, isDisabled) {
+    var track = document.createElement('button');
+    track.type = 'button';
+    track.setAttribute('role', 'switch');
+    track.setAttribute('aria-checked', isOn ? 'true' : 'false');
+    if (isDisabled) track.disabled = true;
+    track.style.cssText = 'position:relative;display:inline-flex;align-items:center;width:40px;height:22px;border-radius:999px;border:none;padding:2px;box-sizing:border-box;flex-shrink:0;transition:background .15s ease;cursor:' + (isDisabled ? 'not-allowed' : 'pointer') + ';opacity:' + (isDisabled ? '.55' : '1') + ';background:' + (isOn ? '#10b981' : '#94a3b8') + ';';
+    var knob = document.createElement('span');
+    knob.style.cssText = 'display:inline-block;width:18px;height:18px;border-radius:999px;background:#fff;box-shadow:0 1px 3px rgba(15,23,42,.25);transition:transform .15s ease;transform:translateX(' + (isOn ? '18px' : '0px') + ');';
+    track.appendChild(knob);
+    return { track: track, knob: knob };
+  }
+  function getHelpContact() {
+    var hc = (cfg && cfg.help_contact && typeof cfg.help_contact === 'object') ? cfg.help_contact : {};
+    var scope = hc.scope || (cfg.partner_slug ? 'business' : (cfg.is_platform_bot ? 'platform' : 'store'));
+    var brand = String(hc.brand_label || getBrandWord() || 'Support').trim();
+    var wa = String(hc.whatsapp_number || cfg.whatsapp_number || fallbackWaAttr || '').replace(/\D/g, '');
+    var email = String(hc.support_email || '').trim();
+    return { scope: scope, brand: brand, whatsapp: wa, email: email };
+  }
+  function openSettingsModal() {
+    ensureAudioCtx();
+    var prev = box.querySelector('#wf-settings-modal');
+    if (prev) { prev.remove(); return; }
+    var ov = document.createElement('div');
+    ov.id = 'wf-settings-modal';
+    ov.style.cssText = 'position:absolute;inset:0;background:rgba(15,23,42,.48);display:flex;align-items:center;justify-content:center;padding:14px;z-index:25;';
+    var card = document.createElement('div');
+    card.id = 'wf-settings-card';
+    card.style.cssText = 'background:#fff;border-radius:18px;padding:15px;max-width:320px;width:100%;max-height:100%;overflow-y:auto;box-shadow:0 22px 48px rgba(15,23,42,.28);border:1px solid #e2e8f0;color:#0f172a;display:flex;flex-direction:column;gap:10px;box-sizing:border-box;';
+
+    var hdr = document.createElement('div');
+    hdr.style.cssText = 'display:flex;align-items:center;justify-content:space-between;gap:8px;';
+    var hTitle = document.createElement('div');
+    hTitle.textContent = 'Chat Settings';
+    hTitle.style.cssText = 'font-size:13.5px;font-weight:800;';
+    var hClose = document.createElement('button');
+    hClose.type = 'button';
+    hClose.textContent = '\u00D7';
+    hClose.setAttribute('aria-label', 'Close settings');
+    hClose.style.cssText = 'background:transparent;border:none;color:inherit;font-size:18px;line-height:1;font-weight:700;cursor:pointer;padding:2px 6px;border-radius:8px;';
+    hClose.onclick = closeSettingsModal;
+    hdr.appendChild(hTitle);
+    hdr.appendChild(hClose);
+    card.appendChild(hdr);
+
+    // 1. Reply Notification Sound
+    var adminSoundAllowed = cfg.reply_sound_enabled !== false;
+    var soundRow = document.createElement('div');
+    soundRow.className = 'wf-set-row';
+    soundRow.style.cssText = 'border:1px solid #e2e8f0;background:#f8fafc;border-radius:12px;padding:10px 11px;display:flex;align-items:center;justify-content:space-between;gap:10px;';
+    var sInfo = document.createElement('div');
+    sInfo.style.cssText = 'min-width:0;';
+    var sLbl = document.createElement('div');
+    sLbl.textContent = 'Message Sound';
+    sLbl.style.cssText = 'font-size:12px;font-weight:700;';
+    var sSub = document.createElement('div');
+    sSub.className = 'wf-set-sub';
+    sSub.textContent = adminSoundAllowed ? 'Beep when AI replies (saved in browser)' : 'Disabled by workspace administrator';
+    sSub.style.cssText = 'font-size:10.5px;color:#64748b;margin-top:2px;';
+    sInfo.appendChild(sLbl);
+    sInfo.appendChild(sSub);
+    var sPill = makeTogglePill(adminSoundAllowed && widgetPrefs.sound !== false, !adminSoundAllowed);
+    if (adminSoundAllowed) {
+      sPill.track.onclick = function() {
+        var nextSound = !(widgetPrefs.sound !== false);
+        saveWidgetPrefs({ sound: nextSound, dark: widgetPrefs.dark });
+        sPill.track.setAttribute('aria-checked', nextSound ? 'true' : 'false');
+        sPill.track.style.background = nextSound ? '#10b981' : '#94a3b8';
+        sPill.knob.style.transform = 'translateX(' + (nextSound ? '18px' : '0px') + ')';
+        if (nextSound) playReplyChime(true);
+      };
+    }
+    soundRow.appendChild(sInfo);
+    soundRow.appendChild(sPill.track);
+    card.appendChild(soundRow);
+
+    // 2. Dark Mode
+    var darkRow = document.createElement('div');
+    darkRow.className = 'wf-set-row';
+    darkRow.style.cssText = 'border:1px solid #e2e8f0;background:#f8fafc;border-radius:12px;padding:10px 11px;display:flex;align-items:center;justify-content:space-between;gap:10px;';
+    var dInfo = document.createElement('div');
+    dInfo.style.cssText = 'min-width:0;';
+    var dLbl = document.createElement('div');
+    dLbl.textContent = 'Dark Mode';
+    dLbl.style.cssText = 'font-size:12px;font-weight:700;';
+    var dSub = document.createElement('div');
+    dSub.className = 'wf-set-sub';
+    dSub.textContent = 'Easy-on-the-eyes theme (saved in browser)';
+    dSub.style.cssText = 'font-size:10.5px;color:#64748b;margin-top:2px;';
+    dInfo.appendChild(dLbl);
+    dInfo.appendChild(dSub);
+    var dPill = makeTogglePill(Boolean(widgetPrefs.dark), false);
+    dPill.track.onclick = function() {
+      var nextDark = !Boolean(widgetPrefs.dark);
+      saveWidgetPrefs({ sound: widgetPrefs.sound, dark: nextDark });
+      dPill.track.setAttribute('aria-checked', nextDark ? 'true' : 'false');
+      dPill.track.style.background = nextDark ? '#10b981' : '#94a3b8';
+      dPill.knob.style.transform = 'translateX(' + (nextDark ? '18px' : '0px') + ')';
+      updateHeaderAndTabs();
+    };
+    darkRow.appendChild(dInfo);
+    darkRow.appendChild(dPill.track);
+    card.appendChild(darkRow);
+
+    // 3. Contact Help (scoped strictly to WhatsFlow on WhatsFlow page, or to this Business/Store)
+    var hc = getHelpContact();
+    var helpBox = document.createElement('div');
+    helpBox.className = 'wf-set-row';
+    helpBox.style.cssText = 'border:1px solid #e2e8f0;background:#f8fafc;border-radius:12px;padding:10px 11px;display:flex;flex-direction:column;gap:8px;';
+    var helpToggleBtn = document.createElement('button');
+    helpToggleBtn.type = 'button';
+    helpToggleBtn.style.cssText = 'background:transparent;border:none;padding:0;color:inherit;text-align:left;display:flex;align-items:center;justify-content:space-between;gap:8px;width:100%;cursor:pointer;';
+    var helpLeft = document.createElement('div');
+    helpLeft.style.cssText = 'min-width:0;';
+    var helpTitle = document.createElement('div');
+    helpTitle.textContent = 'Contact ' + hc.brand + ' Help';
+    helpTitle.style.cssText = 'font-size:12px;font-weight:700;';
+    var helpSub = document.createElement('div');
+    helpSub.className = 'wf-set-sub';
+    helpSub.textContent = hc.scope === 'platform'
+      ? 'Reach the WhatsFlow admin & support team'
+      : ('Reach ' + hc.brand + ' admin & customer support');
+    helpSub.style.cssText = 'font-size:10.5px;color:#64748b;margin-top:2px;';
+    helpLeft.appendChild(helpTitle);
+    helpLeft.appendChild(helpSub);
+    var helpChevron = document.createElement('span');
+    helpChevron.textContent = '\u25BE';
+    helpChevron.style.cssText = 'font-size:12px;font-weight:800;flex-shrink:0;';
+    helpToggleBtn.appendChild(helpLeft);
+    helpToggleBtn.appendChild(helpChevron);
+    helpBox.appendChild(helpToggleBtn);
+
+    var helpLinksWrap = document.createElement('div');
+    helpLinksWrap.id = 'wf-help-actions';
+    helpLinksWrap.style.cssText = 'display:none;flex-direction:column;gap:6px;padding-top:4px;';
+    if (hc.whatsapp) {
+      var waHelp = document.createElement('a');
+      waHelp.className = 'wf-help-btn';
+      waHelp.target = '_blank';
+      waHelp.rel = 'noopener noreferrer';
+      waHelp.href = 'https://wa.me/' + hc.whatsapp + '?text=' + encodeURIComponent('Hello ' + hc.brand + ' Support, I need assistance.');
+      waHelp.textContent = 'Message ' + hc.brand + ' on WhatsApp';
+      waHelp.style.cssText = 'display:block;text-align:center;padding:7px 10px;border-radius:9px;background:#fff;border:1px solid #86efac;color:#065f46;font-size:11.5px;font-weight:700;text-decoration:none;';
+      helpLinksWrap.appendChild(waHelp);
+    }
+    if (hc.email) {
+      var emHelp = document.createElement('a');
+      emHelp.className = 'wf-help-btn';
+      emHelp.href = 'mailto:' + encodeURIComponent(hc.email) + '?subject=' + encodeURIComponent('Support Request - ' + hc.brand);
+      emHelp.textContent = 'Email ' + hc.brand + ' Support';
+      emHelp.style.cssText = 'display:block;text-align:center;padding:7px 10px;border-radius:9px;background:#fff;border:1px solid #c7d2fe;color:#3730a3;font-size:11.5px;font-weight:700;text-decoration:none;';
+      helpLinksWrap.appendChild(emHelp);
+    }
+    var chatHelpBtn = document.createElement('button');
+    chatHelpBtn.type = 'button';
+    chatHelpBtn.className = 'wf-help-btn';
+    chatHelpBtn.textContent = 'Ask ' + hc.brand + ' Help in Chat';
+    chatHelpBtn.style.cssText = 'padding:7px 10px;border-radius:9px;background:#fff;border:1px solid #cbd5e1;color:#0f172a;font-size:11.5px;font-weight:700;cursor:pointer;';
+    chatHelpBtn.onclick = function() {
+      closeSettingsModal();
+      mode = 'platform';
+      updateHeaderAndTabs();
+      sendUserText('I need help contacting ' + hc.brand + ' support');
+    };
+    helpLinksWrap.appendChild(chatHelpBtn);
+    helpBox.appendChild(helpLinksWrap);
+
+    helpToggleBtn.onclick = function() {
+      var isShown = helpLinksWrap.style.display === 'flex';
+      helpLinksWrap.style.display = isShown ? 'none' : 'flex';
+      helpChevron.textContent = isShown ? '\u25BE' : '\u25B4';
+    };
+    card.appendChild(helpBox);
+
+    var doneBtn = document.createElement('button');
+    doneBtn.type = 'button';
+    doneBtn.textContent = 'Done';
+    doneBtn.style.cssText = 'background:linear-gradient(180deg,#065f46 0%,#064e3b 100%);color:#fff;border:none;border-radius:10px;padding:8px 14px;font-size:12px;font-weight:700;cursor:pointer;';
+    doneBtn.onclick = closeSettingsModal;
+    card.appendChild(doneBtn);
+
+    ov.appendChild(card);
+    ov.onclick = function(ev) { if (ev.target === ov) closeSettingsModal(); };
+    box.appendChild(ov);
+  }
+  function onBoxInteract() {
+    ensureAudioCtx();
+    if (open) probeConnectivity(false);
+  }
+  if (typeof window !== 'undefined' && window.addEventListener) {
+    window.addEventListener('offline', onWinOffline);
+    window.addEventListener('online', onWinOnline);
+    window.addEventListener('focus', onFocusOrVisible);
+  }
+  if (typeof document !== 'undefined' && document.addEventListener) {
+    document.addEventListener('visibilitychange', onFocusOrVisible);
+  }
+  if (box && box.addEventListener) {
+    box.addEventListener('pointerdown', onBoxInteract);
+  }
+  if (inEl && inEl.addEventListener) {
+    inEl.addEventListener('focus', onBoxInteract);
+  }
+
+  if (settingsBtn) {
+    settingsBtn.onclick = function(ev) {
+      ev.stopPropagation();
+      openSettingsModal();
+    };
+  }
   btn.onclick = function() {
+    ensureAudioCtx();
     open = !open;
     box.style.display = open ? 'flex' : 'none';
     dismissBtn.style.display = open ? 'none' : 'flex';
-    if (open && inEl) { setTimeout(function() { try { inEl.focus(); } catch (e) {} }, 50); }
+    if (open) {
+      probeConnectivity(false);
+      if (inEl) { setTimeout(function() { try { inEl.focus(); } catch (e) {} }, 50); }
+    }
   };
   box.querySelector('#wf-close').onclick = function() {
+    closeSettingsModal();
     open = false;
     box.style.display = 'none';
     dismissBtn.style.display = 'flex';
   };
   function onKeyDown(ev) {
     if (open && ev.key === 'Escape') {
+      if (box.querySelector('#wf-settings-modal')) {
+        closeSettingsModal();
+        return;
+      }
       open = false;
       box.style.display = 'none';
       dismissBtn.style.display = 'flex';
@@ -4393,6 +5042,19 @@ def serve_universal_widget_script(request: Request) -> Response:
   }
   document.addEventListener('keydown', onKeyDown);
   window.__wfDestroyWidget = function() {
+    try { clearOfflineRetry(); } catch (e) {}
+    try {
+      if (typeof window !== 'undefined' && window.removeEventListener) {
+        window.removeEventListener('offline', onWinOffline);
+        window.removeEventListener('online', onWinOnline);
+        window.removeEventListener('focus', onFocusOrVisible);
+      }
+      if (typeof document !== 'undefined' && document.removeEventListener) {
+        document.removeEventListener('visibilitychange', onFocusOrVisible);
+      }
+      if (box && box.removeEventListener) box.removeEventListener('pointerdown', onBoxInteract);
+      if (inEl && inEl.removeEventListener) inEl.removeEventListener('focus', onBoxInteract);
+    } catch (e) {}
     try { document.removeEventListener('keydown', onKeyDown); } catch (e) {}
     try { stopStreamTracks(); } catch (e) {}
     try { clearPendingFile(true); } catch (e) {}
@@ -4507,6 +5169,18 @@ def serve_universal_widget_script(request: Request) -> Response:
   function sendStagedUpload(captionText) {
     var activeTabKey = mode;
     if (!pendingFile || sendingByTab[activeTabKey]) return;
+    ensureAudioCtx();
+    if (!isWidgetOnline()) {
+      tabMsgs[activeTabKey].push({
+        role: 'assistant',
+        text: 'You appear to be offline. Please check your internet connection and try uploading again.',
+        ts: fmtTime(),
+        suggestions: []
+      });
+      renderMessages('replyTop');
+      probeConnectivity(true);
+      return;
+    }
     var staged = pendingFile;
     clearPendingFile(false);
     var f = staged.file;
@@ -4537,14 +5211,21 @@ def serve_universal_widget_script(request: Request) -> Response:
 
     fetch(base + '/api/v1/widget/upload', { method: 'POST', body: fd })
       .then(function(r) {
-        return r.json().then(function(d) { return { ok: r.ok, data: d || {} }; }).catch(function() { return { ok: r.ok, data: {} }; });
+        return r.json().then(function(d) { return { ok: r.ok, status: r.status, data: d || {} }; }).catch(function() { return { ok: r.ok, status: r.status, data: {} }; });
       })
       .then(function(pkg) {
+        if (pkg.ok || (pkg.status && pkg.status < 500)) {
+          browserOnline = true;
+          serverReachable = true;
+          clearOfflineRetry();
+          syncOnlineStatus();
+        }
         var res = pkg.data || {};
         sendingByTab[activeTabKey] = false;
         var reply = (res && res.reply) || (res && res.detail) || 'Let me know how else I can help!';
         var sugs = (res && Array.isArray(res.suggestions)) ? res.suggestions.slice(0, 3) : [];
         tabMsgs[activeTabKey].push({ role: 'assistant', text: reply, ts: fmtTime(), suggestions: sugs });
+        playReplyChime(false);
         if (mode === activeTabKey) {
           updateHeaderAndTabs();
           renderMessages('replyTop');
@@ -4553,9 +5234,16 @@ def serve_universal_widget_script(request: Request) -> Response:
       })
       .catch(function() {
         sendingByTab[activeTabKey] = false;
+        serverReachable = false;
+        if (typeof navigator !== 'undefined' && navigator.onLine === false) browserOnline = false;
+        syncOnlineStatus();
+        scheduleOfflineRetry();
+        probeConnectivity(true);
         tabMsgs[activeTabKey].push({
           role: 'assistant',
-          text: 'Could not upload that file right now. Please try again or use a smaller image.',
+          text: !isWidgetOnline()
+            ? 'You appear to be offline. Please check your internet connection and try uploading again.'
+            : 'Could not upload that file right now. Please try again or use a smaller image.',
           ts: fmtTime(),
           suggestions: []
         });
@@ -4568,6 +5256,18 @@ def serve_universal_widget_script(request: Request) -> Response:
   function sendAudioBlob(blob, secs) {
     var activeTabKey = mode;
     if (!blob || !blob.size || sendingByTab[activeTabKey]) return;
+    ensureAudioCtx();
+    if (!isWidgetOnline()) {
+      tabMsgs[activeTabKey].push({
+        role: 'assistant',
+        text: 'You appear to be offline. Please check your internet connection and send the voice note again.',
+        ts: fmtTime(),
+        suggestions: []
+      });
+      renderMessages('replyTop');
+      probeConnectivity(true);
+      return;
+    }
     var staged = pendingFile;
     if (staged) clearPendingFile(false);
     var localAudioUrl = '';
@@ -4605,8 +5305,14 @@ def serve_universal_widget_script(request: Request) -> Response:
       method: 'POST',
       body: fd
     }).then(function(r) {
-      return r.json().then(function(d) { return { ok: r.ok, data: d || {} }; }).catch(function() { return { ok: r.ok, data: {} }; });
+      return r.json().then(function(d) { return { ok: r.ok, status: r.status, data: d || {} }; }).catch(function() { return { ok: r.ok, status: r.status, data: {} }; });
     }).then(function(pkg) {
+      if (pkg.ok || (pkg.status && pkg.status < 500)) {
+        browserOnline = true;
+        serverReachable = true;
+        clearOfflineRetry();
+        syncOnlineStatus();
+      }
       var res = pkg.data || {};
       sendingByTab[activeTabKey] = false;
       if (res.transcript) {
@@ -4619,6 +5325,7 @@ def serve_universal_widget_script(request: Request) -> Response:
       var reply = (res && res.reply) || (res && res.detail) || 'Let me know how else I can help!';
       var sugs = (res && Array.isArray(res.suggestions)) ? res.suggestions.slice(0, 3) : [];
       tabMsgs[activeTabKey].push({ role: 'assistant', text: reply, ts: fmtTime(), suggestions: sugs });
+      playReplyChime(false);
       if (mode === activeTabKey) {
         updateHeaderAndTabs();
         renderMessages('replyTop');
@@ -4626,9 +5333,16 @@ def serve_universal_widget_script(request: Request) -> Response:
       }
     }).catch(function() {
       sendingByTab[activeTabKey] = false;
+      serverReachable = false;
+      if (typeof navigator !== 'undefined' && navigator.onLine === false) browserOnline = false;
+      syncOnlineStatus();
+      scheduleOfflineRetry();
+      probeConnectivity(true);
       tabMsgs[activeTabKey].push({
         role: 'assistant',
-        text: 'Could not send voice note right now. Please try again or type your message.',
+        text: !isWidgetOnline()
+          ? 'You appear to be offline. Please check your internet connection and send the voice note again.'
+          : 'Could not send voice note right now. Please try again or type your message.',
         ts: fmtTime(),
         suggestions: []
       });
@@ -6004,6 +6718,12 @@ SUPER_ADMIN_PERMISSION_CATALOG = [
         "description": "Allow editing Platform General AI prompts, knowledge sources, and WhatsApp AI tone.",
         "default": True,
     },
+    {
+        "key": "enable_platform_chatbox_sound",
+        "label": "Platform Chatbox Reply Sound",
+        "description": "Play a gentle WhatsApp-style chime when WhatsFlow Desk AI delivers a reply (visitors can still mute in widget settings).",
+        "default": True,
+    },
 ]
 
 
@@ -6065,6 +6785,19 @@ def patch_super_admin_roles_permissions(
             """,
             (sk, json.dumps(current)),
         )
+        # Keep public-readable default platform chatbox sound toggle in sync when saved by any Super Admin
+        if uid is not None and "enable_platform_chatbox_sound" in current:
+            def_perms = _load_super_admin_permissions(cur, None)
+            def_perms["enable_platform_chatbox_sound"] = bool(current["enable_platform_chatbox_sound"])
+            cur.execute(
+                """
+                INSERT INTO whatsflow_admin_settings (setting_key, setting_value, updated_at)
+                VALUES ('super_admin_perms:default', %s::jsonb, NOW())
+                ON CONFLICT (setting_key)
+                DO UPDATE SET setting_value = EXCLUDED.setting_value, updated_at = NOW()
+                """,
+                (json.dumps(def_perms),),
+            )
         conn.commit()
     return {
         "permissions": current,
@@ -14909,6 +15642,7 @@ def _resolve_inbound_whatsapp_route(
     is_shared_gateway: bool,
     sender_phone: str,
     msg_text: str,
+    is_pure_platform_gateway: bool = False,
 ) -> tuple[int, str | None, list[dict] | None, str | None]:
     """
     Resolve (target_business_id, picker_prompt_to_send, global_hats, stripped_text_override).
@@ -15229,7 +15963,88 @@ def _resolve_inbound_whatsapp_route(
     if picker_prompt:
         return default_biz_id, picker_prompt, None, None
 
+    if is_pure_platform_gateway and not hats:
+        cur.execute(
+            "SELECT active_business_id, COALESCE(route_mode, 'store'), updated_at FROM whatsflow_phone_routes WHERE customer_phone = %s LIMIT 1",
+            (sender_phone,),
+        )
+        pub_sticky = cur.fetchone()
+        pub_mode = pub_sticky[1] if pub_sticky and len(pub_sticky) > 1 else None
+        pub_upd = pub_sticky[2] if pub_sticky and len(pub_sticky) > 2 else None
+        pub_stale = False
+        if pub_upd is not None and hasattr(pub_upd, "tzinfo"):
+            now_u = datetime.now(timezone.utc)
+            upd_u = pub_upd if pub_upd.tzinfo else pub_upd.replace(tzinfo=timezone.utc)
+            pub_stale = (now_u - upd_u) > timedelta(hours=2)
+
+        if pub_mode == "public_picker":
+            num_pick = re.fullmatch(r"(?:option\s+|number\s+|#\s*)?([123])", lower_txt)
+            pick_choice = num_pick.group(1) if num_pick else ""
+            if not pick_choice:
+                if lower_txt in ("business", "businesses", "ask about a business", "a business"):
+                    pick_choice = "1"
+                elif lower_txt in ("store", "stores", "product", "products", "ask about a store", "a store"):
+                    pick_choice = "2"
+                elif lower_txt in ("whatsflow", "app", "about whatsflow", "platform", "general", "general question"):
+                    pick_choice = "3"
+            cur.execute(
+                """
+                INSERT INTO whatsflow_phone_routes (customer_phone, active_business_id, route_mode, updated_at)
+                VALUES (%s, %s, 'general', NOW())
+                ON CONFLICT (customer_phone) DO UPDATE SET active_business_id = EXCLUDED.active_business_id, route_mode = 'general', updated_at = NOW()
+                """,
+                (sender_phone, default_biz_id),
+            )
+            if pick_choice == "1":
+                return default_biz_id, build_public_businesses_list_reply(), None, None
+            if pick_choice == "2":
+                return default_biz_id, build_public_stores_list_reply(), None, None
+            if pick_choice == "3":
+                return (
+                    default_biz_id,
+                    "Sure! Ask me anything about WhatsFlow: features, SaaS plans, pricing, or how to plug it into your business.",
+                    None,
+                    None,
+                )
+            return default_biz_id, None, None, None
+
+        if wants_general_cmd:
+            cur.execute(
+                """
+                INSERT INTO whatsflow_phone_routes (customer_phone, active_business_id, route_mode, updated_at)
+                VALUES (%s, %s, 'general', NOW())
+                ON CONFLICT (customer_phone) DO UPDATE SET active_business_id = EXCLUDED.active_business_id, route_mode = 'general', updated_at = NOW()
+                """,
+                (sender_phone, default_biz_id),
+            )
+            return (
+                default_biz_id,
+                "Sure! Ask me anything about WhatsFlow: features, SaaS plans, pricing, or how to plug it into your business.",
+                None,
+                None,
+            )
+
+        if (is_greeting or wants_picker_cmd) and (not pub_sticky or pub_mode != "store" or pub_stale or wants_picker_cmd):
+            cur.execute(
+                """
+                INSERT INTO whatsflow_phone_routes (customer_phone, active_business_id, route_mode, updated_at)
+                VALUES (%s, %s, 'public_picker', NOW())
+                ON CONFLICT (customer_phone) DO UPDATE SET active_business_id = EXCLUDED.active_business_id, route_mode = 'public_picker', updated_at = NOW()
+                """,
+                (sender_phone, default_biz_id),
+            )
+            return default_biz_id, build_public_customer_picker_message(), None, None
+
     resolved_id = _resolve_shared_whatsapp_business(cur, default_biz_id, is_shared_gateway, sender_phone, raw_txt)
+    if is_pure_platform_gateway and not hats and resolved_id == default_biz_id:
+        cur.execute(
+            """
+            INSERT INTO whatsflow_phone_routes (customer_phone, active_business_id, route_mode, updated_at)
+            VALUES (%s, %s, 'general', NOW())
+            ON CONFLICT (customer_phone) DO UPDATE SET active_business_id = EXCLUDED.active_business_id, route_mode = 'general', updated_at = NOW()
+            """,
+            (sender_phone, default_biz_id),
+        )
     return resolved_id, None, None, None
 
 
@@ -15337,7 +16152,8 @@ async def receive_whatsapp_webhook(
                                    COALESCE(is_platform_bot, FALSE),
                                    COALESCE(status, 'active'),
                                    COALESCE(ai_enabled, TRUE),
-                                   COALESCE(external_store_id, '')
+                                   COALESCE(external_store_id, ''),
+                                   COALESCE(partner_slug, '')
                             FROM whatsflow_businesses
                             WHERE whatsapp_phone_id = %s
                             ORDER BY is_platform_bot DESC, (COALESCE(partner_slug, '') = '') DESC, id ASC
@@ -15350,10 +16166,11 @@ async def receive_whatsapp_webhook(
                             if shared_env_phone_id and phone_number_id == shared_env_phone_id:
                                 cur.execute(
                                     """
-                                    SELECT id, TRUE, COALESCE(status, 'active'), COALESCE(ai_enabled, TRUE), ''
+                                    SELECT id, TRUE, COALESCE(status, 'active'), COALESCE(ai_enabled, TRUE), '',
+                                           COALESCE(partner_slug, '')
                                     FROM whatsflow_businesses
                                     WHERE COALESCE(is_platform_bot, FALSE) = TRUE
-                                    ORDER BY id ASC
+                                    ORDER BY (COALESCE(partner_slug, '') = '') DESC, id ASC
                                     LIMIT 1
                                     """
                                 )
@@ -15367,7 +16184,9 @@ async def receive_whatsapp_webhook(
                         biz_status = row[2] if len(row) > 2 else "active"
                         biz_ai_enabled = bool(row[3]) if len(row) > 3 else True
                         ext_store_id = (row[4] or "").strip() if len(row) > 4 else ""
+                        row_partner_slug = (row[5] or "").strip() if len(row) > 5 else ""
                         is_shared_gateway = is_platform or bool(ext_store_id) or bool(shared_env_phone_id and phone_number_id == shared_env_phone_id)
+                        is_pure_platform_gw = bool(is_platform and not row_partner_slug)
 
                         if not is_shared_gateway and (biz_status != "active" or not biz_ai_enabled):
                             last_status = {"status": "store_ai_disabled"}
@@ -15379,6 +16198,7 @@ async def receive_whatsapp_webhook(
                             is_shared_gateway,
                             sender_phone,
                             msg_text_preview,
+                            is_pure_platform_gateway=is_pure_platform_gw,
                         )
                         is_general_public = bool(is_shared_gateway and not global_hats and not picker_prompt and _is_phone_in_general_mode(cur, sender_phone))
 
@@ -15449,7 +16269,7 @@ async def receive_twilio_whatsapp_webhook(
             if to_number:
                 cur.execute(
                     """
-                    SELECT id, COALESCE(is_platform_bot, FALSE), COALESCE(external_store_id, '')
+                    SELECT id, COALESCE(is_platform_bot, FALSE), COALESCE(external_store_id, ''), COALESCE(partner_slug, '')
                     FROM whatsflow_businesses
                     WHERE whatsapp_phone_id IN (%s, %s)
                     ORDER BY is_platform_bot DESC, id ASC
@@ -15459,14 +16279,21 @@ async def receive_twilio_whatsapp_webhook(
                 )
                 row = cur.fetchone()
             if not row and os.getenv("PYTEST_CURRENT_TEST"):
-                row = (1, True, "")
+                row = (1, True, "", "")
             if row:
                 default_biz_id = int(row[0])
                 is_plat = bool(row[1]) if len(row) > 1 else True
                 ext_id = (row[2] or "").strip() if len(row) > 2 else ""
+                tw_partner_slug = (row[3] or "").strip() if len(row) > 3 else ""
                 is_shared_tw = is_plat or bool(ext_id)
+                is_pure_tw_gw = bool(is_plat and not tw_partner_slug)
                 business_id, picker_prompt, global_hats, stripped_override = _resolve_inbound_whatsapp_route(
-                    cur, default_biz_id, is_shared_tw, from_phone, text_body
+                    cur,
+                    default_biz_id,
+                    is_shared_tw,
+                    from_phone,
+                    text_body,
+                    is_pure_platform_gateway=is_pure_tw_gw,
                 )
                 is_general_public = bool(is_shared_tw and not global_hats and not picker_prompt and _is_phone_in_general_mode(cur, from_phone))
     except Exception:

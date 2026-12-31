@@ -1252,6 +1252,67 @@ def build_multi_hat_picker_message(hats: list[dict]) -> str:
     return "\n".join(lines)
 
 
+def build_public_customer_picker_message() -> str:
+    """Prompt an unlinked visitor messaging WhatsFlow without a #CODE to choose Businesses, Stores, or WhatsFlow."""
+    return "\n".join(
+        [
+            "Hello! Welcome to WhatsFlow. How can I help you today?",
+            "",
+            "1. Ask about a Business on WhatsFlow",
+            "2. Ask about a Store or Product",
+            "3. Ask general questions about WhatsFlow (features, plans & how to plug it into your business)",
+            "",
+            "Reply with a number (1-3), type a business or store name, or ask your question directly.",
+        ]
+    )
+
+
+def build_public_businesses_list_reply() -> str:
+    """List publicly visible partner Businesses on WhatsFlow cleanly without #CODE tags."""
+    res = _fetch_public_registered_businesses("")
+    businesses = res.get("matched_businesses") or [] if res.get("ok") else []
+    if not businesses:
+        return (
+            "Which business on WhatsFlow would you like to ask about? "
+            "Type its name, or tell me what product or service you need."
+        )
+    lines = ["Here are the businesses on WhatsFlow right now:"]
+    for b in businesses[:15]:
+        b_name = str(b.get("business_name") or "").strip()
+        if not b_name:
+            continue
+        cnt = int(b.get("public_store_count") or 0)
+        suffix = f" ({cnt} public store{'s' if cnt != 1 else ''})" if cnt > 0 else ""
+        lines.append(f"• {b_name}{suffix}")
+    lines.append("")
+    lines.append("Which business would you like to ask about?")
+    return "\n".join(lines)
+
+
+def build_public_stores_list_reply() -> str:
+    """List publicly visible stores on WhatsFlow cleanly without #CODE tags."""
+    res = _query_public_partner_stores("")
+    stores = res.get("public_stores") or []
+    if not stores:
+        return (
+            "Which store or product are you looking for? "
+            "Tell me the store name or item you want to check."
+        )
+    lines = ["Which of these stores or products would you like to check?"]
+    for st in stores[:18]:
+        s_name = str(st.get("store_name") or "").strip()
+        if not s_name:
+            continue
+        parent_b = str(st.get("parent_business") or "").strip()
+        lines.append(f"• {s_name}" + (f" ({parent_b})" if parent_b else ""))
+    if res.get("has_additional_private_stores") or res.get("privacy_note"):
+        lines.append("")
+        lines.append(str(res.get("privacy_note") or "").strip())
+    lines.append("")
+    lines.append("Reply with any store name or tell me the product you are looking for.")
+    return "\n".join(lines)
+
+
 def _fetch_platform_admin_overview(partner_slug: str = "", status_filter: str = "all") -> dict:
     """Fetch platform-wide registered tenant stats (monthly signups, expiring plans, tiers) for verified super admins & developers."""
     clean_slug = (partner_slug or "").strip().lower()
@@ -1555,6 +1616,9 @@ def fetch_platform_public_knowledge_feed(
     return {"ok": True, "url": clean_url, "content_type": ctype or "application/json", "data": parsed_data, "cached": False}
 
 
+_NON_DISCLOSURE_POLICY_KEYS = {"chatbox_reply_sound"}
+
+
 def _load_platform_bot_policy(business_id: int, caller_role: str = "customer") -> dict:
     """Resolve Business-level AI disclosure permissions, hidden rules, and custom tone for a role."""
     clean_role = (caller_role or "customer").strip().lower()
@@ -1590,6 +1654,8 @@ def _load_platform_bot_policy(business_id: int, caller_role: str = "customer") -
 
     hidden_rules: list[dict[str, str]] = []
     for item in BUSINESS_PERMISSION_CATALOG:
+        if item["key"] in _NON_DISCLOSURE_POLICY_KEYS:
+            continue
         if item["key"] == "view_platform_stats" and clean_role in ("customer", "store_owner"):
             continue
         if item["key"] not in allowed_set:
@@ -2250,6 +2316,101 @@ def _strip_unrequested_store_codes(reply_text: str, user_text: str) -> str:
     return cleaned
 
 
+def _fetch_public_registered_businesses(business_name: str = "") -> dict:
+    """Fetch active registered parent Businesses on WhatsFlow, respecting each Business Owner's customer disclosure permissions."""
+    clean_q = (business_name or "").strip().lower()
+    try:
+        with get_conn() as conn, conn.cursor() as cur:
+            cur.execute(
+                """
+                SELECT p.slug, p.name, COALESCE(pb.business_summary, ''), COALESCE(pb.welcome_message, ''),
+                       COALESCE(pb.whatsapp_display_number, ''), pb.id,
+                       COALESCE(pb.owner_name, ''), COALESCE(pb.support_email, ''),
+                       COALESCE(pb.developer_name, ''), COALESCE(pb.escalation_phone, ''),
+                       COALESCE(p.public_knowledge_api_url, ''), COALESCE(p.sync_secret, ''),
+                       rp.permissions
+                FROM whatsflow_partner_platforms p
+                LEFT JOIN whatsflow_businesses pb ON pb.id = p.platform_business_id
+                LEFT JOIN whatsflow_role_permissions rp ON rp.business_id = p.platform_business_id AND rp.role = 'customer'
+                WHERE COALESCE(p.status, 'active') = 'active'
+                ORDER BY p.id ASC
+                """
+            )
+            p_rows = cur.fetchall() or []
+    except Exception as exc:
+        return {"ok": False, "error": str(exc)}
+    all_stores = _query_public_partner_stores("")
+    pub_stores = all_stores.get("public_stores") or []
+    default_cust_perms = set(BUSINESS_DEFAULT_ROLE_PERMISSIONS.get("customer", []))
+    businesses: list[dict] = []
+    for prow in p_rows:
+        p_slug, p_name, p_summary, p_welcome, p_wa = prow[:5]
+        pb_owner = prow[6] if len(prow) > 6 else ""
+        pb_email = prow[7] if len(prow) > 7 else ""
+        pb_dev = prow[8] if len(prow) > 8 else ""
+        pb_esc = prow[9] if len(prow) > 9 else ""
+        p_hook_url = (prow[10] or "").strip() if len(prow) > 10 else ""
+        p_secret = (prow[11] or "") if len(prow) > 11 else ""
+        rp_raw = prow[12] if len(prow) > 12 else None
+        biz_allowed = (
+            {x.strip() for x in str(rp_raw).split(",") if x.strip()}
+            if rp_raw is not None
+            else default_cust_perms
+        )
+        slug_l = (p_slug or "").strip().lower()
+        name_l = (p_name or "").strip().lower()
+        if clean_q and clean_q not in name_l and clean_q not in slug_l:
+            continue
+        allows_stores = "share_public_stores" in biz_allowed
+        child_stores = (
+            [
+                s["store_name"]
+                for s in pub_stores
+                if (s.get("parent_business") or "").strip().lower() in (name_l, slug_l)
+            ]
+            if allows_stores
+            else []
+        )
+        raw_ov = (p_summary or p_welcome or "").strip()
+        safe_ov = _scrub_text_by_disclosure(
+            raw_ov,
+            biz_allowed,
+            owner_name=pb_owner,
+            developer_name=pb_dev,
+            support_email=pb_email,
+            escalation_phone=pb_esc,
+        )
+        entry: dict = {
+            "business_name": p_name,
+            "overview": safe_ov,
+            "allows_public_stores": allows_stores,
+            "public_stores_under_business": child_stores,
+            "public_store_count": len(child_stores),
+        }
+        if "share_support_contact" in biz_allowed and (p_wa or "").strip():
+            entry["public_whatsapp"] = p_wa.strip()
+        if clean_q and p_hook_url and not os.getenv("PYTEST_CURRENT_TEST"):
+            try:
+                hk = fetch_platform_public_knowledge_feed(p_hook_url, p_secret)
+                if hk.get("ok"):
+                    entry["permitted_public_details"] = _filter_public_hook_data_by_perms(
+                        hk.get("data"),
+                        biz_allowed,
+                        owner_name=pb_owner,
+                        developer_name=pb_dev,
+                        support_email=pb_email,
+                        escalation_phone=pb_esc,
+                    )
+            except Exception:
+                pass
+        businesses.append(entry)
+    return {
+        "ok": True,
+        "matched_businesses": businesses,
+        "note": "Share ONLY permitted public details and public stores for each Business, keeping WhatsFlow SaaS plans distinct from individual Business offerings. Omit store #codes unless asked.",
+    }
+
+
 def _build_platform_store_tools(
     bot_partner_slug: str,
     include_public_store_lookup: bool = True,
@@ -2292,97 +2453,7 @@ def _build_platform_store_tools(
     if not bot_partner_slug and can_show_stores:
         def lookup_registered_business(business_name: str = "") -> dict:
             """Look up active registered parent Businesses on WhatsFlow, sharing ONLY details and stores allowed by each Business Owner's customer permissions."""
-            clean_q = (business_name or "").strip().lower()
-            try:
-                with get_conn() as conn, conn.cursor() as cur:
-                    cur.execute(
-                        """
-                        SELECT p.slug, p.name, COALESCE(pb.business_summary, ''), COALESCE(pb.welcome_message, ''),
-                               COALESCE(pb.whatsapp_display_number, ''), pb.id,
-                               COALESCE(pb.owner_name, ''), COALESCE(pb.support_email, ''),
-                               COALESCE(pb.developer_name, ''), COALESCE(pb.escalation_phone, ''),
-                               COALESCE(p.public_knowledge_api_url, ''), COALESCE(p.sync_secret, ''),
-                               rp.permissions
-                        FROM whatsflow_partner_platforms p
-                        LEFT JOIN whatsflow_businesses pb ON pb.id = p.platform_business_id
-                        LEFT JOIN whatsflow_role_permissions rp ON rp.business_id = p.platform_business_id AND rp.role = 'customer'
-                        WHERE COALESCE(p.status, 'active') = 'active'
-                        ORDER BY p.id ASC
-                        """
-                    )
-                    p_rows = cur.fetchall() or []
-            except Exception as exc:
-                return {"ok": False, "error": str(exc)}
-            all_stores = _query_public_partner_stores("")
-            pub_stores = all_stores.get("public_stores") or []
-            default_cust_perms = set(BUSINESS_DEFAULT_ROLE_PERMISSIONS.get("customer", []))
-            businesses: list[dict] = []
-            for prow in p_rows:
-                p_slug, p_name, p_summary, p_welcome, p_wa = prow[:5]
-                pb_owner = prow[6] if len(prow) > 6 else ""
-                pb_email = prow[7] if len(prow) > 7 else ""
-                pb_dev = prow[8] if len(prow) > 8 else ""
-                pb_esc = prow[9] if len(prow) > 9 else ""
-                p_hook_url = (prow[10] or "").strip() if len(prow) > 10 else ""
-                p_secret = (prow[11] or "") if len(prow) > 11 else ""
-                rp_raw = prow[12] if len(prow) > 12 else None
-                biz_allowed = (
-                    {x.strip() for x in str(rp_raw).split(",") if x.strip()}
-                    if rp_raw is not None
-                    else default_cust_perms
-                )
-                slug_l = (p_slug or "").strip().lower()
-                name_l = (p_name or "").strip().lower()
-                if clean_q and clean_q not in name_l and clean_q not in slug_l:
-                    continue
-                allows_stores = "share_public_stores" in biz_allowed
-                child_stores = (
-                    [
-                        s["store_name"]
-                        for s in pub_stores
-                        if (s.get("parent_business") or "").strip().lower() in (name_l, slug_l)
-                    ]
-                    if allows_stores
-                    else []
-                )
-                raw_ov = (p_summary or p_welcome or "").strip()
-                safe_ov = _scrub_text_by_disclosure(
-                    raw_ov,
-                    biz_allowed,
-                    owner_name=pb_owner,
-                    developer_name=pb_dev,
-                    support_email=pb_email,
-                    escalation_phone=pb_esc,
-                )
-                entry: dict = {
-                    "business_name": p_name,
-                    "overview": safe_ov,
-                    "allows_public_stores": allows_stores,
-                    "public_stores_under_business": child_stores,
-                    "public_store_count": len(child_stores),
-                }
-                if "share_support_contact" in biz_allowed and (p_wa or "").strip():
-                    entry["public_whatsapp"] = p_wa.strip()
-                if clean_q and p_hook_url and not os.getenv("PYTEST_CURRENT_TEST"):
-                    try:
-                        hk = fetch_platform_public_knowledge_feed(p_hook_url, p_secret)
-                        if hk.get("ok"):
-                            entry["permitted_public_details"] = _filter_public_hook_data_by_perms(
-                                hk.get("data"),
-                                biz_allowed,
-                                owner_name=pb_owner,
-                                developer_name=pb_dev,
-                                support_email=pb_email,
-                                escalation_phone=pb_esc,
-                            )
-                    except Exception:
-                        pass
-                businesses.append(entry)
-            return {
-                "ok": True,
-                "matched_businesses": businesses,
-                "note": "Share ONLY permitted public details and public stores for each Business, keeping WhatsFlow SaaS plans distinct from individual Business offerings. Omit store #codes unless asked.",
-            }
+            return _fetch_public_registered_businesses(business_name)
 
         tools.append(lookup_registered_business)
     if pub_hook_url:
@@ -4287,47 +4358,275 @@ def _resolve_teach_target_workspace(workspace_name: str, default_biz_id: int) ->
     return None, ""
 
 
+_MEMORY_CONFIRM_YES_RE = re.compile(
+    r"^(?:yes|yeah|yep|yup|y|ok|okay|sure|confirm|confirmed|save|save it|update|update it|go ahead|do it|proceed|approved|correct)(?:[\s,]+(?:please|boss|bro|now|confirm|go ahead|save(?:\s+it)?|update(?:\s+it)?|it|memory))*[!.\s]*$",
+    re.IGNORECASE,
+)
+_MEMORY_CONFIRM_NO_RE = re.compile(
+    r"^(?:no|nah|nope|n|cancel|stop|abort|forget it|never mind|nevermind|don't|do not|dont|don't save|dont save|discard|wrong)(?:[\s,]+(?:please|boss|bro|cancel|stop|discard|wrong|don't|do not|dont|save(?:\s+it)?|update(?:\s+it)?|it|memory))*[!.\s]*$",
+    re.IGNORECASE,
+)
+
+
+def _strip_voice_note_prefix(raw_text: str) -> str:
+    return re.sub(r"^\s*\[Voice Note\]:\s*", "", str(raw_text or ""), flags=re.IGNORECASE).strip()
+
+
+def _looks_like_unsolicited_question_or_audit(raw_text: str) -> bool:
+    """Return True when the message is asking/checking what the AI knows rather than instructing a memory update."""
+    cleaned = _strip_voice_note_prefix(raw_text)
+    if not cleaned:
+        return True
+    low = cleaned.lower()
+    explicit_save = bool(
+        re.search(
+            r"\b(?:save\s+(?:this|that|it|rule|memory)|remember\s+(?:this|that)|update\s+(?:your\s+|the\s+)?memory|add\s+(?:this\s+|that\s+)?to\s+(?:your\s+)?memory|store\s+(?:this|that)\s+(?:rule|in\s+memory)|lock\s+(?:this|that)\s+in|change\s+(?:your|the)\s+memory|overwrite\s+(?:your|the)\s+memory|propose\s+(?:this\s+)?memory)\b",
+            low,
+        )
+    )
+    if explicit_save:
+        return False
+    is_question = cleaned.rstrip().endswith("?") or bool(
+        re.search(
+            r"\b(?:is that what you|are you saying|so all you know|all you know about|what do you have in your brain|what is in your brain|what do you remember|why did you say|do you mean|does it mean|only whatsapp\?)\b",
+            low,
+        )
+    )
+    return is_question
+
+
+def _pending_memory_setting_key(customer_phone: str) -> str:
+    digits = "".join(ch for ch in (normalize_phone(customer_phone) or customer_phone or "") if ch.isdigit())
+    return f"wa_pending_memory:{digits or 'anon'}"
+
+
+def _get_pending_ai_memory_draft(customer_phone: str) -> dict | None:
+    sk = _pending_memory_setting_key(customer_phone)
+    try:
+        with get_conn() as conn, conn.cursor() as cur:
+            cur.execute(
+                "SELECT setting_value FROM whatsflow_admin_settings WHERE setting_key = %s LIMIT 1",
+                (sk,),
+            )
+            row = cur.fetchone()
+        if not row or not isinstance(row[0], dict):
+            return None
+        draft = dict(row[0])
+        if float(draft.get("expires_at") or 0) < time.time():
+            _clear_pending_ai_memory_draft(customer_phone)
+            return None
+        return draft
+    except Exception:
+        return None
+
+
+def _set_pending_ai_memory_draft(customer_phone: str, draft: dict) -> None:
+    sk = _pending_memory_setting_key(customer_phone)
+    payload = {**draft, "expires_at": time.time() + 900.0}
+    try:
+        with get_conn() as conn, conn.cursor() as cur:
+            cur.execute(
+                """
+                INSERT INTO whatsflow_admin_settings (setting_key, setting_value, updated_at)
+                VALUES (%s, %s::jsonb, NOW())
+                ON CONFLICT (setting_key)
+                DO UPDATE SET setting_value = EXCLUDED.setting_value, updated_at = NOW()
+                """,
+                (sk, json.dumps(payload)),
+            )
+    except Exception:
+        pass
+
+
+def _clear_pending_ai_memory_draft(customer_phone: str) -> None:
+    sk = _pending_memory_setting_key(customer_phone)
+    try:
+        with get_conn() as conn, conn.cursor() as cur:
+            cur.execute("DELETE FROM whatsflow_admin_settings WHERE setting_key = %s", (sk,))
+    except Exception:
+        pass
+
+
+def _process_pending_memory_confirmation(
+    log_business_id: int,
+    customer_phone: str,
+    incoming_text: str,
+    *,
+    actor_user_id: int | None = None,
+    actor_name: str = "",
+    media_data: bytes | None = None,
+    media_mime: str | None = None,
+    media_url: str | None = None,
+    media_name: str | None = None,
+    channel: str = "whatsapp",
+    sender_name: str = "",
+    message_type: str = "text",
+    global_mode: bool = False,
+) -> dict | None:
+    """Resolve an awaiting YES/NO confirmation for a staged WhatsApp AI memory update/revert."""
+    draft = _get_pending_ai_memory_draft(customer_phone)
+    if not draft:
+        return None
+    if not is_whatsapp_ai_teach_enabled():
+        _clear_pending_ai_memory_draft(customer_phone)
+        return None
+
+    clean_reply = _strip_voice_note_prefix(incoming_text)
+    if _MEMORY_CONFIRM_NO_RE.match(clean_reply):
+        _clear_pending_ai_memory_draft(customer_phone)
+        reply_text = "Cancelled, I kept my existing memory unchanged."
+    elif _MEMORY_CONFIRM_YES_RE.match(clean_reply):
+        _clear_pending_ai_memory_draft(customer_phone)
+        kind = draft.get("kind") or "upsert"
+        ws_lbl = str(draft.get("workspace_label") or "Platform AI")
+        t_title = str(draft.get("topic_title") or "Rule")
+        if kind == "revert":
+            res = revert_ai_memory_rule(
+                rule_id=draft.get("rule_id"),
+                revision_id=draft.get("revision_id"),
+                apply_memory_text=draft.get("new_memory"),
+                source_channel="whatsapp",
+                changed_by_user_id=actor_user_id,
+                changed_by_name=actor_name or str(draft.get("actor_name") or "Super Admin"),
+                changed_by_phone=customer_phone,
+            )
+            if res.get("ok"):
+                reply_text = (
+                    f"Memory updated! Reverted '{t_title}' ({ws_lbl}) back to the previous version. "
+                    "You can also review it anytime in Super Admin -> Platform General AI."
+                )
+            else:
+                reply_text = f"Could not revert '{t_title}': {res.get('error') or 'matching revision not found.'}"
+        else:
+            saved = upsert_ai_memory_rule(
+                int(draft["business_id"]),
+                str(draft.get("topic_key") or slugify_memory_topic(t_title)),
+                t_title,
+                str(draft.get("new_memory") or ""),
+                source_channel="whatsapp",
+                changed_by_user_id=actor_user_id,
+                changed_by_name=actor_name or str(draft.get("actor_name") or "Super Admin"),
+                changed_by_phone=customer_phone,
+            )
+            if saved.get("ok"):
+                reply_text = (
+                    f"Memory updated! Saved '{saved.get('title') or t_title}' for {ws_lbl}. "
+                    "Both WhatsApp and Web Chatbox will follow this now."
+                )
+            else:
+                reply_text = "Could not save that memory update right now. Please try again."
+    else:
+        # Unrelated question or re-phrased instruction: discard stale draft and let normal turn handle it
+        _clear_pending_ai_memory_draft(customer_phone)
+        return None
+
+    reply_ts = save_conversation_turn(
+        log_business_id,
+        customer_phone,
+        incoming_text,
+        reply_text,
+        media_data=media_data,
+        media_mime=media_mime,
+        media_url=media_url,
+        media_name=media_name,
+        channel=channel,
+        sender_name=sender_name,
+        message_type=message_type,
+    )
+    out = {
+        "business_id": log_business_id,
+        "customer_phone": customer_phone,
+        "reply": reply_text,
+        "created_at": reply_ts,
+        "order_created": None,
+        "escalation_alert": None,
+    }
+    if global_mode:
+        out["global_mode"] = True
+    return out
+
+
 def _build_super_admin_memory_tools(
     default_biz_id: int,
     *,
     customer_phone: str,
     actor_user_id: int | None = None,
     actor_name: str = "",
+    current_user_text: str = "",
 ) -> list:
-    """Build WhatsApp AI teaching, listing, and rollback tools strictly for Super Admin / Developer."""
+    """Build two-step WhatsApp AI teaching, listing, and rollback tools strictly for Super Admin / Developer."""
 
-    def save_ai_memory_rule(
+    def propose_ai_memory_update(
         topic_title: str,
         instruction: str,
         workspace_name: str = "platform",
         topic_key: str = "",
     ) -> dict:
-        """Persistently save or update an official AI memory rule / correction so WhatsApp and Website Chatbox obey it on all future conversations, recording Previous vs New memory for rollback."""
+        """Stage a proposed AI memory rule / correction (WITHOUT saving yet) and ask the Super Admin for YES/NO confirmation while showing Previous vs New memory."""
         if not is_whatsapp_ai_teach_enabled():
             return {"ok": False, "error": "WhatsApp AI teaching is currently disabled in Super Admin settings."}
+        if current_user_text and _looks_like_unsolicited_question_or_audit(current_user_text):
+            return {
+                "ok": False,
+                "reason": "question_not_command",
+                "error": "The user asked a question or checked what you currently know instead of giving a command to save memory. Do NOT save or stage a rule; answer their question directly first.",
+            }
+        clean_instr = (instruction or "").strip()
+        if len(clean_instr) < 3:
+            return {"ok": False, "error": "Memory instruction is too short."}
+        clean_title = (topic_title or "").strip()[:140] or clean_instr[:60]
+        clean_key = slugify_memory_topic(topic_key or clean_title)
         target_id, target_label = _resolve_teach_target_workspace(workspace_name, default_biz_id)
         if not target_id:
             return {
                 "ok": False,
                 "error": f"Could not find a workspace matching '{workspace_name}'. Specify 'platform', a Business name, or a Store name.",
             }
-        saved = upsert_ai_memory_rule(
-            target_id,
-            topic_key or slugify_memory_topic(topic_title),
-            topic_title,
-            instruction,
-            source_channel="whatsapp",
-            changed_by_user_id=actor_user_id,
-            changed_by_name=actor_name or "Super Admin",
-            changed_by_phone=customer_phone,
+        prev_memory = ""
+        try:
+            with get_conn() as conn, conn.cursor() as cur:
+                cur.execute(
+                    """
+                    SELECT instruction_text, COALESCE(title, '')
+                    FROM whatsflow_ai_memory_rules
+                    WHERE business_id = %s AND topic_key = %s AND COALESCE(is_active, TRUE) = TRUE
+                    LIMIT 1
+                    """,
+                    (int(target_id), clean_key),
+                )
+                row = cur.fetchone()
+                if row:
+                    prev_memory = str(row[0] or "").strip()
+                    if row[1] and not (topic_title or "").strip():
+                        clean_title = str(row[1]).strip()
+        except Exception:
+            pass
+
+        _set_pending_ai_memory_draft(
+            customer_phone,
+            {
+                "kind": "upsert",
+                "business_id": int(target_id),
+                "workspace_label": target_label,
+                "topic_key": clean_key,
+                "topic_title": clean_title,
+                "previous_memory": prev_memory,
+                "new_memory": clean_instr,
+                "actor_name": actor_name or "Super Admin",
+            },
         )
         return {
-            **saved,
+            "ok": True,
+            "status": "confirmation_required",
             "workspace_label": target_label,
+            "topic_title": clean_title,
+            "previous_memory": prev_memory or "(None yet - new rule)",
+            "proposed_new_memory": clean_instr,
+            "next_step": "NOTHING IS SAVED YET. Show Previous Memory and Proposed New Memory clearly and ask: 'Are you sure you want me to update my memory with this? Reply YES to confirm or NO to cancel.'",
         }
 
-    def revert_last_ai_memory(topic_or_query: str = "", workspace_name: str = "") -> dict:
-        """Undo the most recent AI memory change (or matching topic) back to its previous memory in WhatsFlow, logging the rollback in Super Admin history."""
+    def propose_ai_memory_revert(topic_or_query: str = "", workspace_name: str = "") -> dict:
+        """Stage a rollback of an AI memory rule back to its previous version (WITHOUT applying yet) and ask the Super Admin for YES/NO confirmation."""
         if not is_whatsapp_ai_teach_enabled():
             return {"ok": False, "error": "WhatsApp AI teaching is currently disabled in Super Admin settings."}
         scope_ids: list[int] | None = None
@@ -4335,14 +4634,72 @@ def _build_super_admin_memory_tools(
             tid, _ = _resolve_teach_target_workspace(workspace_name, default_biz_id)
             if tid:
                 scope_ids = [tid]
-        return revert_ai_memory_rule(
-            business_ids=scope_ids,
-            topic_query=topic_or_query,
-            source_channel="whatsapp",
-            changed_by_user_id=actor_user_id,
-            changed_by_name=actor_name or "Super Admin",
-            changed_by_phone=customer_phone,
+        rev_row = None
+        try:
+            with get_conn() as conn, conn.cursor() as cur:
+                params: list = []
+                clauses = ["action <> 'revert'"]
+                if scope_ids:
+                    clauses.append("business_id = ANY(%s)")
+                    params.append(scope_ids)
+                clean_tq = (topic_or_query or "").strip()
+                if clean_tq:
+                    clauses.append("(topic_key ILIKE %s OR title ILIKE %s OR new_memory ILIKE %s)")
+                    like_q = f"%{clean_tq}%"
+                    params.extend([like_q, like_q, like_q])
+                cur.execute(
+                    f"""
+                    SELECT r.id, r.rule_id, r.business_id, r.topic_key, r.title,
+                           r.previous_memory, r.new_memory, COALESCE(b.name, '')
+                    FROM whatsflow_ai_memory_revisions r
+                    LEFT JOIN whatsflow_businesses b ON b.id = r.business_id
+                    WHERE {' AND '.join(clauses)}
+                    ORDER BY r.id DESC
+                    LIMIT 1
+                    """,
+                    params,
+                )
+                rev_row = cur.fetchone()
+        except Exception:
+            rev_row = None
+
+        if not rev_row:
+            return {"ok": False, "error": "No matching AI memory revision found to revert."}
+
+        rev_id, rule_id, biz_id, t_key, t_title, rev_prev, rev_new, ws_name = (
+            int(rev_row[0]),
+            int(rev_row[1]),
+            int(rev_row[2]),
+            str(rev_row[3]),
+            str(rev_row[4] or rev_row[3]),
+            str(rev_row[5] or ""),
+            str(rev_row[6] or ""),
+            str(rev_row[7] or "Platform AI"),
         )
+        _set_pending_ai_memory_draft(
+            customer_phone,
+            {
+                "kind": "revert",
+                "business_id": biz_id,
+                "rule_id": rule_id,
+                "revision_id": rev_id,
+                "workspace_label": ws_name or "Platform AI",
+                "topic_key": t_key,
+                "topic_title": t_title,
+                "previous_memory": rev_new,
+                "new_memory": rev_prev,
+                "actor_name": actor_name or "Super Admin",
+            },
+        )
+        return {
+            "ok": True,
+            "status": "confirmation_required",
+            "workspace_label": ws_name or "Platform AI",
+            "topic_title": t_title,
+            "current_memory": rev_new,
+            "revert_to_memory": rev_prev or "(Deactivate rule / remove completely)",
+            "next_step": "NOTHING IS REVERTED YET. Show Current Memory and what it will revert to, and ask: 'Are you sure you want to revert this memory? Reply YES to confirm or NO to cancel.'",
+        }
 
     def list_ai_memory_rules(workspace_name: str = "all") -> dict:
         """List active AI memory rules taught by Super Admin / Developer so they can review or adjust what the AI currently remembers."""
@@ -4354,7 +4711,7 @@ def _build_super_admin_memory_tools(
         rules = list_active_ai_memory_rules(scope_ids, limit=25)
         return {"ok": True, "count": len(rules), "rules": rules}
 
-    return [save_ai_memory_rule, revert_last_ai_memory, list_ai_memory_rules]
+    return [propose_ai_memory_update, propose_ai_memory_revert, list_ai_memory_rules]
 
 
 _SIMPLE_GREETING_RE = re.compile(
@@ -5561,22 +5918,43 @@ def handle_whatsapp_message(
             platform_tools.append(get_platform_admin_overview)
 
     can_wa_teach_memory = bool(is_super_admin_dev_staff and is_whatsapp_ai_teach_enabled())
+    if can_wa_teach_memory:
+        pending_res = _process_pending_memory_confirmation(
+            business_id,
+            customer_phone,
+            incoming_text,
+            actor_name=staff_member.get("full_name") or "" if staff_member else "",
+            media_data=media_data,
+            media_mime=media_mime,
+            media_url=media_url,
+            media_name=media_name,
+            channel=channel,
+            sender_name=sender_name,
+            message_type=message_type,
+            global_mode=False,
+        )
+        if pending_res is not None:
+            return {
+                **pending_res,
+                "appointment_booked": None,
+                "detected_language": "English",
+            }
     memory_tools = (
         _build_super_admin_memory_tools(
             business_id,
             customer_phone=customer_phone,
             actor_name=staff_member.get("full_name") or "" if staff_member else "",
+            current_user_text=incoming_text,
         )
         if can_wa_teach_memory
         else []
     )
     memory_teach_rule = (
-        "WHATSAPP AI MEMORY TEACHING (SUPER ADMIN / DEVELOPER ONLY): "
-        "Whenever the verified Super Admin or Developer asks you to remember a workflow, save an instruction, update how you explain a feature, or correct what to tell customers in the future, "
-        "IMMEDIATELY call save_ai_memory_rule(topic_title=..., instruction=..., workspace_name=...) (use workspace_name='platform' for general WhatsFlow rules, or the specific Business/Store name if specified). "
-        "If they ask to undo or roll back a previous memory change, call revert_last_ai_memory(...). If they ask what you currently remember, call list_ai_memory_rules(). "
-        "STRICT HONESTY: NEVER say you saved, noted, or locked in a rule for future conversations unless save_ai_memory_rule actually returned ok=true in this turn. "
-        "When saved, reply warmly like a real human colleague in 2 to 3 crisp sentences confirming what was saved (without repeating their entire paragraph word-for-word or adding stiff prompts). "
+        "WHATSAPP AI MEMORY TEACHING (STRICT 2-STEP CONFIRMATION FOR SUPER ADMIN / DEVELOPER ONLY): "
+        "1) If the user asks a QUESTION, challenges your knowledge, or checks what you know (e.g. 'Is that all you know?', 'Is WhatsFlow only on WhatsApp?', 'Why did you say that?'), NEVER propose or save a memory change — answer their question honestly first. "
+        "2) Only when the verified Super Admin or Developer explicitly asks you to save, remember, teach, or update a rule for future conversations, call propose_ai_memory_update(topic_title=..., instruction=..., workspace_name=...) — this ONLY stages a draft and NEVER writes permanent memory yet. "
+        "3) If they explicitly ask to undo or roll back a previous memory rule, call propose_ai_memory_revert(...). If they ask what you currently remember, call list_ai_memory_rules(). "
+        "4) STRICT HONESTY & CONFIRMATION: NEVER say a rule has been saved, locked in, or updated after calling propose_ai_memory_update / propose_ai_memory_revert! Instead, show them: Previous Memory vs Proposed New Memory cleanly, and ALWAYS ask: 'Are you sure you want me to update my memory with this? Reply YES to confirm or NO to cancel.' "
         if can_wa_teach_memory
         else ""
     )
@@ -5660,11 +6038,20 @@ def handle_whatsapp_message(
         )
     elif business.get("is_platform_bot"):
         is_pure_platform = not (business.get("partner_slug") or "").strip()
+        first_turn_public_options_rule = (
+            "FIRST-TURN PUBLIC VISITOR OPTIONS: Because this is the first message from a visitor without an assigned role/store (history is empty), AFTER answering their question cleanly, ALWAYS end by asking whether they want to:\n"
+            "1. Ask about a Business on WhatsFlow\n"
+            "2. Ask about a Store or Product\n"
+            "3. Ask general questions about WhatsFlow (features, plans & how to plug it into your business) "
+            if (is_pure_platform and len(history) == 0 and not is_voice_channel)
+            else ""
+        )
         scope_separation_wa = (
             f"BRAND & PLAN SEPARATION RULE ({brand_name} SaaS Platform): "
             "Focus primarily on explaining WhatsFlow AI itself (its features, onboarding, and WhatsFlow SaaS plans). "
             "If the user asks about pricing or plans WITHOUT naming a registered Business, ALWAYS explain WhatsFlow SaaS plans (`WhatsFlow Core`, `WhatsFlow Pro`, `WhatsFlow Scale`). "
             "Do NOT volunteer client Businesses or stores unless the user asks whether any businesses/stores run on the app or asks about a specific registered Business/store — when they do, call lookup_registered_business / list_registered_partner_stores and share ONLY what that Business Owner and its store owners allow publicly. "
+            f"{first_turn_public_options_rule}"
             if is_pure_platform
             else f"BUSINESS SCOPE RULE ({brand_name} Only): Focus strictly on {brand_name} and its own stores, pricing, and offerings. NEVER discuss WhatsFlow SaaS pricing or unrelated businesses registered on other platforms. "
         )
@@ -5855,6 +6242,22 @@ def handle_whatsapp_message(
         fn_esc = re.escape(fn_clean)
         reply_text = re.sub(rf",\s*{fn_esc}(?=[!.,?]|$)", "", reply_text, flags=re.IGNORECASE)
         reply_text = re.sub(rf"^{fn_esc},\s*", "", reply_text, flags=re.IGNORECASE)
+    if (
+        business.get("is_platform_bot")
+        and not (business.get("partner_slug") or "").strip()
+        and not staff_member
+        and len(history) == 0
+        and not is_voice_channel
+        and dev_escalation_alert is None
+        and "ask about a business" not in reply_text.lower()
+    ):
+        reply_text = (
+            reply_text.rstrip()
+            + "\n\nWould you like to:\n"
+            + "1. Ask about a Business on WhatsFlow\n"
+            + "2. Ask about a Store or Product\n"
+            + "3. Ask general questions about WhatsFlow (features, plans & how to plug it into your business)?"
+        )
     reply_timestamp = save_conversation_turn(
         business_id,
         customer_phone,
@@ -6975,11 +7378,28 @@ def handle_global_whatsapp_message(
     actor_full_name = hats[0].get("full_name") or first_name
     can_global_wa_teach = bool(has_super_admin and is_whatsapp_ai_teach_enabled())
     if can_global_wa_teach:
+        pending_global = _process_pending_memory_confirmation(
+            primary_biz_id,
+            customer_phone,
+            incoming_text,
+            actor_name=actor_full_name,
+            media_data=media_data,
+            media_mime=media_mime,
+            media_url=media_url,
+            media_name=media_name,
+            channel="whatsapp",
+            sender_name=sender_name,
+            message_type=message_type,
+            global_mode=True,
+        )
+        if pending_global is not None:
+            return pending_global
         global_tools.extend(
             _build_super_admin_memory_tools(
                 primary_biz_id,
                 customer_phone=customer_phone,
                 actor_name=actor_full_name,
+                current_user_text=incoming_text,
             )
         )
 
@@ -7030,12 +7450,11 @@ def handle_global_whatsapp_message(
         "- When asked 'who am i' or about their roles/stores: state ONLY the exact verified roles and stores listed above! NEVER claim they are a Business Owner of a partner platform unless a Partner Business Owner row is explicitly listed above, and NEVER claim they manage or work at any store that is not listed above."
     )
     global_teach_rule = (
-        "7) WHATSAPP AI MEMORY TEACHING (SUPER ADMIN / DEVELOPER ONLY): "
-        "Whenever the verified Super Admin/Developer corrects you, teaches a platform/business flow, or says what to tell future users/customers, "
-        "IMMEDIATELY call save_ai_memory_rule(topic_title=..., instruction=..., workspace_name=...) so it is permanently saved in PostgreSQL for both WhatsApp and Web Chatbox (use workspace_name='platform' for global WhatsFlow rules, or the named Business/Store if specified). "
-        "If they ask to undo/revert a previous memory update, call revert_last_ai_memory(...). If they ask what you currently remember, call list_ai_memory_rules(). "
-        "NEVER claim 'I noted/saved that for future users' unless save_ai_memory_rule returned ok=true in this turn! "
-        "When saved, respond warmly like a real human teammate in 2 to 3 crisp sentences confirming what was updated (do not echo their whole paragraph back word-for-word).\n"
+        "7) WHATSAPP AI MEMORY TEACHING (STRICT 2-STEP CONFIRMATION FOR SUPER ADMIN / DEVELOPER ONLY): "
+        "Whenever the verified Super Admin/Developer asks a QUESTION or checks what you know (e.g. 'Is that all you know?', 'Does it only work on WhatsApp?', 'Is that what you have in your brain?'), NEVER call any memory tool — answer their question honestly from WHATSFLOW AI COMPLETE PLATFORM GUIDE and your memory. "
+        "Only when they explicitly instruct you to save, remember, teach, or update a rule for future conversations, call propose_ai_memory_update(topic_title=..., instruction=..., workspace_name=...) — this ONLY stages a draft and does NOT save yet. "
+        "If they ask to undo/revert a previous rule, call propose_ai_memory_revert(...). If they ask what custom rules you currently remember, call list_ai_memory_rules(). "
+        "NEVER claim 'I saved/locked in that rule' on propose_ai_memory_update or propose_ai_memory_revert! ALWAYS show Previous Memory vs Proposed New Memory cleanly and ask: 'Are you sure you want me to update my memory with this? Reply YES to confirm or NO to cancel.'\n"
         if can_global_wa_teach
         else ""
     )
@@ -7046,6 +7465,11 @@ def handle_global_whatsapp_message(
         extra_ids=[h["business_id"] for h in hats if h.get("business_id")],
     )
     global_learned_memory_block = format_ai_memory_rules_prompt(global_scope_ids)
+    global_platform_truth_block = (
+        f"{WHATSFLOW_BUILDER_APP_KNOWLEDGE}\n\n{format_live_saas_plans_prompt()}\n\n"
+        if (has_super_admin or not bot_partner_slug)
+        else ""
+    )
     system_instruction = (
         f"You are the Global Executive & Platform Assistant speaking internally with {first_name}.\n"
         "The user's phone number holds ONLY these verified roles/workspaces:\n"
@@ -7065,6 +7489,7 @@ def handle_global_whatsapp_message(
         f"{first_turn_note}"
     )
     prompt = (
+        f"{global_platform_truth_block}"
         f"{global_learned_memory_block}"
         f"RECENT CHAT HISTORY:\n{history_text}\n\n"
         f"LATEST MESSAGE:\n{incoming_text}"

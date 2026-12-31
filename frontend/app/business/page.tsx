@@ -983,7 +983,7 @@ export default function BusinessOwnerPortalPage() {
     setCreatingBizRole(true);
     setErrorMsg("");
     try {
-      const defaultPerms = ["share_pricing_plans", "share_public_stores", "share_support_contact", "share_onboarding_links"];
+      const defaultPerms = ["share_pricing_plans", "share_public_stores", "share_support_contact", "share_onboarding_links", "chatbox_reply_sound"];
       const saved = await putBusinessRoleConfig(cleanKey, defaultPerms, "formal");
       if (saved) {
         setBizRolePerms((prev) => ({
@@ -2293,7 +2293,7 @@ export default function BusinessOwnerPortalPage() {
                   isCustom: true,
                 })),
               ];
-              const hiddenItems = allRuleItems.filter((r) => !activePerms.includes(r.key));
+              const hiddenItems = allRuleItems.filter((r) => r.key !== "chatbox_reply_sound" && !activePerms.includes(r.key));
 
               return (
                 <div className="space-y-4">
@@ -2459,7 +2459,11 @@ export default function BusinessOwnerPortalPage() {
                                           : "bg-amber-100 text-amber-800 dark:bg-amber-950/60 dark:text-amber-200"
                                       }`}
                                     >
-                                      {allowed ? "Allowed" : "Hidden -> Support"}
+                                      {allowed
+                                        ? "Allowed"
+                                        : rule.key === "chatbox_reply_sound"
+                                        ? "Sound Off"
+                                        : "Hidden -> Support"}
                                     </span>
                                   </div>
                                   <p className="text-[11px] text-gray-500 dark:text-slate-300 leading-relaxed">

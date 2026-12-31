@@ -213,12 +213,14 @@ export default function SuperAdminPage() {
     allow_partner_vault_admin: true,
     allow_user_account_edits: true,
     allow_platform_ai_edits: true,
+    enable_platform_chatbox_sound: true,
   });
   const [savedSuperAdminPerms, setSavedSuperAdminPerms] = useState<Record<string, boolean>>({
     allow_open_any_store: false,
     allow_partner_vault_admin: true,
     allow_user_account_edits: true,
     allow_platform_ai_edits: true,
+    enable_platform_chatbox_sound: true,
   });
   const [superAdminPermCatalog, setSuperAdminPermCatalog] = useState<SuperAdminPermissionItem[]>([
     {
@@ -243,6 +245,12 @@ export default function SuperAdminPage() {
       key: "allow_platform_ai_edits",
       label: "Manage Platform AI Brain",
       description: "Allow editing Platform General AI prompts, knowledge sources, and WhatsApp AI tone.",
+      default: true,
+    },
+    {
+      key: "enable_platform_chatbox_sound",
+      label: "Platform Chatbox Reply Sound",
+      description: "Play a gentle WhatsApp-style chime when WhatsFlow Desk AI delivers a reply (visitors can still mute in widget settings).",
       default: true,
     },
   ]);

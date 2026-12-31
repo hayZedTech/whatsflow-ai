@@ -4796,7 +4796,7 @@ def test_business_portal_roles_permissions_and_ai_deflection():
     assert "Search store name or #CODE..." in ejs
     assert "WhatsApp chat is not available at the moment. Please try again later." in ejs
     assert "Set WhatsApp number in Admin" not in ejs
-    assert "localStorage" not in ejs
+    assert "var PREF_STORAGE_KEY = 'wf_widget_prefs_v1';" in ejs
 
 
 def test_public_widget_rate_limit_and_ip_extraction():
@@ -6097,19 +6097,20 @@ def test_global_whatsapp_teach_permission_timeout_and_bg_fallback():
     # 1. Transient timeout recognition includes httpx.ReadTimeout
     assert sales_agent._is_transient_ai_error(httpx.ReadTimeout("The read operation timed out")) is True
 
-    # 2. Only super_admin/developer gets save_ai_memory_rule; business/store owners do not; #CODE hidden
+    # 2. Only super_admin/developer gets two-step memory tools and Global Mode receives platform builder guide; #CODE hidden
     captured_configs = []
 
     class _FakeResp:
-        text = "Got it, saved to memory!"
+        text = "Got it, I staged that update — reply YES or NO."
 
     def _fake_gen(model=None, contents=None, config=None):
-        captured_configs.append((config.system_instruction, [fn.__name__ for fn in (config.tools or [])]))
+        captured_configs.append((config.system_instruction, str(contents), [fn.__name__ for fn in (config.tools or [])]))
         return _FakeResp()
 
     with patch("sales_agent.get_chat_context", return_value=({"id": 138, "name": "WhatsFlow Platform AI"}, [], [])), \
          patch("sales_agent.save_conversation_turn", return_value="2026-12-29T21:00:00Z"), \
          patch("sales_agent.is_whatsapp_ai_teach_enabled", return_value=True), \
+         patch("sales_agent._get_pending_ai_memory_draft", return_value=None), \
          patch("sales_agent.format_ai_memory_rules_prompt", return_value=""), \
          patch("sales_agent.client.models.generate_content", side_effect=_fake_gen):
         dev_hats = [
@@ -6117,10 +6118,11 @@ def test_global_whatsapp_teach_permission_timeout_and_bg_fallback():
             {"business_id": 51, "name": "Hayzed Venture", "store_code": "HAYZED51", "role": "owner", "is_platform_bot": False, "first_name": "Azeez", "full_name": "Azeez Ololade Musa", "branch_name": ""},
         ]
         res_dev = sales_agent.handle_global_whatsapp_message(138, "+2348072178062", "Save this flow for onboarding", dev_hats)
-        assert res_dev["reply"] == "Got it, saved to memory!"
-        sys_dev, dev_tools = captured_configs[0]
-        assert "save_ai_memory_rule" in dev_tools
-        assert "revert_last_ai_memory" in dev_tools
+        assert res_dev["reply"] == "Got it, I staged that update, reply YES or NO."
+        sys_dev, dev_prompt, dev_tools = captured_configs[0]
+        assert "propose_ai_memory_update" in dev_tools
+        assert "propose_ai_memory_revert" in dev_tools
+        assert "WHATSFLOW AI COMPLETE PLATFORM GUIDE" in dev_prompt
         assert "#HAYZED51" not in sys_dev
         assert "#WHATSFLOW" not in sys_dev
 
@@ -6129,8 +6131,9 @@ def test_global_whatsapp_teach_permission_timeout_and_bg_fallback():
             {"business_id": 39, "name": "Jim Marof Automobile Hub", "store_code": "JIM39", "role": "owner", "is_platform_bot": False, "first_name": "Quadri", "full_name": "Quadri"},
         ]
         sales_agent.handle_global_whatsapp_message(26, "+2349000000000", "Hello", owner_hats)
-        _sys_owner, owner_tools = captured_configs[1]
-        assert "save_ai_memory_rule" not in owner_tools
+        _sys_owner, owner_prompt, owner_tools = captured_configs[1]
+        assert "propose_ai_memory_update" not in owner_tools
+        assert "WHATSFLOW AI COMPLETE PLATFORM GUIDE" not in owner_prompt
 
     # 3. Webhook background exception does NOT save temporary delay string into conversation history
     import api as api_mod
@@ -6293,10 +6296,10 @@ def test_saas_plans_catalog_normalization_and_sql_migration():
         _run_schema_ddl,
     )
 
-    # 1. Verify all 26 features across 8 distinct categories
-    assert len(WHATSFLOW_SAAS_FEATURE_CATALOG) == 26
+    # 1. Verify all 27 features across 8 distinct categories
+    assert len(WHATSFLOW_SAAS_FEATURE_CATALOG) == 27
     keys = [item["key"] for item in WHATSFLOW_SAAS_FEATURE_CATALOG]
-    assert len(set(keys)) == 26
+    assert len(set(keys)) == 27
     categories = {item["category"] for item in WHATSFLOW_SAAS_FEATURE_CATALOG}
     assert categories == {
         "tab_inbox",
@@ -6408,7 +6411,7 @@ def test_saas_plans_public_and_super_admin_endpoints_and_partner_plan_assignment
         assert pub.status_code == 200
         pub_json = pub.json()
         assert pub_json["plan_order"] == ["tier_1", "tier_2", "tier_3"]
-        assert len(pub_json["feature_catalog"]) == 26
+        assert len(pub_json["feature_catalog"]) == 27
         assert pub_json["plans"]["tier_1"]["name"] == "WhatsFlow Core"
 
         owner_tok = auth.create_user_token(55, "owner@acme.com", "store_owner", "Owner")
@@ -6939,6 +6942,443 @@ def test_admin_overview_and_platform_bot_settings_save_avoid_deadlock_and_preser
     # Must commit main UPDATE transaction BEFORE calling invalidate_store_catalog_cache(..., clear_db=False)
     assert "invalidate:138:False" in call_order
     assert call_order.index("invalidate:138:False") > call_order.index("conn_exit")
+
+
+def test_widget_js_implements_live_online_offline_status_detection():
+    res = client.get("/embed/widget.js")
+    assert res.status_code == 200
+    js = res.text
+    assert 'id="wf-sub-dot"' in js
+    assert 'id="wf-btn-dot"' in js
+    assert "function isWidgetOnline()" in js
+    assert "function syncOnlineStatus()" in js
+    assert "function probeConnectivity(force)" in js
+    assert "base + '/health'" in js
+    assert "subEl.textContent = 'Offline'" in js
+    assert "window.addEventListener('offline', onWinOffline)" in js
+    assert "window.addEventListener('online', onWinOnline)" in js
+    assert "window.removeEventListener('offline', onWinOffline)" in js
+    assert "window.removeEventListener('online', onWinOnline)" in js
+    assert "You appear to be offline. Please check your internet connection and try again." in js
+    assert "var PREF_STORAGE_KEY = 'wf_widget_prefs_v1';" in js
+
+    health_res = client.get("/health")
+    assert health_res.status_code == 200
+    assert health_res.json() == {"status": "ok"}
+
+
+def test_widget_sound_settings_modal_dark_mode_and_permissions():
+    import api
+    import db
+    import sales_agent as sa
+
+    # 1. Reply sound is ON by default for everybody across SaaS plans, Super Admin, and Business Customer role
+    plans_cfg = db.normalize_saas_plans_config({})
+    for pk in ("tier_1", "tier_2", "tier_3"):
+        assert plans_cfg["plans"][pk]["features"]["feature_chatbox_reply_sound"] is True
+    assert any(i["key"] == "feature_chatbox_reply_sound" and i["category"] == "tab_chatbox" for i in db.WHATSFLOW_SAAS_FEATURE_CATALOG)
+    assert any(i["key"] == "chatbox_reply_sound" for i in db.BUSINESS_PERMISSION_CATALOG)
+    assert "chatbox_reply_sound" in db.BUSINESS_DEFAULT_ROLE_PERMISSIONS["customer"]
+    sa_sound_item = next(i for i in api.SUPER_ADMIN_PERMISSION_CATALOG if i["key"] == "enable_platform_chatbox_sound")
+    assert sa_sound_item["default"] is True
+
+    # Non-disclosure UI permission does not pollute LLM hidden_rules even when turned off
+    with patch("sales_agent.get_conn") as mock_sa_conn:
+        mock_sa_cur = mock_sa_conn.return_value.__enter__.return_value.cursor.return_value.__enter__.return_value
+        mock_sa_cur.fetchone.return_value = ("share_owner_name,share_pricing_plans", "formal")
+        mock_sa_cur.fetchall.return_value = []
+        pol_off = sa._load_platform_bot_policy(26, "customer")
+    assert all(h["key"] != "chatbox_reply_sound" for h in pol_off["hidden_rules"])
+
+    # 2. Widget config sets reply_sound_enabled=True by default and isolates help_contact per workspace
+    class _CfgCur:
+        def __init__(self, *, is_platform: bool, sa_sound: bool = True, feat_sound: bool = True):
+            self.is_platform = is_platform
+            self.sa_sound = sa_sound
+            self.feat_sound = feat_sound
+            self._sql = ""
+            self._params = ()
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return False
+
+        def execute(self, sql, params=None):
+            self._sql = str(sql).lower()
+            self._params = params or ()
+
+        def fetchone(self):
+            s = self._sql
+            if "from whatsflow_businesses" in s and "is_platform_bot" in s and "partner_slug" in s and "order by" in s and "assistant_name" in s:
+                if self.is_platform:
+                    return (138, "Zara", "WhatsFlow Platform AI", "+2349031610338", "WHATSFLOW", "")
+                return (26, "Lina", "Kedaf Platform AI", "+2348011122233", "KEDAF", "kedaf")
+            if "select coalesce(logo_url" in s:
+                return ("", "", "WhatsFlow Platform AI" if self.is_platform else "Kedaf Platform AI", "wf_k1", "#064e3b")
+            if "from whatsflow_admin_settings" in s and "setting_key = %s" in s:
+                if self._params and self._params[0] == "super_admin_perms:default":
+                    return ({"enable_platform_chatbox_sound": self.sa_sound},)
+                return None
+            if "from whatsflow_partner_platforms p" in s and "left join whatsflow_users u" in s:
+                return ("Kedaf", "+2348099988877", "+2348011122233", "+2348099988877", "", "boss@kedaf.com")
+            if "select coalesce(escalation_phone" in s and "from whatsflow_businesses" in s:
+                return ("+2348072178062", "+2349031610338", "admin@whatsflow.test")
+            if "subscription_plan" in s:
+                return ("tier_1", {"feature_chatbox_reply_sound": self.feat_sound})
+            return None
+
+        def fetchall(self):
+            return []
+
+    class _CfgConn:
+        def __init__(self, cur):
+            self._cur = cur
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return False
+
+        def cursor(self):
+            return self._cur
+
+    # 2a. Pure WhatsFlow platform bot -> sound ON by default, Contact Help targets Super Admin
+    with patch("api.ensure_schema_updates"), \
+         patch("api.get_conn", side_effect=lambda: _CfgConn(_CfgCur(is_platform=True, sa_sound=True))):
+        plat_cfg = client.get("/api/v1/widget/config")
+    assert plat_cfg.status_code == 200
+    assert plat_cfg.json()["reply_sound_enabled"] is True
+    assert plat_cfg.json()["help_contact"]["scope"] == "platform"
+    assert plat_cfg.json()["help_contact"]["brand_label"] == "WhatsFlow"
+    assert plat_cfg.json()["help_contact"]["whatsapp_number"] == "2348072178062"
+    assert plat_cfg.json()["help_contact"]["support_email"] == "admin@whatsflow.test"
+
+    # 2b. Super Admin disables Platform Chatbox Reply Sound -> reply_sound_enabled=False
+    with patch("api.ensure_schema_updates"), \
+         patch("api.get_conn", side_effect=lambda: _CfgConn(_CfgCur(is_platform=True, sa_sound=False))):
+        plat_muted_cfg = client.get("/api/v1/widget/config")
+    assert plat_muted_cfg.status_code == 200
+    assert plat_muted_cfg.json()["reply_sound_enabled"] is False
+
+    # 2c. Partner Business bot -> Contact Help targets THAT Business Admin, and customer role / plan gating toggles sound off
+    with patch("api.ensure_schema_updates"), \
+         patch("api.get_conn", side_effect=lambda: _CfgConn(_CfgCur(is_platform=False, feat_sound=True))), \
+         patch("api._load_platform_bot_policy", return_value={"allowed_perms": {"share_support_contact", "chatbox_reply_sound"}, "hidden_rules": [], "ai_tone": "formal"}):
+        biz_cfg = client.get("/api/v1/widget/config")
+    assert biz_cfg.status_code == 200
+    assert biz_cfg.json()["reply_sound_enabled"] is True
+    assert biz_cfg.json()["help_contact"]["scope"] == "business"
+    assert biz_cfg.json()["help_contact"]["brand_label"] == "Kedaf"
+    assert biz_cfg.json()["help_contact"]["whatsapp_number"] == "2348011122233"
+    assert biz_cfg.json()["help_contact"]["support_email"] == "boss@kedaf.com"
+
+    with patch("api.ensure_schema_updates"), \
+         patch("api.get_conn", side_effect=lambda: _CfgConn(_CfgCur(is_platform=False, feat_sound=False))):
+        biz_off_cfg = client.get("/api/v1/widget/config")
+    assert biz_off_cfg.status_code == 200
+    assert biz_off_cfg.json()["reply_sound_enabled"] is False
+
+    # 3. /embed/widget.js includes Settings modal, Sound switch, Dark Mode CSS, browser persistence & Help routing
+    js = client.get("/embed/widget.js").text
+    assert 'id="wf-settings"' in js
+    assert "ov.id = 'wf-settings-modal';" in js
+    assert "function playReplyChime(forcePreview)" in js
+    assert "Message Sound" in js
+    assert "Dark Mode" in js
+    assert "'Contact ' + hc.brand + ' Help'" in js
+    assert "#wf-box.wf-dark" in js
+    assert "wf_widget_prefs_v1" in js
+
+
+def test_whatsapp_ai_teach_two_step_confirmation_and_question_guard():
+    import time
+    import sales_agent
+
+    pending_store: dict[str, dict] = {}
+
+    def _fake_get_draft(phone):
+        d = pending_store.get(sales_agent._pending_memory_setting_key(phone))
+        if not d or d.get("expires_at", 0) < time.time():
+            return None
+        return d
+
+    def _fake_set_draft(phone, draft):
+        pending_store[sales_agent._pending_memory_setting_key(phone)] = {**draft, "expires_at": time.time() + 900}
+
+    def _fake_clear_draft(phone):
+        pending_store.pop(sales_agent._pending_memory_setting_key(phone), None)
+
+    class _MemCur:
+        def __init__(self):
+            self._sql = ""
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return False
+
+        def execute(self, sql, params=None):
+            self._sql = str(sql).lower()
+
+        def fetchone(self):
+            if "from whatsflow_businesses" in self._sql and "is_platform_bot = true" in self._sql:
+                return (138, "WhatsFlow Platform AI")
+            if "from whatsflow_ai_memory_rules" in self._sql:
+                return ("Old rule about WhatsApp only.", "WhatsFlow Channels")
+            if "from whatsflow_ai_memory_revisions" in self._sql:
+                return (12, 5, 138, "whatsflow_channels", "WhatsFlow Channels", "Old V1", "New V2", "WhatsFlow Platform AI")
+            return None
+
+    class _MemConn:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return False
+
+        def cursor(self):
+            return _MemCur()
+
+    dev_hats = [
+        {"business_id": 138, "name": "WhatsFlow Platform AI", "store_code": "WHATSFLOW", "role": "super_admin", "is_platform_bot": True, "is_super_admin": True, "first_name": "Azeez", "full_name": "Azeez Ololade Musa", "preferred_ai_tone": "friendly_lagos"},
+    ]
+
+    with patch("sales_agent.get_conn", return_value=_MemConn()), \
+         patch("sales_agent.is_whatsapp_ai_teach_enabled", return_value=True), \
+         patch("sales_agent._get_pending_ai_memory_draft", side_effect=_fake_get_draft), \
+         patch("sales_agent._set_pending_ai_memory_draft", side_effect=_fake_set_draft), \
+         patch("sales_agent._clear_pending_ai_memory_draft", side_effect=_fake_clear_draft), \
+         patch("sales_agent.upsert_ai_memory_rule") as mock_upsert, \
+         patch("sales_agent.revert_ai_memory_rule") as mock_revert:
+
+        # 1. Skeptical voice-note question MUST NOT stage or save memory
+        tools_q = sales_agent._build_super_admin_memory_tools(
+            138,
+            customer_phone="+2348072178062",
+            actor_name="Azeez Ololade Musa",
+            current_user_text="[Voice Note]: So all you know about WhatsFlow is WhatsApp only. Is that what you have in your brain?",
+        )
+        propose_q = next(f for f in tools_q if f.__name__ == "propose_ai_memory_update")
+        res_q = propose_q("WhatsFlow Channels", "WhatsFlow works only on WhatsApp", "platform")
+        assert res_q["ok"] is False
+        assert res_q["reason"] == "question_not_command"
+        assert pending_store == {}
+        assert not mock_upsert.called
+
+        # 2. Explicit instruction ONLY stages draft & returns Previous vs New without calling upsert_ai_memory_rule
+        tools_cmd = sales_agent._build_super_admin_memory_tools(
+            138,
+            customer_phone="+2348072178062",
+            actor_name="Azeez Ololade Musa",
+            current_user_text="[Voice Note]: Remember this rule: WhatsFlow works on both WhatsApp and Web Chatbox.",
+        )
+        propose_cmd = next(f for f in tools_cmd if f.__name__ == "propose_ai_memory_update")
+        res_stage = propose_cmd("WhatsFlow Channels", "WhatsFlow works on both WhatsApp and Web Chatbox.", "platform")
+        assert res_stage["ok"] is True
+        assert res_stage["status"] == "confirmation_required"
+        assert res_stage["previous_memory"] == "Old rule about WhatsApp only."
+        assert res_stage["proposed_new_memory"] == "WhatsFlow works on both WhatsApp and Web Chatbox."
+        assert not mock_upsert.called
+
+        # 3. Replying NO discards draft and keeps memory untouched
+        with patch("sales_agent.get_chat_context", return_value=({"id": 138, "name": "WhatsFlow Platform AI"}, [], [])), \
+             patch("sales_agent.save_conversation_turn", return_value="2026-12-31T08:00:00Z"):
+            res_no = sales_agent.handle_global_whatsapp_message(138, "+2348072178062", "[Voice Note]: No cancel", dev_hats)
+        assert "Cancelled" in res_no["reply"]
+        assert pending_store == {}
+        assert not mock_upsert.called
+
+        # 4. Re-stage then confirm with voice-note "Yes." -> commits via upsert_ai_memory_rule!
+        mock_upsert.return_value = {"ok": True, "title": "WhatsFlow Channels", "rule_id": 5}
+        res_stage2 = propose_cmd("WhatsFlow Channels", "WhatsFlow works on both WhatsApp and Web Chatbox.", "platform")
+        assert res_stage2["status"] == "confirmation_required"
+        with patch("sales_agent.get_chat_context", return_value=({"id": 138, "name": "WhatsFlow Platform AI"}, [], [])), \
+             patch("sales_agent.save_conversation_turn", return_value="2026-12-31T08:01:00Z"):
+            res_yes = sales_agent.handle_global_whatsapp_message(138, "+2348072178062", "[Voice Note]: Yes.", dev_hats)
+        assert "Memory updated!" in res_yes["reply"]
+        assert mock_upsert.call_count == 1
+        assert pending_store == {}
+
+        # 5. Revert tool ALSO requires YES/NO confirmation before calling revert_ai_memory_rule
+        propose_rev = next(f for f in tools_cmd if f.__name__ == "propose_ai_memory_revert")
+        rev_stage = propose_rev("channels", "platform")
+        assert rev_stage["ok"] is True
+        assert rev_stage["status"] == "confirmation_required"
+        assert rev_stage["current_memory"] == "New V2"
+        assert rev_stage["revert_to_memory"] == "Old V1"
+        assert not mock_revert.called
+
+        mock_revert.return_value = {"ok": True, "title": "WhatsFlow Channels"}
+        with patch("sales_agent.get_chat_context", return_value=({"id": 138, "name": "WhatsFlow Platform AI"}, [], [])), \
+             patch("sales_agent.save_conversation_turn", return_value="2026-12-31T08:02:00Z"):
+            res_rev_yes = sales_agent.handle_global_whatsapp_message(138, "+2348072178062", "yes", dev_hats)
+        assert "Reverted" in res_rev_yes["reply"]
+        assert mock_revert.call_count == 1
+
+        # 6. Sending an unrelated message clears stale pending draft without committing
+        propose_cmd("Temp Rule", "Temporary text", "platform")
+        assert len(pending_store) == 1
+
+        class _NormalResp:
+            text = "You have 1 personal store."
+
+        with patch("sales_agent.get_chat_context", return_value=({"id": 138, "name": "WhatsFlow Platform AI"}, [], [])), \
+             patch("sales_agent.save_conversation_turn", return_value="2026-12-31T08:03:00Z"), \
+             patch("sales_agent.format_ai_memory_rules_prompt", return_value=""), \
+             patch("sales_agent.client.models.generate_content", return_value=_NormalResp()):
+            res_other = sales_agent.handle_global_whatsapp_message(138, "+2348072178062", "How many stores do I own?", dev_hats)
+        assert res_other["reply"] == "You have 1 personal store."
+        assert pending_store == {}
+        assert mock_upsert.call_count == 1
+
+
+def test_public_customer_onboarding_menu_and_unprompted_question_options():
+    from unittest.mock import MagicMock
+    import api as api_mod
+    import sales_agent as sa
+
+    unknown_phone = "+2348090001234"
+    route_state: dict[str, tuple[int, str, object]] = {}
+
+    class _PubRouteCur:
+        def __init__(self):
+            self._sql = ""
+            self._params = ()
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return False
+
+        def execute(self, sql, params=None):
+            self._sql = str(sql).lower()
+            self._params = params or ()
+            if "insert into whatsflow_phone_routes" in self._sql and self._params:
+                ph = self._params[0]
+                bid = int(self._params[1])
+                if "route_mode" in self._sql:
+                    if "'public_picker'" in self._sql:
+                        rm = "public_picker"
+                    elif "'general'" in self._sql:
+                        rm = "general"
+                    else:
+                        rm = "store"
+                else:
+                    rm = "store"
+                route_state[ph] = (bid, rm, None)
+
+        def fetchone(self):
+            if "from whatsflow_phone_routes" in self._sql and self._params:
+                return route_state.get(self._params[0])
+            return None
+
+        def fetchall(self):
+            return []
+
+    r_cur = _PubRouteCur()
+
+    # 1. Pure greeting from unknown phone on WhatsFlow sends 1. Business -> 2. Store -> 3. WhatsFlow
+    with patch("api.get_phone_workspace_hats", return_value=[]):
+        biz_id, picker, g_hats, _ = api_mod._resolve_inbound_whatsapp_route(
+            r_cur, 138, True, unknown_phone, "Hello", is_pure_platform_gateway=True
+        )
+        assert biz_id == 138
+        assert g_hats is None
+        assert picker is not None
+        idx_biz = picker.find("1. Ask about a Business")
+        idx_str = picker.find("2. Ask about a Store")
+        idx_wf = picker.find("3. Ask general questions about WhatsFlow")
+        assert 0 <= idx_biz < idx_str < idx_wf
+        assert route_state[unknown_phone][1] == "public_picker"
+
+        # 2. Selecting 1 lists businesses cleanly; selecting 2 lists stores cleanly; selecting 3 enters WhatsFlow general mode
+        with patch(
+            "sales_agent._fetch_public_registered_businesses",
+            return_value={"ok": True, "matched_businesses": [{"business_name": "Acme Commerce", "public_store_count": 2}]},
+        ):
+            _, b_reply, _, _ = api_mod._resolve_inbound_whatsapp_route(
+                r_cur, 138, True, unknown_phone, "1", is_pure_platform_gateway=True
+            )
+        assert "Acme Commerce" in b_reply and "#" not in b_reply
+
+        route_state[unknown_phone] = (138, "public_picker", None)
+        with patch(
+            "sales_agent._query_public_partner_stores",
+            return_value={"public_stores": [{"store_name": "Acme Ikeja", "parent_business": "Acme Commerce"}], "privacy_note": ""},
+        ):
+            _, s_reply, _, _ = api_mod._resolve_inbound_whatsapp_route(
+                r_cur, 138, True, unknown_phone, "2", is_pure_platform_gateway=True
+            )
+        assert "Acme Ikeja" in s_reply and "#" not in s_reply
+
+        route_state[unknown_phone] = (138, "public_picker", None)
+        _, w_reply, _, _ = api_mod._resolve_inbound_whatsapp_route(
+            r_cur, 138, True, unknown_phone, "3", is_pure_platform_gateway=True
+        )
+        assert "WhatsFlow" in w_reply and "plug it into your business" in w_reply
+
+        # 3. Dedicated Business gateway (is_pure_platform_gateway=False) stays strictly isolated
+        ded_cur = MagicMock()
+        ded_cur.fetchone.return_value = None
+        ded_cur.fetchall.return_value = []
+        _, ded_picker, _, _ = api_mod._resolve_inbound_whatsapp_route(
+            ded_cur, 26, True, "+2348099990000", "Hello", is_pure_platform_gateway=False
+        )
+        assert ded_picker is None
+
+    # 4. Unprompted direct question on first turn answers question AND appends 1->Business, 2->Store, 3->WhatsFlow
+    plat_biz = {
+        "id": 138,
+        "name": "WhatsFlow Platform AI",
+        "industry": "software_saas",
+        "ai_tone": "formal",
+        "welcome_message": "Welcome to WhatsFlow.",
+        "escalation_phone": "+2348072178062",
+        "payment_mode": "bank_transfer",
+        "bank_details": "",
+        "assistant_name": "Zara",
+        "business_summary": "Multi-tenant WhatsFlow SaaS.",
+        "escalation_stages": "serious_buyer,urgent_or_complaint,human_requested",
+        "auto_remind_hours": 0,
+        "live_products_url": "",
+        "live_sales_url": "",
+        "live_api_key": "",
+        "live_api_sources": [],
+        "staff_member": None,
+        "registered_owners": [],
+        "registered_staff": [],
+        "customer_role": {"permissions": ["share_pricing_plans", "share_public_stores", "share_support_contact", "share_onboarding_links"], "ai_tone": "formal"},
+        "custom_permissions": [],
+        "store_code": "WHATSFLOW",
+        "is_platform_bot": True,
+        "partner_slug": "",
+        "developer_name": "Azeez",
+        "support_email": "sup@wf.ai",
+        "share_developer_in_ai": True,
+        "google_calendar_id": "",
+        "google_refresh_token": "",
+        "mcp_servers": [],
+    }
+    mock_ai_r = type("R", (), {"text": "WhatsFlow connects your WhatsApp and Web Chatbox."})()
+    with patch("sales_agent.get_chat_context", return_value=(plat_biz, [], [])), \
+         patch("sales_agent.search_business_catalog", return_value=[]), \
+         patch("sales_agent.save_conversation_turn", return_value="2026-12-31T08:00:00Z"), \
+         patch("sales_agent.client.models.generate_content", return_value=mock_ai_r):
+        out_q = sa.handle_whatsapp_message(138, "+2348091114444", "How does WhatsFlow work?")
+    assert "WhatsFlow connects your WhatsApp and Web Chatbox." in out_q["reply"]
+    p1 = out_q["reply"].find("1. Ask about a Business on WhatsFlow")
+    p2 = out_q["reply"].find("2. Ask about a Store or Product")
+    p3 = out_q["reply"].find("3. Ask general questions about WhatsFlow")
+    assert 0 <= p1 < p2 < p3
+
+
+
+
 
 
 

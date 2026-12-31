@@ -54,6 +54,11 @@ BUSINESS_PERMISSION_CATALOG: list[dict[str, str]] = [
         "desc": "Allow the AI to share direct website, signup, pricing page, or app download links.",
     },
     {
+        "key": "chatbox_reply_sound",
+        "label": "Chatbox Reply Sound Notification",
+        "desc": "Play a subtle WhatsApp-style chime when the AI delivers a new reply in the web chatbox.",
+    },
+    {
         "key": "view_platform_stats",
         "label": "Platform Store Counts & Admin Stats",
         "desc": "Allow internal roles to inspect platform-wide store counts and subscription analytics.",
@@ -68,6 +73,7 @@ BUSINESS_DEFAULT_ROLE_PERMISSIONS: dict[str, list[str]] = {
         "share_public_stores",
         "share_support_contact",
         "share_onboarding_links",
+        "chatbox_reply_sound",
         "view_platform_stats",
     ],
     "store_owner": [
@@ -77,6 +83,7 @@ BUSINESS_DEFAULT_ROLE_PERMISSIONS: dict[str, list[str]] = {
         "share_public_stores",
         "share_support_contact",
         "share_onboarding_links",
+        "chatbox_reply_sound",
     ],
     "customer": [
         "share_owner_name",
@@ -85,6 +92,7 @@ BUSINESS_DEFAULT_ROLE_PERMISSIONS: dict[str, list[str]] = {
         "share_public_stores",
         "share_support_contact",
         "share_onboarding_links",
+        "chatbox_reply_sound",
     ],
 }
 
@@ -146,6 +154,13 @@ WHATSFLOW_SAAS_FEATURE_CATALOG: list[dict[str, str]] = [
         "category_label": "Embeddable Web Chatbox",
         "label": "Custom Quick-Reply Chips & Prompts",
         "description": "Configure clickable customer quick replies and guided onboarding prompts.",
+    },
+    {
+        "key": "feature_chatbox_reply_sound",
+        "category": "tab_chatbox",
+        "category_label": "Embeddable Web Chatbox",
+        "label": "Chatbox Reply Sound Notification",
+        "description": "Play a subtle WhatsApp-style chime when the web chatbox AI delivers a reply.",
     },
     # 3. Orders & Checkouts
     {
@@ -285,6 +300,7 @@ _ALL_SAAS_FEATURE_KEYS: list[str] = [item["key"] for item in WHATSFLOW_SAAS_FEAT
 
 _CORE_ENABLED = {
     "feature_whatsapp_ai",
+    "feature_chatbox_reply_sound",
     "feature_order_capture",
     "feature_catalog_manual",
     "feature_staff_roles",
@@ -999,6 +1015,29 @@ def _run_schema_ddl(conn) -> None:
             """,
             (json.dumps({"plans": DEFAULT_WHATSFLOW_SAAS_PLANS}),),
         )
+        # One-time idempotent backfill so existing saved Business roles default chatbox_reply_sound ON until explicitly toggled OFF
+        cur.execute(
+            "SELECT 1 FROM whatsflow_admin_settings WHERE setting_key = 'backfill_chatbox_reply_sound_v1' LIMIT 1"
+        )
+        if not cur.fetchone():
+            cur.execute(
+                """
+                UPDATE whatsflow_role_permissions
+                SET permissions = CASE
+                    WHEN COALESCE(TRIM(permissions), '') = '' THEN 'chatbox_reply_sound'
+                    ELSE permissions || ',chatbox_reply_sound'
+                END
+                WHERE role IN ('business_owner', 'store_owner', 'customer')
+                  AND (permissions IS NULL OR permissions NOT LIKE '%%chatbox_reply_sound%%')
+                """
+            )
+            cur.execute(
+                """
+                INSERT INTO whatsflow_admin_settings (setting_key, setting_value, updated_at)
+                VALUES ('backfill_chatbox_reply_sound_v1', '{"done": true}'::jsonb, NOW())
+                ON CONFLICT (setting_key) DO NOTHING
+                """
+            )
         cur.execute(
             """
             CREATE TABLE IF NOT EXISTS whatsflow_store_links (

@@ -7507,6 +7507,68 @@ def test_single_global_ai_name_lina_in_global_mode_and_super_admin_sync():
     assert not any("UPDATE whatsflow_businesses SET assistant_name" in s for s in partner_execs)
 
 
+def test_global_mode_list_registered_businesses_strictly_separates_stores():
+    import sales_agent as sa
+
+    captured_tool_out = {}
+
+    def _fake_gen(model=None, contents=None, config=None):
+        tools_map = {t.__name__: t for t in (config.tools or [])}
+        assert "list_registered_businesses" in tools_map
+        assert "STRICT BUSINESSES VS STORES DISTINCTION" in config.system_instruction
+
+        class _RegCur:
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *args):
+                return False
+
+            def execute(self, sql, params=None):
+                pass
+
+            def fetchall(self):
+                return [
+                    ("acme-pay", "Acme Commerce", "active", "tier_3", 4),
+                    ("beta-shop", "Beta Hub", "pending_review", "tier_1", 0),
+                ]
+
+        class _RegConn:
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *args):
+                return False
+
+            def cursor(self):
+                return _RegCur()
+
+        with patch("sales_agent.get_conn", return_value=_RegConn()):
+            biz_out = tools_map["list_registered_businesses"]("active")
+        captured_tool_out["res"] = biz_out
+        return type("Resp", (), {"text": "Yes, Acme Commerce is registered on WhatsFlow."})()
+
+    hats = [
+        {"business_id": 138, "name": "WhatsFlow Platform", "store_code": "SUPERADMIN", "role": "super_admin", "is_platform_bot": True, "is_super_admin": True, "first_name": "Azeez", "full_name": "Azeez Musa", "preferred_ai_tone": "friendly_lagos"},
+        {"business_id": 51, "name": "Personal Test Store", "store_code": "PSTORE51", "role": "owner", "is_platform_bot": False, "first_name": "Azeez", "full_name": "Azeez Musa", "branch_name": ""},
+    ]
+    with patch("sales_agent.get_chat_context", return_value=({"id": 138, "name": "WhatsFlow Platform AI", "assistant_name": "Lina", "is_platform_bot": True, "partner_slug": ""}, [], [])), \
+         patch("sales_agent.save_conversation_turn", return_value="2026-12-31T10:00:00Z"), \
+         patch("sales_agent.is_whatsapp_ai_teach_enabled", return_value=False), \
+         patch("sales_agent.format_ai_memory_rules_prompt", return_value=""), \
+         patch("sales_agent.client.models.generate_content", side_effect=_fake_gen):
+        out = sa.handle_global_whatsapp_message(138, "+2348072178062", "do we have any business on whatsflow?", hats)
+
+    assert out["reply"] == "Yes, Acme Commerce is registered on WhatsFlow."
+    tool_res = captured_tool_out["res"]
+    assert tool_res["ok"] is True
+    assert tool_res["total_registered_businesses"] == 1
+    assert tool_res["registered_businesses"][0]["business_name"] == "Acme Commerce"
+    assert tool_res["registered_businesses"][0]["store_count"] == 4
+    assert "Personal Test Store" not in str(tool_res)
+
+
+
 
 
 

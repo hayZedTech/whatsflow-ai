@@ -2407,7 +2407,11 @@ def _fetch_public_registered_businesses(business_name: str = "") -> dict:
     return {
         "ok": True,
         "matched_businesses": businesses,
-        "note": "Share ONLY permitted public details and public stores for each Business, keeping WhatsFlow SaaS plans distinct from individual Business offerings. Omit store #codes unless asked.",
+        "note": (
+            "CRITICAL: When asked generally about Businesses on WhatsFlow, report ONLY registered parent Business names (`business_name`, plus store count only if helpful). "
+            "Do NOT list individual store names (`public_stores_under_business`) or the user's personal stores unless the user specifically asks about stores. "
+            "Keep WhatsFlow SaaS plans distinct from Business offerings and omit store #codes unless asked."
+        ),
     }
 
 
@@ -6043,7 +6047,8 @@ def handle_whatsapp_message(
             f"BRAND & PLAN SEPARATION RULE ({brand_name} SaaS Platform): "
             "Focus primarily on explaining WhatsFlow AI itself (its features, onboarding, and WhatsFlow SaaS plans). "
             "If the user asks about pricing or plans WITHOUT naming a registered Business, ALWAYS explain WhatsFlow SaaS plans (`WhatsFlow Core`, `WhatsFlow Pro`, `WhatsFlow Scale`). "
-            "Do NOT volunteer client Businesses or stores unless the user asks whether any businesses/stores run on the app or asks about a specific registered Business/store — when they do, call lookup_registered_business / list_registered_partner_stores and share ONLY what that Business Owner and its store owners allow publicly. "
+            "Do NOT volunteer client Businesses or stores unless the user asks whether any businesses/stores run on the app or asks about a specific registered Business/store. "
+            "STRICT BUSINESS VS STORE SEPARATION: When the user asks about 'Businesses' on WhatsFlow (e.g. 'do we have any business on WhatsFlow?'), call lookup_registered_business() and list ONLY the registered parent Business name(s) allowed publicly — do NOT list individual stores unless they specifically ask about stores! "
             f"{first_turn_public_options_rule}"
             if is_pure_platform
             else f"BUSINESS SCOPE RULE ({brand_name} Only): Focus strictly on {brand_name} and its own stores, pricing, and offerings. NEVER discuss WhatsFlow SaaS pricing or unrelated businesses registered on other platforms. "
@@ -6915,7 +6920,8 @@ def handle_widget_chat(
         scope_separation_widget = (
             "BRAND & PLAN SEPARATION RULE (WhatsFlow Platform AI): Focus primarily on explaining WhatsFlow AI (WhatsFlow features, onboarding, connecting a business, and WhatsFlow SaaS subscription plans). "
             "When someone asks about pricing or plans WITHOUT naming a specific registered Business, ALWAYS explain WhatsFlow SaaS plans (do NOT mix them up with any tenant Business's software plans). "
-            "Only bring up registered Businesses or public stores if the visitor asks which businesses run on WhatsFlow or asks about a specific Business/store (via lookup_registered_business / list_registered_partner_stores), and share ONLY permitted public details and public stores allowed by each owner. "
+            "Only bring up registered Businesses or public stores if the visitor asks which businesses or stores run on WhatsFlow or asks about a specific Business/store (via lookup_registered_business / list_registered_partner_stores). "
+            "STRICT BUSINESS VS STORE SEPARATION: When asked about Businesses on WhatsFlow, list ONLY the registered parent Business name(s) cleanly and do NOT list individual merchant stores unless the visitor specifically asks to see stores. "
             if is_pure_widget_platform
             else f"BUSINESS ISOLATION RULE ({brand_name} Only): You represent {brand_name} exclusively. Focus strictly on {brand_name}'s own software/products, plans, and registered stores; NEVER mention WhatsFlow SaaS pricing or unrelated Businesses. "
         )
@@ -7248,7 +7254,7 @@ def handle_global_whatsapp_message(
     )
 
     def list_my_managed_stores() -> dict:
-        """List ONLY the stores where this user's phone number is registered as owner or staff, along with their role and branch."""
+        """List ONLY the individual STORES (never parent Businesses on WhatsFlow) where this user's phone number is registered as owner or staff."""
         return {
             "managed_stores": [
                 {
@@ -7361,9 +7367,49 @@ def handle_global_whatsapp_message(
     global_tools = [list_my_managed_stores, query_my_managed_store, report_security_escalation]
     if platform_hats:
         global_tools.extend(_build_platform_store_tools(bot_partner_slug, include_public_store_lookup=True))
+    if has_super_admin and not bot_partner_slug:
+        def list_registered_businesses(status_filter: str = "all") -> dict:
+            """List ONLY parent Businesses registered on WhatsFlow (e.g. client SaaS/partner companies), NEVER individual merchant stores or the user's personal stores."""
+            clean_st = (status_filter or "all").strip().lower()
+            try:
+                with get_conn() as conn, conn.cursor() as cur:
+                    cur.execute(
+                        """
+                        SELECT p.slug, p.name, COALESCE(p.status, 'active'),
+                               COALESCE(p.subscription_plan, 'tier_3'),
+                               (SELECT COUNT(*) FROM whatsflow_businesses b
+                                WHERE COALESCE(b.is_platform_bot, FALSE) = FALSE
+                                  AND LOWER(COALESCE(b.partner_slug, '')) = LOWER(p.slug)) AS store_count
+                        FROM whatsflow_partner_platforms p
+                        ORDER BY p.id ASC
+                        """
+                    )
+                    rows = cur.fetchall() or []
+            except Exception as exc:
+                return {"ok": False, "error": str(exc)}
+            businesses = []
+            for r in rows:
+                st_val = (r[2] or "active").strip().lower()
+                if clean_st != "all" and st_val != clean_st:
+                    continue
+                businesses.append({
+                    "business_name": r[1],
+                    "slug": r[0],
+                    "status": st_val,
+                    "plan": (r[3] or "tier_3") if len(r) > 3 else "tier_3",
+                    "store_count": int(r[4] or 0) if len(r) > 4 else 0,
+                })
+            return {
+                "ok": True,
+                "total_registered_businesses": len(businesses),
+                "registered_businesses": businesses,
+                "note": "List ONLY these registered parent Businesses when asked about Businesses on WhatsFlow. Do NOT mention store names or the user's personal stores unless specifically asked for stores.",
+            }
+
+        global_tools.append(list_registered_businesses)
     if has_platform_admin:
         def get_platform_admin_overview(status_filter: str = "all") -> dict:
-            """Fetch platform-wide registered store counts, registrations this month, plan breakdown, expiring/expired plans, and renewal steps."""
+            """Fetch platform-wide merchant STORE metrics (registered store counts, signups this month, store plan tiers). For registered parent BUSINESSES on WhatsFlow, call list_registered_businesses instead."""
             return _fetch_platform_admin_overview(bot_partner_slug, status_filter)
 
         global_tools.append(get_platform_admin_overview)
@@ -7485,6 +7531,7 @@ def handle_global_whatsapp_message(
         "RULES:\n"
         "1) Answer direct questions smoothly in Global Mode across platform-level admin questions (ONLY when get_platform_admin_overview is available) AND any stores listed under their personal managed stores (via list_my_managed_stores / query_my_managed_store).\n"
         "1b) CLEARLY SEPARATE PERSONAL STORES VS PLATFORM STORES: When asked 'how many stores do I have', 'my stores', or 'what stores do I own', NEVER mix the user's personal owned/linked stores (list_my_managed_stores) with all client stores registered across WhatsFlow or partner platforms (get_platform_admin_overview / list_registered_partner_stores). List ONLY their personal owned/linked stores as 'Your Personal Stores', and if they are a Super Admin/Developer, explicitly offer the choice between checking their personal stores OR all platform-wide/client businesses and stores under WhatsFlow.\n"
+        "1c) STRICT BUSINESSES VS STORES DISTINCTION: On WhatsFlow, a 'Business' (a registered parent company/platform on WhatsFlow) and a 'Store' (an individual merchant shop or the user's personal store) are completely DIFFERENT things! When asked 'do we have any business on whatsflow?', 'what businesses are on whatsflow?', or 'business', ALWAYS call list_registered_businesses (or lookup_registered_business) and answer ONLY with the registered parent Business name(s) (optionally noting store count or offering to list stores if they ask next). NEVER list individual merchant stores or the user's personal stores when asked about Businesses! Only list stores when the user explicitly asks about stores.\n"
         f"{biz_owner_rule}\n"
         "2) NEVER access or leak private sales, staff, or revenue data of any store that is NOT in the user's managed stores.\n"
         "3) If the user asks about public stores or partial store names (like 'AZ store' or 'stores on the platform'), use list_registered_partner_stores or search_public_stores.\n"

@@ -7085,6 +7085,9 @@ def test_widget_sound_settings_modal_dark_mode_and_permissions():
     js = client.get("/embed/widget.js").text
     assert 'id="wf-settings"' in js
     assert "ov.id = 'wf-settings-modal';" in js
+    assert "Do you want to start a new chat?" in js
+    assert "function setWidgetView(nextView)" in js
+    assert "function openNewChatConfirm()" in js
     assert "function playReplyChime(forcePreview)" in js
     assert "Message Sound" in js
     assert "Dark Mode" in js

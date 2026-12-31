@@ -4218,7 +4218,7 @@ def serve_universal_widget_script(request: Request) -> Response:
   var copilotMeta = null;
   var copilotThreads = [];
   var copilotThreadId = null;
-  var showHistDrawer = false;
+  var activeView = 'chat';
   var sendingByTab = { platform: false, directory: false };
   var cfg = { business_name: 'Support', bot_name: 'Support', assistant_name: 'Lina', chatbox_display_name: 'Support Desk', logo_url: '', brand_initials: 'WF', store_code: '', whatsapp_number: fallbackWaAttr, public_stores: [], can_share_plans: true, can_share_links: true };
   var tabMsgs = { platform: [], directory: [] };
@@ -4251,7 +4251,8 @@ def serve_universal_widget_script(request: Request) -> Response:
       + '#wf-box.wf-dark .wf-wa-row{background:#0f172a !important;border-color:#166534 !important;color:#f8fafc !important;}'
       + '#wf-box.wf-dark .wf-wa-row-sub{color:#94a3b8 !important;}'
       + '#wf-box.wf-dark #wf-rec-bar{background:#450a0a !important;border-color:#7f1d1d !important;}'
-      + '#wf-box.wf-dark #wf-settings-card,#wf-box.wf-dark #wf-wa-notice-card{background:#0f172a !important;border-color:#334155 !important;color:#f1f5f9 !important;}'
+      + '#wf-box.wf-dark #wf-settings-modal,#wf-box.wf-dark #wf-new-confirm-card,#wf-box.wf-dark #wf-settings-card,#wf-box.wf-dark #wf-wa-notice-card{background:#0f172a !important;border-color:#334155 !important;color:#f1f5f9 !important;}'
+      + '#wf-box.wf-dark .wf-back-btn{background:#1e293b !important;border-color:#334155 !important;color:#f1f5f9 !important;}'
       + '#wf-box.wf-dark .wf-set-row{background:#1e293b !important;border-color:#334155 !important;color:#f1f5f9 !important;}'
       + '#wf-box.wf-dark .wf-set-sub{color:#94a3b8 !important;}'
       + '#wf-box.wf-dark .wf-help-btn{background:#1e293b !important;border-color:#334155 !important;color:#f8fafc !important;}'
@@ -4289,7 +4290,7 @@ def serve_universal_widget_script(request: Request) -> Response:
     +   '<button id="wf-tab-plat" type="button" style="flex:1;padding:7px 10px;border-radius:9px;border:1px solid #e2e8f0;font-size:11.5px;font-weight:700;cursor:pointer;background:#fff;color:#3730a3;box-shadow:0 1px 2px rgba(15,23,42,.06);text-align:center;line-height:1.25;">About</button>'
     +   '<button id="wf-tab-dir" type="button" style="flex:1;padding:7px 10px;border-radius:9px;border:1px solid transparent;font-size:11.5px;font-weight:700;cursor:pointer;background:transparent;color:#64748b;text-align:center;line-height:1.25;">Ask About a Store</button>'
     + '</div>'
-    + '<div id="wf-hist-drawer" style="display:none;max-height:210px;overflow-y:auto;padding:10px;background:#f8fafc;border-bottom:1px solid #e2e8f0;flex-direction:column;gap:6px;flex-shrink:0;"></div>'
+    + '<div id="wf-hist-drawer" style="display:none;flex:1;min-height:0;overflow-y:auto;padding:14px;background:#f8fafc;flex-direction:column;gap:8px;"></div>'
     + '<div id="wf-msgs" style="position:relative;flex:1;min-height:0;overflow-y:auto;padding:14px;background:#f8fafc;display:flex;flex-direction:column;gap:12px;font-size:13px;line-height:1.5;"></div>'
     + '<div id="wf-footer" style="padding:11px 12px;border-top:1px solid #e2e8f0;background:#fff;display:flex;flex-direction:column;gap:8px;flex-shrink:0;">'
     +   '<div id="wf-wa-picker" style="display:none;border:1px solid #bbf7d0;background:#f0fdf4;border-radius:14px;padding:9px;">'
@@ -4336,6 +4337,7 @@ def serve_universal_widget_script(request: Request) -> Response:
   if (document.body) { mountWidget(); } else { document.addEventListener('DOMContentLoaded', mountWidget); }
 
   var msgsEl = box.querySelector('#wf-msgs');
+  var footerEl = box.querySelector('#wf-footer');
   var stageBarEl = box.querySelector('#wf-stage-bar');
   var formEl = box.querySelector('#wf-form');
   var fileEl = box.querySelector('#wf-file');
@@ -4795,7 +4797,7 @@ def serve_universal_widget_script(request: Request) -> Response:
       var platCol = darkOn ? '#c7d2fe' : '#3730a3';
       var dirCol = darkOn ? '#6ee7b7' : '#065f46';
       var idleCol = darkOn ? '#94a3b8' : '#64748b';
-      tabsEl.style.display = 'flex';
+      tabsEl.style.display = (hasStores() && activeView === 'chat') ? 'flex' : 'none';
       tabPlatBtn.textContent = 'About ' + brandWord;
       tabPlatBtn.style.background = mode === 'platform' ? actBg : 'transparent';
       tabPlatBtn.style.color = mode === 'platform' ? platCol : idleCol;
@@ -5202,52 +5204,101 @@ def serve_universal_widget_script(request: Request) -> Response:
       histBtn.style.display = (copilotMode && mode === 'platform') ? 'inline-flex' : 'none';
       histBtn.textContent = copilotThreads.length ? ('History (' + copilotThreads.length + ')') : 'History';
     }
-    if (!copilotMode || mode !== 'platform') {
-      showHistDrawer = false;
+    if ((!copilotMode || mode !== 'platform') && activeView === 'history') {
+      setWidgetView('chat');
+    }
+  }
+
+  function setWidgetView(nextView) {
+    var target = (nextView === 'history' || nextView === 'settings') ? nextView : 'chat';
+    if (target === 'history' && !copilotMode) target = 'chat';
+    activeView = target;
+    if (target !== 'settings') {
+      var prevSet = box.querySelector('#wf-settings-modal');
+      if (prevSet) prevSet.remove();
+    }
+    if (histBtn) {
+      histBtn.style.background = target === 'history' ? 'rgba(255,255,255,.32)' : 'rgba(255,255,255,.14)';
+      histBtn.style.borderColor = target === 'history' ? 'rgba(255,255,255,.78)' : 'rgba(255,255,255,.24)';
+    }
+    if (settingsBtn) {
+      settingsBtn.style.background = target === 'settings' ? 'rgba(255,255,255,.32)' : 'rgba(255,255,255,.12)';
+      settingsBtn.style.borderColor = target === 'settings' ? 'rgba(255,255,255,.78)' : 'rgba(255,255,255,.2)';
+    }
+    if (target === 'chat') {
       if (histDrawerEl) histDrawerEl.style.display = 'none';
+      if (msgsEl) msgsEl.style.display = 'flex';
+      if (footerEl) footerEl.style.display = 'flex';
+      updateHeaderAndTabs();
+      return;
+    }
+    if (tabsEl) tabsEl.style.display = 'none';
+    if (msgsEl) msgsEl.style.display = 'none';
+    if (footerEl) footerEl.style.display = 'none';
+    if (target === 'history') {
+      renderHistDrawer();
+    } else if (target === 'settings') {
+      if (histDrawerEl) histDrawerEl.style.display = 'none';
+      renderSettingsPanel();
     }
   }
 
   function renderHistDrawer() {
     if (!histDrawerEl) return;
-    if (!showHistDrawer || !copilotMode) {
+    if (activeView !== 'history' || !copilotMode) {
       histDrawerEl.style.display = 'none';
       return;
     }
     histDrawerEl.innerHTML = '';
     histDrawerEl.style.display = 'flex';
     var topRow = document.createElement('div');
-    topRow.style.cssText = 'display:flex;align-items:center;justify-content:space-between;font-size:11px;font-weight:800;color:#475569;margin-bottom:2px;';
+    topRow.style.cssText = 'display:flex;align-items:center;justify-content:space-between;padding-bottom:8px;border-bottom:1px solid #e2e8f0;margin-bottom:4px;';
     var hdrLbl = document.createElement('span');
+    hdrLbl.style.cssText = 'font-size:12px;font-weight:800;letter-spacing:.02em;';
     hdrLbl.textContent = 'Saved Conversations (' + copilotThreads.length + ')';
     var clsBtn = document.createElement('button');
     clsBtn.type = 'button';
-    clsBtn.textContent = 'Close';
-    clsBtn.style.cssText = 'background:none;border:none;font-size:11px;font-weight:700;color:#64748b;cursor:pointer;';
-    clsBtn.onclick = function() { showHistDrawer = false; renderHistDrawer(); };
+    clsBtn.className = 'wf-back-btn';
+    clsBtn.textContent = 'Back to Chat';
+    clsBtn.style.cssText = 'background:#fff;border:1px solid #cbd5e1;border-radius:8px;padding:4px 10px;font-size:11px;font-weight:700;color:#334155;cursor:pointer;';
+    clsBtn.onclick = function() { setWidgetView('chat'); };
     topRow.appendChild(hdrLbl);
     topRow.appendChild(clsBtn);
     histDrawerEl.appendChild(topRow);
 
     if (!copilotThreads.length) {
-      var emp = document.createElement('div');
-      emp.style.cssText = 'font-size:11.5px;color:#64748b;padding:6px 2px;';
-      emp.textContent = 'No saved conversations yet. Send a question to start your history.';
-      histDrawerEl.appendChild(emp);
+      var empBox = document.createElement('div');
+      empBox.style.cssText = 'flex:1;display:flex;flex-direction:column;align-items:center;justify-content:center;text-align:center;gap:10px;padding:24px 14px;';
+      var empTitle = document.createElement('div');
+      empTitle.style.cssText = 'font-size:13px;font-weight:700;';
+      empTitle.textContent = 'No saved conversations yet.';
+      var empSub = document.createElement('div');
+      empSub.className = 'wf-set-sub';
+      empSub.style.cssText = 'font-size:11.5px;color:#64748b;max-width:240px;line-height:1.45;';
+      empSub.textContent = 'Send a question in chat to start building your saved history.';
+      var goBtn = document.createElement('button');
+      goBtn.type = 'button';
+      goBtn.textContent = 'Go to Chat';
+      goBtn.style.cssText = 'background:#065f46;color:#fff;border:none;border-radius:10px;padding:8px 14px;font-size:12px;font-weight:700;cursor:pointer;';
+      goBtn.onclick = function() { setWidgetView('chat'); };
+      empBox.appendChild(empTitle);
+      empBox.appendChild(empSub);
+      empBox.appendChild(goBtn);
+      histDrawerEl.appendChild(empBox);
       return;
     }
     copilotThreads.forEach(function(th) {
       var item = document.createElement('div');
       item.className = 'wf-hist-item';
-      item.style.cssText = 'display:flex;align-items:center;justify-content:space-between;gap:8px;background:#fff;border:1px solid ' + (copilotThreadId === th.id ? '#10b981' : '#e2e8f0') + ';border-radius:10px;padding:7px 9px;cursor:pointer;';
+      item.style.cssText = 'display:flex;align-items:center;justify-content:space-between;gap:8px;background:#fff;border:1px solid ' + (copilotThreadId === th.id ? '#10b981' : '#e2e8f0') + ';border-radius:10px;padding:8px 10px;cursor:pointer;';
       var left = document.createElement('div');
       left.style.cssText = 'min-width:0;';
       var tTitle = document.createElement('div');
-      tTitle.style.cssText = 'font-size:11.5px;font-weight:700;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;';
+      tTitle.style.cssText = 'font-size:12px;font-weight:700;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;';
       tTitle.textContent = th.title || 'Conversation';
       var tSub = document.createElement('div');
       tSub.className = 'wf-set-sub';
-      tSub.style.cssText = 'font-size:10px;color:#64748b;';
+      tSub.style.cssText = 'font-size:10.5px;color:#64748b;';
       tSub.textContent = (th.message_count || 0) + ' messages';
       left.appendChild(tTitle);
       left.appendChild(tSub);
@@ -5271,8 +5322,7 @@ def serve_universal_widget_script(request: Request) -> Response:
       };
       item.onclick = function() {
         if (!partner || !partnerSessionToken) return;
-        showHistDrawer = false;
-        renderHistDrawer();
+        setWidgetView('chat');
         fetch(base + '/api/v1/partners/' + encodeURIComponent(partner) + '/copilot/threads/' + th.id, {
           headers: { 'x-partner-session': partnerSessionToken }
         }).then(function(r) { return r.ok ? r.json() : null; }).then(function(d) {
@@ -5332,8 +5382,54 @@ def serve_universal_widget_script(request: Request) -> Response:
       renderCopilotHeaderControls();
       updateHeaderAndTabs();
       if (!keepCurrentMsgs) startFreshCopilotThread();
-      if (showHistDrawer) renderHistDrawer();
+      if (activeView === 'history') renderHistDrawer();
     }).catch(function() {});
+  }
+
+  function closeNewChatConfirm() {
+    var existing = box.querySelector('#wf-new-confirm');
+    if (existing) existing.remove();
+  }
+  function openNewChatConfirm() {
+    closeNewChatConfirm();
+    var ov = document.createElement('div');
+    ov.id = 'wf-new-confirm';
+    ov.style.cssText = 'position:absolute;inset:0;background:rgba(15,23,42,.52);display:flex;align-items:center;justify-content:center;padding:16px;z-index:30;';
+    var card = document.createElement('div');
+    card.id = 'wf-new-confirm-card';
+    card.style.cssText = 'background:#fff;border:1px solid #e2e8f0;border-radius:16px;padding:16px;max-width:300px;width:100%;box-shadow:0 22px 48px rgba(15,23,42,.28);color:#0f172a;display:flex;flex-direction:column;gap:12px;box-sizing:border-box;';
+    var qTitle = document.createElement('div');
+    qTitle.textContent = 'Do you want to start a new chat?';
+    qTitle.style.cssText = 'font-size:13.5px;font-weight:800;line-height:1.35;';
+    var qSub = document.createElement('div');
+    qSub.className = 'wf-set-sub';
+    qSub.textContent = 'Your previous conversation stays saved in History.';
+    qSub.style.cssText = 'font-size:11.5px;color:#64748b;line-height:1.4;';
+    var btnRow = document.createElement('div');
+    btnRow.style.cssText = 'display:flex;align-items:center;justify-content:flex-end;gap:8px;margin-top:2px;';
+    var cancelBtn = document.createElement('button');
+    cancelBtn.type = 'button';
+    cancelBtn.className = 'wf-back-btn';
+    cancelBtn.textContent = 'Cancel';
+    cancelBtn.style.cssText = 'background:#fff;border:1px solid #cbd5e1;color:#334155;border-radius:10px;padding:7px 12px;font-size:12px;font-weight:700;cursor:pointer;';
+    cancelBtn.onclick = closeNewChatConfirm;
+    var okBtn = document.createElement('button');
+    okBtn.type = 'button';
+    okBtn.textContent = 'Yes, Start New';
+    okBtn.style.cssText = 'background:#065f46;border:none;color:#fff;border-radius:10px;padding:7px 13px;font-size:12px;font-weight:700;cursor:pointer;';
+    okBtn.onclick = function() {
+      closeNewChatConfirm();
+      setWidgetView('chat');
+      startFreshCopilotThread();
+    };
+    btnRow.appendChild(cancelBtn);
+    btnRow.appendChild(okBtn);
+    card.appendChild(qTitle);
+    card.appendChild(qSub);
+    card.appendChild(btnRow);
+    ov.appendChild(card);
+    ov.onclick = function(ev) { if (ev.target === ov) closeNewChatConfirm(); };
+    box.appendChild(ov);
   }
 
   function applyPartnerSession(sess) {
@@ -5361,15 +5457,13 @@ def serve_universal_widget_script(request: Request) -> Response:
   }
   if (newChatBtn) {
     newChatBtn.onclick = function() {
-      showHistDrawer = false;
-      renderHistDrawer();
-      startFreshCopilotThread();
+      openNewChatConfirm();
     };
   }
   if (histBtn) {
     histBtn.onclick = function() {
-      showHistDrawer = !showHistDrawer;
-      renderHistDrawer();
+      closeNewChatConfirm();
+      setWidgetView(activeView === 'history' ? 'chat' : 'history');
     };
   }
 
@@ -5391,6 +5485,7 @@ def serve_universal_widget_script(request: Request) -> Response:
   function closeSettingsModal() {
     var existing = box.querySelector('#wf-settings-modal');
     if (existing) existing.remove();
+    if (activeView === 'settings') setWidgetView('chat');
   }
   function makeTogglePill(isOn, isDisabled) {
     var track = document.createElement('button');
@@ -5414,25 +5509,34 @@ def serve_universal_widget_script(request: Request) -> Response:
   }
   function openSettingsModal() {
     ensureAudioCtx();
+    closeNewChatConfirm();
+    if (activeView === 'settings') {
+      setWidgetView('chat');
+      return;
+    }
+    setWidgetView('settings');
+  }
+  function renderSettingsPanel() {
     var prev = box.querySelector('#wf-settings-modal');
-    if (prev) { prev.remove(); return; }
+    if (prev) prev.remove();
     var ov = document.createElement('div');
     ov.id = 'wf-settings-modal';
-    ov.style.cssText = 'position:absolute;inset:0;background:rgba(15,23,42,.48);display:flex;align-items:center;justify-content:center;padding:14px;z-index:25;';
+    ov.style.cssText = 'flex:1;min-height:0;overflow-y:auto;padding:14px;background:#f8fafc;color:#0f172a;display:flex;flex-direction:column;gap:10px;box-sizing:border-box;';
     var card = document.createElement('div');
     card.id = 'wf-settings-card';
-    card.style.cssText = 'background:#fff;border-radius:18px;padding:15px;max-width:320px;width:100%;max-height:100%;overflow-y:auto;box-shadow:0 22px 48px rgba(15,23,42,.28);border:1px solid #e2e8f0;color:#0f172a;display:flex;flex-direction:column;gap:10px;box-sizing:border-box;';
+    card.style.cssText = 'display:flex;flex-direction:column;gap:10px;flex:1;min-height:0;box-sizing:border-box;';
 
     var hdr = document.createElement('div');
-    hdr.style.cssText = 'display:flex;align-items:center;justify-content:space-between;gap:8px;';
+    hdr.style.cssText = 'display:flex;align-items:center;justify-content:space-between;gap:8px;padding-bottom:8px;border-bottom:1px solid #e2e8f0;';
     var hTitle = document.createElement('div');
     hTitle.textContent = 'Chat Settings';
-    hTitle.style.cssText = 'font-size:13.5px;font-weight:800;';
+    hTitle.style.cssText = 'font-size:13px;font-weight:800;';
     var hClose = document.createElement('button');
     hClose.type = 'button';
-    hClose.textContent = '\u00D7';
+    hClose.className = 'wf-back-btn';
+    hClose.textContent = 'Back to Chat';
     hClose.setAttribute('aria-label', 'Close settings');
-    hClose.style.cssText = 'background:transparent;border:none;color:inherit;font-size:18px;line-height:1;font-weight:700;cursor:pointer;padding:2px 6px;border-radius:8px;';
+    hClose.style.cssText = 'background:#fff;border:1px solid #cbd5e1;color:#334155;font-size:11px;font-weight:700;cursor:pointer;padding:4px 10px;border-radius:8px;';
     hClose.onclick = closeSettingsModal;
     hdr.appendChild(hTitle);
     hdr.appendChild(hClose);
@@ -5570,13 +5674,16 @@ def serve_universal_widget_script(request: Request) -> Response:
     var doneBtn = document.createElement('button');
     doneBtn.type = 'button';
     doneBtn.textContent = 'Done';
-    doneBtn.style.cssText = 'background:linear-gradient(180deg,#065f46 0%,#064e3b 100%);color:#fff;border:none;border-radius:10px;padding:8px 14px;font-size:12px;font-weight:700;cursor:pointer;';
+    doneBtn.style.cssText = 'background:linear-gradient(180deg,#065f46 0%,#064e3b 100%);color:#fff;border:none;border-radius:10px;padding:9px 14px;font-size:12px;font-weight:700;cursor:pointer;margin-top:auto;';
     doneBtn.onclick = closeSettingsModal;
     card.appendChild(doneBtn);
 
     ov.appendChild(card);
-    ov.onclick = function(ev) { if (ev.target === ov) closeSettingsModal(); };
-    box.appendChild(ov);
+    if (footerEl && footerEl.parentNode === box) {
+      box.insertBefore(ov, footerEl);
+    } else {
+      box.appendChild(ov);
+    }
   }
   function onBoxInteract() {
     ensureAudioCtx();
@@ -5613,6 +5720,7 @@ def serve_universal_widget_script(request: Request) -> Response:
     }
   };
   box.querySelector('#wf-close').onclick = function() {
+    closeNewChatConfirm();
     closeSettingsModal();
     open = false;
     box.style.display = 'none';
@@ -5620,8 +5728,12 @@ def serve_universal_widget_script(request: Request) -> Response:
   };
   function onKeyDown(ev) {
     if (open && ev.key === 'Escape') {
-      if (box.querySelector('#wf-settings-modal')) {
-        closeSettingsModal();
+      if (box.querySelector('#wf-new-confirm')) {
+        closeNewChatConfirm();
+        return;
+      }
+      if (activeView === 'settings' || activeView === 'history') {
+        setWidgetView('chat');
         return;
       }
       open = false;

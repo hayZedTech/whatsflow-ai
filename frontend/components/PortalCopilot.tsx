@@ -45,6 +45,7 @@ interface PortalCopilotProps {
 }
 
 const SOUND_PREF_KEY = "wf_copilot_sound_v1";
+const DARK_PREF_KEY = "wf_copilot_dark_v1";
 
 function playChime() {
   try {
@@ -79,7 +80,7 @@ function playChime() {
   }
 }
 
-function renderFormattedText(text: string): React.ReactNode {
+function renderFormattedText(text: string, darkMode = false): React.ReactNode {
   const lines = (text || "").split("\n");
   return lines.map((line, li) => {
     const parts = line.split(/(\*\*[^*]+\*\*|`[^`]+`)/g);
@@ -93,7 +94,9 @@ function renderFormattedText(text: string): React.ReactNode {
             return (
               <code
                 key={pi}
-                className="px-1 py-0.5 rounded bg-black/10 dark:bg-white/10 font-mono text-[11px]"
+                className={`px-1 py-0.5 rounded font-mono text-[11px] ${
+                  darkMode ? "bg-white/15 text-emerald-200" : "bg-black/10 text-slate-900"
+                }`}
               >
                 {part.slice(1, -1)}
               </code>
@@ -129,10 +132,11 @@ export default function PortalCopilot({
   const [mounted, setMounted] = useState(false);
   const [open, setOpen] = useState(false);
   const [expanded, setExpanded] = useState(false);
-  const [showHistory, setShowHistory] = useState(false);
-  const [showSettings, setShowSettings] = useState(false);
+  const [activeView, setActiveView] = useState<"chat" | "history" | "settings">("chat");
+  const [confirmNewOpen, setConfirmNewOpen] = useState(false);
 
   const [soundEnabled, setSoundEnabled] = useState(true);
+  const [darkMode, setDarkMode] = useState(false);
   const [contextLoaded, setContextLoaded] = useState(false);
   const [displayName, setDisplayName] = useState("User");
   const [tierLabel, setTierLabel] = useState("Workspace");
@@ -156,6 +160,14 @@ export default function PortalCopilot({
     try {
       const saved = window.localStorage.getItem(SOUND_PREF_KEY);
       if (saved === "false") setSoundEnabled(false);
+      const savedDark = window.localStorage.getItem(DARK_PREF_KEY);
+      if (savedDark === "true") {
+        setDarkMode(true);
+      } else if (savedDark === "false") {
+        setDarkMode(false);
+      } else if (document.documentElement.classList.contains("dark")) {
+        setDarkMode(true);
+      }
     } catch {
       // ignore storage errors
     }
@@ -201,17 +213,28 @@ export default function PortalCopilot({
     if (next) playChime();
   }
 
+  function toggleDarkMode() {
+    const next = !darkMode;
+    setDarkMode(next);
+    try {
+      window.localStorage.setItem(DARK_PREF_KEY, next ? "true" : "false");
+    } catch {
+      // ignore
+    }
+  }
+
   function startNewChat() {
     setActiveThreadId(null);
     setActiveThreadTitle("New Conversation");
     setMessages([]);
-    setShowHistory(false);
-    setShowSettings(false);
+    setConfirmNewOpen(false);
+    setActiveView("chat");
   }
 
   async function openThread(thread: CopilotThreadSummary) {
     setLoadingThread(true);
-    setShowHistory(false);
+    setActiveView("chat");
+    setConfirmNewOpen(false);
     try {
       const res = await apiFetch(`/api/v1/copilot/threads/${thread.id}`);
       if (!res.ok) return;
@@ -249,8 +272,8 @@ export default function PortalCopilot({
     if (!text || sending) return;
     setSending(true);
     setInputText("");
-    setShowHistory(false);
-    setShowSettings(false);
+    setConfirmNewOpen(false);
+    setActiveView("chat");
 
     const tempUserId = `u-${Date.now()}`;
     setMessages((prev) => [
@@ -347,7 +370,11 @@ export default function PortalCopilot({
     <div className="fixed bottom-[68px] right-3 sm:bottom-16 sm:right-5 z-[95] flex flex-col items-end font-sans">
       {open && (
         <div
-          className={`mb-3 flex flex-col bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-2xl shadow-2xl overflow-hidden transition-all ${
+          className={`relative mb-3 flex flex-col border rounded-2xl shadow-2xl overflow-hidden transition-all ${
+            darkMode
+              ? "bg-slate-900 border-slate-700 text-slate-100"
+              : "bg-white border-slate-200 text-slate-900"
+          } ${
             expanded
               ? "w-[calc(100vw-24px)] sm:w-[460px] h-[580px] max-h-[calc(100dvh-132px)]"
               : "w-[calc(100vw-24px)] sm:w-[390px] h-[510px] max-h-[calc(100dvh-132px)]"
@@ -378,7 +405,7 @@ export default function PortalCopilot({
             <div className="flex items-center gap-1 shrink-0">
               <button
                 type="button"
-                onClick={startNewChat}
+                onClick={() => setConfirmNewOpen(true)}
                 title="New conversation"
                 className="px-2 py-1 rounded-lg bg-white/12 hover:bg-white/22 border border-white/20 text-[11px] font-bold cursor-pointer"
               >
@@ -387,23 +414,31 @@ export default function PortalCopilot({
               <button
                 type="button"
                 onClick={() => {
-                  setShowHistory((v) => !v);
-                  setShowSettings(false);
+                  setConfirmNewOpen(false);
+                  setActiveView((v) => (v === "history" ? "chat" : "history"));
                 }}
                 title="Past conversations"
-                className="px-2 py-1 rounded-lg bg-white/12 hover:bg-white/22 border border-white/20 text-[11px] font-bold cursor-pointer"
+                className={`px-2 py-1 rounded-lg border text-[11px] font-bold cursor-pointer ${
+                  activeView === "history"
+                    ? "bg-white text-emerald-950 border-white"
+                    : "bg-white/12 hover:bg-white/22 border-white/20 text-white"
+                }`}
               >
                 History{threads.length > 0 ? ` (${threads.length})` : ""}
               </button>
               <button
                 type="button"
                 onClick={() => {
-                  setShowSettings((v) => !v);
-                  setShowHistory(false);
+                  setConfirmNewOpen(false);
+                  setActiveView((v) => (v === "settings" ? "chat" : "settings"));
                 }}
                 title="Assistant settings"
                 aria-label="Assistant settings"
-                className="w-7 h-7 rounded-lg bg-white/12 hover:bg-white/22 border border-white/20 flex items-center justify-center text-xs cursor-pointer"
+                className={`w-7 h-7 rounded-lg border flex items-center justify-center text-xs cursor-pointer ${
+                  activeView === "settings"
+                    ? "bg-white text-emerald-950 border-white"
+                    : "bg-white/12 hover:bg-white/22 border-white/20 text-white"
+                }`}
               >
                 ⚙
               </button>
@@ -417,7 +452,10 @@ export default function PortalCopilot({
               </button>
               <button
                 type="button"
-                onClick={() => setOpen(false)}
+                onClick={() => {
+                  setConfirmNewOpen(false);
+                  setOpen(false);
+                }}
                 title="Close chat"
                 aria-label="Close chat"
                 className="w-7 h-7 rounded-lg bg-white/12 hover:bg-white/22 border border-white/20 flex items-center justify-center text-xs font-bold cursor-pointer"
@@ -427,42 +465,90 @@ export default function PortalCopilot({
             </div>
           </div>
 
-          {/* History Drawer */}
-          {showHistory && (
-            <div className="border-b border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-950/90 p-3 max-h-60 overflow-y-auto space-y-2 shrink-0">
-              <div className="flex items-center justify-between">
-                <span className="text-[11px] font-extrabold uppercase tracking-wider text-slate-500 dark:text-slate-400">
+          {/* Focused History View */}
+          {activeView === "history" && (
+            <div
+              className={`flex-1 min-h-0 overflow-y-auto p-4 flex flex-col gap-3 ${
+                darkMode ? "bg-slate-950 text-slate-100" : "bg-slate-50 text-slate-900"
+              }`}
+            >
+              <div
+                className={`flex items-center justify-between border-b pb-2.5 ${
+                  darkMode ? "border-slate-800" : "border-slate-200"
+                }`}
+              >
+                <span
+                  className={`text-xs font-extrabold uppercase tracking-wider ${
+                    darkMode ? "text-slate-200" : "text-slate-700"
+                  }`}
+                >
                   Saved Conversations ({threads.length})
                 </span>
                 <button
                   type="button"
-                  onClick={() => setShowHistory(false)}
-                  className="text-[11px] font-bold text-slate-500 hover:text-slate-800 dark:hover:text-white cursor-pointer"
+                  onClick={() => setActiveView("chat")}
+                  className={`px-2.5 py-1 rounded-lg border text-[11px] font-bold hover:border-emerald-500 cursor-pointer ${
+                    darkMode
+                      ? "bg-slate-900 border-slate-700 text-slate-200"
+                      : "bg-white border-slate-200 text-slate-700"
+                  }`}
                 >
-                  Close
+                  Back to Chat
                 </button>
               </div>
               {threads.length === 0 ? (
-                <p className="text-xs text-slate-500 dark:text-slate-400 py-2">
-                  No saved conversations yet. Send a message to start your history.
-                </p>
+                <div className="flex-1 flex flex-col items-center justify-center text-center py-8 px-4 gap-3">
+                  <div
+                    className={`text-xs font-semibold ${
+                      darkMode ? "text-slate-300" : "text-slate-600"
+                    }`}
+                  >
+                    No saved conversations yet.
+                  </div>
+                  <p
+                    className={`text-[11px] max-w-[240px] ${
+                      darkMode ? "text-slate-400" : "text-slate-500"
+                    }`}
+                  >
+                    Send a message in chat to start building your saved conversation history.
+                  </p>
+                  <button
+                    type="button"
+                    onClick={() => setActiveView("chat")}
+                    className="px-3.5 py-1.5 rounded-xl bg-emerald-700 hover:bg-emerald-800 text-white text-xs font-bold cursor-pointer"
+                  >
+                    Go to Chat
+                  </button>
+                </div>
               ) : (
-                <div className="space-y-1.5">
+                <div className="space-y-2">
                   {threads.map((t) => (
                     <div
                       key={t.id}
                       onClick={() => void openThread(t)}
-                      className={`p-2 rounded-xl border text-left cursor-pointer flex items-center justify-between gap-2 transition ${
+                      className={`p-2.5 rounded-xl border text-left cursor-pointer flex items-center justify-between gap-2 transition ${
                         activeThreadId === t.id
-                          ? "bg-emerald-50 dark:bg-emerald-950/50 border-emerald-300 dark:border-emerald-700"
-                          : "bg-white dark:bg-slate-900 border-slate-200 dark:border-slate-800 hover:border-emerald-300"
+                          ? darkMode
+                            ? "bg-emerald-950/50 border-emerald-700"
+                            : "bg-emerald-50 border-emerald-400"
+                          : darkMode
+                          ? "bg-slate-900 border-slate-800 hover:border-emerald-500"
+                          : "bg-white border-slate-200 hover:border-emerald-300"
                       }`}
                     >
                       <div className="min-w-0">
-                        <div className="text-xs font-bold text-slate-800 dark:text-slate-100 truncate">
+                        <div
+                          className={`text-xs font-bold truncate ${
+                            darkMode ? "text-slate-100" : "text-slate-800"
+                          }`}
+                        >
                           {t.title}
                         </div>
-                        <div className="text-[10px] text-slate-500 dark:text-slate-400">
+                        <div
+                          className={`text-[10px] ${
+                            darkMode ? "text-slate-400" : "text-slate-500"
+                          }`}
+                        >
                           {t.portal_scope} • {t.message_count} msgs • {formatShortDate(t.updated_at)}
                         </div>
                       </div>
@@ -470,7 +556,9 @@ export default function PortalCopilot({
                         type="button"
                         onClick={(ev) => void handleDeleteThread(t.id, ev)}
                         title="Delete conversation"
-                        className="px-2 py-1 rounded text-[10px] font-bold text-rose-600 hover:bg-rose-50 dark:hover:bg-rose-950/40 cursor-pointer shrink-0"
+                        className={`px-2 py-1 rounded text-[10px] font-bold text-rose-500 cursor-pointer shrink-0 ${
+                          darkMode ? "hover:bg-rose-950/40" : "hover:bg-rose-50"
+                        }`}
                       >
                         Delete
                       </button>
@@ -481,132 +569,324 @@ export default function PortalCopilot({
             </div>
           )}
 
-          {/* Settings Bar */}
-          {showSettings && (
-            <div className="border-b border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-950/90 p-3 flex items-center justify-between gap-3 shrink-0">
-              <div>
-                <div className="text-xs font-bold text-slate-800 dark:text-slate-100">
-                  Message Sound
-                </div>
-                <div className="text-[11px] text-slate-500 dark:text-slate-400">
-                  Beep when AI replies
-                </div>
-              </div>
-              <button
-                type="button"
-                role="switch"
-                aria-checked={soundEnabled}
-                onClick={toggleSound}
-                className={`w-10 h-5.5 rounded-full p-0.5 transition cursor-pointer ${
-                  soundEnabled ? "bg-emerald-600" : "bg-slate-400"
+          {/* Focused Settings View */}
+          {activeView === "settings" && (
+            <div
+              className={`flex-1 min-h-0 overflow-y-auto p-4 flex flex-col gap-3 ${
+                darkMode ? "bg-slate-950 text-slate-100" : "bg-slate-50 text-slate-900"
+              }`}
+            >
+              <div
+                className={`flex items-center justify-between border-b pb-2.5 ${
+                  darkMode ? "border-slate-800" : "border-slate-200"
                 }`}
               >
                 <span
-                  className={`block w-4.5 h-4.5 rounded-full bg-white transition-transform ${
-                    soundEnabled ? "translate-x-[18px]" : "translate-x-0"
+                  className={`text-xs font-extrabold uppercase tracking-wider ${
+                    darkMode ? "text-slate-200" : "text-slate-700"
                   }`}
-                />
-              </button>
+                >
+                  Assistant Settings
+                </span>
+                <button
+                  type="button"
+                  onClick={() => setActiveView("chat")}
+                  className={`px-2.5 py-1 rounded-lg border text-[11px] font-bold hover:border-emerald-500 cursor-pointer ${
+                    darkMode
+                      ? "bg-slate-900 border-slate-700 text-slate-200"
+                      : "bg-white border-slate-200 text-slate-700"
+                  }`}
+                >
+                  Back to Chat
+                </button>
+              </div>
+              <div
+                className={`border rounded-2xl p-3.5 flex items-center justify-between gap-3 ${
+                  darkMode
+                    ? "bg-slate-900 border-slate-800"
+                    : "bg-white border-slate-200"
+                }`}
+              >
+                <div>
+                  <div
+                    className={`text-xs font-bold ${
+                      darkMode ? "text-slate-100" : "text-slate-800"
+                    }`}
+                  >
+                    Message Sound
+                  </div>
+                  <div
+                    className={`text-[11px] ${
+                      darkMode ? "text-slate-400" : "text-slate-500"
+                    }`}
+                  >
+                    Beep when AI replies
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  role="switch"
+                  aria-checked={soundEnabled}
+                  onClick={toggleSound}
+                  className={`w-10 h-5.5 rounded-full p-0.5 transition cursor-pointer ${
+                    soundEnabled ? "bg-emerald-600" : "bg-slate-400"
+                  }`}
+                >
+                  <span
+                    className={`block w-4.5 h-4.5 rounded-full bg-white transition-transform ${
+                      soundEnabled ? "translate-x-[18px]" : "translate-x-0"
+                    }`}
+                  />
+                </button>
+              </div>
+              <div
+                className={`border rounded-2xl p-3.5 flex items-center justify-between gap-3 ${
+                  darkMode
+                    ? "bg-slate-900 border-slate-800"
+                    : "bg-white border-slate-200"
+                }`}
+              >
+                <div>
+                  <div
+                    className={`text-xs font-bold ${
+                      darkMode ? "text-slate-100" : "text-slate-800"
+                    }`}
+                  >
+                    Dark Mode
+                  </div>
+                  <div
+                    className={`text-[11px] ${
+                      darkMode ? "text-slate-400" : "text-slate-500"
+                    }`}
+                  >
+                    Easy-on-the-eyes dark theme
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  role="switch"
+                  aria-checked={darkMode}
+                  onClick={toggleDarkMode}
+                  className={`w-10 h-5.5 rounded-full p-0.5 transition cursor-pointer ${
+                    darkMode ? "bg-emerald-600" : "bg-slate-400"
+                  }`}
+                >
+                  <span
+                    className={`block w-4.5 h-4.5 rounded-full bg-white transition-transform ${
+                      darkMode ? "translate-x-[18px]" : "translate-x-0"
+                    }`}
+                  />
+                </button>
+              </div>
+              <div className="mt-auto pt-2">
+                <button
+                  type="button"
+                  onClick={() => setActiveView("chat")}
+                  className="w-full py-2 rounded-xl bg-emerald-800 hover:bg-emerald-900 text-white text-xs font-bold cursor-pointer"
+                >
+                  Done
+                </button>
+              </div>
             </div>
           )}
 
-          {/* Messages */}
-          <div
-            ref={scrollRef}
-            className="flex-1 min-h-0 overflow-y-auto p-3.5 bg-slate-50 dark:bg-slate-950 space-y-3 text-xs leading-relaxed"
-          >
-            {loadingThread ? (
-              <div className="text-center text-slate-400 py-8">Loading conversation...</div>
-            ) : messages.length === 0 ? (
-              <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-3.5 shadow-xs space-y-2">
-                <div className="text-[11px] font-extrabold text-emerald-700 dark:text-emerald-300">
-                  {assistantName} • {tierLabel} Assistant
-                </div>
-                <p className="text-slate-700 dark:text-slate-200">
-                  Hi <strong>{displayName}</strong>! Ask me to explain any page or setting you have access to, or ask live questions about your WhatsFlow records and connected stores.
-                </p>
-                {!contextLoaded && (
-                  <p className="text-[11px] text-slate-400">Syncing your workspace access...</p>
-                )}
-              </div>
-            ) : (
-              messages.map((m) => (
-                <div
-                  key={m.id}
-                  className={`flex flex-col ${
-                    m.role === "user" ? "items-end" : "items-start"
-                  }`}
-                >
+          {/* Messages & Input (Hidden whenever History or Settings is focused) */}
+          {activeView === "chat" && (
+            <>
+              <div
+                ref={scrollRef}
+                className={`flex-1 min-h-0 overflow-y-auto p-3.5 space-y-3 text-xs leading-relaxed ${
+                  darkMode ? "bg-slate-950" : "bg-slate-50"
+                }`}
+              >
+                {loadingThread ? (
+                  <div className="text-center text-slate-400 py-8">Loading conversation...</div>
+                ) : messages.length === 0 ? (
                   <div
-                    className={`max-w-[88%] rounded-2xl px-3.5 py-2.5 shadow-xs ${
-                      m.role === "user"
-                        ? "bg-indigo-600 text-white rounded-br-sm"
-                        : "bg-white dark:bg-slate-900 text-slate-800 dark:text-slate-100 border border-slate-200 dark:border-slate-800 rounded-tl-sm"
+                    className={`border rounded-2xl p-3.5 shadow-xs space-y-2 ${
+                      darkMode
+                        ? "bg-slate-900 border-slate-800"
+                        : "bg-white border-slate-200"
                     }`}
                   >
-                    {renderFormattedText(m.content)}
-                    {m.role === "assistant" && (
-                      <div className="mt-2 pt-1.5 border-t border-slate-100 dark:border-slate-800 flex justify-end">
-                        <button
-                          type="button"
-                          onClick={() => handleCopyReply(m.id, m.content)}
-                          className="text-[10px] font-bold text-slate-500 hover:text-emerald-700 dark:hover:text-emerald-300 cursor-pointer"
-                        >
-                          {copiedId === m.id ? "Copied" : "Copy reply"}
-                        </button>
-                      </div>
+                    <div
+                      className={`text-[11px] font-extrabold ${
+                        darkMode ? "text-emerald-300" : "text-emerald-700"
+                      }`}
+                    >
+                      {assistantName} • {tierLabel} Assistant
+                    </div>
+                    <p className={darkMode ? "text-slate-200" : "text-slate-700"}>
+                      Hi <strong>{displayName}</strong>! Ask me to explain any page or setting you have access to, or ask live questions about your WhatsFlow records and connected stores.
+                    </p>
+                    {!contextLoaded && (
+                      <p className="text-[11px] text-slate-400">Syncing your workspace access...</p>
                     )}
                   </div>
-                </div>
-              ))
-            )}
+                ) : (
+                  messages.map((m) => (
+                    <div
+                      key={m.id}
+                      className={`flex flex-col ${
+                        m.role === "user" ? "items-end" : "items-start"
+                      }`}
+                    >
+                      <div
+                        className={`max-w-[88%] rounded-2xl px-3.5 py-2.5 shadow-xs ${
+                          m.role === "user"
+                            ? "bg-indigo-600 text-white rounded-br-sm"
+                            : darkMode
+                            ? "bg-slate-900 text-slate-100 border border-slate-800 rounded-tl-sm"
+                            : "bg-white text-slate-800 border border-slate-200 rounded-tl-sm"
+                        }`}
+                      >
+                        {renderFormattedText(m.content, darkMode)}
+                        {m.role === "assistant" && (
+                          <div
+                            className={`mt-2 pt-1.5 border-t flex justify-end ${
+                              darkMode ? "border-slate-800" : "border-slate-100"
+                            }`}
+                          >
+                            <button
+                              type="button"
+                              onClick={() => handleCopyReply(m.id, m.content)}
+                              className={`text-[10px] font-bold cursor-pointer ${
+                                darkMode
+                                  ? "text-slate-400 hover:text-emerald-300"
+                                  : "text-slate-500 hover:text-emerald-700"
+                              }`}
+                            >
+                              {copiedId === m.id ? "Copied" : "Copy reply"}
+                            </button>
+                          </div>
+                        )}
+                      </div>
+                    </div>
+                  ))
+                )}
 
-            {sending && (
-              <div className="inline-flex items-center gap-1.5 px-3.5 py-2.5 rounded-2xl rounded-tl-sm bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800">
-                <span className="w-1.5 h-1.5 rounded-full bg-emerald-600 animate-bounce" />
-                <span className="w-1.5 h-1.5 rounded-full bg-teal-600 animate-bounce [animation-delay:120ms]" />
-                <span className="w-1.5 h-1.5 rounded-full bg-indigo-600 animate-bounce [animation-delay:240ms]" />
-              </div>
-            )}
-
-            {!sending && activeSuggestions.length > 0 && (
-              <div className="flex flex-wrap gap-1.5 pt-1">
-                {activeSuggestions.slice(0, 3).map((q) => (
-                  <button
-                    key={q}
-                    type="button"
-                    onClick={() => void sendMessage(q)}
-                    className="text-[11px] font-semibold px-3 py-1.5 rounded-full bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:border-emerald-500 hover:text-emerald-700 dark:hover:text-emerald-300 cursor-pointer transition shadow-2xs text-left"
+                {sending && (
+                  <div
+                    className={`inline-flex items-center gap-1.5 px-3.5 py-2.5 rounded-2xl rounded-tl-sm border ${
+                      darkMode
+                        ? "bg-slate-900 border-slate-800"
+                        : "bg-white border-slate-200"
+                    }`}
                   >
-                    {q}
-                  </button>
-                ))}
-              </div>
-            )}
-          </div>
+                    <span className="w-1.5 h-1.5 rounded-full bg-emerald-600 animate-bounce" />
+                    <span className="w-1.5 h-1.5 rounded-full bg-teal-600 animate-bounce [animation-delay:120ms]" />
+                    <span className="w-1.5 h-1.5 rounded-full bg-indigo-600 animate-bounce [animation-delay:240ms]" />
+                  </div>
+                )}
 
-          {/* Input */}
-          <form
-            onSubmit={(e) => {
-              e.preventDefault();
-              void sendMessage(inputText);
-            }}
-            className="p-2.5 border-t border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 flex items-center gap-2 shrink-0"
-          >
-            <input
-              value={inputText}
-              onChange={(e) => setInputText(e.target.value)}
-              placeholder="Ask about this page, users, stores, or sales..."
-              className="flex-1 min-w-0 h-9 px-3 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-300 dark:border-slate-700 text-base sm:text-xs text-slate-900 dark:text-white outline-none focus:ring-2 focus:ring-emerald-500"
-            />
-            <button
-              type="submit"
-              disabled={sending || !inputText.trim()}
-              className="h-9 px-3.5 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-bold disabled:opacity-50 cursor-pointer shrink-0"
+                {!sending && activeSuggestions.length > 0 && (
+                  <div className="flex flex-wrap gap-1.5 pt-1">
+                    {activeSuggestions.slice(0, 3).map((q) => (
+                      <button
+                        key={q}
+                        type="button"
+                        onClick={() => void sendMessage(q)}
+                        className={`text-[11px] font-semibold px-3 py-1.5 rounded-full border cursor-pointer transition shadow-2xs text-left ${
+                          darkMode
+                            ? "bg-slate-900 border-slate-700 text-slate-200 hover:border-emerald-500 hover:text-emerald-300"
+                            : "bg-white border-slate-300 text-slate-700 hover:border-emerald-500 hover:text-emerald-700"
+                        }`}
+                      >
+                        {q}
+                      </button>
+                    ))}
+                  </div>
+                )}
+              </div>
+
+              {/* Input */}
+              <form
+                onSubmit={(e) => {
+                  e.preventDefault();
+                  void sendMessage(inputText);
+                }}
+                className={`p-2.5 border-t flex items-center gap-2 shrink-0 ${
+                  darkMode
+                    ? "border-slate-800 bg-slate-900"
+                    : "border-slate-200 bg-white"
+                }`}
+              >
+                <input
+                  value={inputText}
+                  onChange={(e) => setInputText(e.target.value)}
+                  placeholder="Ask about this page, users, stores, or sales..."
+                  className={`flex-1 min-w-0 h-9 px-3 rounded-xl border text-base sm:text-xs outline-none focus:ring-2 focus:ring-emerald-500 ${
+                    darkMode
+                      ? "bg-slate-800 border-slate-700 text-white placeholder:text-slate-400"
+                      : "bg-slate-50 border-slate-300 text-slate-900 placeholder:text-slate-400"
+                  }`}
+                />
+                <button
+                  type="submit"
+                  disabled={sending || !inputText.trim()}
+                  className="h-9 px-3.5 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-bold disabled:opacity-50 cursor-pointer shrink-0"
+                >
+                  Send
+                </button>
+              </form>
+            </>
+          )}
+
+          {/* New Chat Confirmation */}
+          {confirmNewOpen && (
+            <div
+              onClick={() => setConfirmNewOpen(false)}
+              className="absolute inset-0 z-20 bg-slate-900/50 backdrop-blur-[1px] flex items-center justify-center p-4"
             >
-              Send
-            </button>
-          </form>
+              <div
+                onClick={(ev) => ev.stopPropagation()}
+                className={`w-full max-w-[300px] border rounded-2xl p-4 shadow-2xl space-y-3 ${
+                  darkMode
+                    ? "bg-slate-900 border-slate-700 text-white"
+                    : "bg-white border-slate-200 text-slate-900"
+                }`}
+              >
+                <div className="space-y-1">
+                  <div
+                    className={`text-sm font-extrabold ${
+                      darkMode ? "text-white" : "text-slate-900"
+                    }`}
+                  >
+                    Do you want to start a new chat?
+                  </div>
+                  <p
+                    className={`text-xs ${
+                      darkMode ? "text-slate-400" : "text-slate-500"
+                    }`}
+                  >
+                    {activeThreadId || threads.length > 0
+                      ? "Your previous conversation stays saved in History."
+                      : "This clears the current messages and starts fresh."}
+                  </p>
+                </div>
+                <div className="flex items-center justify-end gap-2 pt-1">
+                  <button
+                    type="button"
+                    onClick={() => setConfirmNewOpen(false)}
+                    className={`px-3 py-1.5 rounded-xl border text-xs font-bold cursor-pointer ${
+                      darkMode
+                        ? "border-slate-700 bg-slate-800 text-slate-200 hover:bg-slate-700"
+                        : "border-slate-200 bg-white text-slate-700 hover:bg-slate-50"
+                    }`}
+                  >
+                    Cancel
+                  </button>
+                  <button
+                    type="button"
+                    onClick={startNewChat}
+                    className="px-3.5 py-1.5 rounded-xl bg-emerald-700 hover:bg-emerald-800 text-white text-xs font-bold cursor-pointer"
+                  >
+                    Yes, Start New
+                  </button>
+                </div>
+              </div>
+            </div>
+          )}
         </div>
       )}
 

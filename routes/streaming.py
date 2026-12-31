@@ -37,7 +37,7 @@ def make_verified_chat_stream_response(
     """Run an existing verified chat handler, stream status while tools run, then stream the sanitized answer via SSE."""
 
     async def _event_gen() -> AsyncGenerator[str, None]:
-        yield format_sse("status", {"text": "Thinking..."})
+        yield format_sse("status", {"phase": "working"})
         task = asyncio.create_task(coro_factory())
         sent_tool_hint = False
         try:
@@ -47,7 +47,7 @@ def make_verified_chat_stream_response(
                     break
                 if not sent_tool_hint:
                     sent_tool_hint = True
-                    yield format_sse("status", {"text": "Checking live workspace..."})
+                    yield format_sse("status", {"phase": "working"})
                 else:
                     yield ": keepalive\n\n"
 

@@ -356,7 +356,18 @@ export default function AdminAiMemoryCard({
               className="sr-only peer"
               checked={teachEnabled}
               disabled={togglingTeach}
-              onChange={(e) => void handleToggleWhatsappTeach(e.target.checked)}
+              onChange={(e) => {
+                const nextEnabled = e.target.checked;
+                setConfirmDialog({
+                  variant: nextEnabled ? "emerald" : "warning",
+                  title: nextEnabled ? "Enable WhatsApp AI Teaching?" : "Pause WhatsApp AI Teaching?",
+                  message: nextEnabled
+                    ? "Verified Super Admin & Developer numbers will be allowed to save/update AI memory rules via WhatsApp confirmation."
+                    : "Admins will not be able to update AI memory rules from WhatsApp until re-enabled (existing saved rules remain active).",
+                  confirmLabel: nextEnabled ? "Yes, Enable Teaching" : "Yes, Pause Teaching",
+                  onConfirm: async () => handleToggleWhatsappTeach(nextEnabled),
+                });
+              }}
             />
             <div className="w-10 h-5 bg-gray-300 dark:bg-slate-700 peer-focus:outline-none rounded-full peer peer-checked:bg-emerald-600 after:content-[''] after:absolute after:top-[2px] after:left-[2px] after:bg-white after:rounded-full after:h-4 after:w-4 after:transition-all peer-checked:after:translate-x-5" />
           </label>
@@ -743,11 +754,18 @@ export default function AdminAiMemoryCard({
       <ConfirmAlertModal
         dialog={confirmDialog}
         busy={confirmBusy}
-        onClose={() => setConfirmDialog(null)}
+        onClose={() => {
+          if (!confirmBusy) setConfirmDialog(null);
+        }}
         onConfirm={async () => {
-          if (!confirmDialog) return;
-          await confirmDialog.onConfirm();
-          setConfirmDialog(null);
+          if (!confirmDialog || confirmBusy) return;
+          setConfirmBusy(true);
+          try {
+            await confirmDialog.onConfirm();
+          } finally {
+            setConfirmBusy(false);
+            setConfirmDialog(null);
+          }
         }}
       />
 

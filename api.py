@@ -5408,14 +5408,7 @@ def serve_universal_widget_script(request: Request) -> Response:
       if (list.length <= 1) msgsEl.scrollTop = 0;
       else msgsEl.scrollTop = msgsEl.scrollHeight;
     } else if (scrollLastMode === 'replyTop' && lastNode) {
-      requestAnimationFrame(function() {
-        var targetTop = Math.max(0, lastNode.offsetTop - 8);
-        if (typeof msgsEl.scrollTo === 'function') {
-          msgsEl.scrollTo({ top: targetTop, behavior: 'smooth' });
-        } else {
-          msgsEl.scrollTop = targetTop;
-        }
-      });
+      msgsEl.scrollTop = Math.max(0, lastNode.offsetTop - 8);
     }
   }
 
@@ -5647,24 +5640,19 @@ def serve_universal_widget_script(request: Request) -> Response:
         var payloadObj = null;
         try { payloadObj = JSON.parse(dataLines.join('\n')); } catch (e) { return; }
         if (!payloadObj || typeof payloadObj !== 'object') return;
-        if (evName === 'status' && payloadObj.text && !streamBodyEl && mode === activeTabKey) {
-          var dotsEl = msgsEl.querySelector('.wf-typing-dots');
-          if (dotsEl) {
-            var stSpan = dotsEl.querySelector('.wf-stream-st');
-            if (!stSpan) {
-              stSpan = document.createElement('span');
-              stSpan.className = 'wf-stream-st wf-set-sub';
-              stSpan.style.cssText = 'font-size:11px;font-weight:600;color:#64748b;margin-left:5px;';
-              dotsEl.appendChild(stSpan);
-            }
-            stSpan.textContent = String(payloadObj.text);
-          }
+        if (evName === 'status') {
+          return;
         } else if (evName === 'delta' && payloadObj.delta) {
           streamText += String(payloadObj.delta);
           var el = ensureStreamBubble();
           if (el) {
             el.textContent = streamText;
-            msgsEl.scrollTop = msgsEl.scrollHeight;
+            var sbWrap = box.querySelector('#wf-stream-bubble');
+            if (sbWrap) {
+              var maxSc = Math.max(0, msgsEl.scrollHeight - msgsEl.clientHeight);
+              var topAnchor = Math.max(0, sbWrap.offsetTop - 8);
+              msgsEl.scrollTop = Math.min(topAnchor, maxSc);
+            }
           }
         } else if (evName === 'done') {
           sawDone = true;

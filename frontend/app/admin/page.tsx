@@ -4947,7 +4947,16 @@ export default function SuperAdminPage() {
               <button
                 type="button"
                 disabled={savingAdminPerms || !adminPermsDirty}
-                onClick={() => void handleSaveAdminPermissions()}
+                onClick={() => {
+                  setAdminConfirmNotes("");
+                  setAdminConfirm({
+                    title: "Save Super Admin Permissions?",
+                    message: "Apply updated capability toggles across Super Admin accounts?",
+                    confirmLabel: "Yes, Save Changes",
+                    tone: "amber",
+                    onConfirm: async () => handleSaveAdminPermissions(),
+                  });
+                }}
                 className="px-4 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-extrabold cursor-pointer disabled:opacity-50"
               >
                 <ButtonLoader busy={savingAdminPerms} busyText="Saving Changes..." idleText="Save Changes" />
@@ -4991,7 +5000,16 @@ export default function SuperAdminPage() {
                   <button
                     type="button"
                     disabled={savingSaasPlans || !saasPlans || !saasPlansDirty}
-                    onClick={() => void handleSaveSaasPlans()}
+                    onClick={() => {
+                      setAdminConfirmNotes("");
+                      setAdminConfirm({
+                        title: "Save All SaaS Plan Changes?",
+                        message: "Publish updated subscription plan pricing and feature gates across all workspaces?",
+                        confirmLabel: "Yes, Save All Plans",
+                        tone: "emerald",
+                        onConfirm: async () => handleSaveSaasPlans(),
+                      });
+                    }}
                     className="px-4 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-extrabold cursor-pointer disabled:opacity-50"
                   >
                     <ButtonLoader busy={savingSaasPlans} busyText="Saving Plans..." idleText="Save All Plans" />
@@ -5075,11 +5093,20 @@ export default function SuperAdminPage() {
                             <button
                               type="button"
                               onClick={() => {
-                                const allOn: Record<string, boolean> = {};
-                                for (const f of saasFeatureCatalog) allOn[f.key] = true;
-                                setSaasPlans((prev) =>
-                                  prev ? { ...prev, [activeTierKey]: { ...prev[activeTierKey], features: allOn } } : prev
-                                );
+                                setAdminConfirmNotes("");
+                                setAdminConfirm({
+                                  title: `Enable All Features for ${activePlan.name}?`,
+                                  message: `Turn ON all ${saasFeatureCatalog.length} platform features for ${activePlan.name} (${activeTierKey})? Click "Save All Plans" afterward to publish.`,
+                                  confirmLabel: "Yes, Enable All",
+                                  tone: "emerald",
+                                  onConfirm: async () => {
+                                    const allOn: Record<string, boolean> = {};
+                                    for (const f of saasFeatureCatalog) allOn[f.key] = true;
+                                    setSaasPlans((prev) =>
+                                      prev ? { ...prev, [activeTierKey]: { ...prev[activeTierKey], features: allOn } } : prev
+                                    );
+                                  },
+                                });
                               }}
                               className="px-2.5 py-1 rounded-lg bg-emerald-100 hover:bg-emerald-200 text-emerald-900 text-[11px] font-extrabold cursor-pointer"
                             >
@@ -5088,11 +5115,20 @@ export default function SuperAdminPage() {
                             <button
                               type="button"
                               onClick={() => {
-                                const allOff: Record<string, boolean> = {};
-                                for (const f of saasFeatureCatalog) allOff[f.key] = false;
-                                setSaasPlans((prev) =>
-                                  prev ? { ...prev, [activeTierKey]: { ...prev[activeTierKey], features: allOff } } : prev
-                                );
+                                setAdminConfirmNotes("");
+                                setAdminConfirm({
+                                  title: `Disable All Features for ${activePlan.name}?`,
+                                  message: `Turn OFF every feature on ${activePlan.name} (${activeTierKey})? Subscribers on this tier will lose gated tools once saved.`,
+                                  confirmLabel: "Yes, Disable All",
+                                  tone: "rose",
+                                  onConfirm: async () => {
+                                    const allOff: Record<string, boolean> = {};
+                                    for (const f of saasFeatureCatalog) allOff[f.key] = false;
+                                    setSaasPlans((prev) =>
+                                      prev ? { ...prev, [activeTierKey]: { ...prev[activeTierKey], features: allOff } } : prev
+                                    );
+                                  },
+                                });
                               }}
                               className="px-2.5 py-1 rounded-lg bg-rose-100 hover:bg-rose-200 text-rose-900 text-[11px] font-extrabold cursor-pointer"
                             >
@@ -5451,7 +5487,19 @@ export default function SuperAdminPage() {
                 <button
                   type="button"
                   disabled={savingRetention || retentionDays === savedRetentionDays}
-                  onClick={() => void handleSaveRetentionPolicy()}
+                  onClick={() => {
+                    setAdminConfirmNotes("");
+                    setAdminConfirm({
+                      title: retentionDays === 0 ? "Disable Auto-Cleanup?" : `Set Storage Retention to ${retentionDays} Days?`,
+                      message:
+                        retentionDays === 0
+                          ? "Soft-deleted logs and Cloudinary media will stay stored indefinitely until manually purged."
+                          : `Soft-deleted message logs and attached Cloudinary media older than ${retentionDays} days will be purged automatically.`,
+                      confirmLabel: "Yes, Save Retention",
+                      tone: "amber",
+                      onConfirm: async () => handleSaveRetentionPolicy(),
+                    });
+                  }}
                   className="px-4 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-extrabold cursor-pointer disabled:opacity-50"
                 >
                   <ButtonLoader busy={savingRetention} busyText="Saving..." idleText="Save Retention" />
@@ -5459,7 +5507,16 @@ export default function SuperAdminPage() {
                 <button
                   type="button"
                   disabled={runningRetentionCleanup}
-                  onClick={() => void handleRunRetentionNow()}
+                  onClick={() => {
+                    setAdminConfirmNotes("");
+                    setAdminConfirm({
+                      title: "Run Storage Cleanup Now?",
+                      message: `Permanently purge expired deleted logs${retentionDays > 0 ? ` older than ${retentionDays} days` : ""} and remove their Cloudinary media files? This cannot be undone.`,
+                      confirmLabel: "Yes, Run Cleanup",
+                      tone: "rose",
+                      onConfirm: async () => handleRunRetentionNow(),
+                    });
+                  }}
                   className="px-4 py-1.5 rounded-xl bg-indigo-50 dark:bg-indigo-950/40 border border-indigo-200 dark:border-indigo-800 text-indigo-700 dark:text-indigo-300 text-xs font-extrabold cursor-pointer disabled:opacity-50"
                 >
                   <ButtonLoader busy={runningRetentionCleanup} busyText="Cleaning..." idleText="Run Cleanup Now" />

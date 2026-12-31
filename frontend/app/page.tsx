@@ -2641,17 +2641,15 @@ export default function WhatsFlowDashboard() {
   function handleTogglePublicWidget() {
     if (!activeBiz || togglingWidget) return;
     const enable = !activeBiz.widget_key;
-    if (!enable) {
-      confirmAction({
-        title: "Disable Website Chat Widget?",
-        message: `Deactivate the embedded website chat widget for "${activeBiz.name}"? Visitors on your site will no longer see it.`,
-        confirmLabel: "Yes, Disable Widget",
-        variant: "warning",
-        onConfirm: () => executeTogglePublicWidget(false),
-      });
-      return;
-    }
-    void executeTogglePublicWidget(true);
+    confirmAction({
+      title: enable ? "Enable Website Chat Widget?" : "Disable Website Chat Widget?",
+      message: enable
+        ? `Activate the embeddable website chat widget for "${activeBiz.name}"? Anyone visiting pages with the embed script will be able to chat with the AI.`
+        : `Deactivate the embedded website chat widget for "${activeBiz.name}"? Visitors on your site will no longer see it.`,
+      confirmLabel: enable ? "Yes, Enable Widget" : "Yes, Disable Widget",
+      variant: enable ? "emerald" : "warning",
+      onConfirm: () => executeTogglePublicWidget(enable),
+    });
   }
 
   async function saveSettingsPatch(opts?: {
@@ -7639,9 +7637,18 @@ export default function WhatsFlowDashboard() {
                         {settingsEscalationEntries.length > 1 && (
                           <button
                             type="button"
-                            onClick={() =>
-                              setSettingsEscalationEntries((prev) => prev.filter((_, i) => i !== idx))
-                            }
+                            onClick={() => {
+                              const targetLabel = `${entry.dialCode || ""}${entry.local || ""}`.trim() || `Number #${idx + 1}`;
+                              confirmAction({
+                                title: "Remove Escalation Phone?",
+                                message: `Remove "${targetLabel}" from automated WhatsApp escalation alerts? (Remember to save settings afterward.)`,
+                                confirmLabel: "Yes, Remove",
+                                variant: "warning",
+                                onConfirm: () => {
+                                  setSettingsEscalationEntries((prev) => prev.filter((_, i) => i !== idx));
+                                },
+                              });
+                            }}
                             aria-label={`Remove escalation phone ${idx + 1}`}
                             className="px-2 py-2 rounded-xl text-xs font-bold text-rose-600 dark:text-rose-400 hover:bg-rose-50 dark:hover:bg-rose-950/40 border border-rose-200 dark:border-rose-500/30 cursor-pointer shrink-0"
                           >
@@ -7945,7 +7952,18 @@ export default function WhatsFlowDashboard() {
                         })()}
                         <button
                           type="button"
-                          onClick={() => setSettingsLiveSources((prev) => prev.filter((_, i) => i !== idx))}
+                          onClick={() => {
+                            const srcLabel = (src.name || src.url || `Source #${idx + 1}`).trim();
+                            confirmAction({
+                              title: `Remove Live Data Source "${srcLabel}"?`,
+                              message: "Remove this live API endpoint from your workspace configuration? The AI will stop querying it once saved.",
+                              confirmLabel: "Yes, Remove Source",
+                              variant: "danger",
+                              onConfirm: () => {
+                                setSettingsLiveSources((prev) => prev.filter((_, i) => i !== idx));
+                              },
+                            });
+                          }}
                           className="text-xs font-bold text-rose-600 dark:text-rose-400 hover:underline px-2 cursor-pointer"
                         >
                           Remove

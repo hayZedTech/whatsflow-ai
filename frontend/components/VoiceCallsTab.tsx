@@ -2,7 +2,7 @@
 
 import React, { useCallback, useEffect, useRef, useState } from "react";
 import { API_BASE, apiFetch } from "../lib/auth";
-import type { AlertVariant } from "./AlertSystem";
+import { ConfirmAlertModal, type AlertVariant, type ConfirmDialogOptions } from "./AlertSystem";
 import FileUploadDropzone from "./FileUploadDropzone";
 import { ButtonLoader, FormSkeleton } from "./Loaders";
 import PhoneInput from "./PhoneInput";
@@ -419,7 +419,8 @@ export default function VoiceCallsTab({
     }
   };
 
-  const [confirmOutboundDeleteId, setConfirmOutboundDeleteId] = useState<number | null>(null);
+  const [confirmDialog, setConfirmDialog] = useState<ConfirmDialogOptions | null>(null);
+  const [confirmBusy, setConfirmBusy] = useState(false);
 
   const handleDeleteOutbound = async (outboundId: number) => {
     if (deletingOutboundId === outboundId) return;
@@ -601,15 +602,14 @@ export default function VoiceCallsTab({
   );
 
   useEffect(() => {
-    if (!selectedCallDetail && confirmOutboundDeleteId === null) return;
+    if (!selectedCallDetail || confirmDialog) return;
     function onKey(e: KeyboardEvent) {
       if (e.key !== "Escape") return;
-      if (confirmOutboundDeleteId !== null) setConfirmOutboundDeleteId(null);
-      else if (selectedCallDetail) setSelectedCallDetail(null);
+      setSelectedCallDetail(null);
     }
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [selectedCallDetail, confirmOutboundDeleteId]);
+  }, [selectedCallDetail, confirmDialog]);
 
   useEffect(() => {
     return () => {
@@ -1725,7 +1725,15 @@ export default function VoiceCallsTab({
                       <button
                         type="button"
                         disabled={updatingApptId === appt.id}
-                        onClick={() => handleUpdateAppointmentStatus(appt.id, "cancelled")}
+                        onClick={() =>
+                          setConfirmDialog({
+                            variant: "danger",
+                            title: "Cancel Appointment?",
+                            message: `Mark appointment for ${appt.customer_name || appt.customer_phone} (${appt.appointment_date} at ${appt.appointment_time}) as cancelled?`,
+                            confirmLabel: "Yes, Cancel Appointment",
+                            onConfirm: async () => handleUpdateAppointmentStatus(appt.id, "cancelled"),
+                          })
+                        }
                         className="px-2.5 py-1 rounded-lg text-[11px] font-bold bg-rose-50 text-rose-700 dark:bg-rose-950/60 dark:text-rose-300 cursor-pointer disabled:opacity-50"
                       >
                         Cancel
@@ -1830,7 +1838,15 @@ export default function VoiceCallsTab({
                     <button
                       type="button"
                       disabled={runningOutboundId === ob.id}
-                      onClick={() => handleRunOutboundNow(ob.id)}
+                      onClick={() =>
+                        setConfirmDialog({
+                          variant: "warning",
+                          title: "Trigger Outbound Call Now?",
+                          message: `Place an immediate outbound AI voice call to ${ob.target_name || ob.target_phone} (${ob.target_phone})?`,
+                          confirmLabel: "Yes, Call Now",
+                          onConfirm: async () => handleRunOutboundNow(ob.id),
+                        })
+                      }
                       className="px-3 py-1 rounded-lg text-[11px] font-bold bg-indigo-600 text-white cursor-pointer disabled:opacity-50"
                     >
                       <ButtonLoader busy={runningOutboundId === ob.id} busyText="Calling..." idleText="Trigger Now" />
@@ -1838,7 +1854,15 @@ export default function VoiceCallsTab({
                     <button
                       type="button"
                       disabled={deletingOutboundId === ob.id}
-                      onClick={() => setConfirmOutboundDeleteId(ob.id)}
+                      onClick={() =>
+                        setConfirmDialog({
+                          variant: "danger",
+                          title: "Remove Scheduled Call?",
+                          message: `Are you sure you want to remove outbound queue item #${ob.id} (${ob.target_name || ob.target_phone})?`,
+                          confirmLabel: "Yes, Remove",
+                          onConfirm: async () => handleDeleteOutbound(ob.id),
+                        })
+                      }
                       className="px-2.5 py-1 rounded-lg text-[11px] font-bold bg-rose-50 text-rose-700 dark:bg-rose-950/60 dark:text-rose-300 cursor-pointer disabled:opacity-50"
                     >
                       <ButtonLoader busy={deletingOutboundId === ob.id} busyText="Removing..." idleText="Remove" />
@@ -2074,44 +2098,23 @@ export default function VoiceCallsTab({
           </div>
         </div>
       )}
-      {confirmOutboundDeleteId !== null && (
-        <div
-          className="fixed inset-0 z-[80] bg-slate-950/70 flex items-center justify-center p-4"
-          onClick={() => setConfirmOutboundDeleteId(null)}
-        >
-          <div
-            role="alertdialog"
-            aria-modal="true"
-            className="w-full max-w-sm max-h-[90vh] overflow-y-auto bg-white dark:bg-slate-900 rounded-2xl border border-gray-200 dark:border-slate-800 p-5 space-y-3 shadow-2xl"
-            onClick={(e) => e.stopPropagation()}
-          >
-            <h4 className="text-sm font-black text-gray-900 dark:text-white">Remove Scheduled Call?</h4>
-            <p className="text-xs text-gray-600 dark:text-slate-300">
-              Are you sure you want to remove outbound queue item #{confirmOutboundDeleteId}?
-            </p>
-            <div className="flex justify-end gap-2 pt-1">
-              <button
-                type="button"
-                onClick={() => setConfirmOutboundDeleteId(null)}
-                className="px-3 py-1.5 rounded-xl bg-gray-100 dark:bg-slate-800 text-xs font-bold cursor-pointer"
-              >
-                Cancel
-              </button>
-              <button
-                type="button"
-                onClick={async () => {
-                  const id = confirmOutboundDeleteId;
-                  setConfirmOutboundDeleteId(null);
-                  await handleDeleteOutbound(id);
-                }}
-                className="px-3.5 py-1.5 rounded-xl bg-rose-600 hover:bg-rose-700 text-white text-xs font-extrabold cursor-pointer"
-              >
-                Yes, Remove
-              </button>
-            </div>
-          </div>
-        </div>
-      )}
+      <ConfirmAlertModal
+        dialog={confirmDialog}
+        busy={confirmBusy}
+        onClose={() => {
+          if (!confirmBusy) setConfirmDialog(null);
+        }}
+        onConfirm={async () => {
+          if (!confirmDialog || confirmBusy) return;
+          setConfirmBusy(true);
+          try {
+            await confirmDialog.onConfirm();
+          } finally {
+            setConfirmBusy(false);
+            setConfirmDialog(null);
+          }
+        }}
+      />
       <ExportModal
         open={Boolean(exportDataset)}
         dataset={exportDataset}

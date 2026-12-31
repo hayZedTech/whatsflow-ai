@@ -53,6 +53,8 @@ from db import (
     resolve_effective_features_from_plan,
 )
 from payment_providers import create_voice_topup_link
+from routes.observability import router as observability_router
+from routes.streaming import make_verified_chat_stream_response
 from sales_agent import (
     SENSITIVE_CUSTOMER_TABLES,
     _load_platform_bot_policy,
@@ -184,6 +186,7 @@ app.add_middleware(
     allow_methods=["*"],
     allow_headers=["*"],
 )
+app.include_router(observability_router)
 
 
 class LiveApiSourceItem(BaseModel):
@@ -3579,6 +3582,48 @@ async def partner_widget_chat_reply(
     }
 
 
+@app.post("/api/v1/partners/{partner_slug}/widget/chat/stream", tags=["Partner Connectors"])
+async def partner_widget_chat_stream(
+    partner_slug: str,
+    payload: WidgetChatRequest,
+    request: Request,
+    background_tasks: BackgroundTasks = None,
+    x_partner_secret: Optional[str] = Header(default=None),
+    x_partner_session: Optional[str] = Header(default=None),
+):
+    """Stream Partner chat widget or Copilot responses over SSE with live status updates."""
+    return make_verified_chat_stream_response(
+        lambda: partner_widget_chat_reply(
+            partner_slug,
+            payload,
+            request,
+            background_tasks=background_tasks,
+            x_partner_secret=x_partner_secret,
+            x_partner_session=x_partner_session,
+        )
+    )
+
+
+@app.post("/api/v1/widget/chat/stream", tags=["Web Chat Widget"])
+async def widget_chat_stream(
+    payload: WidgetChatRequest,
+    request: Request,
+    background_tasks: BackgroundTasks = None,
+    x_partner_secret: Optional[str] = Header(default=None),
+    x_partner_session: Optional[str] = Header(default=None),
+):
+    """Stream public web chat widget responses over SSE cleanly."""
+    return make_verified_chat_stream_response(
+        lambda: widget_chat_reply(
+            payload,
+            request,
+            background_tasks=background_tasks,
+            x_partner_secret=x_partner_secret,
+            x_partner_session=x_partner_session,
+        )
+    )
+
+
 @app.get("/api/v1/widget/config", tags=["Web Chat Widget"])
 def get_public_widget_config(
     widget_key: Optional[str] = Query(default=None),
@@ -5445,18 +5490,7 @@ def serve_universal_widget_script(request: Request) -> Response:
       if (partnerSessionToken) reqHeaders['x-partner-session'] = partnerSessionToken;
     }
 
-    var ctrl = typeof AbortController !== 'undefined' ? new AbortController() : null;
-    var reqTimer = ctrl ? setTimeout(function() { try { ctrl.abort(); } catch (e) {} }, 30000) : null;
-
-    fetch(reqEndpoint, {
-      method: 'POST',
-      headers: reqHeaders,
-      body: JSON.stringify(bodyObj),
-      signal: ctrl ? ctrl.signal : undefined
-    }).then(function(r) {
-      return r.json().then(function(d) { return { ok: r.ok, status: r.status, data: d || {} }; }).catch(function() { return { ok: r.ok, status: r.status, data: {} }; });
-    }).then(function(pkg) {
-      if (reqTimer) clearTimeout(reqTimer);
+    function finalizeChatTurn(pkg, activeTabKey) {
       if (pkg.ok || (pkg.status && pkg.status < 500)) {
         browserOnline = true;
         serverReachable = true;
@@ -5491,9 +5525,11 @@ def serve_universal_widget_script(request: Request) -> Response:
         renderMessages('replyTop');
         refreshWaUi();
       }
-    }).catch(function() {
-      if (reqTimer) clearTimeout(reqTimer);
+    }
+    function handleChatNetErr() {
       sendingByTab[activeTabKey] = false;
+      var liveBubble = box.querySelector('#wf-stream-bubble');
+      if (liveBubble) liveBubble.remove();
       serverReachable = false;
       if (typeof navigator !== 'undefined' && navigator.onLine === false) browserOnline = false;
       syncOnlineStatus();
@@ -5513,6 +5549,167 @@ def serve_universal_widget_script(request: Request) -> Response:
         renderMessages('replyTop');
         refreshWaUi();
       }
+    }
+    function sendJsonFallback() {
+      var fCtrl = typeof AbortController !== 'undefined' ? new AbortController() : null;
+      var fTimer = fCtrl ? setTimeout(function() { try { fCtrl.abort(); } catch (e) {} }, 30000) : null;
+      fetch(reqEndpoint, {
+        method: 'POST',
+        headers: reqHeaders,
+        body: JSON.stringify(bodyObj),
+        signal: fCtrl ? fCtrl.signal : undefined
+      }).then(function(r) {
+        return r.json().then(function(d) { return { ok: r.ok, status: r.status, data: d || {} }; }).catch(function() { return { ok: r.ok, status: r.status, data: {} }; });
+      }).then(function(pkg) {
+        if (fTimer) clearTimeout(fTimer);
+        finalizeChatTurn(pkg, activeTabKey);
+      }).catch(function() {
+        if (fTimer) clearTimeout(fTimer);
+        handleChatNetErr();
+      });
+    }
+
+    var canStream = typeof ReadableStream !== 'undefined' && typeof TextDecoder !== 'undefined';
+    if (!canStream) {
+      sendJsonFallback();
+      return true;
+    }
+
+    var ctrl = typeof AbortController !== 'undefined' ? new AbortController() : null;
+    var reqTimer = ctrl ? setTimeout(function() { try { ctrl.abort(); } catch (e) {} }, 45000) : null;
+    var streamHeaders = Object.assign({}, reqHeaders, { 'Accept': 'text/event-stream' });
+
+    fetch(reqEndpoint + '/stream', {
+      method: 'POST',
+      headers: streamHeaders,
+      body: JSON.stringify(bodyObj),
+      signal: ctrl ? ctrl.signal : undefined
+    }).then(function(r) {
+      if (r.status === 404 || r.status === 405) {
+        if (reqTimer) clearTimeout(reqTimer);
+        sendJsonFallback();
+        return;
+      }
+      var ct = String((r.headers && r.headers.get && r.headers.get('content-type')) || '').toLowerCase();
+      if (ct.indexOf('text/event-stream') === -1 || !r.body || typeof r.body.getReader !== 'function') {
+        return r.json().then(function(d) {
+          if (reqTimer) clearTimeout(reqTimer);
+          finalizeChatTurn({ ok: r.ok, status: r.status, data: d || {} }, activeTabKey);
+        }).catch(function() {
+          if (reqTimer) clearTimeout(reqTimer);
+          finalizeChatTurn({ ok: r.ok, status: r.status, data: {} }, activeTabKey);
+        });
+      }
+      browserOnline = true;
+      serverReachable = true;
+      clearOfflineRetry();
+      syncOnlineStatus();
+      var reader = r.body.getReader();
+      var dec = new TextDecoder();
+      var buf = '';
+      var streamText = '';
+      var sawDone = false;
+      var streamBodyEl = null;
+
+      function ensureStreamBubble() {
+        if (streamBodyEl || mode !== activeTabKey) return streamBodyEl;
+        var typingEl = msgsEl.querySelector('.wf-typing-dots');
+        if (typingEl) typingEl.remove();
+        var wrapItem = document.createElement('div');
+        wrapItem.id = 'wf-stream-bubble';
+        wrapItem.style.cssText = 'display:flex;flex-direction:column;align-items:flex-start;';
+        var sRow = document.createElement('div');
+        sRow.style.cssText = 'display:flex;align-items:center;gap:7px;margin-bottom:5px;';
+        sRow.appendChild(makeBrandAvatar(24, false));
+        var nSpan = document.createElement('span');
+        nSpan.className = 'wf-bot-name';
+        nSpan.textContent = cfg.chatbox_display_name || (getBrandWord() + ' Desk');
+        nSpan.style.cssText = 'font-size:11.5px;font-weight:700;color:#0f172a;';
+        sRow.appendChild(nSpan);
+        wrapItem.appendChild(sRow);
+        var bDiv = document.createElement('div');
+        bDiv.className = 'wf-bot-msg';
+        bDiv.style.cssText = 'padding:10px 13px;border-radius:16px;max-width:86%;white-space:pre-wrap;line-height:1.5;font-size:13px;background:#fff;border:1px solid #e2e8f0;color:#1e293b;border-top-left-radius:4px;box-sizing:border-box;';
+        wrapItem.appendChild(bDiv);
+        msgsEl.appendChild(wrapItem);
+        streamBodyEl = bDiv;
+        return streamBodyEl;
+      }
+
+      function processFrame(rawFrame) {
+        var evName = 'message';
+        var dataLines = [];
+        rawFrame.split('\n').forEach(function(ln) {
+          if (ln.indexOf('event:') === 0) evName = ln.slice(6).trim();
+          else if (ln.indexOf('data:') === 0) dataLines.push(ln.slice(5).trim());
+        });
+        if (!dataLines.length) return;
+        var payloadObj = null;
+        try { payloadObj = JSON.parse(dataLines.join('\n')); } catch (e) { return; }
+        if (!payloadObj || typeof payloadObj !== 'object') return;
+        if (evName === 'status' && payloadObj.text && !streamBodyEl && mode === activeTabKey) {
+          var dotsEl = msgsEl.querySelector('.wf-typing-dots');
+          if (dotsEl) {
+            var stSpan = dotsEl.querySelector('.wf-stream-st');
+            if (!stSpan) {
+              stSpan = document.createElement('span');
+              stSpan.className = 'wf-stream-st wf-set-sub';
+              stSpan.style.cssText = 'font-size:11px;font-weight:600;color:#64748b;margin-left:5px;';
+              dotsEl.appendChild(stSpan);
+            }
+            stSpan.textContent = String(payloadObj.text);
+          }
+        } else if (evName === 'delta' && payloadObj.delta) {
+          streamText += String(payloadObj.delta);
+          var el = ensureStreamBubble();
+          if (el) {
+            el.textContent = streamText;
+            msgsEl.scrollTop = msgsEl.scrollHeight;
+          }
+        } else if (evName === 'done') {
+          sawDone = true;
+          if (reqTimer) clearTimeout(reqTimer);
+          var sb = box.querySelector('#wf-stream-bubble');
+          if (sb) sb.remove();
+          finalizeChatTurn({ ok: true, status: 200, data: payloadObj }, activeTabKey);
+        } else if (evName === 'error') {
+          sawDone = true;
+          if (reqTimer) clearTimeout(reqTimer);
+          var sbe = box.querySelector('#wf-stream-bubble');
+          if (sbe) sbe.remove();
+          finalizeChatTurn({ ok: false, status: payloadObj.status || 500, data: { detail: payloadObj.detail || '' } }, activeTabKey);
+        }
+      }
+
+      function pump() {
+        return reader.read().then(function(step) {
+          if (step && step.value) {
+            buf += dec.decode(step.value, { stream: !step.done }).replace(/\r\n/g, '\n');
+            var sepIdx;
+            while ((sepIdx = buf.indexOf('\n\n')) !== -1) {
+              var frame = buf.slice(0, sepIdx);
+              buf = buf.slice(sepIdx + 2);
+              if (frame.trim()) processFrame(frame);
+            }
+          }
+          if (step && step.done) {
+            if (buf.trim()) processFrame(buf);
+            if (!sawDone) {
+              if (reqTimer) clearTimeout(reqTimer);
+              var sbd = box.querySelector('#wf-stream-bubble');
+              if (sbd) sbd.remove();
+              if (streamText) finalizeChatTurn({ ok: true, status: 200, data: { reply: streamText } }, activeTabKey);
+              else handleChatNetErr();
+            }
+            return;
+          }
+          return pump();
+        });
+      }
+      return pump();
+    }).catch(function() {
+      if (reqTimer) clearTimeout(reqTimer);
+      handleChatNetErr();
     });
     return true;
   }
@@ -18383,6 +18580,15 @@ async def copilot_chat_reply(
         "tier_label": out.get("tier_label"),
         "created_at": reply_ts,
     }
+
+
+@app.post("/api/v1/copilot/chat/stream", tags=["Portal Copilot"], dependencies=[Depends(auth.require_owner)])
+async def copilot_chat_stream(
+    payload: CopilotChatRequest,
+    actor: dict = Depends(auth.get_auth_actor),
+):
+    """Stream signed-in WhatsFlow Copilot replies over SSE with live workspace progress."""
+    return make_verified_chat_stream_response(lambda: copilot_chat_reply(payload, actor))
 
 
 @app.post("/api/v1/copilot/upload", tags=["Portal Copilot"], dependencies=[Depends(auth.require_owner)])

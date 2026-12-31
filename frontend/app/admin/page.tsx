@@ -197,6 +197,60 @@ interface BotCatalogSource {
   source_url?: string | null;
 }
 
+interface AiObservabilitySummary {
+  total_requests: number;
+  error_count: number;
+  error_rate_pct: number;
+  avg_latency_ms: number;
+  p95_latency_ms: number;
+  prompt_tokens: number;
+  completion_tokens: number;
+  total_tokens: number;
+  estimated_cost_usd: number;
+}
+
+interface AiObservabilityChannel {
+  channel: string;
+  requests: number;
+  errors: number;
+  avg_latency_ms: number;
+  total_tokens: number;
+}
+
+interface AiObservabilityBusiness {
+  business_id: number | null;
+  workspace_name: string;
+  requests: number;
+  errors: number;
+  avg_latency_ms: number;
+  total_tokens: number;
+  estimated_cost_usd: number;
+}
+
+interface AiObservabilityTrace {
+  id: number;
+  business_id: number | null;
+  workspace_name: string;
+  channel: string;
+  mode: string;
+  actor_tier: string;
+  model_name: string;
+  latency_ms: number;
+  total_tokens: number;
+  tool_calls: string[];
+  status: string;
+  error_text: string;
+  created_at: string;
+}
+
+interface AiObservabilityPayload {
+  days: number;
+  summary: AiObservabilitySummary;
+  by_channel: AiObservabilityChannel[];
+  by_business: AiObservabilityBusiness[];
+  recent_traces: AiObservabilityTrace[];
+}
+
 export default function SuperAdminPage() {
   const [authMode, setAuthMode] = useState<"signin" | "bootstrap" | "passcode">("signin");
   const [authenticated, setAuthenticated] = useState(false);
@@ -433,6 +487,10 @@ export default function SuperAdminPage() {
   const [botPdfFile, setBotPdfFile] = useState<File | null>(null);
   const [importingBotUrl, setImportingBotUrl] = useState(false);
   const [uploadingBotPdf, setUploadingBotPdf] = useState(false);
+  const [aiObsDays, setAiObsDays] = useState<1 | 7 | 30>(7);
+  const [aiObs, setAiObs] = useState<AiObservabilityPayload | null>(null);
+  const [loadingAiObs, setLoadingAiObs] = useState(false);
+  const [pruningAiObs, setPruningAiObs] = useState(false);
 
   // Add Admin / Developer Login modal
   const [showAddUserModal, setShowAddUserModal] = useState(false);
@@ -728,6 +786,7 @@ export default function SuperAdminPage() {
       setCheckingAuth(false);
       // Fire each admin table fetch independently so completed sections unlock immediately
       void refreshSection(["users", "tenants", "partners", "help", "saas_plans"]);
+      void loadAiObservability(aiObsDays);
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : "Failed to load admin console");
     } finally {
@@ -1447,6 +1506,40 @@ export default function SuperAdminPage() {
       setErrorMsg(err instanceof Error ? err.message : "Remove failed.");
     } finally {
       setUploadingBotLogo(false);
+    }
+  }
+
+  async function loadAiObservability(daysVal: 1 | 7 | 30 = aiObsDays) {
+    setLoadingAiObs(true);
+    try {
+      const res = await apiFetch(`/api/v1/admin/ai-observability?days=${daysVal}&limit=25`);
+      if (res.ok) {
+        const d = await res.json();
+        if (d && d.summary) setAiObs(d);
+      }
+    } catch {
+      // non-fatal telemetry panel
+    } finally {
+      setLoadingAiObs(false);
+    }
+  }
+
+  async function handlePruneAiTraces(olderThanDays: number) {
+    setPruningAiObs(true);
+    setNotice("");
+    setErrorMsg("");
+    try {
+      const res = await apiFetch(`/api/v1/admin/ai-observability/prune?older_than_days=${olderThanDays}`, {
+        method: "DELETE",
+      });
+      const d = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(d.detail || "Failed pruning traces.");
+      setNotice(`Cleared ${d.deleted_count ?? 0} old AI telemetry trace(s) older than ${olderThanDays} days.`);
+      await loadAiObservability(aiObsDays);
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : "Failed pruning traces.");
+    } finally {
+      setPruningAiObs(false);
     }
   }
 
@@ -4621,6 +4714,143 @@ export default function SuperAdminPage() {
             initialTeachEnabled={whatsappAiTeachEnabled}
             defaultWorkspaceId={platformBot.id}
           />
+
+          <div className="bg-white dark:bg-slate-900 rounded-2xl border border-gray-200 dark:border-slate-800 p-4 sm:p-5 space-y-4">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div>
+                <h3 className="text-xs font-extrabold uppercase tracking-wide">AI Telemetry, Usage &amp; Error Traces</h3>
+                <p className="text-[11px] text-gray-500 dark:text-slate-400">
+                  Live Gemini latency, token usage, estimated API cost, tool calls, and errors across channels.
+                </p>
+              </div>
+              <div className="flex flex-wrap items-center gap-1.5">
+                {([1, 7, 30] as const).map((dOpt) => (
+                  <button
+                    key={dOpt}
+                    type="button"
+                    onClick={() => {
+                      setAiObsDays(dOpt);
+                      void loadAiObservability(dOpt);
+                    }}
+                    className={`px-2.5 py-1 rounded-lg text-[11px] font-bold cursor-pointer border ${
+                      aiObsDays === dOpt
+                        ? "bg-indigo-600 text-white border-indigo-600"
+                        : "bg-gray-50 dark:bg-slate-800 text-gray-700 dark:text-slate-200 border-gray-200 dark:border-slate-700"
+                    }`}
+                  >
+                    {dOpt === 1 ? "24h" : `${dOpt}d`}
+                  </button>
+                ))}
+                <button
+                  type="button"
+                  disabled={loadingAiObs}
+                  onClick={() => void loadAiObservability(aiObsDays)}
+                  className="px-2.5 py-1 rounded-lg text-[11px] font-bold border border-gray-200 dark:border-slate-700 bg-white dark:bg-slate-800 hover:border-indigo-400 cursor-pointer disabled:opacity-60"
+                >
+                  {loadingAiObs ? "Loading..." : "Refresh"}
+                </button>
+                <button
+                  type="button"
+                  disabled={pruningAiObs}
+                  onClick={() => {
+                    setAdminConfirmNotes("");
+                    setAdminConfirm({
+                      title: "Prune Old AI Traces?",
+                      message: "Delete AI telemetry traces older than 30 days? Recent metrics remain intact.",
+                      confirmLabel: "Yes, Prune",
+                      tone: "rose",
+                      onConfirm: async () => handlePruneAiTraces(30),
+                    });
+                  }}
+                  className="px-2.5 py-1 rounded-lg text-[11px] font-bold border border-rose-200 dark:border-rose-800 text-rose-700 dark:text-rose-300 bg-rose-50 dark:bg-rose-950/30 cursor-pointer disabled:opacity-60"
+                >
+                  {pruningAiObs ? "Pruning..." : "Prune > 30d"}
+                </button>
+              </div>
+            </div>
+
+            {aiObs ? (
+              <>
+                <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-2.5">
+                  {[
+                    { k: "AI Turns", v: aiObs.summary.total_requests.toLocaleString() },
+                    { k: "Avg Latency", v: `${aiObs.summary.avg_latency_ms} ms` },
+                    { k: "P95 Latency", v: `${aiObs.summary.p95_latency_ms} ms` },
+                    { k: "Total Tokens", v: aiObs.summary.total_tokens.toLocaleString() },
+                    { k: "Est. Cost", v: `$${aiObs.summary.estimated_cost_usd.toFixed(4)}` },
+                    { k: "Errors", v: `${aiObs.summary.error_count} (${aiObs.summary.error_rate_pct}%)` },
+                  ].map((m) => (
+                    <div key={m.k} className="rounded-xl border border-gray-200 dark:border-slate-700 bg-gray-50 dark:bg-slate-800/60 p-2.5">
+                      <div className="text-[10px] font-bold text-gray-500 dark:text-slate-400 uppercase">{m.k}</div>
+                      <div className="text-sm font-black mt-0.5">{m.v}</div>
+                    </div>
+                  ))}
+                </div>
+
+                {aiObs.by_channel.length > 0 && (
+                  <div className="flex flex-wrap gap-2">
+                    {aiObs.by_channel.map((ch) => (
+                      <div key={ch.channel} className="px-3 py-1.5 rounded-xl border border-gray-200 dark:border-slate-700 bg-gray-50 dark:bg-slate-800/60 text-[11px]">
+                        <span className="font-extrabold capitalize">{ch.channel.replace(/_/g, " ")}:</span>{" "}
+                        {ch.requests} turns · {ch.avg_latency_ms}ms avg · {ch.total_tokens.toLocaleString()} tok
+                        {ch.errors > 0 ? <span className="text-rose-600 dark:text-rose-400 font-bold"> · {ch.errors} err</span> : null}
+                      </div>
+                    ))}
+                  </div>
+                )}
+
+                {aiObs.by_business.length > 0 && (
+                  <div className="space-y-1.5">
+                    <div className="text-[11px] font-extrabold text-gray-600 dark:text-slate-300">Top Workspaces by Usage</div>
+                    <div className="grid sm:grid-cols-2 lg:grid-cols-3 gap-2">
+                      {aiObs.by_business.slice(0, 6).map((b, i) => (
+                        <div key={`${b.workspace_name}-${i}`} className="rounded-xl border border-gray-200 dark:border-slate-700 bg-gray-50/70 dark:bg-slate-800/40 px-3 py-2 text-[11px] flex items-center justify-between gap-2">
+                          <span className="font-bold truncate">{b.workspace_name}</span>
+                          <span className="text-gray-600 dark:text-slate-300 shrink-0">
+                            {b.requests} req · {b.total_tokens.toLocaleString()} tok · ${b.estimated_cost_usd.toFixed(4)}
+                          </span>
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                )}
+
+                {aiObs.recent_traces.length > 0 && (
+                  <div className="space-y-1.5">
+                    <div className="text-[11px] font-extrabold text-gray-600 dark:text-slate-300">Recent AI Traces</div>
+                    <div className="max-h-56 overflow-y-auto divide-y divide-gray-200 dark:divide-slate-800 rounded-xl border border-gray-200 dark:border-slate-700">
+                      {aiObs.recent_traces.slice(0, 15).map((tr) => (
+                        <div key={tr.id} className="px-3 py-2 text-[11px] flex flex-wrap items-center justify-between gap-2 bg-white dark:bg-slate-900">
+                          <div className="min-w-0 flex-1">
+                            <span className={`inline-block px-1.5 py-0.5 rounded font-bold mr-1.5 ${tr.status === "error" ? "bg-rose-100 text-rose-700 dark:bg-rose-950/60 dark:text-rose-300" : "bg-emerald-100 text-emerald-800 dark:bg-emerald-950/60 dark:text-emerald-300"}`}>
+                              {tr.status.toUpperCase()}
+                            </span>
+                            <span className="font-bold">{tr.workspace_name}</span>
+                            <span className="text-gray-500 dark:text-slate-400"> · {tr.channel} ({tr.mode}) · {tr.model_name}</span>
+                            {tr.tool_calls && tr.tool_calls.length > 0 && (
+                              <div className="text-[10px] text-indigo-600 dark:text-indigo-300 mt-0.5 truncate">
+                                Tools: {tr.tool_calls.join(", ")}
+                              </div>
+                            )}
+                            {tr.error_text && (
+                              <div className="text-[10px] text-rose-600 dark:text-rose-400 mt-0.5 truncate">{tr.error_text}</div>
+                            )}
+                          </div>
+                          <div className="text-right shrink-0 text-[10.5px] text-gray-500 dark:text-slate-400">
+                            <div>{tr.latency_ms} ms · {tr.total_tokens} tok</div>
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                )}
+              </>
+            ) : (
+              <p className="text-xs text-gray-500 dark:text-slate-400">
+                {loadingAiObs ? "Loading AI telemetry..." : "No AI trace records logged yet for this window."}
+              </p>
+            )}
+          </div>
           </div>
         )}
 

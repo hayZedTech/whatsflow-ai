@@ -9,3 +9,4 @@ python-multipart
 httpx
 pytest
 edge-tts>=7.0.0
+alembic>=1.14.0

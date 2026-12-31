@@ -971,6 +971,7 @@ def _run_schema_ddl(conn) -> None:
             "CREATE INDEX IF NOT EXISTS idx_wf_staff_phone ON whatsflow_staff (phone) WHERE phone <> ''",
             "CREATE INDEX IF NOT EXISTS idx_wf_escalations_biz_resolved ON whatsflow_escalations (business_id, resolved, created_at DESC)",
             "CREATE INDEX IF NOT EXISTS idx_wf_catalog_biz_file ON whatsflow_catalog_chunks (business_id, filename)",
+            "CREATE INDEX IF NOT EXISTS idx_wf_catalog_fts ON whatsflow_catalog_chunks USING GIN (to_tsvector('english', content))",
             "CREATE INDEX IF NOT EXISTS idx_wf_setup_req_biz_status ON whatsflow_setup_requests (business_id, status)",
             "CREATE INDEX IF NOT EXISTS idx_wf_setup_req_partner ON whatsflow_setup_requests (LOWER(COALESCE(partner_slug, '')))",
             "CREATE INDEX IF NOT EXISTS idx_wf_voice_calls_biz_started ON whatsflow_voice_calls (business_id, started_at DESC)",
@@ -1211,9 +1212,36 @@ def _run_schema_ddl(conn) -> None:
             )
             """
         )
+        cur.execute(
+            """
+            CREATE TABLE IF NOT EXISTS whatsflow_ai_traces (
+                id SERIAL PRIMARY KEY,
+                business_id INTEGER DEFAULT NULL,
+                partner_slug TEXT NOT NULL DEFAULT '',
+                channel TEXT NOT NULL DEFAULT 'widget',
+                mode TEXT NOT NULL DEFAULT 'public',
+                actor_tier TEXT NOT NULL DEFAULT 'customer',
+                model_name TEXT NOT NULL DEFAULT '',
+                latency_ms INTEGER NOT NULL DEFAULT 0,
+                prompt_tokens INTEGER NOT NULL DEFAULT 0,
+                completion_tokens INTEGER NOT NULL DEFAULT 0,
+                total_tokens INTEGER NOT NULL DEFAULT 0,
+                tool_calls_json JSONB NOT NULL DEFAULT '[]'::jsonb,
+                status TEXT NOT NULL DEFAULT 'ok',
+                error_text TEXT NOT NULL DEFAULT '',
+                created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+            )
+            """
+        )
+        cur.execute(
+            "CREATE INDEX IF NOT EXISTS idx_wf_ai_traces_created ON whatsflow_ai_traces (created_at DESC, id DESC)"
+        )
+        cur.execute(
+            "CREATE INDEX IF NOT EXISTS idx_wf_ai_traces_biz_created ON whatsflow_ai_traces (business_id, created_at DESC)"
+        )
 
 
-CURRENT_SCHEMA_VERSION = "2026_12_31_c"
+CURRENT_SCHEMA_VERSION = "2026_12_31_d"
 
 
 def ensure_schema_updates() -> None:

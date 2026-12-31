@@ -23,6 +23,7 @@ _ORIG_HTTPX_GET = httpx.get
 _ORIG_HTTPX_POST = httpx.post
 import psycopg2
 from pypdf import PdfReader
+import observability
 from catalog_rag import (
     _validate_public_http_url,
     format_ai_memory_rules_prompt,
@@ -4138,6 +4139,109 @@ def _is_transient_ai_error(exc: Exception) -> bool:
     )
 
 
+def _generate_with_retry_and_trace(
+    candidate_models: list[str],
+    contents: object,
+    *,
+    system_instruction: str,
+    tools: list | None = None,
+    temperature: float = 0.2,
+    attempts_per_model: int = 1,
+    business_id: int | None = None,
+    partner_slug: str = "",
+    channel: str = "widget",
+    mode: str = "public",
+    actor_tier: str = "customer",
+    raise_busy_on_exhaust: bool = False,
+) -> object:
+    """Execute Gemini generate_content with model fallback retries and non-blocking observability tracing."""
+    t_start = time.perf_counter()
+    last_err: Exception | None = None
+    last_model = candidate_models[0] if candidate_models else GEN_MODEL
+    for idx, model_name in enumerate(candidate_models):
+        last_model = model_name
+        for attempt in range(max(1, attempts_per_model)):
+            try:
+                cfg_kwargs: dict = {"system_instruction": system_instruction, "temperature": temperature}
+                if tools:
+                    cfg_kwargs["tools"] = tools
+                response = client.models.generate_content(
+                    model=model_name,
+                    contents=contents,
+                    config=types.GenerateContentConfig(**cfg_kwargs),
+                )
+                elapsed_ms = int(round((time.perf_counter() - t_start) * 1000))
+                telem = observability.extract_gemini_telemetry(response)
+                observability.record_ai_trace(
+                    business_id=business_id,
+                    partner_slug=partner_slug,
+                    channel=channel,
+                    mode=mode,
+                    actor_tier=actor_tier,
+                    model_name=model_name,
+                    latency_ms=elapsed_ms,
+                    prompt_tokens=telem["prompt_tokens"],
+                    completion_tokens=telem["completion_tokens"],
+                    total_tokens=telem["total_tokens"],
+                    tool_calls=telem["tool_calls"],
+                    status="ok",
+                )
+                return response
+            except Exception as exc:
+                last_err = exc
+                if not _is_transient_ai_error(exc):
+                    elapsed_ms = int(round((time.perf_counter() - t_start) * 1000))
+                    observability.record_ai_trace(
+                        business_id=business_id,
+                        partner_slug=partner_slug,
+                        channel=channel,
+                        mode=mode,
+                        actor_tier=actor_tier,
+                        model_name=model_name,
+                        latency_ms=elapsed_ms,
+                        status="error",
+                        error_text=f"{type(exc).__name__}: {exc}",
+                    )
+                    raise
+                if attempts_per_model > 1:
+                    if idx == 0 and attempt == 0:
+                        time.sleep(0.6)
+                        continue
+                    break
+                if idx == len(candidate_models) - 1:
+                    elapsed_ms = int(round((time.perf_counter() - t_start) * 1000))
+                    observability.record_ai_trace(
+                        business_id=business_id,
+                        partner_slug=partner_slug,
+                        channel=channel,
+                        mode=mode,
+                        actor_tier=actor_tier,
+                        model_name=model_name,
+                        latency_ms=elapsed_ms,
+                        status="error",
+                        error_text=f"{type(exc).__name__}: {exc}",
+                    )
+                    raise
+                time.sleep(0.5)
+    elapsed_ms = int(round((time.perf_counter() - t_start) * 1000))
+    observability.record_ai_trace(
+        business_id=business_id,
+        partner_slug=partner_slug,
+        channel=channel,
+        mode=mode,
+        actor_tier=actor_tier,
+        model_name=last_model,
+        latency_ms=elapsed_ms,
+        status="error",
+        error_text=f"{type(last_err).__name__}: {last_err}" if last_err else "Exhausted model fallbacks",
+    )
+    if raise_busy_on_exhaust:
+        raise RuntimeError(
+            "AI engine is temporarily busy right now. Please try sending your message again in a few seconds."
+        ) from last_err
+    raise RuntimeError("AI assistant is temporarily busy right now.") from last_err
+
+
 def _clean_asr_transcript(raw_text: str) -> str:
     """Trim transcript text and collapse 3+ consecutive repeated-word hallucinations."""
     txt = (raw_text or "").strip()
@@ -6569,36 +6673,20 @@ def handle_whatsapp_message(
         if m and m not in candidate_models:
             candidate_models.append(m)
 
-    response = None
-    last_err: Exception | None = None
-    for idx, model_name in enumerate(candidate_models):
-        for attempt in range(2):
-            try:
-                response = client.models.generate_content(
-                    model=model_name,
-                    contents=prompt,
-                    config=types.GenerateContentConfig(
-                        system_instruction=system_instruction,
-                        tools=active_tools,
-                        temperature=0.1,
-                    ),
-                )
-                break
-            except Exception as exc:
-                last_err = exc
-                if not _is_transient_ai_error(exc):
-                    raise
-                if idx == 0 and attempt == 0:
-                    time.sleep(0.6)
-                    continue
-                break
-        if response is not None:
-            break
-
-    if response is None:
-        raise RuntimeError(
-            "AI engine is temporarily busy right now. Please try sending your message again in a few seconds."
-        ) from last_err
+    response = _generate_with_retry_and_trace(
+        candidate_models,
+        prompt,
+        system_instruction=system_instruction,
+        tools=active_tools,
+        temperature=0.1,
+        attempts_per_model=2,
+        business_id=business_id,
+        partner_slug=business.get("partner_slug") or "",
+        channel="whatsapp",
+        mode="voice" if is_voice_channel else "text",
+        actor_tier=(staff_member.get("role") if isinstance(staff_member, dict) else "customer") or "customer",
+        raise_busy_on_exhaust=True,
+    )
 
     reply_text = (response.text or "").strip() or "Thank you! A team member will follow up with you shortly."
     reply_text = re.sub(r"\s*[—–]\s*", ", ", reply_text)
@@ -6835,36 +6923,18 @@ def handle_demo_whatsapp_message(
         if m and m not in candidate_models:
             candidate_models.append(m)
 
-    response = None
-    last_err: Exception | None = None
-    for idx, model_name in enumerate(candidate_models):
-        for attempt in range(2):
-            try:
-                response = client.models.generate_content(
-                    model=model_name,
-                    contents=prompt,
-                    config=types.GenerateContentConfig(
-                        system_instruction=system_instruction,
-                        tools=[create_demo_order],
-                        temperature=0.1,
-                    ),
-                )
-                break
-            except Exception as exc:
-                last_err = exc
-                if not _is_transient_ai_error(exc):
-                    raise
-                if idx == 0 and attempt == 0:
-                    time.sleep(0.6)
-                    continue
-                break
-        if response is not None:
-            break
-
-    if response is None:
-        raise RuntimeError(
-            "AI engine is temporarily busy right now. Please try again in a few seconds."
-        ) from last_err
+    response = _generate_with_retry_and_trace(
+        candidate_models,
+        prompt,
+        system_instruction=system_instruction,
+        tools=[create_demo_order],
+        temperature=0.1,
+        attempts_per_model=2,
+        channel="demo",
+        mode="sandbox",
+        actor_tier="visitor",
+        raise_busy_on_exhaust=True,
+    )
 
     return {
         "reply": (response.text or "").strip() or "Thanks for reaching out to UrbanTech Store! How can I help today?",
@@ -7545,28 +7615,18 @@ def handle_widget_chat(
         gen_contents = [prompt, types.Part.from_bytes(data=visual_bytes, mime_type=clean_vis_mime)]
 
     candidate_models = [m for m in dict.fromkeys([GEN_MODEL, *FALLBACK_MODELS]) if m]
-    response = None
-    last_err: Exception | None = None
-    for idx, model_name in enumerate(candidate_models):
-        try:
-            response = client.models.generate_content(
-                model=model_name,
-                contents=gen_contents,
-                config=types.GenerateContentConfig(
-                    system_instruction=system_instruction,
-                    tools=tools or None,
-                    temperature=0.2,
-                ),
-            )
-            break
-        except Exception as exc:
-            last_err = exc
-            if not _is_transient_ai_error(exc) or idx == len(candidate_models) - 1:
-                raise
-            time.sleep(0.5)
-
-    if response is None:
-        raise RuntimeError("AI assistant is temporarily busy right now.") from last_err
+    response = _generate_with_retry_and_trace(
+        candidate_models,
+        gen_contents,
+        system_instruction=system_instruction,
+        tools=tools or None,
+        temperature=0.2,
+        business_id=business_id,
+        partner_slug=business.get("partner_slug") or "",
+        channel="widget",
+        mode="directory" if explorer_mode else ("platform" if business.get("is_platform_bot") else "store"),
+        actor_tier=caller_role or "customer",
+    )
 
     raw_reply = (response.text or "").strip() or resolved_widget_welcome
     raw_reply = re.sub(r"\s*[—–]\s*", ", ", raw_reply)
@@ -7947,27 +8007,17 @@ def handle_global_whatsapp_message(
     gen_contents: object = prompt
 
     candidate_models = [m for m in dict.fromkeys([GEN_MODEL, *FALLBACK_MODELS]) if m]
-    response = None
-    last_err: Exception | None = None
-    for idx, model_name in enumerate(candidate_models):
-        try:
-            response = client.models.generate_content(
-                model=model_name,
-                contents=gen_contents,
-                config=types.GenerateContentConfig(
-                    system_instruction=system_instruction,
-                    tools=global_tools,
-                    temperature=0.2,
-                ),
-            )
-            break
-        except Exception as exc:
-            last_err = exc
-            if not _is_transient_ai_error(exc) or idx == len(candidate_models) - 1:
-                raise
-            time.sleep(0.5)
-    if response is None:
-        raise RuntimeError("AI assistant is temporarily busy right now.") from last_err
+    response = _generate_with_retry_and_trace(
+        candidate_models,
+        gen_contents,
+        system_instruction=system_instruction,
+        tools=global_tools,
+        temperature=0.2,
+        business_id=primary_biz_id,
+        channel="global_whatsapp",
+        mode="global",
+        actor_tier="owner" if hats else "guest",
+    )
 
     reply_text = (response.text or "").strip() or build_multi_hat_picker_message(hats)
     reply_text = re.sub(r"\s*[—–]\s*", ", ", reply_text)
@@ -8924,27 +8974,18 @@ def handle_portal_copilot_chat(
         else prompt
     )
     candidate_models = [m for m in dict.fromkeys([GEN_MODEL, *FALLBACK_MODELS]) if m]
-    response = None
-    last_err: Exception | None = None
-    for idx, model_name in enumerate(candidate_models):
-        try:
-            response = client.models.generate_content(
-                model=model_name,
-                contents=req_contents,
-                config=types.GenerateContentConfig(
-                    system_instruction=system_instruction,
-                    tools=copilot_tools,
-                    temperature=0.2,
-                ),
-            )
-            break
-        except Exception as exc:
-            last_err = exc
-            if not _is_transient_ai_error(exc) or idx == len(candidate_models) - 1:
-                raise
-            time.sleep(0.5)
-    if response is None:
-        raise RuntimeError("WhatsFlow Assistant is temporarily busy. Please try again.") from last_err
+    response = _generate_with_retry_and_trace(
+        candidate_models,
+        req_contents,
+        system_instruction=system_instruction,
+        tools=copilot_tools,
+        temperature=0.2,
+        business_id=int(selected_business_id or 0) or None,
+        partner_slug=selected_partner_slug or "",
+        channel="copilot",
+        mode=clean_portal,
+        actor_tier=tier,
+    )
 
     raw_reply = (response.text or "").strip() or "I am ready to help you navigate or check live records in your workspace."
     raw_reply = re.sub(r"\s*[—–]\s*", ", ", raw_reply)
@@ -9459,27 +9500,18 @@ def handle_partner_app_copilot_chat(
         else prompt
     )
     candidate_models = [m for m in dict.fromkeys([GEN_MODEL, *FALLBACK_MODELS]) if m]
-    response = None
-    last_err: Exception | None = None
-    for idx, model_name in enumerate(candidate_models):
-        try:
-            response = client.models.generate_content(
-                model=model_name,
-                contents=partner_contents,
-                config=types.GenerateContentConfig(
-                    system_instruction=system_instruction,
-                    tools=partner_tools,
-                    temperature=0.2,
-                ),
-            )
-            break
-        except Exception as exc:
-            last_err = exc
-            if not _is_transient_ai_error(exc) or idx == len(candidate_models) - 1:
-                raise
-            time.sleep(0.5)
-    if response is None:
-        raise RuntimeError("Assistant is temporarily busy. Please try again.") from last_err
+    response = _generate_with_retry_and_trace(
+        candidate_models,
+        partner_contents,
+        system_instruction=system_instruction,
+        tools=partner_tools,
+        temperature=0.2,
+        business_id=platform_biz_id,
+        partner_slug=clean_slug,
+        channel="partner_copilot",
+        mode=str(claims.get("plan_tier") or "active"),
+        actor_tier=str(claims.get("role_key") or role_label),
+    )
 
     raw_reply = (response.text or "").strip() or f"Ask me how to use this page or anything available for your {role_label} role."
     raw_reply = re.sub(r"\s*[—–]\s*", ", ", raw_reply)

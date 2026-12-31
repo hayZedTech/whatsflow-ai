@@ -8654,6 +8654,106 @@ def test_unified_widget_portal_branding_media_and_wa_handoff():
     assert "[File: guide.txt]" in sent_prompt and "Check section 1" in sent_prompt and "[Voice Note]: Summarize this file and explain" in sent_prompt
 
 
+def test_ai_observability_traces_admin_endpoints_and_sse_streaming():
+    """Verify AI telemetry tracing, Super Admin observability endpoints, SSE streaming, GIN FTS schema, and evals module."""
+    import auth as auth_mod
+    import observability as obs
+    import sales_agent as sa
+
+    # 1. Telemetry helper extracts token metadata & AFC tool names safely
+    fake_part_fc = type("P", (), {"function_call": type("FC", (), {"name": "list_my_stores_and_branches"})()})()
+    fake_hist = [type("H", (), {"parts": [fake_part_fc]})()]
+    fake_usage = type("U", (), {"prompt_token_count": 320, "candidates_token_count": 85, "total_token_count": 405})()
+    fake_resp = type("R", (), {"usage_metadata": fake_usage, "automatic_function_calling_history": fake_hist, "text": "Done"})()
+
+    telem = obs.extract_gemini_telemetry(fake_resp)
+    assert telem == {
+        "prompt_tokens": 320,
+        "completion_tokens": 85,
+        "total_tokens": 405,
+        "tool_calls": ["list_my_stores_and_branches"],
+    }
+    assert obs.estimate_gemini_cost_usd("gemini-3.5-flash-lite", 1_000_000, 1_000_000) == 0.5
+
+    # 2. _generate_with_retry_and_trace invokes generate_content and logs trace
+    recorded = []
+    with patch.object(sa.client.models, "generate_content", return_value=fake_resp), \
+         patch("observability.record_ai_trace", side_effect=lambda **kw: recorded.append(kw) or True):
+        out_r = sa._generate_with_retry_and_trace(
+            ["gemini-3.5-flash-lite"],
+            "Hello",
+            system_instruction="Sys",
+            business_id=26,
+            partner_slug="qidvent",
+            channel="widget",
+            mode="platform",
+            actor_tier="customer",
+        )
+    assert out_r is fake_resp
+    assert len(recorded) == 1
+    assert recorded[0]["status"] == "ok"
+    assert recorded[0]["total_tokens"] == 405
+    assert recorded[0]["tool_calls"] == ["list_my_stores_and_branches"]
+
+    # 3. Super Admin auth guard & summary/prune endpoints
+    owner_tok = auth_mod.create_user_token(7, "owner@store.test", "store_owner", "Store Owner")
+    super_tok = auth_mod.create_user_token(1, "admin@whatsflow.test", "super_admin", "Super Admin")
+    assert client.get("/api/v1/admin/ai-observability", headers={"Authorization": f"Bearer {owner_tok}"}).status_code == 403
+
+    mock_summary = {
+        "ok": True,
+        "days": 7,
+        "summary": {"total_requests": 12, "error_count": 1, "error_rate_pct": 8.33, "avg_latency_ms": 420, "p95_latency_ms": 910, "prompt_tokens": 3000, "completion_tokens": 800, "total_tokens": 3800, "estimated_cost_usd": 0.0011},
+        "by_channel": [{"channel": "widget", "requests": 12, "errors": 1, "avg_latency_ms": 420, "total_tokens": 3800}],
+        "by_business": [],
+        "recent_traces": [],
+    }
+    with patch("routes.observability.fetch_ai_observability_summary", return_value=mock_summary):
+        obs_res = client.get("/api/v1/admin/ai-observability?days=7", headers={"Authorization": f"Bearer {super_tok}"})
+    assert obs_res.status_code == 200 and obs_res.json()["summary"]["total_requests"] == 12
+
+    with patch("routes.observability.prune_ai_traces", return_value=5):
+        pr_res = client.delete("/api/v1/admin/ai-observability/prune?older_than_days=30", headers={"Authorization": f"Bearer {super_tok}"})
+    assert pr_res.status_code == 200 and pr_res.json()["deleted_count"] == 5
+
+    # 4. SSE streaming endpoints emit status -> delta -> done frames and widget.js handles /stream + fallback
+    with patch("api.widget_chat_reply", return_value={"reply": "Streaming works cleanly on WhatsFlow.", "suggestions": ["Compare plans"], "whatsapp_number": None}):
+        s_res = client.post(
+            "/api/v1/widget/chat/stream",
+            json={"message": "How does streaming work?", "history": [], "mode": "platform"},
+        )
+    assert s_res.status_code == 200
+    assert s_res.headers["content-type"].startswith("text/event-stream")
+    assert "event: status" in s_res.text
+    assert "event: delta" in s_res.text
+    assert "event: done" in s_res.text
+    assert "Streaming works cleanly on WhatsFlow." in s_res.text
+
+    js = client.get("/embed/widget.js").text
+    assert "reqEndpoint + '/stream'" in js
+    assert "function sendJsonFallback()" in js
+
+    # 5. GIN FTS index exists in db.py and evals.py exposes golden eval cases
+    db_src = open("db.py", encoding="utf-8").read()
+    assert "idx_wf_catalog_fts" in db_src and "whatsflow_ai_traces" in db_src
+    import evals
+    assert set(evals.EVAL_CASES.keys()) >= {"greeting_and_links", "branches_tool_usage", "rbac_refusal", "multimodal_analysis"}
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
 
 
 

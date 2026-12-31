@@ -621,8 +621,13 @@ export default function LockScreen({ isModal = false, onUnlocked, onCloseModal, 
         </div>
       )}
 
-      <div className="pt-2 border-t border-gray-100 dark:border-slate-800 flex items-center justify-between gap-2 text-[11px]">
-        <span className="text-gray-500 dark:text-slate-400">Unable to sign in or sign up?</span>
+      <div className="pt-2 border-t border-gray-100 dark:border-slate-800 flex flex-wrap items-center justify-between gap-2 text-[11px]">
+        <a
+          href="/downloads"
+          className="font-bold text-slate-600 dark:text-slate-300 hover:text-emerald-700 dark:hover:text-emerald-300 hover:underline"
+        >
+          Get Android, iPhone &amp; PC App
+        </a>
         <button
           type="button"
           onClick={() => {

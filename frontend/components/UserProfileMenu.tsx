@@ -204,6 +204,14 @@ export default function UserProfileMenu({
               </button>
             )}
 
+            <a
+              href="/downloads"
+              onClick={() => setOpen(false)}
+              className="block w-full text-left px-3 py-2 rounded-xl hover:bg-emerald-50 dark:hover:bg-emerald-950/30 text-emerald-700 dark:text-emerald-300 font-bold"
+            >
+              Download Apps (APK / iPhone / PC)
+            </a>
+
             <div className="my-1 border-t border-gray-100 dark:border-slate-800" />
             <button
               type="button"

@@ -1,0 +1,66 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+    <title>WhatsFlow AI - Offline</title>
+    <style>
+      * { box-sizing: border-box; margin: 0; padding: 0; }
+      body {
+        min-height: 100vh;
+        background: linear-gradient(155deg, #0f172a 0%, #022c22 100%);
+        color: #f8fafc;
+        font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        padding: 24px;
+      }
+      .card {
+        max-width: 360px;
+        width: 100%;
+        background: rgba(15, 23, 42, 0.85);
+        border: 1px solid rgba(148, 163, 184, 0.22);
+        border-radius: 24px;
+        padding: 28px 24px;
+        text-align: center;
+        box-shadow: 0 20px 50px rgba(0, 0, 0, 0.4);
+      }
+      .logo {
+        width: 64px;
+        height: 64px;
+        margin: 0 auto 16px;
+        border-radius: 18px;
+        background: #059669;
+        color: #fff;
+        font-weight: 900;
+        font-size: 30px;
+        display: flex;
+        align-items: center;
+        justify-content: center;
+      }
+      h1 { font-size: 20px; font-weight: 800; margin-bottom: 8px; }
+      p { font-size: 13px; line-height: 1.55; color: #cbd5e1; margin-bottom: 22px; }
+      button {
+        width: 100%;
+        border: none;
+        border-radius: 14px;
+        background: #059669;
+        color: #fff;
+        font-size: 14px;
+        font-weight: 800;
+        padding: 13px 18px;
+        cursor: pointer;
+      }
+      button:active { opacity: 0.85; }
+    </style>
+  </head>
+  <body>
+    <div class="card">
+      <div class="logo">W</div>
+      <h1>You Are Offline</h1>
+      <p>WhatsFlow AI needs an internet connection to sync your WhatsApp inbox, stores, and AI assistant. Turn on mobile data or Wi-Fi and tap Retry.</p>
+      <button onclick="window.location.href='https://whatsflow-ai-auto.vercel.app'">Retry Connection</button>
+    </div>
+  </body>
+</html>

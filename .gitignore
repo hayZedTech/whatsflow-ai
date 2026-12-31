@@ -6,5 +6,15 @@ __pycache__/
 frontend/node_modules/
 frontend/.next/
 frontend/.env.local
+desktop/node_modules/
+desktop/dist-package/
+frontend/android/.gradle/
+frontend/android/build/
+frontend/android/app/build/
+frontend/android/capacitor-cordova-android-plugins/build/
+frontend/android/local.properties
+frontend/android/keystore.properties
+*.keystore
+*.jks
 WhatsFlow_AI_Developer_Setup_Guide.pdf
 WhatsFlow_AI_Client_Pricing_and_Deployment_Guide.pdf

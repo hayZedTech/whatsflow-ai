@@ -24,6 +24,70 @@ function normalizeValue(val: string | number | boolean | null | undefined): stri
 }
 
 function triggerDownload(blob: Blob, filename: string) {
+  if (typeof window !== "undefined") {
+    const w = window as unknown as {
+      whatsflowDesktop?: {
+        isDesktop?: boolean;
+        saveExportFile?: (fn: string, b64: string, mime: string) => Promise<unknown>;
+      };
+      Capacitor?: {
+        isNativePlatform?: () => boolean;
+        Plugins?: {
+          Filesystem?: {
+            writeFile?: (opts: { path: string; data: string; directory: string }) => Promise<{ uri?: string }>;
+          };
+          Share?: {
+            share?: (opts: { title?: string; url?: string; dialogTitle?: string }) => Promise<unknown>;
+          };
+        };
+      };
+    };
+
+    if (w.whatsflowDesktop?.isDesktop && w.whatsflowDesktop.saveExportFile) {
+      const reader = new FileReader();
+      reader.onloadend = () => {
+        const res = typeof reader.result === "string" ? reader.result : "";
+        const b64 = res.includes(",") ? res.split(",")[1] : res;
+        if (b64) {
+          void w.whatsflowDesktop?.saveExportFile?.(filename, b64, blob.type || "application/octet-stream");
+        }
+      };
+      reader.readAsDataURL(blob);
+      return;
+    }
+
+    if (
+      w.Capacitor?.isNativePlatform?.() &&
+      w.Capacitor.Plugins?.Filesystem?.writeFile &&
+      w.Capacitor.Plugins?.Share?.share
+    ) {
+      const reader = new FileReader();
+      reader.onloadend = async () => {
+        try {
+          const res = typeof reader.result === "string" ? reader.result : "";
+          const b64 = res.includes(",") ? res.split(",")[1] : res;
+          if (!b64) return;
+          const written = await w.Capacitor!.Plugins!.Filesystem!.writeFile!({
+            path: filename,
+            data: b64,
+            directory: "CACHE",
+          });
+          if (written?.uri) {
+            await w.Capacitor!.Plugins!.Share!.share!({
+              title: filename,
+              url: written.uri,
+              dialogTitle: "Save or Share Export",
+            });
+          }
+        } catch {
+          // ignore share errors
+        }
+      };
+      reader.readAsDataURL(blob);
+      return;
+    }
+  }
+
   const url = URL.createObjectURL(blob);
   const a = document.createElement("a");
   a.href = url;

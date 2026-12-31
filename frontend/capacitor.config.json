@@ -1,0 +1,23 @@
+{
+  "appId": "com.whatsflow.app",
+  "appName": "WhatsFlow AI",
+  "webDir": "mobile-shell",
+  "server": {
+    "url": "https://whatsflow-ai-auto.vercel.app",
+    "cleartext": false,
+    "errorPath": "offline.html",
+    "allowNavigation": [
+      "whatsflow-ai-auto.vercel.app",
+      "*.vercel.app",
+      "checkout.paystack.com",
+      "*.paystack.com",
+      "checkout.flutterwave.com",
+      "*.flutterwave.com"
+    ]
+  },
+  "android": {
+    "allowMixedContent": false,
+    "captureInput": true,
+    "webContentsDebuggingEnabled": false
+  }
+}

@@ -159,6 +159,10 @@ interface PlatformBot {
   developer_name?: string;
   support_email?: string;
   share_developer_in_ai?: boolean;
+  logo_url?: string | null;
+  chatbox_display_name?: string;
+  widget_brand_color?: string;
+  widget_button_label?: string;
 }
 
 interface SuperAdminPermissionItem {
@@ -413,6 +417,12 @@ export default function SuperAdminPage() {
   const [botDeveloperName, setBotDeveloperName] = useState("");
   const [botSupportEmail, setBotSupportEmail] = useState("");
   const [botShareDevInAi, setBotShareDevInAi] = useState(true);
+  const [botLogoUrl, setBotLogoUrl] = useState<string | null>(null);
+  const [botLogoPreviewFailed, setBotLogoPreviewFailed] = useState(false);
+  const [uploadingBotLogo, setUploadingBotLogo] = useState(false);
+  const [botChatboxName, setBotChatboxName] = useState("WhatsFlow Desk");
+  const [botButtonLabel, setBotButtonLabel] = useState("Chat with Lina");
+  const [botBrandColor, setBotBrandColor] = useState("#064e3b");
   const [savingBot, setSavingBot] = useState(false);
   const [faqFilename, setFaqFilename] = useState("platform_faq.txt");
   const [faqText, setFaqText] = useState("");
@@ -498,6 +508,13 @@ export default function SuperAdminPage() {
     setBotDeveloperName(bot.developer_name || "");
     setBotSupportEmail(bot.support_email || "");
     setBotShareDevInAi(bot.share_developer_in_ai !== false);
+    setBotLogoUrl(bot.logo_url || null);
+    setBotLogoPreviewFailed(false);
+    setBotChatboxName(bot.chatbox_display_name || "WhatsFlow Desk");
+    setBotButtonLabel(
+      bot.widget_button_label || `Chat with ${(bot.assistant_name || "Lina").trim()}`
+    );
+    setBotBrandColor(bot.widget_brand_color || "#064e3b");
     void loadBotCatalog(bot.id);
   }, [loadBotCatalog]);
 
@@ -1252,6 +1269,9 @@ export default function SuperAdminPage() {
         developer_name: botDeveloperName.trim(),
         support_email: botSupportEmail.trim(),
         share_developer_in_ai: botShareDevInAi,
+        chatbox_display_name: botChatboxName.trim(),
+        widget_button_label: botButtonLabel.trim(),
+        widget_brand_color: /^#[0-9a-fA-F]{6}$/.test(botBrandColor.trim()) ? botBrandColor.trim() : "#064e3b",
       };
       const res = await apiFetch(`/api/v1/businesses/${platformBot.id}/settings`, {
         method: "PATCH",
@@ -1292,6 +1312,8 @@ export default function SuperAdminPage() {
       if (typeof window !== "undefined") {
         try {
           window.sessionStorage.removeItem("whatsflow_admin_boot_v1");
+          const wObj = window as unknown as { __wfRefreshConfig?: () => void };
+          if (typeof wObj.__wfRefreshConfig === "function") wObj.__wfRefreshConfig();
         } catch {
           // ignore storage errors
         }
@@ -1372,6 +1394,59 @@ export default function SuperAdminPage() {
       setErrorMsg(err instanceof Error ? err.message : "PDF upload failed");
     } finally {
       setUploadingBotPdf(false);
+    }
+  }
+
+  async function handleUploadPlatformLogo(file: File | null) {
+    if (!file || !platformBot || uploadingBotLogo) return;
+    setUploadingBotLogo(true);
+    setErrorMsg("");
+    setNotice("");
+    try {
+      const fd = new FormData();
+      fd.append("file", file);
+      const res = await apiFetch("/api/v1/admin/platform-bot/logo", {
+        method: "POST",
+        body: fd,
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(data.detail || "Could not upload platform logo.");
+      const nextUrl = (data.logo_url as string) || null;
+      setBotLogoUrl(nextUrl);
+      setBotLogoPreviewFailed(false);
+      setPlatformBot((prev) => (prev ? { ...prev, logo_url: nextUrl } : prev));
+      setPlatformBots((prev) => prev.map((b) => (b.id === platformBot.id ? { ...b, logo_url: nextUrl } : b)));
+      if (typeof window !== "undefined") {
+        const wObj = window as unknown as { __wfRefreshConfig?: () => void };
+        if (typeof wObj.__wfRefreshConfig === "function") wObj.__wfRefreshConfig();
+      }
+      setNotice("Uploaded WhatsFlow Chatbox Logo cleanly.");
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : "Logo upload failed.");
+    } finally {
+      setUploadingBotLogo(false);
+    }
+  }
+
+  async function handleRemovePlatformLogo() {
+    if (!platformBot || uploadingBotLogo) return;
+    setUploadingBotLogo(true);
+    setErrorMsg("");
+    try {
+      const res = await apiFetch("/api/v1/admin/platform-bot/logo", { method: "DELETE" });
+      if (!res.ok) throw new Error("Could not remove platform logo.");
+      setBotLogoUrl(null);
+      setPlatformBot((prev) => (prev ? { ...prev, logo_url: null } : prev));
+      setPlatformBots((prev) => prev.map((b) => (b.id === platformBot.id ? { ...b, logo_url: null } : b)));
+      if (typeof window !== "undefined") {
+        const wObj = window as unknown as { __wfRefreshConfig?: () => void };
+        if (typeof wObj.__wfRefreshConfig === "function") wObj.__wfRefreshConfig();
+      }
+      setNotice("Removed custom WhatsFlow Chatbox Logo. Widget displays brand initials.");
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : "Remove failed.");
+    } finally {
+      setUploadingBotLogo(false);
     }
   }
 
@@ -4257,6 +4332,90 @@ export default function SuperAdminPage() {
                 />
                 <span>Allow AI assistant &amp; Help Center to share Developer Name publicly</span>
               </label>
+
+              {/* WhatsFlow Chatbox Branding: Logo, Header Name, Button Label, Color */}
+              <div className="rounded-xl border border-indigo-200/70 dark:border-indigo-500/30 bg-slate-50/80 dark:bg-slate-800/50 p-3 space-y-2.5">
+                <div className="text-[11px] font-extrabold text-indigo-900 dark:text-indigo-200">
+                  WhatsFlow Chatbox Logo, Name &amp; Button Label
+                </div>
+                <div className="flex flex-wrap items-center gap-3">
+                  <div className="w-11 h-11 rounded-xl border border-gray-300 dark:border-slate-600 bg-white dark:bg-slate-900 flex items-center justify-center overflow-hidden shrink-0">
+                    {botLogoUrl && !botLogoPreviewFailed ? (
+                      <img
+                        src={botLogoUrl}
+                        alt="WhatsFlow Logo"
+                        onError={() => setBotLogoPreviewFailed(true)}
+                        className="w-full h-full object-contain p-1"
+                      />
+                    ) : (
+                      <span className="text-xs font-black text-emerald-800 dark:text-emerald-300">WF</span>
+                    )}
+                  </div>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <label className="px-3 py-1.5 rounded-lg bg-white dark:bg-slate-900 border border-gray-300 dark:border-slate-700 text-[11px] font-bold cursor-pointer hover:border-indigo-500">
+                      <input
+                        type="file"
+                        accept="image/png,image/jpeg,image/webp,image/gif"
+                        className="hidden"
+                        disabled={uploadingBotLogo}
+                        onChange={(e) => {
+                          const f = e.target.files?.[0] || null;
+                          e.target.value = "";
+                          void handleUploadPlatformLogo(f);
+                        }}
+                      />
+                      {uploadingBotLogo ? "Uploading..." : (botLogoUrl ? "Change Logo" : "Upload Logo")}
+                    </label>
+                    {botLogoUrl && (
+                      <button
+                        type="button"
+                        disabled={uploadingBotLogo}
+                        onClick={() => void handleRemovePlatformLogo()}
+                        className="px-2.5 py-1.5 rounded-lg border border-rose-200 dark:border-rose-700 text-[11px] font-bold text-rose-600 dark:text-rose-300 hover:bg-rose-50 dark:hover:bg-rose-950/30 cursor-pointer disabled:opacity-50"
+                      >
+                        Remove Logo
+                      </button>
+                    )}
+                  </div>
+                </div>
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+                  <div>
+                    <label className="block text-[10px] font-bold mb-1">Chatbox Header Name</label>
+                    <input
+                      value={botChatboxName}
+                      onChange={(e) => setBotChatboxName(e.target.value)}
+                      placeholder="WhatsFlow Desk"
+                      className="w-full bg-white dark:bg-slate-900 border border-gray-300 dark:border-slate-700 rounded-xl px-2.5 py-1.5 text-xs"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-[10px] font-bold mb-1">Floating Button Text</label>
+                    <input
+                      value={botButtonLabel}
+                      onChange={(e) => setBotButtonLabel(e.target.value)}
+                      placeholder="Chat with Lina"
+                      className="w-full bg-white dark:bg-slate-900 border border-gray-300 dark:border-slate-700 rounded-xl px-2.5 py-1.5 text-xs"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-[10px] font-bold mb-1">Brand Accent Color</label>
+                    <div className="flex items-center gap-1.5">
+                      <input
+                        type="color"
+                        value={/^#[0-9a-fA-F]{6}$/.test(botBrandColor) ? botBrandColor : "#064e3b"}
+                        onChange={(e) => setBotBrandColor(e.target.value)}
+                        className="w-8 h-8 rounded-lg border border-gray-300 dark:border-slate-700 cursor-pointer bg-transparent p-0"
+                      />
+                      <input
+                        value={botBrandColor}
+                        onChange={(e) => setBotBrandColor(e.target.value)}
+                        placeholder="#064e3b"
+                        className="flex-1 min-w-0 bg-white dark:bg-slate-900 border border-gray-300 dark:border-slate-700 rounded-xl px-2.5 py-1.5 text-xs font-mono"
+                      />
+                    </div>
+                  </div>
+                </div>
+              </div>
               <div className="flex flex-wrap items-center gap-2">
                 <button
                   type="submit"

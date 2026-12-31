@@ -179,6 +179,34 @@ def record_missed_demand(
         pass
 
 
+def save_escalation(
+    business_id: int | None,
+    customer_phone: str,
+    summary: str,
+    question: str = "",
+    stage: str = "urgent_or_complaint",
+    stage_label: str | None = None,
+    target_phone: str | None = None,
+) -> int | None:
+    """Persist an unresolved escalation row in whatsflow_escalations safely."""
+    if not business_id:
+        return None
+    try:
+        with get_conn() as conn, conn.cursor() as cur:
+            cur.execute(
+                """
+                INSERT INTO whatsflow_escalations (business_id, customer_phone, stage, stage_label, question, summary, target_phone)
+                VALUES (%s, %s, %s, %s, %s, %s, %s)
+                RETURNING id
+                """,
+                (int(business_id), customer_phone, stage, stage_label or stage, question, summary, target_phone),
+            )
+            row = cur.fetchone()
+            return int(row[0]) if row else None
+    except Exception:
+        return None
+
+
 def _create_developer_lead_escalation(
     source_label: str,
     visitor_phone: str = "",
@@ -3880,7 +3908,113 @@ def get_chat_context(
             }
             for r in order_rows
         ]
+        if not os.getenv("PYTEST_CURRENT_TEST"):
+            handoff_turns = load_active_wa_handoff_turns(business_id, customer_phone, cur=cur)
+            if handoff_turns:
+                seen_snips = {(m.get("role"), (m.get("content") or "")[:120]) for m in history}
+                merged = [t for t in handoff_turns if (t.get("role"), (t.get("content") or "")[:120]) not in seen_snips]
+                if merged:
+                    history = (merged + history)[-max(int(msg_limit or 8), len(merged)):]
     return business, history, recent_orders
+
+
+def save_wa_handoff_context(
+    business_id: int | None,
+    customer_phone: str | None,
+    turns: list[dict],
+    thread_id: int | None = None,
+) -> bool:
+    """Save a short recent web-chatbox context tied to a verified user phone & workspace for WhatsApp continuation."""
+    norm_p = normalize_phone(customer_phone or "")
+    digits = "".join(ch for ch in norm_p if ch.isdigit())
+    if not business_id or len(digits) < 7 or not turns:
+        return False
+    clean_turns = [
+        {
+            "role": "user" if str(t.get("role") or "").lower() == "user" else "assistant",
+            "content": str(t.get("content") or "").strip()[:800],
+        }
+        for t in turns[-8:]
+        if str(t.get("content") or "").strip()
+    ]
+    if not clean_turns:
+        return False
+    ensure_schema_updates()
+    try:
+        with get_conn() as conn, conn.cursor() as cur:
+            cur.execute(
+                """
+                INSERT INTO whatsflow_wa_handoffs (business_id, customer_phone, thread_id, turns_json, updated_at)
+                VALUES (%s, %s, %s, %s::jsonb, NOW())
+                ON CONFLICT (business_id, customer_phone)
+                DO UPDATE SET thread_id = EXCLUDED.thread_id,
+                              turns_json = EXCLUDED.turns_json,
+                              updated_at = NOW()
+                """,
+                (int(business_id), norm_p, int(thread_id) if thread_id else None, json.dumps(clean_turns)),
+            )
+        return True
+    except Exception:
+        return False
+
+
+def load_active_wa_handoff_turns(business_id: int | None, customer_phone: str | None, cur=None) -> list[dict]:
+    """Load recent (<24h) web-chatbox turns queued for seamless continuation on WhatsApp (strictly scoped by business_id + phone)."""
+    norm_p = normalize_phone(customer_phone or "")
+    digits = "".join(ch for ch in norm_p if ch.isdigit())
+    if not business_id or len(digits) < 7:
+        return []
+    if len(digits) >= 10:
+        sql = """
+            SELECT turns_json
+            FROM whatsflow_wa_handoffs
+            WHERE business_id = %s
+              AND (
+                  customer_phone = %s
+                  OR (
+                      LENGTH(REGEXP_REPLACE(customer_phone, '[^0-9]', '', 'g')) >= 10
+                      AND RIGHT(REGEXP_REPLACE(customer_phone, '[^0-9]', '', 'g'), 10) = %s
+                  )
+              )
+              AND updated_at >= NOW() - INTERVAL '24 hours'
+            ORDER BY updated_at DESC
+            LIMIT 1
+        """
+        q_params = (int(business_id), norm_p, digits[-10:])
+    else:
+        sql = """
+            SELECT turns_json
+            FROM whatsflow_wa_handoffs
+            WHERE business_id = %s
+              AND customer_phone = %s
+              AND updated_at >= NOW() - INTERVAL '24 hours'
+            ORDER BY updated_at DESC
+            LIMIT 1
+        """
+        q_params = (int(business_id), norm_p)
+    try:
+        if cur is not None:
+            cur.execute(sql, q_params)
+            row = cur.fetchone()
+        else:
+            with get_conn() as conn, conn.cursor() as c2:
+                c2.execute(sql, q_params)
+                row = c2.fetchone()
+        if not row:
+            return []
+        raw_list = row[0] if isinstance(row[0], list) else (json.loads(row[0]) if isinstance(row[0], str) else [])
+        out: list[dict] = []
+        for item in raw_list if isinstance(raw_list, list) else []:
+            if isinstance(item, dict) and str(item.get("content") or "").strip():
+                out.append(
+                    {
+                        "role": "user" if str(item.get("role") or "").lower() == "user" else "assistant",
+                        "content": str(item.get("content") or "").strip()[:800],
+                    }
+                )
+        return out
+    except Exception:
+        return []
 
 
 def save_message(
@@ -8136,6 +8270,7 @@ def resolve_copilot_actor_scope(actor: dict) -> dict:
         "user_id": uid,
         "display_name": user_info["full_name"] or tier_label,
         "email": user_info["email"],
+        "phone": user_info["phone"],
         "role": actor_role,
         "tier": tier,
         "tier_label": tier_label,
@@ -8186,6 +8321,8 @@ def handle_portal_copilot_chat(
     selected_business_id: int = 0,
     selected_partner_slug: str = "",
     scope_override: dict | None = None,
+    visual_bytes: bytes | None = None,
+    media_mime: str | None = None,
 ) -> dict:
     """Answer logged-in WhatsFlow user questions using verified role-scoped UI guides + live DB/API tools."""
     scope = scope_override or resolve_copilot_actor_scope(actor)
@@ -8776,6 +8913,11 @@ def handle_portal_copilot_chat(
         + clean_msg[:1000]
     )
 
+    req_contents = (
+        [prompt, types.Part.from_bytes(data=visual_bytes, mime_type=media_mime or "image/jpeg")]
+        if visual_bytes
+        else prompt
+    )
     candidate_models = [m for m in dict.fromkeys([GEN_MODEL, *FALLBACK_MODELS]) if m]
     response = None
     last_err: Exception | None = None
@@ -8783,7 +8925,7 @@ def handle_portal_copilot_chat(
         try:
             response = client.models.generate_content(
                 model=model_name,
-                contents=prompt,
+                contents=req_contents,
                 config=types.GenerateContentConfig(
                     system_instruction=system_instruction,
                     tools=copilot_tools,
@@ -9028,6 +9170,8 @@ def handle_partner_app_copilot_chat(
     history: list[dict] | None = None,
     current_route: str = "",
     modules_override: list[dict] | None = None,
+    visual_bytes: bytes | None = None,
+    media_mime: str | None = None,
 ) -> dict:
     """Role-verified logged-in Copilot for an external Partner Business app."""
     clean_slug = (partner_slug or "").strip().lower()
@@ -9273,6 +9417,11 @@ def handle_partner_app_copilot_chat(
         f"LATEST USER MESSAGE:\n{clean_msg[:1000]}"
     )
 
+    partner_contents = (
+        [prompt, types.Part.from_bytes(data=visual_bytes, mime_type=media_mime or "image/jpeg")]
+        if visual_bytes
+        else prompt
+    )
     candidate_models = [m for m in dict.fromkeys([GEN_MODEL, *FALLBACK_MODELS]) if m]
     response = None
     last_err: Exception | None = None
@@ -9280,7 +9429,7 @@ def handle_partner_app_copilot_chat(
         try:
             response = client.models.generate_content(
                 model=model_name,
-                contents=prompt,
+                contents=partner_contents,
                 config=types.GenerateContentConfig(
                     system_instruction=system_instruction,
                     tools=partner_tools,

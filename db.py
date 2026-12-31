@@ -798,6 +798,7 @@ def _run_schema_ddl(conn) -> None:
         cur.execute("ALTER TABLE whatsflow_businesses ADD COLUMN IF NOT EXISTS developer_name TEXT DEFAULT ''")
         cur.execute("ALTER TABLE whatsflow_businesses ADD COLUMN IF NOT EXISTS support_email TEXT DEFAULT ''")
         cur.execute("ALTER TABLE whatsflow_businesses ADD COLUMN IF NOT EXISTS share_developer_in_ai BOOLEAN NOT NULL DEFAULT TRUE")
+        cur.execute("ALTER TABLE whatsflow_businesses ADD COLUMN IF NOT EXISTS widget_button_label TEXT DEFAULT ''")
         cur.execute(
             """
             CREATE TABLE IF NOT EXISTS whatsflow_partner_platforms (
@@ -1198,9 +1199,21 @@ def _run_schema_ddl(conn) -> None:
         cur.execute(
             "CREATE INDEX IF NOT EXISTS idx_wf_partner_modules_slug_route ON whatsflow_partner_app_modules (partner_slug, route_path)"
         )
+        cur.execute(
+            """
+            CREATE TABLE IF NOT EXISTS whatsflow_wa_handoffs (
+                business_id INTEGER NOT NULL,
+                customer_phone TEXT NOT NULL,
+                thread_id INTEGER DEFAULT NULL,
+                turns_json JSONB NOT NULL DEFAULT '[]'::jsonb,
+                updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+                PRIMARY KEY (business_id, customer_phone)
+            )
+            """
+        )
 
 
-CURRENT_SCHEMA_VERSION = "2026_12_31_b"
+CURRENT_SCHEMA_VERSION = "2026_12_31_c"
 
 
 def ensure_schema_updates() -> None:

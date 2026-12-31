@@ -8276,6 +8276,265 @@ def test_partner_copilot_module_role_isolation_and_history_persistence():
         assert res_ctx.status_code == 200 and len(res_ctx.json()["threads"]) == 1
 
 
+def test_business_portal_message_logs_and_escalations_endpoints():
+    """Verify Business Owner Portal message logs, escalations, and automation endpoints execute _require_partner_owner_access without NameError."""
+    import auth as auth_mod
+
+    owner_tok = auth_mod.create_user_token(44, "owner@acme.com", "owner", "Acme Owner")
+    stranger_tok = auth_mod.create_user_token(99, "stranger@other.com", "owner", "Other User")
+
+    class _BizPortalCur:
+        def __init__(self, uid_is_owner=True):
+            self._uid_is_owner = uid_is_owner
+            self._one = None
+            self._all = []
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return False
+
+        def execute(self, sql, params=None):
+            s = " ".join((sql or "").split())
+            if "FROM whatsflow_partner_platforms p" in s:
+                owner_id = 44 if self._uid_is_owner else 44
+                is_co = False
+                self._one = (
+                    7, "acme", "Acme Corp", "https://acme.test", "", "", "sec", 88,
+                    "2348011111111", "active", owner_id, is_co, True, "", False, "", "tier_3", {}, None, "", ""
+                )
+            elif "SELECT COUNT(*) FROM whatsflow_messages" in s:
+                self._one = (1,)
+            elif "FROM whatsflow_messages m" in s:
+                self._all = [
+                    (501, "+2348090001111", "user", "Do you deliver?", None, "whatsapp", "text", "Tunde", "", "", 88, "Acme Corp")
+                ]
+            elif "FROM whatsflow_escalations e" in s:
+                self._all = [
+                    (12, "+2348090001111", "pricing", "Pricing", "Bulk discount?", "Asked about bulk discount", "+2348011111111", True, None, 88, "Acme Corp")
+                ]
+            elif "FROM whatsflow_businesses WHERE id = %s" in s:
+                self._one = (False, "daily", True, 0, "#064e3b")
+            else:
+                self._one = None
+                self._all = []
+
+        def fetchone(self):
+            return self._one
+
+        def fetchall(self):
+            return self._all
+
+    class _BizPortalConn:
+        def __init__(self, uid_is_owner=True):
+            self._uid_is_owner = uid_is_owner
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return False
+
+        def cursor(self):
+            return _BizPortalCur(self._uid_is_owner)
+
+    with patch("api.ensure_schema_updates"), patch("api.get_conn", side_effect=lambda: _BizPortalConn()):
+        r_denied = client.get(
+            "/api/v1/business-portal/businesses/acme/message-logs?channel=whatsapp&date_range=today",
+            headers={"Authorization": f"Bearer {stranger_tok}"},
+        )
+        assert r_denied.status_code == 403
+
+        r_logs = client.get(
+            "/api/v1/business-portal/businesses/acme/message-logs?channel=whatsapp&date_range=today",
+            headers={"Authorization": f"Bearer {owner_tok}"},
+        )
+        assert r_logs.status_code == 200
+        lj = r_logs.json()
+        assert lj["total"] == 1 and lj["items"][0]["sender_name"] == "Tunde"
+
+        r_esc = client.get(
+            "/api/v1/business-portal/businesses/acme/message-logs/escalations",
+            headers={"Authorization": f"Bearer {owner_tok}"},
+        )
+        assert r_esc.status_code == 200
+        assert r_esc.json()["total"] == 1
+
+        r_auto = client.get(
+            "/api/v1/business-portal/businesses/acme/automation-settings",
+            headers={"Authorization": f"Bearer {owner_tok}"},
+        )
+        assert r_auto.status_code == 200
+        assert r_auto.json()["digest_frequency"] == "daily"
+
+
+def test_unified_widget_portal_branding_media_and_wa_handoff():
+    """Verify unified widget two-row header, single-tab WhatsFlow vs dual-tab Business, admin logo/button label, copilot media/audio, and WA handoff isolation."""
+    import auth as auth_mod
+    import sales_agent as sa
+
+    js = client.get("/embed/widget.js").text
+    assert 'id="wf-copilot-bar"' in js
+    assert 'id="wf-role-pill"' in js
+    assert 'id="wf-thread-lbl"' in js
+    assert "function getCopilotKind()" in js
+    assert "function triggerWaHandoff()" in js
+    assert "window.__wfSetPortalSession = applyPortalSession;" in js
+    assert "window.__wfRefreshConfig = function()" in js
+    assert "'Ask WhatsFlow AI'" not in js
+    assert "Boolean(cfg.partner_slug) && Array.isArray(cfg.public_stores)" in js
+
+    super_tok = auth_mod.create_user_token(1, "admin@whatsflow.test", "super_admin", "Super Admin")
+
+    # 1. Super Admin can upload & delete WhatsFlow Platform Logo
+    with patch("api.ensure_schema_updates"), \
+         patch("api.get_conn") as mock_conn, \
+         patch("api.upload_to_cloudinary", return_value="https://res.cloudinary.com/demo/image/upload/wf_logo.png"):
+        cur = mock_conn.return_value.__enter__.return_value.cursor.return_value.__enter__.return_value
+        cur.fetchone.side_effect = [(1,), ("",)]
+        up_res = client.post(
+            "/api/v1/admin/platform-bot/logo",
+            headers={"Authorization": f"Bearer {super_tok}"},
+            files={"file": ("logo.png", b"\x89PNG\r\n\x1a\nfake", "image/png")},
+        )
+    assert up_res.status_code == 200
+    assert up_res.json()["logo_url"].endswith("wf_logo.png")
+
+    with patch("api.ensure_schema_updates"), patch("api.get_conn") as mock_conn:
+        cur = mock_conn.return_value.__enter__.return_value.cursor.return_value.__enter__.return_value
+        cur.fetchone.side_effect = [(1,), ("",)]
+        del_res = client.delete(
+            "/api/v1/admin/platform-bot/logo",
+            headers={"Authorization": f"Bearer {super_tok}"},
+        )
+    assert del_res.status_code == 200 and del_res.json()["logo_url"] is None
+
+    # 2. Portal Copilot upload, audio & isolated WhatsApp handoff persistence
+    owner_tok = auth_mod.create_user_token(77, "boss@store.test", "store_owner", "Amina")
+    mem = {"threads": [], "messages": [], "t_seq": 0, "m_seq": 0, "handoffs": {}}
+
+    class _PortalCur:
+        def __init__(self):
+            self._one = None
+            self._all = []
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return False
+
+        def execute(self, sql, params=None):
+            s = " ".join((sql or "").split())
+            if "INSERT INTO whatsflow_copilot_threads" in s:
+                mem["t_seq"] += 1
+                row = {"id": mem["t_seq"], "actor_key": params[0], "title": params[4]}
+                mem["threads"].append(row)
+                self._one = (row["id"], row["title"])
+            elif "SELECT id, title FROM whatsflow_copilot_threads" in s:
+                tid, ak = int(params[0]), params[1]
+                hit = next((t for t in mem["threads"] if t["id"] == tid and t["actor_key"] == ak), None)
+                self._one = (hit["id"], hit["title"]) if hit else None
+            elif "SELECT role, content FROM whatsflow_copilot_messages" in s:
+                tid, ak = int(params[0]), params[1]
+                self._all = [(m["role"], m["content"]) for m in mem["messages"] if m["thread_id"] == tid and m["actor_key"] == ak]
+            elif "INSERT INTO whatsflow_copilot_messages" in s:
+                mem["m_seq"] += 1
+                role = "user" if "'user'" in s else "assistant"
+                mem["messages"].append({"id": mem["m_seq"], "thread_id": int(params[0]), "actor_key": params[1], "role": role, "content": params[2]})
+            elif "INSERT INTO whatsflow_wa_handoffs" in s:
+                mem["handoffs"][(int(params[0]), params[1])] = json.loads(params[3])
+            elif "FROM whatsflow_wa_handoffs" in s:
+                target_bid = int(params[0])
+                target_phone = params[1]
+                tail10 = str(params[2]) if len(params) > 2 else ""
+                turns = mem["handoffs"].get((target_bid, target_phone))
+                if turns is None and tail10:
+                    for (bid, k_phone), val in mem["handoffs"].items():
+                        k_digits = "".join(ch for ch in k_phone if ch.isdigit())
+                        if bid == target_bid and len(k_digits) >= 10 and k_digits[-10:] == tail10:
+                            turns = val
+                            break
+                self._one = (turns,) if turns is not None else None
+            else:
+                self._one = None
+                self._all = []
+
+        def fetchone(self):
+            return self._one
+
+        def fetchall(self):
+            return self._all
+
+    class _PortalConn:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return False
+
+        def cursor(self):
+            return _PortalCur()
+
+    fake_scope = {
+        "actor_key": "user:77",
+        "user_id": 77,
+        "display_name": "Amina",
+        "email": "boss@store.test",
+        "phone": "+2348099988777",
+        "role": "store_owner",
+        "tier": "store_owner",
+        "tier_label": "Store Owner",
+        "is_super_admin": False,
+        "is_business_owner": False,
+        "owned_partners": [],
+        "accessible_stores": [{"business_id": 50, "name": "Amina Mart"}],
+        "assistant_name": "Lina",
+    }
+
+    with patch("api.ensure_schema_updates"), \
+         patch("sales_agent.ensure_schema_updates"), \
+         patch("api.get_conn", side_effect=lambda: _PortalConn()), \
+         patch("sales_agent.get_conn", side_effect=lambda: _PortalConn()), \
+         patch("api.resolve_copilot_actor_scope", return_value=fake_scope), \
+         patch("api.transcribe_whatsapp_audio", return_value="Check sales for Amina Mart today"), \
+         patch("api.handle_portal_copilot_chat", return_value={"reply": "Sales today: 120,000 NGN.", "suggestions": ["Compare stores"], "tier": "store_owner", "tier_label": "Store Owner"}):
+        aud_res = client.post(
+            "/api/v1/copilot/audio",
+            headers={"Authorization": f"Bearer {owner_tok}"},
+            data={"portal_scope": "store"},
+            files={"audio": ("voice.webm", b"OggSfakeaudio", "audio/webm")},
+        )
+        assert aud_res.status_code == 200
+        aj = aud_res.json()
+        assert aj["transcript"] == "Check sales for Amina Mart today"
+        tid = aj["thread_id"]
+
+        up_res = client.post(
+            "/api/v1/copilot/upload",
+            headers={"Authorization": f"Bearer {owner_tok}"},
+            data={"portal_scope": "store", "thread_id": str(tid), "caption": "Check this product photo"},
+            files={"file": ("item.png", b"\x89PNG\r\n\x1a\nfakeimg", "image/png")},
+        )
+        assert up_res.status_code == 200
+        assert up_res.json()["thread_id"] == tid
+
+        ho_res = client.post(
+            "/api/v1/copilot/wa-handoff",
+            headers={"Authorization": f"Bearer {owner_tok}"},
+            json={"thread_id": tid, "portal_scope": "store", "selected_business_id": 50},
+        )
+        assert ho_res.status_code == 200 and ho_res.json()["saved"] is True
+
+    with patch("sales_agent.get_conn", side_effect=lambda: _PortalConn()):
+        loaded_same = sa.load_active_wa_handoff_turns(50, "08099988777")
+        loaded_other_biz = sa.load_active_wa_handoff_turns(99, "08099988777")
+        assert len(loaded_same) >= 2 and loaded_other_biz == []
+
+
+
+
 
 
 

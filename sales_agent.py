@@ -7461,13 +7461,13 @@ def handle_widget_chat(
     )
 
     visual_rule_widget = (
-        "VISUAL PRODUCT & NATURAL AVAILABILITY RULE: "
-        "1) Never use robotic phrases like 'Based on our partner store catalogs', 'registered partner stores', 'our registered stores', or 'in our catalog'. Speak cleanly like a helpful human sales assistant. "
-        "2) NEVER invent, estimate, or guess a price (making up midpoint prices is strictly forbidden). Quote ONLY exact prices returned verbatim by tool results in this turn. "
-        "3) When the visitor uploads a product photo, inspect it and search immediately. ONLY say 'Yes, this product is available...' when the tool returns `found` / `exact_product_found` = true (verified photo match or exact unphotographed text match). When `exact_visual_match_price` is returned (e.g. '9,100 NGN'), ALWAYS lead directly with that exact price ('Yes, this product is available for 9,100 NGN.') before mentioning other varieties or optional alternatives. Do NOT blurt out internal or mismatched store SKU names unless explicitly asked for specs or store details. "
-        "4) If `found` / `exact_product_found` is false, or `visual_verification_status` is 'not_matched' / 'unverified_no_exact_or_visual_match', NEVER claim the uploaded product is available and NEVER quote unrelated item prices as matching it. Simply say politely: 'Sorry, this product is not available at the moment. Please check back later or let us know if you would like a similar option.' (Only if `related_category_alternatives` are present and clearly different, e.g. car fog lights/bulbs when they showed a street light, you may offer a truthful suggestion like 'View car bulbs & LEDs' instead of pretending the uploaded item is in stock.) "
-        "5) If multiple genuinely matching options, sizes, wattages, or varieties are available and no single visual item price took precedence, state naturally that varieties/options are available with the exact returned price range, then offer to share specific sizes or details if they want them. "
-        "6) Make sure any follow-up `[SUGGESTIONS: ...]` pill uses concrete searchable product words from what you found (e.g. 'View LED lights & bulbs') so clicking it returns real items.\n"
+        "VISUAL IMAGE & PRODUCT AVAILABILITY RULE: "
+        "1) First inspect the attached image carefully. Decide whether the visitor is asking to find/buy/check price of a PHYSICAL RETAIL PRODUCT in stores, OR asking a GENERAL VISUAL QUESTION (analyzing a screenshot, app UI, text, error message, receipt, or general picture). "
+        "2) GENERAL VISUAL ANALYSIS (non-product questions like 'analyze this image', 'what is on this screen', 'explain this screenshot/receipt'): Answer clearly and directly based on everything visible in the attached image without forcing a product catalog search or claiming it is not available in stock. Never claim no image was attached. "
+        "3) PRODUCT PHOTO SEARCHES (when the visitor uploads a product photo or asks 'Do you have this product?' / price / availability): Never use robotic phrases like 'Based on our partner store catalogs' or 'registered partner stores', and NEVER invent or estimate a price. Quote ONLY exact prices returned verbatim by tool results in this turn. "
+        "4) ONLY say 'Yes, this product is available...' when the tool returns `found` / `exact_product_found` = true. When `exact_visual_match_price` is returned (e.g. '9,100 NGN'), lead directly with that exact price ('Yes, this product is available for 9,100 NGN.') before mentioning varieties or alternatives. "
+        "5) Only for PRODUCT searches where `found` / `exact_product_found` is false or `visual_verification_status` is 'not_matched' / 'unverified_no_exact_or_visual_match', say politely: 'Sorry, this product is not available at the moment. Please check back later or let us know if you would like a similar option.' "
+        "6) Make sure any follow-up `[SUGGESTIONS: ...]` pill uses concise, concrete words relevant to what the visitor asked.\n"
         if visual_bytes is not None
         else "NATURAL AVAILABILITY RULE: Never use stiff phrases like 'Based on our partner store catalogs', 'registered partner stores', or 'our registered stores'. Quote ONLY exact prices returned by tools. When summarizing multiple matching varieties/sizes of a product, share that varieties are available with their exact price range first, and share full item details/store names when the visitor asks for specifics. Ensure any `[SUGGESTIONS: ...]` pill uses concrete searchable product words.\n"
     )
@@ -7493,13 +7493,15 @@ def handle_widget_chat(
     if visual_bytes is not None:
         if business["is_platform_bot"]:
             visual_note = (
-                "\nIMAGE ATTACHED BY VISITOR: Inspect the attached image carefully. "
-                "If the visitor is asking about a product or whether any store carries it, identify the product name/type/keywords from the image and IMMEDIATELY call `search_all_public_stores_products(query)` (or `search_public_store_products` if they named a store) before replying. Never say the platform does not sell physical products without searching public stores first.\n"
+                "\nIMAGE ATTACHED BY VISITOR BELOW: Inspect the attached image directly alongside the visitor's text or voice note. "
+                "If they are asking a general visual question (e.g. analyzing a screenshot, UI, receipt, or text in the image), describe and answer directly from what you see in the image. "
+                "If they are asking about buying a physical product or whether any store carries it, identify the item from the image and IMMEDIATELY call `search_all_public_stores_products(query)` (or `search_public_store_products` if they named a store) before replying.\n"
             )
         else:
             visual_note = (
-                "\nIMAGE ATTACHED BY VISITOR: Inspect the attached image carefully. "
-                "If the visitor is asking about a product, identify it and immediately check this store's catalog/live products tool for matching items before replying.\n"
+                "\nIMAGE ATTACHED BY VISITOR BELOW: Inspect the attached image directly alongside the visitor's text or voice note. "
+                "If they ask to analyze a general screenshot, receipt, or text image, answer directly from what you see. "
+                "If they ask whether a product is available or its price, identify it and immediately check this store's catalog/live products tool before replying.\n"
             )
 
     widget_memory_ids = _resolve_memory_scope_ids(
@@ -7540,7 +7542,7 @@ def handle_widget_chat(
         clean_vis_mime = ((media_mime or "image/jpeg").split(";")[0].strip().lower() or "image/jpeg")
         if clean_vis_mime in ("image/jfif", "image/pjpeg", "image/jpg"):
             clean_vis_mime = "image/jpeg"
-        gen_contents = [types.Part.from_bytes(data=visual_bytes, mime_type=clean_vis_mime), prompt]
+        gen_contents = [prompt, types.Part.from_bytes(data=visual_bytes, mime_type=clean_vis_mime)]
 
     candidate_models = [m for m in dict.fromkeys([GEN_MODEL, *FALLBACK_MODELS]) if m]
     response = None
@@ -8911,6 +8913,7 @@ def handle_portal_copilot_chat(
         + "\n".join(page_context_lines)
         + "\n\nRECENT THREAD HISTORY:\n"
         + history_text
+        + ("\n\n[IMAGE ATTACHED BELOW]: Inspect the attached image directly and answer the user's question or voice note about it." if visual_bytes else "")
         + "\n\nLATEST USER QUESTION:\n"
         + clean_msg[:1000]
     )
@@ -9446,7 +9449,8 @@ def handle_partner_app_copilot_chat(
     prompt = (
         f"CURRENT SCREEN ROUTE: {effective_route or '/'}\n\n"
         f"RECENT THREAD HISTORY:\n{history_text}\n\n"
-        f"LATEST USER MESSAGE:\n{clean_msg[:1000]}"
+        + ("[IMAGE ATTACHED BELOW]: Inspect the attached image directly and answer the user's question or voice note about it.\n\n" if visual_bytes else "")
+        + f"LATEST USER MESSAGE:\n{clean_msg[:1000]}"
     )
 
     partner_contents = (

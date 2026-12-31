@@ -3328,6 +3328,35 @@ def partner_copilot_whatsapp_handoff(
     return {"ok": True, "saved": saved}
 
 
+async def _extract_audio_side_attachment(
+    attachment: Optional[UploadFile],
+    transcript_text: str,
+) -> tuple[bytes | None, str | None, str]:
+    """Read an optional staged file (image or document) uploaded alongside a Chatbox voice note."""
+    if attachment is None:
+        return None, None, ""
+    att_bytes = await attachment.read()
+    if not att_bytes or len(att_bytes) > 5 * 1024 * 1024:
+        return None, None, ""
+    att_name = (attachment.filename or "attachment").strip()
+    norm_bytes, norm_mime, att_is_img = _normalize_widget_image(
+        att_bytes,
+        attachment.content_type or "application/octet-stream",
+        att_name,
+    )
+    if att_is_img:
+        return norm_bytes, norm_mime, ""
+    doc_summary = await asyncio.to_thread(
+        analyze_whatsapp_attachment,
+        norm_bytes,
+        norm_mime,
+        att_name,
+        transcript_text,
+        attachment_kind="document",
+    )
+    return None, norm_mime, (doc_summary or "").strip()
+
+
 async def _run_partner_copilot_turn(
     clean_slug: str,
     p_cfg: dict,
@@ -4047,6 +4076,7 @@ async def widget_audio_reply(
     background_tasks: BackgroundTasks = None,
     audio: UploadFile = File(...),
     attachment: Optional[UploadFile] = File(default=None),
+    caption: str = Form(default=""),
     partner_slug: str = Form(default=""),
     widget_key: str = Form(default=""),
     mode: str = Form(default="platform"),
@@ -4113,19 +4143,15 @@ async def widget_audio_reply(
     audio_url = None
     try:
         vis_sess = hashlib.sha256((client_ip or "visitor").encode("utf-8")).hexdigest()[:12]
-        vis_bytes_for_ai: bytes | None = None
-        vis_mime_for_ai: str | None = None
-        if attachment is not None:
-            att_bytes = await attachment.read()
-            if att_bytes and len(att_bytes) <= 5 * 1024 * 1024:
-                norm_bytes, norm_mime, att_is_img = _normalize_widget_image(
-                    att_bytes,
-                    attachment.content_type or "application/octet-stream",
-                    attachment.filename or "attachment",
-                )
-                if att_is_img:
-                    vis_bytes_for_ai = norm_bytes
-                    vis_mime_for_ai = norm_mime
+        vis_bytes_for_ai, vis_mime_for_ai, doc_ctx_for_ai = await _extract_audio_side_attachment(
+            attachment, transcript.strip()
+        )
+        clean_aud_cap = (caption or "").strip()
+        voice_msg_for_ai = (
+            (f"{doc_ctx_for_ai}\n\n" if doc_ctx_for_ai else "")
+            + (f"Note: {clean_aud_cap}\n" if clean_aud_cap else "")
+            + f"[Voice Note]: {transcript.strip()}"
+        )
 
         if partner_session_mode == "copilot" and partner_claims is not None and partner_cfg_for_session is not None and mode == "platform":
             p_out = await _run_partner_copilot_turn(
@@ -4134,7 +4160,7 @@ async def widget_audio_reply(
                 int(target_biz_id or 0),
                 wa_digits,
                 partner_claims,
-                f"[Voice Note]: {transcript.strip()}",
+                voice_msg_for_ai,
                 thread_id,
                 current_route,
                 parsed_hist,
@@ -4160,7 +4186,7 @@ async def widget_audio_reply(
         out = await asyncio.to_thread(
             handle_widget_chat,
             target_biz_id,
-            f"[Voice Note]: {transcript.strip()}",
+            voice_msg_for_ai,
             parsed_hist,
             caller_role,
             explorer_mode=is_dir,
@@ -4443,6 +4469,9 @@ def serve_universal_widget_script(request: Request) -> Response:
       + '#wf-box.wf-dark .wf-back-btn{background:#1e293b !important;border-color:#334155 !important;color:#f1f5f9 !important;}'
       + '#wf-box.wf-dark .wf-set-row{background:#1e293b !important;border-color:#334155 !important;color:#f1f5f9 !important;}'
       + '#wf-box.wf-dark .wf-set-sub{color:#94a3b8 !important;}'
+      + '#wf-box.wf-dark .wf-tone-wrap{border-color:#334155 !important;}'
+      + '#wf-box.wf-dark .wf-tone-btn{background:#0f172a !important;border-color:#334155 !important;color:#cbd5e1 !important;}'
+      + '#wf-box.wf-dark .wf-tone-btn.wf-tone-active{background:#064e3b !important;border-color:#10b981 !important;color:#ecfdf5 !important;}'
       + '#wf-box.wf-dark .wf-help-btn{background:#1e293b !important;border-color:#334155 !important;color:#f8fafc !important;}'
       + '#wf-box.wf-dark #wf-hist-drawer{background:#0f172a !important;border-color:#334155 !important;color:#f1f5f9 !important;}'
       + '#wf-box.wf-dark .wf-hist-item{background:#1e293b !important;border-color:#334155 !important;color:#f1f5f9 !important;}'
@@ -4666,15 +4695,31 @@ def serve_universal_widget_script(request: Request) -> Response:
   var PREF_STORAGE_KEY = 'wf_widget_prefs_v1';
   var wfAudioCtx = null;
 
+  var SOUND_OPTIONS = [
+    { id: 'pop', label: 'Soft Pop' },
+    { id: 'bell', label: 'Crystal Bell' },
+    { id: 'pebble', label: 'Warm Pebble' },
+    { id: 'drop', label: 'Glass Drop' }
+  ];
+  function normalizeSoundPreset(val) {
+    for (var i = 0; i < SOUND_OPTIONS.length; i++) {
+      if (SOUND_OPTIONS[i].id === val) return val;
+    }
+    return 'pop';
+  }
   function loadWidgetPrefs() {
-    var def = { sound: true, dark: false };
+    var def = { sound: true, soundPreset: 'pop', dark: false };
     try {
       if (typeof window !== 'undefined' && window.localStorage) {
         var raw = window.localStorage.getItem(PREF_STORAGE_KEY);
         if (raw) {
           var parsed = JSON.parse(raw);
           if (parsed && typeof parsed === 'object') {
-            return { sound: parsed.sound !== false, dark: Boolean(parsed.dark) };
+            return {
+              sound: parsed.sound !== false,
+              soundPreset: normalizeSoundPreset(parsed.soundPreset),
+              dark: Boolean(parsed.dark)
+            };
           }
         }
       }
@@ -4683,7 +4728,11 @@ def serve_universal_widget_script(request: Request) -> Response:
   }
   var widgetPrefs = loadWidgetPrefs();
   function saveWidgetPrefs(nextPrefs) {
-    widgetPrefs = { sound: nextPrefs.sound !== false, dark: Boolean(nextPrefs.dark) };
+    widgetPrefs = {
+      sound: nextPrefs.sound !== false,
+      soundPreset: normalizeSoundPreset(nextPrefs.soundPreset || widgetPrefs.soundPreset),
+      dark: Boolean(nextPrefs.dark)
+    };
     try {
       if (typeof window !== 'undefined' && window.localStorage) {
         window.localStorage.setItem(PREF_STORAGE_KEY, JSON.stringify(widgetPrefs));
@@ -4711,17 +4760,21 @@ def serve_universal_widget_script(request: Request) -> Response:
   function isReplySoundAllowed() {
     return cfg.reply_sound_enabled !== false && widgetPrefs.sound !== false;
   }
-  function playReplyChime(forcePreview) {
+  function playReplyChime(forcePreview, overridePreset) {
     if (!forcePreview && !isReplySoundAllowed()) return;
     try {
       var ctx = ensureAudioCtx();
       if (!ctx) return;
       var t0 = ctx.currentTime + 0.01;
-      function playNote(freq, startAt, dur, vol) {
+      var tone = normalizeSoundPreset(overridePreset || widgetPrefs.soundPreset);
+      function playNote(freq, startAt, dur, vol, waveType, endFreq) {
         var osc = ctx.createOscillator();
         var gain = ctx.createGain();
-        osc.type = 'sine';
+        osc.type = waveType || 'sine';
         osc.frequency.setValueAtTime(freq, startAt);
+        if (endFreq && endFreq > 0) {
+          osc.frequency.exponentialRampToValueAtTime(endFreq, startAt + dur);
+        }
         gain.gain.setValueAtTime(0.0001, startAt);
         gain.gain.exponentialRampToValueAtTime(vol, startAt + 0.012);
         gain.gain.exponentialRampToValueAtTime(0.0001, startAt + dur);
@@ -4730,8 +4783,21 @@ def serve_universal_widget_script(request: Request) -> Response:
         osc.start(startAt);
         osc.stop(startAt + dur + 0.02);
       }
-      playNote(587.33, t0, 0.075, 0.11);
-      playNote(880.0, t0 + 0.07, 0.115, 0.12);
+      if (tone === 'bell') {
+        playNote(1046.5, t0, 0.22, 0.095, 'sine');
+        playNote(2093.0, t0, 0.12, 0.032, 'sine');
+        playNote(1567.98, t0 + 0.07, 0.24, 0.085, 'triangle');
+      } else if (tone === 'pebble') {
+        playNote(392.0, t0, 0.085, 0.12, 'triangle');
+        playNote(523.25, t0 + 0.065, 0.135, 0.13, 'sine');
+        playNote(784.0, t0 + 0.065, 0.075, 0.038, 'sine');
+      } else if (tone === 'drop') {
+        playNote(660.0, t0, 0.14, 0.11, 'sine', 1320.0);
+        playNote(1980.0, t0 + 0.025, 0.09, 0.028, 'sine');
+      } else {
+        playNote(587.33, t0, 0.075, 0.105, 'sine', 622.25);
+        playNote(880.0, t0 + 0.065, 0.12, 0.12, 'sine');
+      }
     } catch (e) {}
   }
 
@@ -5989,11 +6055,13 @@ def serve_universal_widget_script(request: Request) -> Response:
     hdr.appendChild(hClose);
     card.appendChild(hdr);
 
-    // 1. Reply Notification Sound
+    // 1. Reply Notification Sound & Tone Picker
     var adminSoundAllowed = cfg.reply_sound_enabled !== false;
     var soundRow = document.createElement('div');
     soundRow.className = 'wf-set-row';
-    soundRow.style.cssText = 'border:1px solid #e2e8f0;background:#f8fafc;border-radius:12px;padding:10px 11px;display:flex;align-items:center;justify-content:space-between;gap:10px;';
+    soundRow.style.cssText = 'border:1px solid #e2e8f0;background:#f8fafc;border-radius:12px;padding:10px 11px;display:flex;flex-direction:column;gap:8px;';
+    var soundTop = document.createElement('div');
+    soundTop.style.cssText = 'display:flex;align-items:center;justify-content:space-between;gap:10px;width:100%;';
     var sInfo = document.createElement('div');
     sInfo.style.cssText = 'min-width:0;';
     var sLbl = document.createElement('div');
@@ -6001,23 +6069,66 @@ def serve_universal_widget_script(request: Request) -> Response:
     sLbl.style.cssText = 'font-size:12px;font-weight:700;';
     var sSub = document.createElement('div');
     sSub.className = 'wf-set-sub';
-    sSub.textContent = adminSoundAllowed ? 'Beep when AI replies' : 'Disabled by workspace administrator';
+    sSub.textContent = adminSoundAllowed ? 'Tone when AI replies' : 'Disabled by workspace administrator';
     sSub.style.cssText = 'font-size:10.5px;color:#64748b;margin-top:2px;';
     sInfo.appendChild(sLbl);
     sInfo.appendChild(sSub);
     var sPill = makeTogglePill(adminSoundAllowed && widgetPrefs.sound !== false, !adminSoundAllowed);
+    soundTop.appendChild(sInfo);
+    soundTop.appendChild(sPill.track);
+    soundRow.appendChild(soundTop);
+
+    var toneWrap = document.createElement('div');
+    toneWrap.id = 'wf-tone-picker';
+    toneWrap.className = 'wf-tone-wrap';
+    toneWrap.style.cssText = 'display:' + (adminSoundAllowed && widgetPrefs.sound !== false ? 'flex' : 'none') + ';flex-direction:column;gap:6px;padding-top:8px;border-top:1px solid #e2e8f0;';
+    var toneHint = document.createElement('div');
+    toneHint.className = 'wf-set-sub';
+    toneHint.textContent = 'Choose notification tone (tap to preview)';
+    toneHint.style.cssText = 'font-size:10.5px;font-weight:600;color:#64748b;';
+    var toneGrid = document.createElement('div');
+    toneGrid.style.cssText = 'display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:6px;';
+    var toneBtns = [];
+    function syncToneButtons() {
+      var curTone = normalizeSoundPreset(widgetPrefs.soundPreset);
+      for (var i = 0; i < toneBtns.length; i++) {
+        var entry = toneBtns[i];
+        var active = entry.id === curTone;
+        entry.btn.className = active ? 'wf-tone-btn wf-tone-active' : 'wf-tone-btn';
+        entry.btn.setAttribute('aria-pressed', active ? 'true' : 'false');
+        entry.btn.style.cssText = 'padding:6px 8px;border-radius:8px;font-size:11px;font-weight:' + (active ? '700' : '600') + ';cursor:pointer;text-align:center;transition:all .12s ease;border:1px solid ' + (active ? '#10b981;background:#ecfdf5;color:#065f46;' : '#cbd5e1;background:#fff;color:#334155;');
+      }
+    }
+    for (var ti = 0; ti < SOUND_OPTIONS.length; ti++) {
+      (function(opt) {
+        var tBtn = document.createElement('button');
+        tBtn.type = 'button';
+        tBtn.textContent = opt.label;
+        tBtn.onclick = function() {
+          saveWidgetPrefs({ sound: true, soundPreset: opt.id, dark: widgetPrefs.dark });
+          syncToneButtons();
+          playReplyChime(true, opt.id);
+        };
+        toneBtns.push({ id: opt.id, btn: tBtn });
+        toneGrid.appendChild(tBtn);
+      })(SOUND_OPTIONS[ti]);
+    }
+    syncToneButtons();
+    toneWrap.appendChild(toneHint);
+    toneWrap.appendChild(toneGrid);
+    soundRow.appendChild(toneWrap);
+
     if (adminSoundAllowed) {
       sPill.track.onclick = function() {
         var nextSound = !(widgetPrefs.sound !== false);
-        saveWidgetPrefs({ sound: nextSound, dark: widgetPrefs.dark });
+        saveWidgetPrefs({ sound: nextSound, soundPreset: widgetPrefs.soundPreset, dark: widgetPrefs.dark });
         sPill.track.setAttribute('aria-checked', nextSound ? 'true' : 'false');
         sPill.track.style.background = nextSound ? '#10b981' : '#94a3b8';
         sPill.knob.style.transform = 'translateX(' + (nextSound ? '18px' : '0px') + ')';
+        toneWrap.style.display = nextSound ? 'flex' : 'none';
         if (nextSound) playReplyChime(true);
       };
     }
-    soundRow.appendChild(sInfo);
-    soundRow.appendChild(sPill.track);
     card.appendChild(soundRow);
 
     // 2. Dark Mode
@@ -6038,7 +6149,7 @@ def serve_universal_widget_script(request: Request) -> Response:
     var dPill = makeTogglePill(Boolean(widgetPrefs.dark), false);
     dPill.track.onclick = function() {
       var nextDark = !Boolean(widgetPrefs.dark);
-      saveWidgetPrefs({ sound: widgetPrefs.sound, dark: nextDark });
+      saveWidgetPrefs({ sound: widgetPrefs.sound, soundPreset: widgetPrefs.soundPreset, dark: nextDark });
       dPill.track.setAttribute('aria-checked', nextDark ? 'true' : 'false');
       dPill.track.style.background = nextDark ? '#10b981' : '#94a3b8';
       dPill.knob.style.transform = 'translateX(' + (nextDark ? '18px' : '0px') + ')';
@@ -6244,7 +6355,10 @@ def serve_universal_widget_script(request: Request) -> Response:
     var text = (inEl.value || '').trim();
     if (pendingFile) {
       inEl.value = '';
-      sendStagedUpload(text || 'Please analyze this image and check if you have this product.');
+      var defCap = pendingFile.isImage
+        ? 'Please analyze this image and check if you have this product.'
+        : 'Please review and summarize this uploaded file.';
+      sendStagedUpload(text || defCap);
       return;
     }
     if (!text) return;
@@ -6442,12 +6556,14 @@ def serve_universal_widget_script(request: Request) -> Response:
     }
     var staged = pendingFile;
     if (staged) clearPendingFile(false);
+    var typedAudCap = (inEl && inEl.value || '').trim();
+    if (typedAudCap && inEl) inEl.value = '';
     var localAudioUrl = '';
     try { localAudioUrl = URL.createObjectURL(blob); } catch (e) {}
     var durTxt = Math.floor(secs / 60) + ':' + (secs % 60 < 10 ? '0' : '') + (secs % 60);
     var userEntry = {
       role: 'user',
-      text: 'Voice note (' + durTxt + ')',
+      text: typedAudCap ? (typedAudCap + ' (Voice note ' + durTxt + ')') : ('Voice note (' + durTxt + ')'),
       audioUrl: localAudioUrl,
       transcript: '',
       showTranscript: false,
@@ -6468,6 +6584,7 @@ def serve_universal_widget_script(request: Request) -> Response:
     var fd = new FormData();
     var ext = (blob.type || '').indexOf('mp4') !== -1 ? 'm4a' : ((blob.type || '').indexOf('ogg') !== -1 ? 'ogg' : 'webm');
     fd.append('audio', blob, 'voice_note.' + ext);
+    if (typedAudCap) fd.append('caption', typedAudCap);
     if (staged && staged.file) fd.append('attachment', staged.file);
     var audUrl = base + '/api/v1/widget/audio';
     var audHeaders = {};
@@ -18359,6 +18476,7 @@ async def copilot_upload_reply(
 async def copilot_audio_reply(
     audio: UploadFile = File(...),
     attachment: Optional[UploadFile] = File(default=None),
+    caption: str = Form(default=""),
     thread_id: Optional[int] = Form(default=None),
     portal_scope: Literal["store", "business", "admin", "downloads"] = Form(default="store"),
     page_path: str = Form(default="/"),
@@ -18392,23 +18510,15 @@ async def copilot_audio_reply(
             "suggestions": [],
         }
 
-    vis_bytes: bytes | None = None
-    vis_mime: str | None = None
-    if attachment is not None:
-        att_bytes = await attachment.read()
-        if att_bytes and len(att_bytes) <= 5 * 1024 * 1024:
-            norm_b, norm_m, is_img = _normalize_widget_image(
-                att_bytes,
-                attachment.content_type or "application/octet-stream",
-                attachment.filename or "attachment",
-            )
-            if is_img:
-                vis_bytes = norm_b
-                vis_mime = norm_m
-
+    vis_bytes, vis_mime, doc_ctx = await _extract_audio_side_attachment(attachment, transcript.strip())
+    clean_cop_cap = (caption or "").strip()
     a_key = _copilot_actor_key(actor)
     uid = actor.get("user_id")
-    msg_txt = f"[Voice Note]: {transcript.strip()}"
+    msg_txt = (
+        (f"{doc_ctx}\n\n" if doc_ctx else "")
+        + (f"Note: {clean_cop_cap}\n" if clean_cop_cap else "")
+        + f"[Voice Note]: {transcript.strip()}"
+    )
     t_id, t_title, history_rows = _prepare_portal_copilot_user_turn(
         a_key,
         uid,

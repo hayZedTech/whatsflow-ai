@@ -7088,7 +7088,7 @@ def test_widget_sound_settings_modal_dark_mode_and_permissions():
     assert "Do you want to start a new chat?" in js
     assert "function setWidgetView(nextView)" in js
     assert "function openNewChatConfirm()" in js
-    assert "function playReplyChime(forcePreview)" in js
+    assert "function playReplyChime(forcePreview, overridePreset)" in js
     assert "Message Sound" in js
     assert "Dark Mode" in js
     assert "'Contact ' + hc.brand + ' Help'" in js
@@ -8627,6 +8627,31 @@ def test_unified_widget_portal_branding_media_and_wa_handoff():
     assert '"branches" or "stores"' in src_sa
     assert '"low_stock" or "stock" or "products"' in src_sa
     assert "metric_type='branches'" in src_sa
+
+    # 6. Chatbox Settings exposes 4 notification sound presets saved cleanly per browser
+    for token in ("Soft Pop", "Crystal Bell", "Warm Pebble", "Glass Drop", "wf-tone-picker", "soundPreset"):
+        assert token in js
+
+    # 7. Widget & Copilot audio endpoints preserve both image and document side-attachments
+    assert "[prompt, types.Part.from_bytes(data=visual_bytes, mime_type=clean_vis_mime)]" in src_sa
+    assert "GENERAL VISUAL ANALYSIS" in src_sa
+    with patch("api.ensure_schema_updates"), \
+         patch("api._resolve_widget_media_target", return_value=(1, "customer", "", True, "qidvent", {}, "guest", None)), \
+         patch("api.transcribe_whatsapp_audio", return_value="Summarize this file and explain"), \
+         patch("api.analyze_whatsapp_attachment", return_value="[File: guide.txt]\nQidvent Pricing Summary"), \
+         patch("api.upload_to_cloudinary", return_value=None), \
+         patch("api.handle_widget_chat", return_value={"reply": "Summary ready.", "suggestions": []}) as mock_hwc:
+        doc_aud_res = client.post(
+            "/api/v1/widget/audio",
+            data={"mode": "platform", "partner_slug": "qidvent", "history": "[]", "caption": "Check section 1"},
+            files=[
+                ("audio", ("voice.webm", b"OggSfake", "audio/webm")),
+                ("attachment", ("guide.txt", b"Qidvent Pricing Summary", "text/plain")),
+            ],
+        )
+    assert doc_aud_res.status_code == 200 and doc_aud_res.json()["reply"] == "Summary ready."
+    sent_prompt = mock_hwc.call_args[0][1]
+    assert "[File: guide.txt]" in sent_prompt and "Check section 1" in sent_prompt and "[Voice Note]: Summarize this file and explain" in sent_prompt
 
 
 

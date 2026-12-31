@@ -7568,6 +7568,144 @@ def test_global_mode_list_registered_businesses_strictly_separates_stores():
     assert "Personal Test Store" not in str(tool_res)
 
 
+def test_followup_topic_lock_across_turns_and_business_owner_privacy():
+    import sales_agent as sa
+
+    # 1. _fetch_public_registered_businesses returns public owner_name when allowed,
+    #    and explicit private_hidden_by_business when share_owner_name is turned OFF.
+    class _BizOwnerCur:
+        def __init__(self):
+            self._sql = ""
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return False
+
+        def execute(self, sql, params=None):
+            self._sql = str(sql).lower()
+
+        def fetchall(self):
+            if "from whatsflow_partner_platforms" in self._sql:
+                return [
+                    ("openbiz", "OpenBiz", "Public SaaS summary", "", "+2348011112222", 10, "Grace Ade", "help@openbiz.com", "Dev One", "", "", "", "share_owner_name,share_public_stores,share_support_contact"),
+                    ("privatebiz", "PrivateBiz", "Private SaaS summary", "", "+2348022223333", 11, "Secret Boss", "help@privatebiz.com", "", "", "", "", "share_public_stores,share_support_contact"),
+                ]
+            if "from whatsflow_businesses" in self._sql:
+                return []
+            return []
+
+    class _BizOwnerConn:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return False
+
+        def cursor(self):
+            return _BizOwnerCur()
+
+    with patch("sales_agent.get_conn", return_value=_BizOwnerConn()):
+        pub_res = sa._fetch_public_registered_businesses("")
+    by_biz = {b["business_name"]: b for b in pub_res["matched_businesses"]}
+    assert by_biz["OpenBiz"]["owner_disclosure"] == "public"
+    assert by_biz["OpenBiz"]["owner_name"] == "Grace Ade"
+    assert by_biz["PrivateBiz"]["owner_disclosure"] == "private_hidden_by_business"
+    assert by_biz["PrivateBiz"]["owner_name"] is None
+    assert "private per company policy" in by_biz["PrivateBiz"]["owner_privacy_note"]
+
+    # 2. Active conversation focus locks on bare names OR natural sentences across 2-4 turns
+    fake_entities = (
+        [("privatebiz", "PrivateBiz"), ("openbiz", "OpenBiz")],
+        [("Fresh Mart", "FRESHMART", "openbiz")],
+    )
+    with patch("sales_agent._load_platform_focus_entities", return_value=fake_entities):
+        # Bare business mention
+        f1 = sa._resolve_active_conversation_focus("PrivateBiz", [], "", True)
+        assert f1 == {"kind": "business", "slug": "privatebiz", "name": "PrivateBiz"}
+
+        # Follow-up question without re-naming PrivateBiz stays locked over 2-3 messages
+        hist_locked = [
+            {"role": "user", "content": "PrivateBiz"},
+            {"role": "assistant", "content": "PrivateBiz provides multi-branch retail tools."},
+        ]
+        f2 = sa._resolve_active_conversation_focus("Who is your owner?", hist_locked, "", True)
+        assert f2 == {"kind": "business", "slug": "privatebiz", "name": "PrivateBiz"}
+
+        # Follow-up mentioning stores shifts focus to stores under PrivateBiz
+        f3 = sa._resolve_active_conversation_focus("What about their stores?", hist_locked, "", True)
+        assert f3 == {"kind": "business_stores", "slug": "privatebiz", "name": "PrivateBiz"}
+
+        # Mentioning another Business switches immediately
+        f4 = sa._resolve_active_conversation_focus("OpenBiz pricing", hist_locked, "", True)
+        assert f4 == {"kind": "business", "slug": "openbiz", "name": "OpenBiz"}
+
+        # Mentioning WhatsFlow switches back to WhatsFlow
+        f5 = sa._resolve_active_conversation_focus("WhatsFlow", hist_locked, "", True)
+        assert f5 == {"kind": "whatsflow", "name": "WhatsFlow"}
+
+        # Store name in history locks store focus cleanly
+        hist_store = [{"role": "user", "content": "Fresh Mart"}]
+        f6 = sa._resolve_active_conversation_focus("Do they sell oil?", hist_store, "", True)
+        assert f6["kind"] == "store" and f6["name"] == "Fresh Mart"
+
+    # 3. End-to-end handle_whatsapp_message strips WhatsFlow's owner/developer rule during Business follow-up
+    plat_138 = {
+        "id": 138,
+        "name": "WhatsFlow Platform AI",
+        "industry": "software_saas",
+        "ai_tone": "formal",
+        "welcome_message": "Welcome to WhatsFlow.",
+        "escalation_phone": "+2348072178062",
+        "payment_mode": "bank_transfer",
+        "bank_details": "",
+        "assistant_name": "Lina",
+        "business_summary": "WhatsFlow SaaS platform.",
+        "escalation_stages": "serious_buyer,urgent_or_complaint,human_requested",
+        "auto_remind_hours": 0,
+        "live_products_url": "",
+        "live_sales_url": "",
+        "live_api_key": "",
+        "live_api_sources": [],
+        "staff_member": None,
+        "registered_owners": ["Azeez Ololade Musa"],
+        "registered_staff": [],
+        "customer_role": {"permissions": ["share_owner_name", "share_developer_name", "share_pricing_plans", "share_public_stores"], "ai_tone": "formal"},
+        "custom_permissions": [],
+        "store_code": "WHATSFLOW",
+        "is_platform_bot": True,
+        "partner_slug": "",
+        "developer_name": "Azeez Ololade Musa",
+        "support_email": "sup@wf.ai",
+        "share_developer_in_ai": True,
+        "google_calendar_id": "",
+        "google_refresh_token": "",
+        "mcp_servers": [],
+    }
+    captured_call = {}
+
+    def _cap_followup(model=None, contents=None, config=None):
+        captured_call["sys"] = str(getattr(config, "system_instruction", ""))
+        captured_call["prompt"] = str(contents or "")
+        return type("R", (), {"text": "PrivateBiz keeps its owner details private per company policy."})()
+
+    with patch("sales_agent.get_chat_context", return_value=(plat_138, hist_locked, [])), \
+         patch("sales_agent.search_business_catalog", return_value=[]), \
+         patch("sales_agent._load_platform_focus_entities", return_value=fake_entities), \
+         patch("sales_agent.save_conversation_turn", return_value="2026-12-31T11:15:00Z"), \
+         patch("sales_agent.client.models.generate_content", side_effect=_cap_followup):
+        wa_out = sa.handle_whatsapp_message(138, "+2348091119999", "Who is your owner?")
+
+    assert "PrivateBiz keeps its owner details private" in wa_out["reply"]
+    assert "ACTIVE CONVERSATION FOCUS (BUSINESS LOCKED: 'PrivateBiz')" in captured_call["sys"]
+    assert "Azeez Ololade Musa" not in captured_call["sys"]
+    assert "Would you like to contact the development team" not in captured_call["sys"]
+    assert "ACTIVE CONVERSATION TOPIC LOCK: Focus strictly on registered Business 'PrivateBiz'" in captured_call["prompt"]
+    assert "WHATSFLOW AI COMPLETE PLATFORM GUIDE" not in captured_call["prompt"]
+
+
+
 
 
 

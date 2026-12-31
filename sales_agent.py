@@ -2380,13 +2380,32 @@ def _fetch_public_registered_businesses(business_name: str = "") -> dict:
             support_email=pb_email,
             escalation_phone=pb_esc,
         )
+        allows_owner = "share_owner_name" in biz_allowed
+        allows_dev = "share_developer_name" in biz_allowed
+        owner_clean = (pb_owner or "").strip()
+        dev_clean = (pb_dev or "").strip()
         entry: dict = {
             "business_name": p_name,
             "overview": safe_ov,
             "allows_public_stores": allows_stores,
             "public_stores_under_business": child_stores,
             "public_store_count": len(child_stores),
+            "owner_disclosure": (
+                "public"
+                if (allows_owner and owner_clean)
+                else ("private_hidden_by_business" if not allows_owner else "not_specified")
+            ),
         }
+        if allows_owner and owner_clean:
+            entry["owner_name"] = owner_clean
+        elif not allows_owner:
+            entry["owner_name"] = None
+            entry["owner_privacy_note"] = (
+                f"{p_name}'s owner or founder details are kept private per company policy. "
+                f"Never guess personal owner names and never substitute WhatsFlow's owner or developer when asked about {p_name}."
+            )
+        if allows_dev and dev_clean:
+            entry["developer_name"] = dev_clean
         if "share_support_contact" in biz_allowed and (p_wa or "").strip():
             entry["public_whatsapp"] = p_wa.strip()
         if clean_q and p_hook_url and not os.getenv("PYTEST_CURRENT_TEST"):
@@ -2410,9 +2429,211 @@ def _fetch_public_registered_businesses(business_name: str = "") -> dict:
         "note": (
             "CRITICAL: When asked generally about Businesses on WhatsFlow, report ONLY registered parent Business names (`business_name`, plus store count only if helpful). "
             "Do NOT list individual store names (`public_stores_under_business`) or the user's personal stores unless the user specifically asks about stores. "
+            "If `owner_disclosure` is `'private_hidden_by_business'`, state politely that the business's owner/founder details are kept private per company policy and offer its permitted public details or support contact instead. "
             "Keep WhatsFlow SaaS plans distinct from Business offerings and omit store #codes unless asked."
         ),
     }
+
+
+def _load_platform_focus_entities() -> tuple[list[tuple[str, str]], list[tuple[str, str, str]]]:
+    """Load registered active Businesses and public Stores (longest names first) for follow-up topic locking."""
+    if os.getenv("PYTEST_CURRENT_TEST"):
+        return [], []
+    businesses: list[tuple[str, str]] = []
+    stores: list[tuple[str, str, str]] = []
+    try:
+        with get_conn() as conn, conn.cursor() as cur:
+            cur.execute(
+                """
+                SELECT COALESCE(slug, ''), COALESCE(name, '')
+                FROM whatsflow_partner_platforms
+                WHERE COALESCE(status, 'active') = 'active'
+                ORDER BY LENGTH(COALESCE(name, '')) DESC, id ASC
+                """
+            )
+            businesses = [(str(r[0] or "").strip(), str(r[1] or "").strip()) for r in (cur.fetchall() or []) if (r[1] or "").strip()]
+            cur.execute(
+                """
+                SELECT COALESCE(name, ''), COALESCE(store_code, ''), COALESCE(partner_slug, '')
+                FROM whatsflow_businesses
+                WHERE COALESCE(is_platform_bot, FALSE) = FALSE
+                  AND COALESCE(status, 'active') = 'active'
+                  AND COALESCE(ai_enabled, TRUE) = TRUE
+                  AND COALESCE(directory_visible, TRUE) = TRUE
+                ORDER BY LENGTH(COALESCE(name, '')) DESC, id ASC
+                """
+            )
+            stores = [
+                (str(r[0] or "").strip(), str(r[1] or "").strip(), str(r[2] or "").strip())
+                for r in (cur.fetchall() or [])
+                if (r[0] or "").strip()
+            ]
+    except Exception:
+        pass
+    return businesses, stores
+
+
+_EXPLICIT_SWITCH_BACK_PLATFORM_RE = re.compile(
+    r"\b(?:something else|change(?: the)? topic|switch(?: back)?(?: to)?|back to whatsflow|about whatsflow|forget (?:that|it|them)|instead\b.*\bwhatsflow|never mind)\b",
+    re.IGNORECASE,
+)
+_STORES_FOLLOWUP_RE = re.compile(
+    r"\b(?:stores?|shops?|branches?|locations?|outlets?|merchants?)\b",
+    re.IGNORECASE,
+)
+_GENERIC_APP_QUESTION_RE = re.compile(
+    r"\b(?:what(?:'s| is) this app|about this app|tell me about (?:your|this) app|any business|do we have any business|what businesses)\b",
+    re.IGNORECASE,
+)
+
+
+def _extract_focus_from_text(
+    text: str,
+    businesses: list[tuple[str, str]],
+    stores: list[tuple[str, str, str]],
+    *,
+    is_user: bool = True,
+) -> dict | None:
+    """Detect whether a single message explicitly names a Business, Store, or WhatsFlow."""
+    clean_t = (text or "").strip()
+    if not clean_t:
+        return None
+    lower_t = clean_t.lower()
+
+    if is_user and re.search(r"\b(?:something else|change(?: the)? topic|never mind|switch topic)\b", lower_t):
+        return {"kind": "whatsflow", "name": "WhatsFlow"}
+
+    wants_stores = bool(_STORES_FOLLOWUP_RE.search(lower_t))
+
+    # 1. Explicit Business name or slug mention anywhere in text (longest first)
+    matched_biz: tuple[str, str] | None = None
+    for b_slug, b_name in businesses:
+        b_name_l = b_name.strip().lower()
+        b_slug_l = b_slug.strip().lower()
+        name_hit = bool(b_name_l and len(b_name_l) >= 2 and re.search(rf"(?<!\w){re.escape(b_name_l)}(?!\w)", lower_t))
+        slug_hit = bool(b_slug_l and len(b_slug_l) >= 3 and re.search(rf"(?<!\w){re.escape(b_slug_l)}(?!\w)", lower_t))
+        if name_hit or slug_hit:
+            matched_biz = (b_slug, b_name)
+            break
+
+    if matched_biz is not None:
+        if "whatsflow" in lower_t and _EXPLICIT_SWITCH_BACK_PLATFORM_RE.search(lower_t):
+            return {"kind": "whatsflow", "name": "WhatsFlow"}
+        return {
+            "kind": "business_stores" if wants_stores else "business",
+            "slug": matched_biz[0],
+            "name": matched_biz[1],
+        }
+
+    # 2. Explicit Public Store name or #CODE mention anywhere in text (longest first)
+    for s_name, s_code, s_parent in stores:
+        s_name_l = s_name.strip().lower()
+        s_code_l = s_code.strip().lower()
+        if (s_name_l and len(s_name_l) >= 3 and re.search(rf"(?<!\w){re.escape(s_name_l)}(?!\w)", lower_t)) or (
+            s_code_l and re.search(rf"#?{re.escape(s_code_l)}(?!\w)", lower_t)
+        ):
+            return {
+                "kind": "store",
+                "name": s_name,
+                "store_code": s_code,
+                "parent_slug": s_parent,
+            }
+
+    # 3. Explicit WhatsFlow or general platform reference
+    if re.search(r"\bwhatsflow\b", lower_t) or (is_user and _GENERIC_APP_QUESTION_RE.search(lower_t)):
+        return {"kind": "whatsflow", "name": "WhatsFlow"}
+
+    return None
+
+
+def _resolve_active_conversation_focus(
+    incoming_text: str,
+    history: list[dict],
+    partner_slug: str = "",
+    is_platform_bot: bool = False,
+) -> dict | None:
+    """Resolve current follow-up conversation focus across latest message + recent 2-4 turns."""
+    if not is_platform_bot or (partner_slug or "").strip():
+        return None
+    businesses, stores = _load_platform_focus_entities()
+    if not businesses and not stores:
+        return None
+
+    direct = _extract_focus_from_text(incoming_text, businesses, stores, is_user=True)
+    recent_msgs = list(history[-8:]) if history else []
+    recent_user_msgs = [m for m in recent_msgs if (m.get("role") or "").lower() in ("user", "customer")]
+
+    prior_focus: dict | None = None
+    for idx, um in enumerate(reversed(recent_user_msgs[-4:])):
+        u_txt = (um.get("content") or "").strip()
+        parsed = _extract_focus_from_text(u_txt, businesses, stores, is_user=True)
+        if parsed is not None:
+            prior_focus = parsed
+            break
+        # Check short affirmative ('Yes') directly after an assistant disambiguation question ('Do you mean <Store/Biz>?')
+        if idx == 0 and re.fullmatch(r"(?i)\s*(yes|yeah|yep|sure|ok|okay|correct|that one)[!.\s]*", u_txt) and len(recent_msgs) >= 2:
+            for prev_m in reversed(recent_msgs):
+                if (prev_m.get("role") or "").lower() == "assistant":
+                    p_txt = (prev_m.get("content") or "").strip()
+                    if "?" in p_txt and "such as" not in p_txt.lower():
+                        parsed_asst = _extract_focus_from_text(p_txt, businesses, stores, is_user=False)
+                        if parsed_asst and parsed_asst.get("kind") != "whatsflow":
+                            prior_focus = parsed_asst
+                    break
+            if prior_focus is not None:
+                break
+
+    if direct is not None:
+        return direct
+
+    # If user just asks follow-up about stores/branches while locked on a Business, shift focus to that Business's stores
+    if prior_focus and prior_focus.get("kind") in ("business", "business_stores"):
+        if _STORES_FOLLOWUP_RE.search((incoming_text or "").lower()):
+            return {**prior_focus, "kind": "business_stores"}
+
+    return prior_focus
+
+
+def _build_conversation_focus_rule(focus: dict | None) -> tuple[str, str, bool]:
+    """Return (system_focus_rule, prompt_focus_banner, is_client_entity_focused)."""
+    if not focus:
+        return "", "", False
+    kind = focus.get("kind") or "whatsflow"
+    name = (focus.get("name") or "").strip()
+    if kind == "business" and name:
+        sys_rule = (
+            f"ACTIVE CONVERSATION FOCUS (BUSINESS LOCKED: '{name}'): "
+            f"Look at recent messages: the user is currently asking about the registered Business '{name}'. "
+            f"Attach ALL follow-up questions ('Who is your owner?', 'Who owns it?', 'Who founded it?', 'What plans do they have?', 'What is the contact?', 'Tell me more') strictly to '{name}' until the user explicitly names another Business, Store, or says 'WhatsFlow' / 'something else'. "
+            f"ALWAYS call lookup_registered_business('{name}') BEFORE answering questions about '{name}'. "
+            f"STRICT ISOLATION: Never mention WhatsFlow's founder or software developer, and never offer WhatsFlow development team outreach while focused on '{name}'. "
+            f"If lookup_registered_business returns owner_disclosure == 'private_hidden_by_business', NEVER guess personal owner names and NEVER substitute WhatsFlow's owner/developer; state politely that {name}'s owner or founder details are kept private per company policy and offer {name}'s permitted public details or support contact instead. "
+        )
+        banner = f"ACTIVE CONVERSATION TOPIC LOCK: Focus strictly on registered Business '{name}' (from user's recent conversation flow).\n"
+        return sys_rule, banner, True
+    if kind == "business_stores" and name:
+        sys_rule = (
+            f"ACTIVE CONVERSATION FOCUS (STORES UNDER BUSINESS: '{name}'): "
+            f"The user is currently exploring stores under '{name}'. Keep follow-up questions focused strictly on '{name}' and its publicly listed stores (call lookup_registered_business('{name}') / list_registered_partner_stores() / search_public_stores() as needed). "
+            f"NEVER revert to WhatsFlow's own owner/developer while talking about '{name}' or its stores. "
+        )
+        banner = f"ACTIVE CONVERSATION TOPIC LOCK: Focus strictly on stores under registered Business '{name}'.\n"
+        return sys_rule, banner, True
+    if kind == "store" and name:
+        sys_rule = (
+            f"ACTIVE CONVERSATION FOCUS (STORE LOCKED: '{name}'): "
+            f"The user is currently focused on store '{name}'. Answer all follow-up questions (products, prices, branches, owner policy, contact) strictly for '{name}' using public store tools until they switch to another store, business, or 'WhatsFlow'. "
+            "NEVER revert to WhatsFlow's own owner/developer while focused on this store. "
+        )
+        banner = f"ACTIVE CONVERSATION TOPIC LOCK: Focus strictly on public store '{name}' (from user's recent conversation flow).\n"
+        return sys_rule, banner, True
+    if kind == "whatsflow":
+        return (
+            "ACTIVE CONVERSATION FOCUS: The user is asking about WhatsFlow Platform itself. Answer directly about WhatsFlow AI. ",
+            "ACTIVE CONVERSATION TOPIC LOCK: Focus on WhatsFlow Platform.\n",
+            False,
+        )
+    return "", "", False
 
 
 def _build_platform_store_tools(
@@ -5165,6 +5386,14 @@ def handle_whatsapp_message(
         "3) SECURITY ESCALATION: If the user says they received a login alert, password reset, passcode, or Store Passkey email they did NOT request or authorize, IMMEDIATELY call escalate_to_owner(stage='urgent_or_complaint', summary='Unauthorized login or passkey security report', customer_question=...) so the store/business owner is notified right away, and advise them to change their password and rotate their Store Passkey."
     )
 
+    wa_active_focus = _resolve_active_conversation_focus(
+        incoming_text,
+        history,
+        business.get("partner_slug") or "",
+        bool(business.get("is_platform_bot")),
+    )
+    wa_focus_rule, wa_focus_banner, wa_client_focus = _build_conversation_focus_rule(wa_active_focus)
+
     owner_name_clean = (business.get("owner_name") or "").strip()
     can_share_owner = (
         ("share_owner_name" in wa_plat_allowed)
@@ -5174,7 +5403,9 @@ def handle_whatsapp_message(
             or (staff_member is None and "share_owner_name" in customer_perms)
         )
     )
-    if can_share_owner and owner_name_clean:
+    if wa_client_focus:
+        owner_context = ""
+    elif can_share_owner and owner_name_clean:
         all_owners = business.get("registered_owners") or [owner_name_clean]
         if staff_member and len(all_owners) > 1:
             owner_context = f"Registered business owners: {', '.join(all_owners)} (original owner: {owner_name_clean}). "
@@ -5184,7 +5415,11 @@ def handle_whatsapp_message(
         owner_context = "NEVER reveal the business owner's personal name; if asked who owns or manages the business, explain politely that this personal detail is private and ask if they would like to contact support or an admin for more details. "
     else:
         owner_context = ""
-    can_share_dev_wa = bool(business.get("share_developer_in_ai", True)) and (wa_plat_allowed is None or "share_developer_name" in wa_plat_allowed)
+    can_share_dev_wa = (
+        (not wa_client_focus)
+        and bool(business.get("share_developer_in_ai", True))
+        and (wa_plat_allowed is None or "share_developer_name" in wa_plat_allowed)
+    )
     if can_share_dev_wa and (business.get("developer_name") or "").strip():
         dev_n = business["developer_name"].strip()
         supp_e = (business.get("support_email") or "").strip() if (wa_plat_allowed is None or "share_support_contact" in wa_plat_allowed) else ""
@@ -6082,6 +6317,7 @@ def handle_whatsapp_message(
     )
 
     system_instruction = (
+        f"{wa_focus_rule}"
         f"{platform_bot_rule}"
         f"{wa_dev_contact_rule}"
         f"{persona_rule}"
@@ -6171,7 +6407,7 @@ def handle_whatsapp_message(
     learned_memory_block = format_ai_memory_rules_prompt(memory_ids_wa)
     platform_truth_block = (
         f"{PLATFORM_ONBOARDING_ARCHITECTURE_TRUTH}\n\n{WHATSFLOW_BUILDER_APP_KNOWLEDGE}\n\n{format_live_saas_plans_prompt()}\n\n"
-        if business.get("is_platform_bot") and not (business.get("partner_slug") or "").strip()
+        if business.get("is_platform_bot") and not (business.get("partner_slug") or "").strip() and not wa_client_focus
         else ""
     )
 
@@ -6183,6 +6419,7 @@ def handle_whatsapp_message(
         f"BUSINESS CATALOG:\n{catalog_context}\n\n"
         f"{orders_section}"
         f"RECENT CHAT HISTORY:\n{history_text}\n\n"
+        f"{wa_focus_banner}"
         f"{language_override}"
         f"{msg_header}:\n{incoming_text}"
     )
@@ -6947,6 +7184,14 @@ def handle_widget_chat(
             "Answer based strictly on BUSINESS PROFILE & OVERVIEW, KNOWLEDGE BASE, and live store tools if available. "
             "CUSTOMER PRIVACY GUARDRAIL: Website visitors may ONLY see product names, selling prices, and branch names/addresses/hours. NEVER display 'In Stock' or 'Out of Stock' (always stop at the selling price, even if asked which products are available), and NEVER reveal cost prices, profit margins, exact stock counts, sales totals, or customer/staff directories."
         )
+    widget_active_focus = _resolve_active_conversation_focus(
+        incoming_text,
+        safe_history,
+        business.get("partner_slug") or "",
+        bool(business.get("is_platform_bot")),
+    )
+    widget_focus_rule, widget_focus_banner, widget_client_focus = _build_conversation_focus_rule(widget_active_focus)
+
     can_share_owner = (
         ("share_owner_name" in plat_allowed)
         if (business["is_platform_bot"] and plat_allowed is not None)
@@ -6955,8 +7200,10 @@ def handle_widget_chat(
             or "share_owner_name" in widget_cust_perms
         )
     )
-    can_share_dev = bool(business.get("share_developer_in_ai", True)) and (
-        plat_allowed is None or "share_developer_name" in plat_allowed
+    can_share_dev = (
+        (not widget_client_focus)
+        and bool(business.get("share_developer_in_ai", True))
+        and (plat_allowed is None or "share_developer_name" in plat_allowed)
     )
     can_share_contact = plat_allowed is None or "share_support_contact" in plat_allowed
     can_share_links = plat_allowed is None or "share_onboarding_links" in plat_allowed
@@ -6965,7 +7212,7 @@ def handle_widget_chat(
         f"Company / Platform Name: {brand_name}",
         f"Assistant Name: {business['assistant_name']}",
     ]
-    if can_share_owner and (business.get("owner_name") or "").strip():
+    if (not widget_client_focus) and can_share_owner and (business.get("owner_name") or "").strip():
         owner_clean = business["owner_name"].strip()
         if business["is_platform_bot"]:
             profile_lines.append(
@@ -7091,6 +7338,7 @@ def handle_widget_chat(
 
     privacy_deflection = _build_privacy_deflection_rule(plat_hidden_rules)
     system_instruction = (
+        f"{widget_focus_rule + chr(10) if widget_focus_rule else ''}"
         f"{platform_guard}\n"
         f"{PLAIN_ENGLISH_NON_DEV_RULE}\n"
         f"{privacy_deflection + chr(10) if privacy_deflection else ''}"
@@ -7126,7 +7374,7 @@ def handle_widget_chat(
     widget_learned_memory_block = format_ai_memory_rules_prompt(widget_memory_ids)
     widget_platform_truth_block = (
         f"{PLATFORM_ONBOARDING_ARCHITECTURE_TRUTH}\n\n{WHATSFLOW_BUILDER_APP_KNOWLEDGE}\n\n{format_live_saas_plans_prompt()}\n\n"
-        if business.get("is_platform_bot") and not (business.get("partner_slug") or "").strip()
+        if business.get("is_platform_bot") and not (business.get("partner_slug") or "").strip() and not widget_client_focus
         else ""
     )
 
@@ -7137,6 +7385,7 @@ def handle_widget_chat(
         f"{live_hook_block}"
         f"KNOWLEDGE BASE & FAQ MATCHES:\n{catalog_text}\n\n"
         f"RECENT WIDGET CHAT:\n{history_text}\n\n"
+        f"{widget_focus_banner}"
         f"{visual_note}"
         f"USER QUESTION:\n{incoming_text[:600]}"
     )
@@ -7532,6 +7781,7 @@ def handle_global_whatsapp_message(
         "1) Answer direct questions smoothly in Global Mode across platform-level admin questions (ONLY when get_platform_admin_overview is available) AND any stores listed under their personal managed stores (via list_my_managed_stores / query_my_managed_store).\n"
         "1b) CLEARLY SEPARATE PERSONAL STORES VS PLATFORM STORES: When asked 'how many stores do I have', 'my stores', or 'what stores do I own', NEVER mix the user's personal owned/linked stores (list_my_managed_stores) with all client stores registered across WhatsFlow or partner platforms (get_platform_admin_overview / list_registered_partner_stores). List ONLY their personal owned/linked stores as 'Your Personal Stores', and if they are a Super Admin/Developer, explicitly offer the choice between checking their personal stores OR all platform-wide/client businesses and stores under WhatsFlow.\n"
         "1c) STRICT BUSINESSES VS STORES DISTINCTION: On WhatsFlow, a 'Business' (a registered parent company/platform on WhatsFlow) and a 'Store' (an individual merchant shop or the user's personal store) are completely DIFFERENT things! When asked 'do we have any business on whatsflow?', 'what businesses are on whatsflow?', or 'business', ALWAYS call list_registered_businesses (or lookup_registered_business) and answer ONLY with the registered parent Business name(s) (optionally noting store count or offering to list stores if they ask next). NEVER list individual merchant stores or the user's personal stores when asked about Businesses! Only list stores when the user explicitly asks about stores.\n"
+        "1d) CONVERSATION FOLLOW-UP FOCUS RULE: Always inspect the previous 2 to 4 messages in RECENT CHAT HISTORY. Whenever the user mentioned a specific Business or Store name (or even just typed that name by itself, e.g. asking about a registered Business or store), lock follow-up questions ('Who is your owner?', 'What are their plans?', 'Where are their branches?') onto THAT Business or Store until they explicitly switch to another name, WhatsFlow, or 'something else'. Respect each Business's owner_disclosure privacy policy when asked about owners.\n"
         f"{biz_owner_rule}\n"
         "2) NEVER access or leak private sales, staff, or revenue data of any store that is NOT in the user's managed stores.\n"
         "3) If the user asks about public stores or partial store names (like 'AZ store' or 'stores on the platform'), use list_registered_partner_stores or search_public_stores.\n"

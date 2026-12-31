@@ -61,16 +61,20 @@ from sales_agent import (
     analyze_whatsapp_attachment,
     build_brand_initials,
     build_chatbox_display_name,
+    build_copilot_starter_suggestions,
     build_multi_hat_picker_message,
     build_public_businesses_list_reply,
     build_public_customer_picker_message,
     build_public_stores_list_reply,
     dispatch_business_webhook,
     fetch_live_business_data,
+    fetch_partner_app_modules_from_hook,
     fetch_platform_public_knowledge_feed,
     get_phone_workspace_hats,
     handle_demo_whatsapp_message,
     handle_global_whatsapp_message,
+    handle_partner_app_copilot_chat,
+    handle_portal_copilot_chat,
     handle_whatsapp_message,
     handle_widget_chat,
     infer_country_dial_code,
@@ -78,15 +82,18 @@ from sales_agent import (
     mark_staff_synced,
     normalize_synced_phone,
     normalize_synced_role,
+    resolve_copilot_actor_scope,
     resolve_global_ai_assistant_name,
     resolve_live_sources,
     resolve_unified_assistant_name,
     save_conversation_turn,
     save_message,
     summarize_voice_call,
+    sync_partner_app_modules,
     synthesize_gemini_speech,
     synthesize_nigerian_edge_speech,
     transcribe_whatsapp_audio,
+    verify_partner_session_token,
     warm_all_store_catalog_caches,
 )
 
@@ -258,12 +265,19 @@ class BusinessCreate(BaseModel):
 
 
 class WidgetChatRequest(BaseModel):
-    message: str = Field(..., min_length=1, max_length=600)
+    message: str = Field(..., min_length=1, max_length=1200)
     history: list[dict] = Field(default_factory=list)
     mode: Literal["platform", "store", "directory"] = "platform"
     external_store_id: Optional[str] = None
     widget_key: Optional[str] = None
     partner_slug: Optional[str] = None
+    current_route: Optional[str] = ""
+    thread_id: Optional[int] = None
+
+
+class PartnerModulesPushRequest(BaseModel):
+    modules: list[dict] = Field(default_factory=list)
+    glossary: dict = Field(default_factory=dict)
 
 
 class BusinessSettingsUpdate(BaseModel):
@@ -607,6 +621,8 @@ class BusinessPortalUpdateRequest(BaseModel):
     webhook_secret: Optional[str] = None
     enable_public_widget: Optional[bool] = None
     public_knowledge_api_url: Optional[str] = None
+    copilot_knowledge_url: Optional[str] = None
+    copilot_query_url: Optional[str] = None
     rotate_secret: bool = False
     vault_pin: Optional[str] = None
 
@@ -686,6 +702,22 @@ class DemoChatRequest(BaseModel):
     message: str = Field(..., min_length=1, max_length=500)
     ai_tone: AiTone = "friendly_lagos"
     history: list[dict] = Field(default_factory=list)
+
+
+class CopilotThreadCreateRequest(BaseModel):
+    portal_scope: Literal["store", "business", "admin", "downloads"] = "store"
+    workspace_id: Optional[int] = None
+    title: Optional[str] = Field(default=None, max_length=120)
+
+
+class CopilotChatRequest(BaseModel):
+    thread_id: Optional[int] = None
+    message: str = Field(..., min_length=1, max_length=2000)
+    portal_scope: Literal["store", "business", "admin", "downloads"] = "store"
+    page_path: str = Field(default="/", max_length=240)
+    active_tab: str = Field(default="", max_length=80)
+    selected_business_id: Optional[int] = 0
+    selected_partner_slug: str = Field(default="", max_length=80)
 
 
 class VoiceSettingsUpdate(BaseModel):
@@ -2977,6 +3009,219 @@ def get_partner_widget_config(partner_slug: str) -> dict:
     }
 
 
+def _verify_partner_widget_session_eligibility(
+    cur,
+    clean_slug: str,
+    p_cfg: dict,
+    x_partner_session: Optional[str],
+) -> tuple[str, dict | None, bool]:
+    """
+    Validate signed x-partner-session header & store/plan eligibility.
+    Returns (session_mode, verified_claims, non_ai_plan_notice):
+      - ('copilot', claims, False): eligible (Super Admin / AI-enabled plan store) -> save threads & run role copilot
+      - ('non_ai_visitor', None, True): signed in on a store/plan WITHOUT WhatsFlow AI -> treat strictly as regular visitor, save ZERO history
+      - ('visitor', None, False): logged-out or unsigned visitor -> standard public chatbox
+    """
+    raw_tok = (x_partner_session or "").strip()
+    if not raw_tok:
+        return "visitor", None, False
+    claims = verify_partner_session_token(raw_tok, p_cfg.get("sync_secret") or "", expected_slug=clean_slug)
+    if not claims:
+        return "visitor", None, False
+    if claims.get("copilot_eligible") is not True:
+        return "non_ai_visitor", None, True
+    if not claims.get("is_platform_admin"):
+        ext_sid = str(claims.get("external_store_id") or "").strip()
+        if not ext_sid:
+            return "non_ai_visitor", None, True
+        cur.execute(
+            """
+            SELECT COALESCE(status, 'active'), COALESCE(ai_enabled, TRUE)
+            FROM whatsflow_businesses
+            WHERE external_store_id = %s
+              AND LOWER(COALESCE(partner_slug, '')) = %s
+              AND COALESCE(is_platform_bot, FALSE) = FALSE
+            LIMIT 1
+            """,
+            (ext_sid, clean_slug),
+        )
+        s_row = cur.fetchone()
+        if not s_row or s_row[0] != "active" or not bool(s_row[1]):
+            return "non_ai_visitor", None, True
+    return "copilot", claims, False
+
+
+def _partner_session_actor_key(clean_slug: str, claims: dict) -> str:
+    ext_uid = str(claims.get("external_user_id") or claims.get("user_id") or "").strip()
+    return f"partner:{clean_slug}:u:{ext_uid}"
+
+
+@app.get("/api/v1/partners/{partner_slug}/copilot/context", tags=["Partner Connectors"])
+def get_partner_copilot_context(
+    partner_slug: str,
+    x_partner_session: Optional[str] = Header(default=None),
+) -> dict:
+    """Return signed partner user's Copilot role badge & persistent history ONLY when eligible; non-AI plans get regular visitor response with empty history."""
+    ensure_schema_updates()
+    clean_slug = _normalize_partner_slug(partner_slug)
+    with get_conn() as conn, conn.cursor() as cur:
+        p_cfg = _resolve_partner_config(cur, clean_slug)
+        if not p_cfg or p_cfg.get("status") != "active":
+            raise HTTPException(status_code=404, detail=f"Partner connector '{clean_slug}' not found or inactive.")
+        session_mode, claims, non_ai_notice = _verify_partner_widget_session_eligibility(
+            cur, clean_slug, p_cfg, x_partner_session
+        )
+        if session_mode != "copilot" or not claims:
+            return {
+                "ok": True,
+                "copilot_mode": False,
+                "non_ai_plan": non_ai_notice,
+                "threads": [],
+                "starter_suggestions": [],
+            }
+        a_key = _partner_session_actor_key(clean_slug, claims)
+        cur.execute(
+            """
+            SELECT id, portal_scope, workspace_id, title, created_at, updated_at,
+                   (SELECT COUNT(*) FROM whatsflow_copilot_messages m WHERE m.thread_id = t.id) AS msg_count
+            FROM whatsflow_copilot_threads t
+            WHERE actor_key = %s
+            ORDER BY updated_at DESC, id DESC
+            LIMIT 30
+            """,
+            (a_key,),
+        )
+        threads = [
+            {
+                "id": int(r[0]),
+                "portal_scope": r[1],
+                "workspace_id": r[2],
+                "title": r[3],
+                "created_at": r[4].isoformat() if hasattr(r[4], "isoformat") else str(r[4] or ""),
+                "updated_at": r[5].isoformat() if hasattr(r[5], "isoformat") else str(r[5] or ""),
+                "message_count": int(r[6] or 0),
+            }
+            for r in (cur.fetchall() or [])
+            if isinstance(r, (tuple, list)) and len(r) >= 7
+        ]
+    role_lbl = str(claims.get("role_label") or claims.get("role_key") or "Member").strip()
+    is_priv = bool(claims.get("is_platform_admin")) or str(claims.get("role_key") or "").lower() in ("owner", "store_owner", "main_owner", "manager")
+    starters = (
+        [
+            "Explain this page to me",
+            "What sales or activity happened in the last 7 days?",
+            "What features can my role access here?",
+        ]
+        if is_priv
+        else [
+            "Explain this page to me",
+            "What features can my role use?",
+            "Guide me step-by-step on my main task",
+        ]
+    )
+    return {
+        "ok": True,
+        "copilot_mode": True,
+        "non_ai_plan": False,
+        "display_name": str(claims.get("display_name") or "User").strip(),
+        "role_label": role_lbl,
+        "store_name": str(claims.get("store_name") or p_cfg.get("name") or "").strip(),
+        "plan_tier": str(claims.get("plan_tier") or "").strip(),
+        "threads": threads,
+        "starter_suggestions": starters,
+    }
+
+
+@app.get("/api/v1/partners/{partner_slug}/copilot/threads/{thread_id}", tags=["Partner Connectors"])
+def get_partner_copilot_thread(
+    partner_slug: str,
+    thread_id: int,
+    x_partner_session: Optional[str] = Header(default=None),
+) -> dict:
+    """Load one saved conversation thread belonging to the verified partner user."""
+    ensure_schema_updates()
+    clean_slug = _normalize_partner_slug(partner_slug)
+    with get_conn() as conn, conn.cursor() as cur:
+        p_cfg = _resolve_partner_config(cur, clean_slug)
+        if not p_cfg or p_cfg.get("status") != "active":
+            raise HTTPException(status_code=404, detail="Partner not found.")
+        session_mode, claims, _ = _verify_partner_widget_session_eligibility(cur, clean_slug, p_cfg, x_partner_session)
+        if session_mode != "copilot" or not claims:
+            raise HTTPException(status_code=403, detail="Active AI-enabled signed session required.")
+        a_key = _partner_session_actor_key(clean_slug, claims)
+        cur.execute(
+            "SELECT id, portal_scope, workspace_id, title, created_at, updated_at FROM whatsflow_copilot_threads WHERE id = %s AND actor_key = %s LIMIT 1",
+            (thread_id, a_key),
+        )
+        t_row = cur.fetchone()
+        if not t_row:
+            raise HTTPException(status_code=404, detail="Conversation thread not found.")
+        cur.execute(
+            "SELECT id, role, content, metadata, created_at FROM whatsflow_copilot_messages WHERE thread_id = %s AND actor_key = %s ORDER BY id ASC LIMIT 150",
+            (thread_id, a_key),
+        )
+        msgs = []
+        for mr in cur.fetchall() or []:
+            meta = mr[3] if isinstance(mr[3], dict) else {}
+            msgs.append(
+                {
+                    "id": int(mr[0]),
+                    "role": mr[1],
+                    "content": mr[2],
+                    "suggestions": meta.get("suggestions") if isinstance(meta.get("suggestions"), list) else [],
+                    "created_at": mr[4].isoformat() if hasattr(mr[4], "isoformat") else str(mr[4] or ""),
+                }
+            )
+    return {"id": int(t_row[0]), "title": t_row[3], "messages": msgs}
+
+
+@app.delete("/api/v1/partners/{partner_slug}/copilot/threads/{thread_id}", tags=["Partner Connectors"])
+def delete_partner_copilot_thread(
+    partner_slug: str,
+    thread_id: int,
+    x_partner_session: Optional[str] = Header(default=None),
+) -> dict:
+    """Delete one saved conversation thread belonging to the verified partner user."""
+    ensure_schema_updates()
+    clean_slug = _normalize_partner_slug(partner_slug)
+    with get_conn() as conn, conn.cursor() as cur:
+        p_cfg = _resolve_partner_config(cur, clean_slug)
+        if not p_cfg or p_cfg.get("status") != "active":
+            raise HTTPException(status_code=404, detail="Partner not found.")
+        session_mode, claims, _ = _verify_partner_widget_session_eligibility(cur, clean_slug, p_cfg, x_partner_session)
+        if session_mode != "copilot" or not claims:
+            raise HTTPException(status_code=403, detail="Active AI-enabled signed session required.")
+        a_key = _partner_session_actor_key(clean_slug, claims)
+        cur.execute(
+            "DELETE FROM whatsflow_copilot_threads WHERE id = %s AND actor_key = %s RETURNING id",
+            (thread_id, a_key),
+        )
+        deleted = cur.fetchone()
+    if not deleted:
+        raise HTTPException(status_code=404, detail="Conversation thread not found.")
+    return {"ok": True, "deleted_id": int(deleted[0])}
+
+
+@app.put("/api/v1/partners/{partner_slug}/copilot/modules", tags=["Partner Connectors"])
+def push_partner_copilot_modules(
+    partner_slug: str,
+    payload: PartnerModulesPushRequest,
+    x_partner_secret: Optional[str] = Header(default=None),
+) -> dict:
+    """Signed server-to-server push of role-tagged app module guides for ANY connected Partner Business."""
+    ensure_schema_updates()
+    clean_slug = _normalize_partner_slug(partner_slug)
+    with get_conn() as conn, conn.cursor() as cur:
+        p_cfg = _resolve_partner_config(cur, clean_slug)
+    if not p_cfg or p_cfg.get("status") != "active":
+        raise HTTPException(status_code=404, detail="Partner not found or inactive.")
+    expected = (p_cfg.get("sync_secret") or "").strip()
+    provided = (x_partner_secret or "").strip()
+    if not expected or not provided or not hmac.compare_digest(provided, expected):
+        raise HTTPException(status_code=401, detail="Invalid partner secret.")
+    return sync_partner_app_modules(clean_slug, payload.modules, glossary=payload.glossary)
+
+
 @app.post("/api/v1/partners/{partner_slug}/widget/chat", tags=["Partner Connectors"])
 async def partner_widget_chat_reply(
     partner_slug: str,
@@ -2984,47 +3229,145 @@ async def partner_widget_chat_reply(
     request: Request,
     background_tasks: BackgroundTasks = None,
     x_partner_secret: Optional[str] = Header(default=None),
+    x_partner_session: Optional[str] = Header(default=None),
 ) -> dict:
-    """Handle dual-mode (Platform AI / logged-in tenant Store AI) chat widget requests for ANY Partner SaaS."""
+    """Handle Partner chat widget requests: signed AI-eligible Copilot mode (persistent history) OR public visitor mode (non-AI plans / logged out)."""
     ensure_schema_updates()
     client_ip = auth.extract_client_ip(request)
     auth.check_public_widget_rate_limit(client_ip)
     clean_slug = _normalize_partner_slug(partner_slug)
     provided_secret = (x_partner_secret or "").strip()
 
+    session_mode = "visitor"
+    claims: dict | None = None
+    non_ai_notice = False
+
     with get_conn() as conn, conn.cursor() as cur:
         p_cfg = _resolve_partner_config(cur, clean_slug)
         if not p_cfg or p_cfg.get("status") != "active":
             raise HTTPException(status_code=404, detail=f"Partner connector '{clean_slug}' not found or inactive.")
+        if not p_cfg.get("widget_enabled", True):
+            raise HTTPException(status_code=403, detail="Chatbox widget is currently disabled for this business.")
         plat_id, _asst, _bname, wa_digits = _resolve_partner_widget_bot(cur, clean_slug)
         target_biz_id = plat_id
         caller_role = "customer"
-        if payload.mode == "store" and (payload.external_store_id or "").strip():
-            expected = (p_cfg.get("sync_secret") or "").strip()
-            if not expected or not provided_secret or not hmac.compare_digest(provided_secret, expected):
-                raise HTTPException(status_code=403, detail="Valid partner secret required for Store AI widget mode.")
-            cur.execute(
-                """
-                SELECT id, COALESCE(status, 'active'), COALESCE(ai_enabled, TRUE), COALESCE(whatsapp_display_number, '')
-                FROM whatsflow_businesses
-                WHERE external_store_id = %s
-                  AND LOWER(COALESCE(partner_slug, '')) = %s
-                  AND COALESCE(is_platform_bot, FALSE) = FALSE
-                LIMIT 1
-                """,
-                (payload.external_store_id.strip(), clean_slug),
-            )
-            st_row = cur.fetchone()
-            if not st_row:
-                raise HTTPException(status_code=404, detail="Store is not linked to WhatsFlow AI yet.")
-            if st_row[1] != "active" or not st_row[2]:
-                raise HTTPException(status_code=403, detail="WhatsFlow AI is paused or not included in this store's plan.")
-            target_biz_id = int(st_row[0])
-            caller_role = "owner"
-            own_wa = "".join(ch for ch in (st_row[3] or "") if ch.isdigit())
-            if own_wa:
-                wa_digits = own_wa
 
+        # Check verified partner user session first (Phase 2A)
+        session_mode, claims, non_ai_notice = _verify_partner_widget_session_eligibility(
+            cur, clean_slug, p_cfg, x_partner_session
+        )
+        if session_mode != "copilot":
+            if payload.mode == "store" and (payload.external_store_id or "").strip():
+                expected = (p_cfg.get("sync_secret") or "").strip()
+                if not expected or not provided_secret or not hmac.compare_digest(provided_secret, expected):
+                    raise HTTPException(status_code=403, detail="Valid partner secret required for Store AI widget mode.")
+                cur.execute(
+                    """
+                    SELECT id, COALESCE(status, 'active'), COALESCE(ai_enabled, TRUE), COALESCE(whatsapp_display_number, '')
+                    FROM whatsflow_businesses
+                    WHERE external_store_id = %s
+                      AND LOWER(COALESCE(partner_slug, '')) = %s
+                      AND COALESCE(is_platform_bot, FALSE) = FALSE
+                    LIMIT 1
+                    """,
+                    (payload.external_store_id.strip(), clean_slug),
+                )
+                st_row = cur.fetchone()
+                if not st_row:
+                    raise HTTPException(status_code=404, detail="Store is not linked to WhatsFlow AI yet.")
+                if st_row[1] != "active" or not st_row[2]:
+                    raise HTTPException(status_code=403, detail="WhatsFlow AI is paused or not included in this store's plan.")
+                target_biz_id = int(st_row[0])
+                caller_role = "owner"
+                own_wa = "".join(ch for ch in (st_row[3] or "") if ch.isdigit())
+                if own_wa:
+                    wa_digits = own_wa
+
+    # COPILOT PATH (Verified eligible signed user on AI-enabled plan or Partner Super Admin)
+    if session_mode == "copilot" and claims is not None:
+        a_key = _partner_session_actor_key(clean_slug, claims)
+        clean_msg = payload.message.strip()
+        thread_id = payload.thread_id
+        thread_title = _copilot_title_from_text(clean_msg)
+        db_history: list[dict] = []
+
+        with get_conn() as conn, conn.cursor() as cur:
+            if thread_id:
+                cur.execute(
+                    "SELECT id, title FROM whatsflow_copilot_threads WHERE id = %s AND actor_key = %s LIMIT 1",
+                    (thread_id, a_key),
+                )
+                t_row = cur.fetchone()
+                if not t_row:
+                    raise HTTPException(status_code=404, detail="Conversation thread not found.")
+                thread_title = t_row[1] or thread_title
+                cur.execute(
+                    "SELECT role, content FROM whatsflow_copilot_messages WHERE thread_id = %s AND actor_key = %s ORDER BY id DESC LIMIT 12",
+                    (thread_id, a_key),
+                )
+                db_history = [{"role": r[0], "content": r[1]} for r in reversed(cur.fetchall() or [])]
+            else:
+                ext_sid_num = None
+                try:
+                    ext_sid_num = int(claims.get("external_store_id")) if claims.get("external_store_id") else None
+                except Exception:
+                    ext_sid_num = None
+                cur.execute(
+                    """
+                    INSERT INTO whatsflow_copilot_threads (actor_key, user_id, portal_scope, workspace_id, title)
+                    VALUES (%s, NULL, %s, %s, %s)
+                    RETURNING id, title
+                    """,
+                    (a_key, f"partner:{clean_slug}", ext_sid_num, thread_title),
+                )
+                n_row = cur.fetchone()
+                thread_id = int(n_row[0])
+                thread_title = n_row[1]
+
+            cur.execute(
+                "INSERT INTO whatsflow_copilot_messages (thread_id, actor_key, role, content, metadata) VALUES (%s, %s, 'user', %s, %s::jsonb)",
+                (thread_id, a_key, clean_msg, json.dumps({"route": payload.current_route or ""})),
+            )
+
+        try:
+            out = await asyncio.to_thread(
+                handle_partner_app_copilot_chat,
+                clean_slug,
+                p_cfg.get("name") or clean_slug.title(),
+                plat_id,
+                p_cfg.get("copilot_knowledge_url") or "",
+                p_cfg.get("copilot_query_url") or "",
+                p_cfg.get("sync_secret") or "",
+                claims,
+                clean_msg,
+                history=db_history or payload.history,
+                current_route=payload.current_route or "",
+            )
+        except Exception as exc:
+            return _ai_error_response(
+                "PARTNER COPILOT AI ERROR",
+                exc,
+                "I hit a brief connection hiccup right now. Please try again in a moment.",
+            )
+
+        with get_conn() as conn, conn.cursor() as cur:
+            cur.execute(
+                "INSERT INTO whatsflow_copilot_messages (thread_id, actor_key, role, content, metadata) VALUES (%s, %s, 'assistant', %s, %s::jsonb)",
+                (thread_id, a_key, out["reply"], json.dumps({"suggestions": out.get("suggestions") or []})),
+            )
+            cur.execute("UPDATE whatsflow_copilot_threads SET updated_at = NOW() WHERE id = %s", (thread_id,))
+
+        return {
+            **out,
+            "copilot_mode": True,
+            "non_ai_plan": False,
+            "thread_id": thread_id,
+            "thread_title": thread_title,
+            "partner_slug": clean_slug,
+            "whatsapp_number": wa_digits or None,
+        }
+
+    # REGULAR / NON-AI PLAN VISITOR PATH (ZERO Copilot thread persistence)
     try:
         vis_sess = hashlib.sha256((client_ip or "visitor").encode("utf-8")).hexdigest()[:12]
         is_dir = payload.mode == "directory" or (payload.mode == "store" and not (payload.external_store_id or "").strip())
@@ -3037,6 +3380,7 @@ async def partner_widget_chat_reply(
                 caller_role,
                 explorer_mode=True,
                 visitor_session=vis_sess,
+                non_ai_plan_visitor=non_ai_notice,
             )
         else:
             out = await asyncio.to_thread(
@@ -3046,6 +3390,7 @@ async def partner_widget_chat_reply(
                 payload.history,
                 caller_role,
                 visitor_session=vis_sess,
+                non_ai_plan_visitor=non_ai_notice,
             )
     except Exception as exc:
         return _ai_error_response(
@@ -3063,6 +3408,8 @@ async def partner_widget_chat_reply(
 
     return {
         **out,
+        "copilot_mode": False,
+        "non_ai_plan": non_ai_notice,
         "partner_slug": clean_slug,
         "whatsapp_number": wa_digits or None,
     }
@@ -3251,6 +3598,7 @@ async def widget_chat_reply(
     request: Request,
     background_tasks: BackgroundTasks = None,
     x_partner_secret: Optional[str] = Header(default=None),
+    x_partner_session: Optional[str] = Header(default=None),
 ) -> dict:
     """Handle embedded web chat widget requests (strictly isolated per business embed key, Store AI, or Platform AI)."""
     ensure_schema_updates()
@@ -3261,6 +3609,7 @@ async def widget_chat_reply(
             request,
             background_tasks=background_tasks,
             x_partner_secret=x_partner_secret,
+            x_partner_session=x_partner_session,
         )
     client_ip = auth.extract_client_ip(request)
     auth.check_public_widget_rate_limit(client_ip)
@@ -3862,6 +4211,14 @@ def serve_universal_widget_script(request: Request) -> Response:
   window.__wfWidgetLoaded = true;
   var base = (s.getAttribute('data-api') || __API_ORIGIN__).replace(/\/$/, '');
   var open = false, expanded = false, mode = 'platform', showWaPicker = false, waSearch = '';
+  var partnerSessionToken = '';
+  var partnerRoute = (typeof window !== 'undefined' && window.location) ? (window.location.pathname || '/') : '/';
+  var copilotMode = false;
+  var copilotNonAiPlan = false;
+  var copilotMeta = null;
+  var copilotThreads = [];
+  var copilotThreadId = null;
+  var showHistDrawer = false;
   var sendingByTab = { platform: false, directory: false };
   var cfg = { business_name: 'Support', bot_name: 'Support', assistant_name: 'Lina', chatbox_display_name: 'Support Desk', logo_url: '', brand_initials: 'WF', store_code: '', whatsapp_number: fallbackWaAttr, public_stores: [], can_share_plans: true, can_share_links: true };
   var tabMsgs = { platform: [], directory: [] };
@@ -3898,6 +4255,8 @@ def serve_universal_widget_script(request: Request) -> Response:
       + '#wf-box.wf-dark .wf-set-row{background:#1e293b !important;border-color:#334155 !important;color:#f1f5f9 !important;}'
       + '#wf-box.wf-dark .wf-set-sub{color:#94a3b8 !important;}'
       + '#wf-box.wf-dark .wf-help-btn{background:#1e293b !important;border-color:#334155 !important;color:#f8fafc !important;}'
+      + '#wf-box.wf-dark #wf-hist-drawer{background:#0f172a !important;border-color:#334155 !important;color:#f1f5f9 !important;}'
+      + '#wf-box.wf-dark .wf-hist-item{background:#1e293b !important;border-color:#334155 !important;color:#f1f5f9 !important;}'
       + '@media (max-width:520px){#wf-wrap{bottom:68px !important;right:12px !important;}#wf-box{width:calc(100vw - 24px) !important;max-width:calc(100vw - 24px) !important;height:calc(100dvh - 128px) !important;max-height:calc(100dvh - 128px) !important;}#wf-in,#wf-wa-search{font-size:16px !important;}#wf-exp{display:none !important;}}';
     (document.head || document.documentElement).appendChild(st);
   }
@@ -3918,7 +4277,9 @@ def serve_universal_widget_script(request: Request) -> Response:
     +       '<div id="wf-sub" style="display:inline-flex;align-items:center;gap:5px;font-size:11px;line-height:1.2;color:#a7f3d0;font-weight:600;"><span id="wf-sub-dot" style="width:6px;height:6px;border-radius:999px;background:#34d399;display:inline-block;flex-shrink:0;animation:wfLivePulse 2s infinite ease-in-out;"></span><span id="wf-sub-txt">Online</span></div>'
     +     '</div>'
     +   '</div>'
-    +   '<div style="display:flex;align-items:center;gap:6px;flex-shrink:0;">'
+    +   '<div style="display:flex;align-items:center;gap:5px;flex-shrink:0;">'
+    +     '<button id="wf-new-chat" type="button" title="Start new conversation" style="display:none;background:rgba(255,255,255,.14);border:1px solid rgba(255,255,255,.24);color:#fff;border-radius:8px;height:28px;padding:0 8px;font-size:11px;font-weight:700;cursor:pointer;align-items:center;justify-content:center;">+ New</button>'
+    +     '<button id="wf-hist-btn" type="button" title="Past conversations" style="display:none;background:rgba(255,255,255,.14);border:1px solid rgba(255,255,255,.24);color:#fff;border-radius:8px;height:28px;padding:0 8px;font-size:11px;font-weight:700;cursor:pointer;align-items:center;justify-content:center;">History</button>'
     +     '<button id="wf-settings" type="button" title="Chat settings & help" aria-label="Chat settings" style="background:rgba(255,255,255,.12);border:1px solid rgba(255,255,255,.2);color:#fff;border-radius:8px;width:28px;height:28px;padding:0;cursor:pointer;display:inline-flex;align-items:center;justify-content:center;"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1 0 2.83 2 2 0 0 1-2.83 0l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-2 2 2 2 0 0 1-2-2v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83 0 2 2 0 0 1 0-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1-2-2 2 2 0 0 1 2-2h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 0-2.83 2 2 0 0 1 2.83 0l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 2-2 2 2 0 0 1 2 2v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 0 2 2 0 0 1 0 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 2 2 2 2 0 0 1-2 2h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg></button>'
     +     '<button id="wf-exp" type="button" title="Expand chat" aria-label="Expand chat" style="background:rgba(255,255,255,.12);border:1px solid rgba(255,255,255,.2);color:#fff;border-radius:8px;width:28px;height:28px;padding:0;cursor:pointer;display:inline-flex;align-items:center;justify-content:center;"><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><polyline points="15 3 21 3 21 9"/><polyline points="9 21 3 21 3 15"/><line x1="21" y1="3" x2="14" y2="10"/><line x1="3" y1="21" x2="10" y2="14"/></svg></button>'
     +     '<button id="wf-close" type="button" title="Minimize chat" aria-label="Minimize chat" style="background:rgba(255,255,255,.12);border:1px solid rgba(255,255,255,.2);color:#fff;border-radius:8px;width:28px;height:28px;padding:0;cursor:pointer;display:inline-flex;align-items:center;justify-content:center;"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg></button>'
@@ -3928,6 +4289,7 @@ def serve_universal_widget_script(request: Request) -> Response:
     +   '<button id="wf-tab-plat" type="button" style="flex:1;padding:7px 10px;border-radius:9px;border:1px solid #e2e8f0;font-size:11.5px;font-weight:700;cursor:pointer;background:#fff;color:#3730a3;box-shadow:0 1px 2px rgba(15,23,42,.06);text-align:center;line-height:1.25;">About</button>'
     +   '<button id="wf-tab-dir" type="button" style="flex:1;padding:7px 10px;border-radius:9px;border:1px solid transparent;font-size:11.5px;font-weight:700;cursor:pointer;background:transparent;color:#64748b;text-align:center;line-height:1.25;">Ask About a Store</button>'
     + '</div>'
+    + '<div id="wf-hist-drawer" style="display:none;max-height:210px;overflow-y:auto;padding:10px;background:#f8fafc;border-bottom:1px solid #e2e8f0;flex-direction:column;gap:6px;flex-shrink:0;"></div>'
     + '<div id="wf-msgs" style="position:relative;flex:1;min-height:0;overflow-y:auto;padding:14px;background:#f8fafc;display:flex;flex-direction:column;gap:12px;font-size:13px;line-height:1.5;"></div>'
     + '<div id="wf-footer" style="padding:11px 12px;border-top:1px solid #e2e8f0;background:#fff;display:flex;flex-direction:column;gap:8px;flex-shrink:0;">'
     +   '<div id="wf-wa-picker" style="display:none;border:1px solid #bbf7d0;background:#f0fdf4;border-radius:14px;padding:9px;">'
@@ -4019,6 +4381,8 @@ def serve_universal_widget_script(request: Request) -> Response:
     if (subEl) {
       if (!live) {
         subEl.textContent = 'Offline';
+      } else if (copilotMode && copilotMeta && copilotMeta.role_label) {
+        subEl.textContent = 'Signed in \u2022 ' + copilotMeta.role_label;
       } else if (mode === 'directory' && hasStores()) {
         subEl.textContent = 'Public Store Finder';
       } else {
@@ -4082,6 +4446,9 @@ def serve_universal_widget_script(request: Request) -> Response:
   var tabsEl = box.querySelector('#wf-tabs');
   var tabPlatBtn = box.querySelector('#wf-tab-plat');
   var tabDirBtn = box.querySelector('#wf-tab-dir');
+  var newChatBtn = box.querySelector('#wf-new-chat');
+  var histBtn = box.querySelector('#wf-hist-btn');
+  var histDrawerEl = box.querySelector('#wf-hist-drawer');
   var settingsBtn = box.querySelector('#wf-settings');
   var expBtn = box.querySelector('#wf-exp');
   var waPickerEl = box.querySelector('#wf-wa-picker');
@@ -4605,7 +4972,9 @@ def serve_universal_widget_script(request: Request) -> Response:
     if (!activeTabSending && list.length === 1) {
       var brandWord = getBrandWord();
       var starters = [];
-      if (mode === 'directory' && hasStores()) {
+      if (copilotMode && mode === 'platform' && copilotMeta && Array.isArray(copilotMeta.starter_suggestions) && copilotMeta.starter_suggestions.length) {
+        starters = copilotMeta.starter_suggestions.slice(0, 3);
+      } else if (mode === 'directory' && hasStores()) {
         starters = [
           'What stores are on ' + brandWord + '?',
           'Does a store have branches?',
@@ -4703,16 +5072,28 @@ def serve_universal_widget_script(request: Request) -> Response:
     var histPayload = tabMsgs[activeTabKey].slice(-8).map(function(m) {
       return { role: m.role, content: m.text };
     });
-    var bodyObj = { message: clean, history: histPayload, mode: hasStores() ? activeTabKey : 'platform' };
+    var bodyObj = {
+      message: clean,
+      history: histPayload,
+      mode: hasStores() ? activeTabKey : 'platform',
+      current_route: partnerRoute || ((typeof window !== 'undefined' && window.location) ? window.location.pathname : '/')
+    };
     if (key) bodyObj.widget_key = key;
     if (partner) bodyObj.partner_slug = partner;
+    if (copilotMode && activeTabKey === 'platform' && copilotThreadId) bodyObj.thread_id = copilotThreadId;
+
+    var reqEndpoint = (partner && partnerSessionToken && activeTabKey === 'platform')
+      ? (base + '/api/v1/partners/' + encodeURIComponent(partner) + '/widget/chat')
+      : (base + '/api/v1/widget/chat');
+    var reqHeaders = { 'Content-Type': 'application/json' };
+    if (partnerSessionToken) reqHeaders['x-partner-session'] = partnerSessionToken;
 
     var ctrl = typeof AbortController !== 'undefined' ? new AbortController() : null;
     var reqTimer = ctrl ? setTimeout(function() { try { ctrl.abort(); } catch (e) {} }, 30000) : null;
 
-    fetch(base + '/api/v1/widget/chat', {
+    fetch(reqEndpoint, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: reqHeaders,
       body: JSON.stringify(bodyObj),
       signal: ctrl ? ctrl.signal : undefined
     }).then(function(r) {
@@ -4730,6 +5111,10 @@ def serve_universal_widget_script(request: Request) -> Response:
       if (res && res.logo_url) cfg.logo_url = res.logo_url;
       if (res && res.brand_initials) cfg.brand_initials = res.brand_initials;
       if (res && res.chatbox_display_name) cfg.chatbox_display_name = res.chatbox_display_name;
+      if (res && res.copilot_mode === true && res.thread_id && activeTabKey === 'platform') {
+        copilotThreadId = res.thread_id;
+        loadPartnerCopilotContext(true);
+      }
       var rawReply = (res && res.reply) || (res && res.detail) || '';
       var lowRaw = String(rawReply).toLowerCase();
       var leakedInternal = lowRaw.indexOf('public demo') !== -1 || lowRaw.indexOf('owner mode') !== -1 || lowRaw.indexOf('rate limit reached') !== -1;
@@ -4806,7 +5191,187 @@ def serve_universal_widget_script(request: Request) -> Response:
     updateHeaderAndTabs();
     renderMessages('top');
     refreshWaUi();
+    if (typeof window !== 'undefined' && window.__wfPendingPartnerSession) {
+      applyPartnerSession(window.__wfPendingPartnerSession);
+    }
   }).catch(function() { wrap.remove(); });
+
+  function renderCopilotHeaderControls() {
+    if (newChatBtn) newChatBtn.style.display = (copilotMode && mode === 'platform') ? 'inline-flex' : 'none';
+    if (histBtn) {
+      histBtn.style.display = (copilotMode && mode === 'platform') ? 'inline-flex' : 'none';
+      histBtn.textContent = copilotThreads.length ? ('History (' + copilotThreads.length + ')') : 'History';
+    }
+    if (!copilotMode || mode !== 'platform') {
+      showHistDrawer = false;
+      if (histDrawerEl) histDrawerEl.style.display = 'none';
+    }
+  }
+
+  function renderHistDrawer() {
+    if (!histDrawerEl) return;
+    if (!showHistDrawer || !copilotMode) {
+      histDrawerEl.style.display = 'none';
+      return;
+    }
+    histDrawerEl.innerHTML = '';
+    histDrawerEl.style.display = 'flex';
+    var topRow = document.createElement('div');
+    topRow.style.cssText = 'display:flex;align-items:center;justify-content:space-between;font-size:11px;font-weight:800;color:#475569;margin-bottom:2px;';
+    var hdrLbl = document.createElement('span');
+    hdrLbl.textContent = 'Saved Conversations (' + copilotThreads.length + ')';
+    var clsBtn = document.createElement('button');
+    clsBtn.type = 'button';
+    clsBtn.textContent = 'Close';
+    clsBtn.style.cssText = 'background:none;border:none;font-size:11px;font-weight:700;color:#64748b;cursor:pointer;';
+    clsBtn.onclick = function() { showHistDrawer = false; renderHistDrawer(); };
+    topRow.appendChild(hdrLbl);
+    topRow.appendChild(clsBtn);
+    histDrawerEl.appendChild(topRow);
+
+    if (!copilotThreads.length) {
+      var emp = document.createElement('div');
+      emp.style.cssText = 'font-size:11.5px;color:#64748b;padding:6px 2px;';
+      emp.textContent = 'No saved conversations yet. Send a question to start your history.';
+      histDrawerEl.appendChild(emp);
+      return;
+    }
+    copilotThreads.forEach(function(th) {
+      var item = document.createElement('div');
+      item.className = 'wf-hist-item';
+      item.style.cssText = 'display:flex;align-items:center;justify-content:space-between;gap:8px;background:#fff;border:1px solid ' + (copilotThreadId === th.id ? '#10b981' : '#e2e8f0') + ';border-radius:10px;padding:7px 9px;cursor:pointer;';
+      var left = document.createElement('div');
+      left.style.cssText = 'min-width:0;';
+      var tTitle = document.createElement('div');
+      tTitle.style.cssText = 'font-size:11.5px;font-weight:700;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;';
+      tTitle.textContent = th.title || 'Conversation';
+      var tSub = document.createElement('div');
+      tSub.className = 'wf-set-sub';
+      tSub.style.cssText = 'font-size:10px;color:#64748b;';
+      tSub.textContent = (th.message_count || 0) + ' messages';
+      left.appendChild(tTitle);
+      left.appendChild(tSub);
+      var delBtn = document.createElement('button');
+      delBtn.type = 'button';
+      delBtn.textContent = 'Delete';
+      delBtn.style.cssText = 'background:none;border:none;font-size:10.5px;font-weight:700;color:#dc2626;cursor:pointer;flex-shrink:0;';
+      delBtn.onclick = function(ev) {
+        ev.stopPropagation();
+        if (!partner || !partnerSessionToken) return;
+        fetch(base + '/api/v1/partners/' + encodeURIComponent(partner) + '/copilot/threads/' + th.id, {
+          method: 'DELETE',
+          headers: { 'x-partner-session': partnerSessionToken }
+        }).then(function(r) {
+          if (!r.ok) return;
+          copilotThreads = copilotThreads.filter(function(x) { return x.id !== th.id; });
+          if (copilotThreadId === th.id) startFreshCopilotThread();
+          renderCopilotHeaderControls();
+          renderHistDrawer();
+        }).catch(function() {});
+      };
+      item.onclick = function() {
+        if (!partner || !partnerSessionToken) return;
+        showHistDrawer = false;
+        renderHistDrawer();
+        fetch(base + '/api/v1/partners/' + encodeURIComponent(partner) + '/copilot/threads/' + th.id, {
+          headers: { 'x-partner-session': partnerSessionToken }
+        }).then(function(r) { return r.ok ? r.json() : null; }).then(function(d) {
+          if (!d || !Array.isArray(d.messages)) return;
+          copilotThreadId = d.id;
+          tabMsgs.platform = d.messages.map(function(m) {
+            return { role: m.role, text: m.content, ts: fmtTime(), suggestions: m.suggestions || [] };
+          });
+          if (!tabMsgs.platform.length) startFreshCopilotThread();
+          renderMessages('bottom');
+        }).catch(function() {});
+      };
+      item.appendChild(left);
+      item.appendChild(delBtn);
+      histDrawerEl.appendChild(item);
+    });
+  }
+
+  function startFreshCopilotThread() {
+    copilotThreadId = null;
+    var brandWord = getBrandWord();
+    var greet = (copilotMode && copilotMeta)
+      ? ('Hi ' + (copilotMeta.display_name || 'there') + '! Signed in as ' + (copilotMeta.role_label || 'Member') + '. Ask me how to use this page or ask live workspace questions inside your role.')
+      : (cfg.welcome_message || ('Hi! Ask anything about ' + brandWord + ' or switch to WhatsApp anytime.'));
+    tabMsgs.platform = [{ role: 'assistant', text: greet, ts: fmtTime(), suggestions: [] }];
+    renderMessages('top');
+  }
+
+  function loadPartnerCopilotContext(keepCurrentMsgs) {
+    if (!partner || !partnerSessionToken) {
+      copilotMode = false;
+      copilotNonAiPlan = false;
+      copilotMeta = null;
+      copilotThreads = [];
+      copilotThreadId = null;
+      renderCopilotHeaderControls();
+      updateHeaderAndTabs();
+      if (!keepCurrentMsgs) startFreshCopilotThread();
+      return;
+    }
+    fetch(base + '/api/v1/partners/' + encodeURIComponent(partner) + '/copilot/context', {
+      headers: { 'x-partner-session': partnerSessionToken }
+    }).then(function(r) { return r.ok ? r.json() : null; }).then(function(d) {
+      if (!d) return;
+      if (d.copilot_mode) {
+        copilotMode = true;
+        copilotNonAiPlan = false;
+        copilotMeta = d;
+        copilotThreads = Array.isArray(d.threads) ? d.threads : [];
+      } else {
+        copilotMode = false;
+        copilotNonAiPlan = Boolean(d.non_ai_plan);
+        copilotMeta = null;
+        copilotThreads = [];
+        copilotThreadId = null;
+      }
+      renderCopilotHeaderControls();
+      updateHeaderAndTabs();
+      if (!keepCurrentMsgs) startFreshCopilotThread();
+      if (showHistDrawer) renderHistDrawer();
+    }).catch(function() {});
+  }
+
+  function applyPartnerSession(sess) {
+    if (!sess || typeof sess !== 'object' || !sess.sessionToken) {
+      var hadTok = Boolean(partnerSessionToken);
+      partnerSessionToken = '';
+      if (sess && sess.currentRoute) partnerRoute = String(sess.currentRoute);
+      if (hadTok || copilotMode) loadPartnerCopilotContext(false);
+      return;
+    }
+    var nextTok = String(sess.sessionToken || '').trim();
+    if (sess.currentRoute) partnerRoute = String(sess.currentRoute);
+    if (nextTok !== partnerSessionToken) {
+      partnerSessionToken = nextTok;
+      copilotThreadId = null;
+      loadPartnerCopilotContext(false);
+    }
+  }
+
+  if (typeof window !== 'undefined') {
+    window.__wfSetPartnerSession = applyPartnerSession;
+    window.__wfUpdateRoute = function(nextPath) {
+      if (nextPath) partnerRoute = String(nextPath);
+    };
+  }
+  if (newChatBtn) {
+    newChatBtn.onclick = function() {
+      showHistDrawer = false;
+      renderHistDrawer();
+      startFreshCopilotThread();
+    };
+  }
+  if (histBtn) {
+    histBtn.onclick = function() {
+      showHistDrawer = !showHistDrawer;
+      renderHistDrawer();
+    };
+  }
 
   function onWinOffline() {
     browserOnline = false;
@@ -5067,6 +5632,8 @@ def serve_universal_widget_script(request: Request) -> Response:
   document.addEventListener('keydown', onKeyDown);
   window.__wfDestroyWidget = function() {
     try { clearOfflineRetry(); } catch (e) {}
+    try { delete window.__wfSetPartnerSession; } catch (e) { window.__wfSetPartnerSession = undefined; }
+    try { delete window.__wfUpdateRoute; } catch (e) { window.__wfUpdateRoute = undefined; }
     try {
       if (typeof window !== 'undefined' && window.removeEventListener) {
         window.removeEventListener('offline', onWinOffline);
@@ -8096,7 +8663,8 @@ def _resolve_partner_config(cur, partner_slug: str) -> dict | None:
                COALESCE(whatsapp_number, ''), COALESCE(status, 'active'), created_at,
                COALESCE(widget_enabled, TRUE), COALESCE(public_knowledge_api_url, ''),
                COALESCE(subscription_plan, 'tier_3'), COALESCE(feature_overrides, '{}'::jsonb),
-               (SELECT setting_value FROM whatsflow_admin_settings WHERE setting_key = 'whatsflow_saas_plans' LIMIT 1)
+               (SELECT setting_value FROM whatsflow_admin_settings WHERE setting_key = 'whatsflow_saas_plans' LIMIT 1),
+               COALESCE(copilot_knowledge_url, ''), COALESCE(copilot_query_url, '')
         FROM whatsflow_partner_platforms
         WHERE LOWER(slug) = %s
         LIMIT 1
@@ -8128,6 +8696,8 @@ def _resolve_partner_config(cur, partner_slug: str) -> dict | None:
             "created_at": row[10].isoformat() if row[10] else None,
             "widget_enabled": bool(row[11]) if len(row) > 11 else True,
             "public_knowledge_api_url": (row[12] or "") if len(row) > 12 else "",
+            "copilot_knowledge_url": (row[16] or "") if len(row) > 16 else "",
+            "copilot_query_url": (row[17] or "") if len(row) > 17 else "",
             "subscription_plan": pk,
             "subscription_plan_name": p_name,
             "feature_overrides": raw_ov,
@@ -9053,7 +9623,9 @@ def _require_partner_owner_access(partner_slug: str, actor: dict) -> dict:
                    COALESCE(p.public_knowledge_api_url, ''),
                    COALESCE(p.subscription_plan, 'tier_3'),
                    COALESCE(p.feature_overrides, '{}'::jsonb),
-                   (SELECT setting_value FROM whatsflow_admin_settings WHERE setting_key = 'whatsflow_saas_plans' LIMIT 1)
+                   (SELECT setting_value FROM whatsflow_admin_settings WHERE setting_key = 'whatsflow_saas_plans' LIMIT 1),
+                   COALESCE(p.copilot_knowledge_url, ''),
+                   COALESCE(p.copilot_query_url, '')
             FROM whatsflow_partner_platforms p
             WHERE LOWER(p.slug) = %s
             LIMIT 1
@@ -9095,6 +9667,8 @@ def _require_partner_owner_access(partner_slug: str, actor: dict) -> dict:
         "vault_pin_hash": vault_pin_hash,
         "vault_reset_requested": bool(row[14]) if len(row) > 14 else False,
         "public_knowledge_api_url": (row[15] or "") if len(row) > 15 else "",
+        "copilot_knowledge_url": (row[19] or "") if len(row) > 19 else "",
+        "copilot_query_url": (row[20] or "") if len(row) > 20 else "",
         "subscription_plan": pk,
         "subscription_plan_name": p_name,
         "feature_overrides": raw_ov,
@@ -9418,7 +9992,14 @@ def update_my_business_portal(
 
     if any(
         x is not None
-        for x in (payload.api_base_url, payload.tenants_sync_url, payload.webhook_url, payload.public_knowledge_api_url)
+        for x in (
+            payload.api_base_url,
+            payload.tenants_sync_url,
+            payload.webhook_url,
+            payload.public_knowledge_api_url,
+            payload.copilot_knowledge_url,
+            payload.copilot_query_url,
+        )
     ) or bool((payload.webhook_secret or "").strip()):
         if not feats.get("feature_live_api_plug", True):
             raise HTTPException(
@@ -9447,6 +10028,8 @@ def update_my_business_portal(
             bool((payload.webhook_secret or "").strip()),
             payload.enable_public_widget is not None,
             payload.public_knowledge_api_url is not None,
+            payload.copilot_knowledge_url is not None,
+            payload.copilot_query_url is not None,
             bool(payload.rotate_secret),
         ]
     )
@@ -9471,12 +10054,17 @@ def update_my_business_portal(
         ("Tenants Sync URL", payload.tenants_sync_url),
         ("Public Directory URL", payload.public_directory_url),
         ("Webhook URL", payload.webhook_url),
+        ("App Module Manual Hook URL", payload.copilot_knowledge_url),
+        ("Live Copilot Query Hook URL", payload.copilot_query_url),
     ):
         if raw_u is not None and raw_u.strip():
             try:
                 _validate_outbound_url_ssrf(raw_u.strip())
             except ValueError as exc:
                 raise HTTPException(status_code=400, detail=f"Invalid {field_lbl}: {exc}") from exc
+
+    clean_copilot_k_url = payload.copilot_knowledge_url.strip() if payload.copilot_knowledge_url is not None else None
+    clean_copilot_q_url = payload.copilot_query_url.strip() if payload.copilot_query_url is not None else None
 
     new_secret = f"wf_part_{secrets.token_urlsafe(24)}" if payload.rotate_secret else None
     clean_wa = (
@@ -9499,11 +10087,14 @@ def update_my_business_portal(
                 whatsapp_number = COALESCE(%s, whatsapp_number),
                 sync_secret = COALESCE(%s, sync_secret),
                 widget_enabled = COALESCE(%s, widget_enabled),
-                public_knowledge_api_url = COALESCE(%s, public_knowledge_api_url)
+                public_knowledge_api_url = COALESCE(%s, public_knowledge_api_url),
+                copilot_knowledge_url = COALESCE(%s, copilot_knowledge_url),
+                copilot_query_url = COALESCE(%s, copilot_query_url)
             WHERE id = %s
             RETURNING id, slug, name, COALESCE(api_base_url, ''), COALESCE(tenants_sync_url, ''),
                       COALESCE(public_directory_url, ''), platform_business_id, COALESCE(whatsapp_number, ''),
-                      COALESCE(status, 'active'), COALESCE(widget_enabled, TRUE), COALESCE(public_knowledge_api_url, '')
+                      COALESCE(status, 'active'), COALESCE(widget_enabled, TRUE), COALESCE(public_knowledge_api_url, ''),
+                      COALESCE(copilot_knowledge_url, ''), COALESCE(copilot_query_url, '')
             """,
             (
                 (payload.name or "").strip(),
@@ -9514,6 +10105,8 @@ def update_my_business_portal(
                 new_secret,
                 payload.enable_public_widget,
                 clean_pub_knowledge_url,
+                clean_copilot_k_url,
+                clean_copilot_q_url,
                 p_info["id"],
             ),
         )
@@ -9576,6 +10169,8 @@ def update_my_business_portal(
         "status": p_row[8],
         "widget_enabled": bool(p_row[9]) if len(p_row) > 9 else True,
         "public_knowledge_api_url": (p_row[10] or "") if len(p_row) > 10 else "",
+        "copilot_knowledge_url": (p_row[11] or "") if len(p_row) > 11 else "",
+        "copilot_query_url": (p_row[12] or "") if len(p_row) > 12 else "",
     }
     if new_secret:
         out["sync_secret"] = new_secret
@@ -9755,11 +10350,41 @@ def get_business_vault_knowledge(
                 }
                 for r in cur.fetchall()
             ]
+    mod_count = 0
+    if not os.getenv("PYTEST_CURRENT_TEST"):
+        with get_conn() as conn, conn.cursor() as cur:
+            cur.execute("SELECT COUNT(*) FROM whatsflow_partner_app_modules WHERE partner_slug = %s AND module_key <> '__glossary__'", (p_info["slug"],))
+            mod_count = int((cur.fetchone() or [0])[0] or 0)
     return {
         "platform_business_id": plat_id,
         "public_knowledge_api_url": p_info.get("public_knowledge_api_url") or "",
+        "copilot_knowledge_url": p_info.get("copilot_knowledge_url") or "",
+        "copilot_query_url": p_info.get("copilot_query_url") or "",
+        "app_modules_count": mod_count,
         "sources": sources,
     }
+
+
+@app.post("/api/v1/business-portal/businesses/{partner_slug}/copilot/sync-modules", tags=["Business Owner Portal"], dependencies=[Depends(auth.require_owner)])
+def sync_business_vault_app_modules(
+    partner_slug: str,
+    payload: BusinessVaultTestHookRequest,
+    x_vault_pin: Optional[str] = Header(default=None),
+    actor: dict = Depends(auth.get_auth_actor),
+) -> dict:
+    """Vault-locked manual sync of role-tagged internal app guides from the partner's Internal App Manual Hook URL."""
+    ensure_schema_updates()
+    p_info = _require_partner_owner_access(partner_slug, actor)
+    _verify_partner_vault_pin(p_info, payload.vault_pin or x_vault_pin)
+    target_url = (payload.url or p_info.get("copilot_knowledge_url") or "").strip()
+    if not target_url:
+        raise HTTPException(status_code=400, detail="Enter and save the App Module Manual Hook URL first.")
+    try:
+        return fetch_partner_app_modules_from_hook(p_info["slug"], target_url, p_info.get("sync_secret") or "")
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except Exception as exc:
+        raise HTTPException(status_code=502, detail=f"Could not sync app modules from hook URL: {exc}") from exc
 
 
 @app.post("/api/v1/business-portal/businesses/{partner_slug}/knowledge/test-hook", tags=["Business Owner Portal"], dependencies=[Depends(auth.require_owner)])
@@ -16520,3 +17145,345 @@ async def receive_africastalking_voice_webhook(
             f'<Response><Say voice="woman" playBeep="false">{greeting_safe}</Say></Response>'
         )
     return Response(content=at_xml, media_type="application/xml")
+
+
+# ==============================================================================
+# LOGGED-IN ROLE-AWARE COPILOT & PERSISTENT CONVERSATION THREADS (PHASE 1)
+# ==============================================================================
+
+
+def _copilot_actor_key(actor: dict) -> str:
+    uid = actor.get("user_id")
+    return "master:super_admin" if uid is None else f"user:{int(uid)}"
+
+
+def _copilot_title_from_text(text: str) -> str:
+    clean = re.sub(r"\s+", " ", (text or "").strip())
+    if not clean:
+        return "New Conversation"
+    return clean[:52].rstrip() + ("..." if len(clean) > 52 else "")
+
+
+@app.get("/api/v1/copilot/context", tags=["Portal Copilot"], dependencies=[Depends(auth.require_owner)])
+def get_copilot_context(
+    portal_scope: Literal["store", "business", "admin", "downloads"] = Query(default="store"),
+    actor: dict = Depends(auth.get_auth_actor),
+) -> dict:
+    """Return strictly server-verified role, accessible workspace counts, and saved thread list for logged-in user."""
+    ensure_schema_updates()
+    scope = resolve_copilot_actor_scope(actor)
+    a_key = scope["actor_key"]
+    threads: list[dict] = []
+    try:
+        with get_conn() as conn, conn.cursor() as cur:
+            cur.execute(
+                """
+                SELECT id, portal_scope, workspace_id, title, created_at, updated_at,
+                       (SELECT COUNT(*) FROM whatsflow_copilot_messages m WHERE m.thread_id = t.id) AS msg_count
+                FROM whatsflow_copilot_threads t
+                WHERE actor_key = %s
+                ORDER BY updated_at DESC, id DESC
+                LIMIT 30
+                """,
+                (a_key,),
+            )
+            for row in cur.fetchall() or []:
+                if not isinstance(row, (tuple, list)) or len(row) < 7:
+                    continue
+                threads.append(
+                    {
+                        "id": int(row[0]),
+                        "portal_scope": row[1],
+                        "workspace_id": row[2],
+                        "title": row[3],
+                        "created_at": row[4].isoformat() if hasattr(row[4], "isoformat") else str(row[4] or ""),
+                        "updated_at": row[5].isoformat() if hasattr(row[5], "isoformat") else str(row[5] or ""),
+                        "message_count": int(row[6] or 0),
+                    }
+                )
+    except Exception:
+        threads = []
+
+    return {
+        "ok": True,
+        "display_name": scope["display_name"],
+        "email": scope["email"],
+        "tier": scope["tier"],
+        "tier_label": scope["tier_label"],
+        "assistant_name": scope["assistant_name"],
+        "is_super_admin": scope["is_super_admin"],
+        "is_business_owner": scope["is_business_owner"],
+        "accessible_store_count": len(scope["accessible_stores"]),
+        "owned_business_count": len(scope["owned_partners"]),
+        "starter_suggestions": build_copilot_starter_suggestions(scope["tier"], portal_scope),
+        "threads": threads,
+    }
+
+
+@app.get("/api/v1/copilot/threads", tags=["Portal Copilot"], dependencies=[Depends(auth.require_owner)])
+def list_copilot_threads(
+    actor: dict = Depends(auth.get_auth_actor),
+) -> list[dict]:
+    """List saved Copilot conversation threads belonging exclusively to the authenticated caller."""
+    ensure_schema_updates()
+    a_key = _copilot_actor_key(actor)
+    out: list[dict] = []
+    with get_conn() as conn, conn.cursor() as cur:
+        cur.execute(
+            """
+            SELECT id, portal_scope, workspace_id, title, created_at, updated_at,
+                   (SELECT COUNT(*) FROM whatsflow_copilot_messages m WHERE m.thread_id = t.id) AS msg_count
+            FROM whatsflow_copilot_threads t
+            WHERE actor_key = %s
+            ORDER BY updated_at DESC, id DESC
+            LIMIT 40
+            """,
+            (a_key,),
+        )
+        for row in cur.fetchall() or []:
+            out.append(
+                {
+                    "id": int(row[0]),
+                    "portal_scope": row[1],
+                    "workspace_id": row[2],
+                    "title": row[3],
+                    "created_at": row[4].isoformat() if hasattr(row[4], "isoformat") else str(row[4] or ""),
+                    "updated_at": row[5].isoformat() if hasattr(row[5], "isoformat") else str(row[5] or ""),
+                    "message_count": int(row[6] or 0),
+                }
+            )
+    return out
+
+
+@app.post("/api/v1/copilot/threads", tags=["Portal Copilot"], dependencies=[Depends(auth.require_owner)])
+def create_copilot_thread(
+    payload: CopilotThreadCreateRequest,
+    actor: dict = Depends(auth.get_auth_actor),
+) -> dict:
+    """Create a fresh persistent Copilot chat thread for the signed-in user."""
+    ensure_schema_updates()
+    a_key = _copilot_actor_key(actor)
+    uid = actor.get("user_id")
+    clean_title = (payload.title or "").strip()[:120] or "New Conversation"
+    with get_conn() as conn, conn.cursor() as cur:
+        cur.execute(
+            """
+            INSERT INTO whatsflow_copilot_threads (actor_key, user_id, portal_scope, workspace_id, title)
+            VALUES (%s, %s, %s, %s, %s)
+            RETURNING id, portal_scope, workspace_id, title, created_at, updated_at
+            """,
+            (a_key, int(uid) if uid is not None else None, payload.portal_scope, payload.workspace_id, clean_title),
+        )
+        row = cur.fetchone()
+    return {
+        "id": int(row[0]),
+        "portal_scope": row[1],
+        "workspace_id": row[2],
+        "title": row[3],
+        "created_at": row[4].isoformat() if hasattr(row[4], "isoformat") else str(row[4] or ""),
+        "updated_at": row[5].isoformat() if hasattr(row[5], "isoformat") else str(row[5] or ""),
+        "messages": [],
+    }
+
+
+@app.get("/api/v1/copilot/threads/{thread_id}", tags=["Portal Copilot"], dependencies=[Depends(auth.require_owner)])
+def get_copilot_thread(
+    thread_id: int,
+    actor: dict = Depends(auth.get_auth_actor),
+) -> dict:
+    """Load one saved Copilot conversation thread and its messages (owner-isolated)."""
+    ensure_schema_updates()
+    a_key = _copilot_actor_key(actor)
+    with get_conn() as conn, conn.cursor() as cur:
+        cur.execute(
+            """
+            SELECT id, portal_scope, workspace_id, title, created_at, updated_at
+            FROM whatsflow_copilot_threads
+            WHERE id = %s AND actor_key = %s
+            LIMIT 1
+            """,
+            (thread_id, a_key),
+        )
+        t_row = cur.fetchone()
+        if not t_row:
+            raise HTTPException(status_code=404, detail="Conversation thread not found.")
+        cur.execute(
+            """
+            SELECT id, role, content, metadata, created_at
+            FROM whatsflow_copilot_messages
+            WHERE thread_id = %s AND actor_key = %s
+            ORDER BY id ASC
+            LIMIT 150
+            """,
+            (thread_id, a_key),
+        )
+        msgs = []
+        for mr in cur.fetchall() or []:
+            meta = mr[3] if isinstance(mr[3], dict) else {}
+            msgs.append(
+                {
+                    "id": int(mr[0]),
+                    "role": mr[1],
+                    "content": mr[2],
+                    "suggestions": meta.get("suggestions") if isinstance(meta.get("suggestions"), list) else [],
+                    "created_at": mr[4].isoformat() if hasattr(mr[4], "isoformat") else str(mr[4] or ""),
+                }
+            )
+    return {
+        "id": int(t_row[0]),
+        "portal_scope": t_row[1],
+        "workspace_id": t_row[2],
+        "title": t_row[3],
+        "created_at": t_row[4].isoformat() if hasattr(t_row[4], "isoformat") else str(t_row[4] or ""),
+        "updated_at": t_row[5].isoformat() if hasattr(t_row[5], "isoformat") else str(t_row[5] or ""),
+        "messages": msgs,
+    }
+
+
+@app.delete("/api/v1/copilot/threads/{thread_id}", tags=["Portal Copilot"], dependencies=[Depends(auth.require_owner)])
+def delete_copilot_thread(
+    thread_id: int,
+    actor: dict = Depends(auth.get_auth_actor),
+) -> dict:
+    """Delete one saved Copilot conversation thread (owner-isolated)."""
+    ensure_schema_updates()
+    a_key = _copilot_actor_key(actor)
+    with get_conn() as conn, conn.cursor() as cur:
+        cur.execute(
+            "DELETE FROM whatsflow_copilot_threads WHERE id = %s AND actor_key = %s RETURNING id",
+            (thread_id, a_key),
+        )
+        deleted = cur.fetchone()
+    if not deleted:
+        raise HTTPException(status_code=404, detail="Conversation thread not found.")
+    return {"ok": True, "deleted_id": int(deleted[0])}
+
+
+@app.post("/api/v1/copilot/chat", tags=["Portal Copilot"], dependencies=[Depends(auth.require_owner)])
+async def copilot_chat_reply(
+    payload: CopilotChatRequest,
+    actor: dict = Depends(auth.get_auth_actor),
+) -> dict:
+    """Answer logged-in user questions using role-verified UI guidance + live database/API tools and save persistent history."""
+    ensure_schema_updates()
+    a_key = _copilot_actor_key(actor)
+    uid = actor.get("user_id")
+    clean_msg = payload.message.strip()
+    thread_id = payload.thread_id
+    thread_title = "New Conversation"
+    history_rows: list[dict] = []
+
+    with get_conn() as conn, conn.cursor() as cur:
+        if thread_id:
+            cur.execute(
+                "SELECT id, title FROM whatsflow_copilot_threads WHERE id = %s AND actor_key = %s LIMIT 1",
+                (thread_id, a_key),
+            )
+            t_row = cur.fetchone()
+            if not t_row:
+                raise HTTPException(status_code=404, detail="Conversation thread not found.")
+            thread_title = t_row[1] or thread_title
+            cur.execute(
+                """
+                SELECT role, content
+                FROM whatsflow_copilot_messages
+                WHERE thread_id = %s AND actor_key = %s
+                ORDER BY id DESC
+                LIMIT 12
+                """,
+                (thread_id, a_key),
+            )
+            history_rows = [{"role": r[0], "content": r[1]} for r in reversed(cur.fetchall() or [])]
+        else:
+            thread_title = _copilot_title_from_text(clean_msg)
+            cur.execute(
+                """
+                INSERT INTO whatsflow_copilot_threads (actor_key, user_id, portal_scope, workspace_id, title)
+                VALUES (%s, %s, %s, %s, %s)
+                RETURNING id, title
+                """,
+                (
+                    a_key,
+                    int(uid) if uid is not None else None,
+                    payload.portal_scope,
+                    payload.selected_business_id or None,
+                    thread_title,
+                ),
+            )
+            new_row = cur.fetchone()
+            thread_id = int(new_row[0])
+            thread_title = new_row[1]
+
+        cur.execute(
+            """
+            INSERT INTO whatsflow_copilot_messages (thread_id, actor_key, role, content, metadata)
+            VALUES (%s, %s, 'user', %s, %s::jsonb)
+            """,
+            (
+                thread_id,
+                a_key,
+                clean_msg,
+                json.dumps(
+                    {
+                        "portal_scope": payload.portal_scope,
+                        "page_path": payload.page_path,
+                        "active_tab": payload.active_tab,
+                    }
+                ),
+            ),
+        )
+        if thread_title == "New Conversation":
+            thread_title = _copilot_title_from_text(clean_msg)
+            cur.execute(
+                "UPDATE whatsflow_copilot_threads SET title = %s, updated_at = NOW() WHERE id = %s",
+                (thread_title, thread_id),
+            )
+
+    try:
+        out = await asyncio.to_thread(
+            handle_portal_copilot_chat,
+            actor,
+            clean_msg,
+            history=history_rows,
+            portal_scope=payload.portal_scope,
+            page_path=payload.page_path,
+            active_tab=payload.active_tab,
+            selected_business_id=int(payload.selected_business_id or 0),
+            selected_partner_slug=(payload.selected_partner_slug or "").strip(),
+        )
+    except Exception as exc:
+        return _ai_error_response(
+            "PORTAL COPILOT ERROR",
+            exc,
+            "I hit a brief connection hiccup checking your workspace. Please try again in a moment.",
+        )
+
+    reply_ts = datetime.now(timezone.utc).isoformat()
+    with get_conn() as conn, conn.cursor() as cur:
+        cur.execute(
+            """
+            INSERT INTO whatsflow_copilot_messages (thread_id, actor_key, role, content, metadata)
+            VALUES (%s, %s, 'assistant', %s, %s::jsonb)
+            """,
+            (
+                thread_id,
+                a_key,
+                out["reply"],
+                json.dumps({"suggestions": out.get("suggestions") or [], "tier": out.get("tier")}),
+            ),
+        )
+        cur.execute(
+            "UPDATE whatsflow_copilot_threads SET updated_at = NOW() WHERE id = %s",
+            (thread_id,),
+        )
+
+    return {
+        "ok": True,
+        "thread_id": thread_id,
+        "thread_title": thread_title,
+        "reply": out["reply"],
+        "suggestions": out.get("suggestions") or [],
+        "tier": out.get("tier"),
+        "tier_label": out.get("tier_label"),
+        "created_at": reply_ts,
+    }

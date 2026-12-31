@@ -13,6 +13,7 @@ import UserProfileMenu from "../../components/UserProfileMenu";
 import MessageLogPanel from "../../components/MessageLogPanel";
 import AdminAiMemoryCard from "../../components/AdminAiMemoryCard";
 import ExportModal from "../../components/ExportModal";
+import PortalCopilot from "../../components/PortalCopilot";
 import type { ExportDataset } from "../../lib/exportUtils";
 import { StorePasskeyModal } from "../../components/StorePasskeyModal";
 import {
@@ -6487,6 +6488,14 @@ export default function SuperAdminPage() {
           });
         }}
       />
+
+      {authenticated && (
+        <PortalCopilot
+          portalScope="admin"
+          activeTab={activeTab}
+          pagePath="/admin"
+        />
+      )}
     </div>
   );
 }

@@ -7705,6 +7705,574 @@ def test_followup_topic_lock_across_turns_and_business_owner_privacy():
     assert "WHATSFLOW AI COMPLETE PLATFORM GUIDE" not in captured_call["prompt"]
 
 
+def test_copilot_endpoints_require_auth(monkeypatch):
+    monkeypatch.setenv("OWNER_PASSCODE", "secret-pass-123")
+    res_ctx = client.get("/api/v1/copilot/context")
+    res_thr = client.get("/api/v1/copilot/threads")
+    res_chat = client.post("/api/v1/copilot/chat", json={"message": "hello"})
+    assert res_ctx.status_code == 401
+    assert res_thr.status_code == 401
+    assert res_chat.status_code == 401
+
+
+def test_copilot_strict_role_and_tool_isolation():
+    import sales_agent as sa
+
+    store_1 = {
+        "business_id": 101,
+        "name": "Ada Electronics",
+        "store_code": "ADASTORE1",
+        "partner_slug": "acme",
+        "status": "active",
+        "ai_enabled": True,
+        "plan_tier": "growth",
+        "is_mine": True,
+        "owner_name": "Ada",
+        "access_role": "owner",
+        "staff_permissions": ["view_stock_counts", "view_daily_sales", "view_customers"],
+        "live_api_sources": [{"name": "sales", "url": "https://example.com/sales"}],
+        "live_api_key": "",
+        "live_api_auth_type": "none",
+        "live_api_auth_header": "",
+    }
+    staff_store = {**store_1, "access_role": "agent", "staff_permissions": ["view_stock_counts", "view_deliveries"]}
+
+    captured = {}
+
+    def _fake_gen(model=None, contents=None, config=None):
+        captured["sys"] = str(getattr(config, "system_instruction", ""))
+        captured["tool_map"] = {fn.__name__: fn for fn in (getattr(config, "tools", None) or [])}
+        return type("R", (), {"text": "Answer ready.\n[SUGGESTIONS: Q1 | Q2]"})()
+
+    # 1. Pure Store Owner: ZERO Admin or Business Partner tools / guides
+    store_scope = {
+        "actor_key": "user:10",
+        "user_id": 10,
+        "display_name": "Ada",
+        "email": "ada@shop.com",
+        "role": "store_owner",
+        "tier": "store_owner",
+        "tier_label": "Store Owner",
+        "is_super_admin": False,
+        "is_business_owner": False,
+        "owned_partners": [],
+        "accessible_stores": [store_1],
+        "preferred_ai_tone": "friendly_lagos",
+        "assistant_name": "Lina",
+    }
+    with patch("sales_agent.client.models.generate_content", side_effect=_fake_gen):
+        out = sa.handle_portal_copilot_chat(
+            {"user_id": 10, "role": "store_owner"},
+            "How do I turn off email notifications?",
+            portal_scope="store",
+            scope_override=store_scope,
+        )
+    assert out["tier"] == "store_owner"
+    assert set(captured["tool_map"].keys()) == {
+        "list_my_stores_and_branches",
+        "get_store_activity_summary",
+        "query_store_live_table",
+    }
+    assert "SUPER ADMIN & DEVELOPER CONSOLE" not in captured["sys"]
+    assert "BUSINESS OWNER CONSOLE" not in captured["sys"]
+    assert "Notifications Tab" in captured["sys"]
+    # Store isolation rejects unowned store query
+    unowned_res = captured["tool_map"]["query_store_live_table"](store_query="OtherStore", table_name="sales")
+    assert unowned_res["ok"] is False
+
+    # 2. Restricted Store Staff (agent without view_daily_sales): cannot access sales live table
+    staff_scope = {
+        **store_scope,
+        "tier": "store_staff",
+        "tier_label": "Store Staff",
+        "accessible_stores": [staff_store],
+    }
+    with patch("sales_agent.client.models.generate_content", side_effect=_fake_gen):
+        sa.handle_portal_copilot_chat(
+            {"user_id": 11, "role": "agent"},
+            "What sales did we make?",
+            portal_scope="store",
+            scope_override=staff_scope,
+        )
+    denied_sales = captured["tool_map"]["query_store_live_table"](store_query="Ada Electronics", table_name="sales")
+    assert denied_sales["ok"] is False
+    assert "does not have permission" in denied_sales["error"]
+
+    # 3. Business Owner: gets Business + Store tools, ZERO Super Admin tools/guides
+    biz_scope = {
+        **store_scope,
+        "role": "store_owner",
+        "tier": "business_owner",
+        "tier_label": "Business Owner",
+        "is_business_owner": True,
+        "owned_partners": [{"id": 2, "slug": "acme", "name": "Acme Commerce", "status": "active", "subscription_plan": "tier_3"}],
+    }
+    with patch("sales_agent.client.models.generate_content", side_effect=_fake_gen):
+        sa.handle_portal_copilot_chat(
+            {"user_id": 10, "role": "store_owner"},
+            "How many stores are in my business?",
+            portal_scope="business",
+            scope_override=biz_scope,
+        )
+    assert "business_list_my_stores" in captured["tool_map"]
+    assert "business_get_overview" in captured["tool_map"]
+    assert "admin_list_users" not in captured["tool_map"]
+    assert "admin_get_platform_snapshot" not in captured["tool_map"]
+    assert "BUSINESS OWNER CONSOLE" in captured["sys"]
+    assert "SUPER ADMIN & DEVELOPER CONSOLE" not in captured["sys"]
+    other_biz_res = captured["tool_map"]["business_list_my_stores"](partner_slug="competitor")
+    assert other_biz_res["ok"] is False
+
+    # 4. Super Admin: gets ALL Admin, Business & Store tools + full manuals
+    admin_scope = {
+        **biz_scope,
+        "role": "super_admin",
+        "tier": "super_admin",
+        "tier_label": "Super Admin",
+        "is_super_admin": True,
+    }
+    with patch("sales_agent.client.models.generate_content", side_effect=_fake_gen):
+        sa.handle_portal_copilot_chat(
+            {"user_id": 1, "role": "super_admin"},
+            "Show all users and their account status",
+            portal_scope="admin",
+            scope_override=admin_scope,
+        )
+    assert {"admin_list_users", "admin_list_businesses_and_stores", "admin_get_platform_snapshot"} <= set(
+        captured["tool_map"].keys()
+    )
+    assert "SUPER ADMIN & DEVELOPER CONSOLE" in captured["sys"]
+
+
+def test_copilot_thread_persistence_and_cross_user_isolation(monkeypatch):
+    import auth
+
+    monkeypatch.setenv("OWNER_PASSCODE", "secret-pass-123")
+    tok_a = auth.create_user_token(101, "usera@shop.com", "store_owner", "User A")
+    tok_b = auth.create_user_token(202, "userb@shop.com", "store_owner", "User B")
+
+    state = {"seq_t": 0, "seq_m": 0, "threads": [], "messages": []}
+
+    class _FakeCur:
+        def __init__(self):
+            self._rows = []
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return False
+
+        def execute(self, sql, params=()):
+            s = " ".join(str(sql).split())
+            if "INSERT INTO whatsflow_copilot_threads" in s:
+                state["seq_t"] += 1
+                row = {
+                    "id": state["seq_t"],
+                    "actor_key": params[0],
+                    "user_id": params[1],
+                    "portal_scope": params[2],
+                    "workspace_id": params[3],
+                    "title": params[4],
+                    "created_at": "2026-12-31T13:00:00Z",
+                    "updated_at": "2026-12-31T13:00:00Z",
+                }
+                state["threads"].append(row)
+                self._rows = [(row["id"], row["title"])]
+            elif "SELECT id, title FROM whatsflow_copilot_threads" in s:
+                tid, akey = int(params[0]), params[1]
+                hits = [(t["id"], t["title"]) for t in state["threads"] if t["id"] == tid and t["actor_key"] == akey]
+                self._rows = hits
+            elif "SELECT id, portal_scope, workspace_id, title, created_at, updated_at, (SELECT COUNT(*)" in s:
+                akey = params[0]
+                hits = []
+                for t in reversed(state["threads"]):
+                    if t["actor_key"] == akey:
+                        cnt = sum(1 for m in state["messages"] if m["thread_id"] == t["id"])
+                        hits.append((t["id"], t["portal_scope"], t["workspace_id"], t["title"], t["created_at"], t["updated_at"], cnt))
+                self._rows = hits
+            elif "SELECT id, portal_scope, workspace_id, title, created_at, updated_at FROM whatsflow_copilot_threads" in s:
+                tid, akey = int(params[0]), params[1]
+                hits = [(t["id"], t["portal_scope"], t["workspace_id"], t["title"], t["created_at"], t["updated_at"]) for t in state["threads"] if t["id"] == tid and t["actor_key"] == akey]
+                self._rows = hits
+            elif "INSERT INTO whatsflow_copilot_messages" in s:
+                state["seq_m"] += 1
+                role = "user" if "'user'" in s else "assistant"
+                meta_raw = params[3] if len(params) > 3 else "{}"
+                msg = {
+                    "id": state["seq_m"],
+                    "thread_id": int(params[0]),
+                    "actor_key": params[1],
+                    "role": role,
+                    "content": params[2],
+                    "metadata": json.loads(meta_raw) if isinstance(meta_raw, str) else {},
+                    "created_at": "2026-12-31T13:00:01Z",
+                }
+                state["messages"].append(msg)
+                self._rows = []
+            elif "SELECT role, content FROM whatsflow_copilot_messages" in s:
+                tid, akey = int(params[0]), params[1]
+                hits = [(m["role"], m["content"]) for m in state["messages"] if m["thread_id"] == tid and m["actor_key"] == akey]
+                self._rows = list(reversed(hits))
+            elif "SELECT id, role, content, metadata, created_at FROM whatsflow_copilot_messages" in s:
+                tid, akey = int(params[0]), params[1]
+                self._rows = [(m["id"], m["role"], m["content"], m["metadata"], m["created_at"]) for m in state["messages"] if m["thread_id"] == tid and m["actor_key"] == akey]
+            elif "DELETE FROM whatsflow_copilot_threads" in s:
+                tid, akey = int(params[0]), params[1]
+                kept = [t for t in state["threads"] if not (t["id"] == tid and t["actor_key"] == akey)]
+                deleted = len(kept) < len(state["threads"])
+                state["threads"] = kept
+                self._rows = [(tid,)] if deleted else []
+            else:
+                self._rows = []
+
+        def fetchone(self):
+            return self._rows[0] if self._rows else None
+
+        def fetchall(self):
+            return self._rows
+
+    class _FakeConn:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return False
+
+        def cursor(self):
+            return _FakeCur()
+
+    with patch("api.ensure_schema_updates"), \
+         patch("api.get_conn", return_value=_FakeConn()), \
+         patch("auth.fetch_live_user_auth_state", return_value=None), \
+         patch("api.handle_portal_copilot_chat", return_value={"reply": "Click Profile -> Notifications.", "suggestions": ["Next Q"], "tier": "store_owner", "tier_label": "Store Owner"}):
+        c_res = client.post(
+            "/api/v1/copilot/chat",
+            json={"message": "How do I turn off email alerts?", "portal_scope": "store"},
+            headers={"Authorization": f"Bearer {tok_a}"},
+        )
+        assert c_res.status_code == 200
+        cj = c_res.json()
+        tid = cj["thread_id"]
+        assert cj["reply"] == "Click Profile -> Notifications."
+
+        # User A sees thread + 2 saved messages (prompt + reply)
+        list_a = client.get("/api/v1/copilot/threads", headers={"Authorization": f"Bearer {tok_a}"})
+        assert list_a.status_code == 200
+        assert len(list_a.json()) == 1
+        assert list_a.json()[0]["message_count"] == 2
+
+        get_a = client.get(f"/api/v1/copilot/threads/{tid}", headers={"Authorization": f"Bearer {tok_a}"})
+        assert get_a.status_code == 200
+        assert len(get_a.json()["messages"]) == 2
+
+        # User B is completely isolated from User A's threads
+        list_b = client.get("/api/v1/copilot/threads", headers={"Authorization": f"Bearer {tok_b}"})
+        assert list_b.status_code == 200
+        assert list_b.json() == []
+        assert client.get(f"/api/v1/copilot/threads/{tid}", headers={"Authorization": f"Bearer {tok_b}"}).status_code == 404
+        assert client.delete(f"/api/v1/copilot/threads/{tid}", headers={"Authorization": f"Bearer {tok_b}"}).status_code == 404
+        assert client.post(
+            "/api/v1/copilot/chat",
+            json={"thread_id": tid, "message": "peek", "portal_scope": "store"},
+            headers={"Authorization": f"Bearer {tok_b}"},
+        ).status_code == 404
+
+
+def _make_partner_session_token(claims: dict, secret: str) -> str:
+    import base64
+    b64 = base64.urlsafe_b64encode(json.dumps(claims).encode("utf-8")).decode("ascii").rstrip("=")
+    sig = hmac.new(secret.encode("utf-8"), b64.encode("ascii"), hashlib.sha256).hexdigest()
+    return f"{b64}.{sig}"
+
+
+def test_partner_session_hmac_and_non_ai_plan_visitor_isolation():
+    import time
+    import sales_agent as sa
+
+    sec = "wf_part_test_secret_123"
+    claims_non_ai = {
+        "typ": "wf_partner_session",
+        "slug": "acme",
+        "external_user_id": "77",
+        "external_store_id": "5",
+        "copilot_eligible": False,
+        "exp": int(time.time()) + 600,
+    }
+    tok = _make_partner_session_token(claims_non_ai, sec)
+    verified = sa.verify_partner_session_token(tok, sec, expected_slug="acme")
+    assert verified is not None and verified["external_user_id"] == "77"
+    assert sa.verify_partner_session_token(tok + "x", sec, expected_slug="acme") is None
+    assert sa.verify_partner_session_token(tok, sec, expected_slug="other") is None
+
+    saved_thread_writes = []
+    widget_calls = []
+
+    class _MockCur:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return False
+
+        def execute(self, sql, params=()):
+            if "INSERT INTO whatsflow_copilot_" in str(sql):
+                saved_thread_writes.append(str(sql))
+
+        def fetchone(self):
+            return None
+
+        def fetchall(self):
+            return []
+
+    class _MockConn:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return False
+
+        def cursor(self):
+            return _MockCur()
+
+    p_cfg = {
+        "id": 2,
+        "slug": "acme",
+        "name": "Acme Inventory",
+        "sync_secret": sec,
+        "platform_business_id": 99,
+        "whatsapp_number": "2348011112222",
+        "status": "active",
+        "widget_enabled": True,
+        "copilot_knowledge_url": "",
+        "copilot_query_url": "",
+    }
+
+    def _fake_widget_chat(*args, **kwargs):
+        widget_calls.append(kwargs)
+        return {"reply": "Public visitor reply", "suggestions": ["Compare plans"]}
+
+    with patch("api.ensure_schema_updates"), \
+         patch("api.get_conn", return_value=_MockConn()), \
+         patch("api._resolve_partner_config", return_value=p_cfg), \
+         patch("api._resolve_partner_widget_bot", return_value=(99, "Lina", "Acme Inventory", "2348011112222")), \
+         patch("api.handle_widget_chat", side_effect=_fake_widget_chat):
+        ctx_res = client.get("/api/v1/partners/acme/copilot/context", headers={"x-partner-session": tok})
+        assert ctx_res.status_code == 200
+        assert ctx_res.json()["copilot_mode"] is False
+        assert ctx_res.json()["non_ai_plan"] is True
+        assert ctx_res.json()["threads"] == []
+
+        chat_res = client.post(
+            "/api/v1/partners/acme/widget/chat",
+            json={"message": "Why is my history not saved?", "partner_slug": "acme", "mode": "platform"},
+            headers={"x-partner-session": tok},
+        )
+        assert chat_res.status_code == 200
+        cj = chat_res.json()
+        assert cj["copilot_mode"] is False
+        assert cj["non_ai_plan"] is True
+        assert cj["reply"] == "Public visitor reply"
+        assert saved_thread_writes == []
+        assert widget_calls and widget_calls[-1]["non_ai_plan_visitor"] is True
+
+
+def test_partner_copilot_module_role_isolation_and_history_persistence():
+    import time
+    import sales_agent as sa
+
+    modules = [
+        {
+            "module_key": "sales",
+            "route_path": "/sales",
+            "title": "POS Sales",
+            "category": "Sales",
+            "summary": "Fast POS billing screen.",
+            "guide_text": "Scan product and click Complete Sale.",
+            "pin_notes": "Voiding requires Manager PIN.",
+            "required_permissions": ["sales", "sales.view", "/sales"],
+            "allowed_roles": ["cashier", "owner", "manager"],
+            "admin_only": False,
+        },
+        {
+            "module_key": "financial_reports",
+            "route_path": "/financial-reports",
+            "title": "Financial Reports & P&L",
+            "category": "Finance",
+            "summary": "Executive profit statement.",
+            "guide_text": "View gross profit and net earnings.",
+            "pin_notes": "",
+            "required_permissions": ["reports", "/financial-reports"],
+            "allowed_roles": ["owner", "manager", "finance"],
+            "admin_only": False,
+        },
+        {
+            "module_key": "admin_tenants",
+            "route_path": "/admin/tenants",
+            "title": "Admin: Tenants",
+            "category": "Admin",
+            "summary": "Platform tenant registry.",
+            "guide_text": "Approve or suspend companies.",
+            "pin_notes": "",
+            "required_permissions": ["/admin/tenants"],
+            "allowed_roles": ["admin"],
+            "admin_only": True,
+        },
+    ]
+
+    captured = {}
+
+    def _cap_partner(model=None, contents=None, config=None):
+        captured["sys"] = str(getattr(config, "system_instruction", ""))
+        captured["tool_map"] = {fn.__name__: fn for fn in (getattr(config, "tools", None) or [])}
+        return type("R", (), {"text": "Here is how POS works.\n[SUGGESTIONS: Q1 | Q2]"})()
+
+    # 1. Cashier session on AI plan
+    cashier_claims = {
+        "external_user_id": "55",
+        "display_name": "Tunde",
+        "role_key": "cashier",
+        "role_label": "Cashier",
+        "permissions": ["sales.view", "sales.create"],
+        "allowed_routes": ["/sales", "/dashboard"],
+        "plan_tier": "enterprise",
+        "is_platform_admin": False,
+        "copilot_eligible": True,
+    }
+    with patch("sales_agent.client.models.generate_content", side_effect=_cap_partner):
+        out = sa.handle_partner_app_copilot_chat(
+            "acme",
+            "Acme Inventory",
+            99,
+            "",
+            "",
+            "sec",
+            cashier_claims,
+            "Explain /sales and /financial-reports",
+            current_route="/sales",
+            modules_override=modules,
+        )
+    assert out["copilot_mode"] is True
+    assert "Financial Reports & P&L" not in captured["sys"].split("USER PERMITTED APP MODULES SUMMARY:")[1]
+    pos_guide = captured["tool_map"]["lookup_permitted_app_guide"]("/sales")
+    assert pos_guide["permitted"] is True and pos_guide["matched_modules"][0]["module_key"] == "sales"
+    fin_denied = captured["tool_map"]["lookup_permitted_app_guide"]("/financial-reports")
+    assert fin_denied["permitted"] is False
+    adm_denied = captured["tool_map"]["lookup_permitted_app_guide"]("/admin/tenants")
+    assert adm_denied["permitted"] is False
+
+    # 2. Platform Super Admin can access admin modules
+    admin_claims = {
+        "external_user_id": "1",
+        "display_name": "Chief Admin",
+        "role_key": "super_admin",
+        "role_label": "Super Admin",
+        "permissions": ["*"],
+        "allowed_routes": ["*"],
+        "is_platform_admin": True,
+        "is_root_super_admin": True,
+        "admin_permissions": ["*"],
+        "copilot_eligible": True,
+    }
+    with patch("sales_agent.client.models.generate_content", side_effect=_cap_partner):
+        sa.handle_partner_app_copilot_chat(
+            "acme",
+            "Acme Inventory",
+            99,
+            "",
+            "",
+            "sec",
+            admin_claims,
+            "Explain /admin/tenants",
+            current_route="/admin/tenants",
+            modules_override=modules,
+        )
+    adm_ok = captured["tool_map"]["lookup_permitted_app_guide"]("/admin/tenants")
+    assert adm_ok["permitted"] is True and adm_ok["matched_modules"][0]["module_key"] == "admin_tenants"
+
+    # 3. Persistent Partner Thread saved cleanly under partner:{slug}:u:{external_user_id} when copilot_eligible=True
+    sec = "wf_part_live_sec"
+    tok_owner = _make_partner_session_token(
+        {
+            "typ": "wf_partner_session",
+            "slug": "acme",
+            "external_user_id": "501",
+            "external_store_id": "12",
+            "store_name": "Kola Main Store",
+            "role_key": "owner",
+            "role_label": "Store Owner",
+            "copilot_eligible": True,
+            "exp": int(time.time()) + 600,
+        },
+        sec,
+    )
+    mem = {"t_seq": 0, "m_seq": 0, "threads": [], "messages": []}
+
+    class _PCur:
+        def __init__(self):
+            self._rows = []
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return False
+
+        def execute(self, sql, params=()):
+            s = " ".join(str(sql).split())
+            if "FROM whatsflow_businesses" in s and "external_store_id" in s:
+                self._rows = [("active", True)]
+            elif "INSERT INTO whatsflow_copilot_threads" in s:
+                mem["t_seq"] += 1
+                mem["threads"].append({"id": mem["t_seq"], "actor_key": params[0], "title": params[3]})
+                self._rows = [(mem["t_seq"], params[3])]
+            elif "INSERT INTO whatsflow_copilot_messages" in s:
+                mem["m_seq"] += 1
+                role = "user" if "'user'" in s else "assistant"
+                mem["messages"].append({"id": mem["m_seq"], "thread_id": int(params[0]), "actor_key": params[1], "role": role, "content": params[2]})
+                self._rows = []
+            elif "SELECT id, portal_scope, workspace_id, title" in s:
+                self._rows = [(t["id"], "partner:acme", 12, t["title"], "2026-12-31", "2026-12-31", 2) for t in mem["threads"] if t["actor_key"] == params[0]]
+            else:
+                self._rows = []
+
+        def fetchone(self):
+            return self._rows[0] if self._rows else None
+
+        def fetchall(self):
+            return self._rows
+
+    class _PConn:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return False
+
+        def cursor(self):
+            return _PCur()
+
+    p_cfg = {"id": 2, "slug": "acme", "name": "Acme", "sync_secret": sec, "platform_business_id": 99, "whatsapp_number": "", "status": "active", "widget_enabled": True, "copilot_knowledge_url": "", "copilot_query_url": ""}
+    with patch("api.ensure_schema_updates"), \
+         patch("api.get_conn", return_value=_PConn()), \
+         patch("api._resolve_partner_config", return_value=p_cfg), \
+         patch("api._resolve_partner_widget_bot", return_value=(99, "Lina", "Acme", "")), \
+         patch("api.handle_partner_app_copilot_chat", return_value={"reply": "Sales this week: 500,000 NGN.", "suggestions": ["View stock"], "copilot_mode": True, "display_name": "Kola", "role_label": "Store Owner"}):
+        res_chat = client.post(
+            "/api/v1/partners/acme/widget/chat",
+            json={"message": "What sales did we make this week?", "partner_slug": "acme", "current_route": "/sales"},
+            headers={"x-partner-session": tok_owner},
+        )
+        assert res_chat.status_code == 200
+        rj = res_chat.json()
+        assert rj["copilot_mode"] is True
+        assert rj["thread_id"] == 1
+        assert len(mem["threads"]) == 1 and mem["threads"][0]["actor_key"] == "partner:acme:u:501"
+        assert len(mem["messages"]) == 2
+        res_ctx = client.get("/api/v1/partners/acme/copilot/context", headers={"x-partner-session": tok_owner})
+        assert res_ctx.status_code == 200 and len(res_ctx.json()["threads"]) == 1
+
+
 
 
 

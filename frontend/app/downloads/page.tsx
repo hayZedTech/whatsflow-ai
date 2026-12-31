@@ -3,6 +3,7 @@
 import React, { useEffect, useState } from "react";
 import Link from "next/link";
 import { emitToastAlert } from "../../components/AlertSystem";
+import PortalCopilot from "../../components/PortalCopilot";
 import type { BeforeInstallPromptEvent } from "../../components/PwaBridge";
 
 type DetectedOs = "windows" | "android" | "ios" | "mac" | "other";
@@ -613,6 +614,8 @@ export default function DownloadsPage() {
           </div>
         </div>
       )}
+
+      <PortalCopilot portalScope="downloads" pagePath="/downloads" />
     </div>
   );
 }

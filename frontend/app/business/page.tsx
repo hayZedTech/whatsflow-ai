@@ -20,6 +20,7 @@ import MessageLogPanel from "../../components/MessageLogPanel";
 import AutomationControlsCard from "../../components/AutomationControlsCard";
 import { StorePasskeyModal } from "../../components/StorePasskeyModal";
 import ExportModal from "../../components/ExportModal";
+import PortalCopilot from "../../components/PortalCopilot";
 import type { ExportDataset } from "../../lib/exportUtils";
 import { API_BASE, AuthStatus, apiFetch, clearOwnerToken, getOwnerToken } from "../../lib/auth";
 
@@ -54,6 +55,8 @@ interface BusinessPortalPlatform {
   primary_owner_email?: string | null;
   primary_owner_name?: string | null;
   has_public_knowledge_hook?: boolean;
+  copilot_knowledge_url?: string;
+  copilot_query_url?: string;
   logo_url?: string | null;
   chatbox_display_name?: string;
   effective_chatbox_display_name?: string;
@@ -259,6 +262,10 @@ export default function BusinessOwnerPortalPage() {
 
   // Vault-locked AI Brain & Public Knowledge state
   const [cfgKnowledgeHookUrl, setCfgKnowledgeHookUrl] = useState("");
+  const [cfgCopilotKnowledgeUrl, setCfgCopilotKnowledgeUrl] = useState("");
+  const [cfgCopilotQueryUrl, setCfgCopilotQueryUrl] = useState("");
+  const [appModulesCount, setAppModulesCount] = useState(0);
+  const [syncingAppModules, setSyncingAppModules] = useState(false);
   const [vaultKnowledgeSources, setVaultKnowledgeSources] = useState<VaultKnowledgeSource[]>([]);
   const [loadingVaultKnowledge, setLoadingVaultKnowledge] = useState(false);
   const [vaultKnowledgeLoaded, setVaultKnowledgeLoaded] = useState(false);
@@ -670,6 +677,9 @@ export default function BusinessOwnerPortalPage() {
     if (!slug) {
       setVaultKnowledgeSources([]);
       setCfgKnowledgeHookUrl("");
+      setCfgCopilotKnowledgeUrl("");
+      setCfgCopilotQueryUrl("");
+      setAppModulesCount(0);
       setVaultKnowledgeLoaded(false);
       return;
     }
@@ -684,6 +694,9 @@ export default function BusinessOwnerPortalPage() {
       if (res.ok) {
         const data = await res.json();
         setCfgKnowledgeHookUrl(data.public_knowledge_api_url || "");
+        setCfgCopilotKnowledgeUrl(data.copilot_knowledge_url || "");
+        setCfgCopilotQueryUrl(data.copilot_query_url || "");
+        setAppModulesCount(Number(data.app_modules_count || 0));
         setVaultKnowledgeSources(Array.isArray(data.sources) ? data.sources : []);
         setVaultKnowledgeLoaded(true);
       } else {
@@ -706,6 +719,9 @@ export default function BusinessOwnerPortalPage() {
     setVaultKnowledgeSources([]);
     setVaultKnowledgeLoaded(false);
     setCfgKnowledgeHookUrl("");
+    setCfgCopilotKnowledgeUrl("");
+    setCfgCopilotQueryUrl("");
+    setAppModulesCount(0);
     setHookTestPreview(null);
     const chosen = businesses.find((b) => b.slug === nextSlug) || null;
     populateConfigForm(chosen);
@@ -854,6 +870,8 @@ export default function BusinessOwnerPortalPage() {
             tenants_sync_url: cfgTenantsUrl.trim(),
             public_directory_url: cfgDirUrl.trim(),
             public_knowledge_api_url: vaultKnowledgeLoaded ? cfgKnowledgeHookUrl.trim() : undefined,
+            copilot_knowledge_url: vaultKnowledgeLoaded ? cfgCopilotKnowledgeUrl.trim() : undefined,
+            copilot_query_url: vaultKnowledgeLoaded ? cfgCopilotQueryUrl.trim() : undefined,
             webhook_url: cfgWebhookUrl.trim(),
             webhook_secret: cfgWebhookSecret.trim() || undefined,
             vault_pin: unlockedVaultPin || undefined,
@@ -3442,6 +3460,106 @@ export default function BusinessOwnerPortalPage() {
                           )}
                         </div>
 
+                        <div className="space-y-3 pt-2 border-t border-emerald-200/70 dark:border-slate-700">
+                          <div className="flex flex-wrap items-center justify-between gap-2">
+                            <div>
+                              <div className="text-[11px] font-extrabold uppercase tracking-wide text-indigo-900 dark:text-indigo-200">
+                                Role-Based In-App Copilot Hooks ({appModulesCount} Modules Synced)
+                              </div>
+                              <p className="text-[11px] text-gray-600 dark:text-slate-300 mt-0.5">
+                                Optional: connect your app&apos;s Internal Module Guide API and Live Role Query API so AI-plan users &amp; admins get role-gated page explanations and live records inside the widget.
+                              </p>
+                            </div>
+                          </div>
+                          <div className="space-y-2">
+                            <label className="block text-[11px] font-bold">
+                              Internal App Manual Hook URL
+                            </label>
+                            <div className="flex flex-wrap gap-2">
+                              <input
+                                type="url"
+                                value={cfgCopilotKnowledgeUrl}
+                                onChange={(e) => setCfgCopilotKnowledgeUrl(e.target.value)}
+                                placeholder="https://yourapp.com/api/whatsflow-widget/internal-knowledge"
+                                className="flex-1 min-w-[220px] bg-white dark:bg-slate-900 border border-gray-300 dark:border-slate-700 rounded-xl px-3 py-2 text-xs font-mono"
+                              />
+                              <button
+                                type="button"
+                                disabled={savingConfig || savingFieldKey === "copilot_knowledge_url"}
+                                onClick={() =>
+                                  void handlePatchSingleField(
+                                    "copilot_knowledge_url",
+                                    { copilot_knowledge_url: cfgCopilotKnowledgeUrl.trim(), vault_pin: unlockedVaultPin || undefined },
+                                    "Internal App Manual Hook URL saved."
+                                  )
+                                }
+                                className="px-3.5 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-extrabold cursor-pointer disabled:opacity-50 shrink-0"
+                              >
+                                <ButtonLoader busy={savingFieldKey === "copilot_knowledge_url"} busyText="Saving..." idleText="Save Manual URL" />
+                              </button>
+                              <button
+                                type="button"
+                                disabled={syncingAppModules || !cfgCopilotKnowledgeUrl.trim()}
+                                onClick={async () => {
+                                  if (!activeBiz) return;
+                                  setSyncingAppModules(true);
+                                  setErrorMsg("");
+                                  setNotice("");
+                                  try {
+                                    const res = await apiFetch(
+                                      `/api/v1/business-portal/businesses/${encodeURIComponent(activeBiz.slug)}/copilot/sync-modules`,
+                                      {
+                                        method: "POST",
+                                        headers: { "Content-Type": "application/json" },
+                                        body: JSON.stringify({ url: cfgCopilotKnowledgeUrl.trim(), vault_pin: unlockedVaultPin || undefined }),
+                                      }
+                                    );
+                                    const d = await res.json();
+                                    if (!res.ok) throw new Error(d.detail || "Failed syncing app modules.");
+                                    setAppModulesCount(Number(d.modules_synced || 0));
+                                    setNotice(`Synced ${d.modules_synced || 0} role-tagged app module guides for ${activeBiz.name}.`);
+                                  } catch (err) {
+                                    setErrorMsg(err instanceof Error ? err.message : "Module sync failed.");
+                                  } finally {
+                                    setSyncingAppModules(false);
+                                  }
+                                }}
+                                className="px-3.5 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-extrabold cursor-pointer disabled:opacity-50 shrink-0"
+                              >
+                                <ButtonLoader busy={syncingAppModules} busyText="Syncing..." idleText="Sync App Modules" />
+                              </button>
+                            </div>
+                          </div>
+                          <div className="space-y-2">
+                            <label className="block text-[11px] font-bold">
+                              Live Role-Gated Copilot Query Hook URL
+                            </label>
+                            <div className="flex flex-wrap gap-2">
+                              <input
+                                type="url"
+                                value={cfgCopilotQueryUrl}
+                                onChange={(e) => setCfgCopilotQueryUrl(e.target.value)}
+                                placeholder="https://yourapp.com/api/whatsflow-widget/copilot-query"
+                                className="flex-1 min-w-[220px] bg-white dark:bg-slate-900 border border-gray-300 dark:border-slate-700 rounded-xl px-3 py-2 text-xs font-mono"
+                              />
+                              <button
+                                type="button"
+                                disabled={savingConfig || savingFieldKey === "copilot_query_url"}
+                                onClick={() =>
+                                  void handlePatchSingleField(
+                                    "copilot_query_url",
+                                    { copilot_query_url: cfgCopilotQueryUrl.trim(), vault_pin: unlockedVaultPin || undefined },
+                                    "Live Copilot Query Hook URL saved."
+                                  )
+                                }
+                                className="px-3.5 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-extrabold cursor-pointer disabled:opacity-50 shrink-0"
+                              >
+                                <ButtonLoader busy={savingFieldKey === "copilot_query_url"} busyText="Saving..." idleText="Save Query URL" />
+                              </button>
+                            </div>
+                          </div>
+                        </div>
+
                         <div className="grid grid-cols-1 lg:grid-cols-2 gap-3 pt-2 border-t border-emerald-200/70 dark:border-slate-700">
                           <form onSubmit={handleUploadVaultPdf} className="rounded-xl bg-white dark:bg-slate-900 border border-gray-200 dark:border-slate-700 p-3.5 space-y-3 flex flex-col justify-between">
                             <div className="space-y-2">
@@ -4483,6 +4601,16 @@ export default function BusinessOwnerPortalPage() {
           });
         }}
       />
+
+      {Boolean(authStatus?.authenticated) && (
+        <PortalCopilot
+          portalScope="business"
+          activeTab={activeTab}
+          selectedBusinessId={activeBiz?.platform_business_id || 0}
+          selectedPartnerSlug={activeBiz?.slug || selectedSlug}
+          pagePath="/business"
+        />
+      )}
     </div>
   );
 }

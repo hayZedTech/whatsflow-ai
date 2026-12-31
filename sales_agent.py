@@ -6751,6 +6751,7 @@ def handle_widget_chat(
     media_url: str | None = None,
     media_mime: str | None = None,
     media_name: str | None = None,
+    non_ai_plan_visitor: bool = False,
 ) -> dict:
     """Stateless embedded web widget chat backed by a real business's catalog, overview, and optional live data."""
     with get_conn() as conn, conn.cursor() as cur:
@@ -7379,11 +7380,20 @@ def handle_widget_chat(
         else ""
     )
 
+    non_ai_visitor_note = (
+        "\nIMPORTANT PLAN STATUS NOTE: This visitor is logged into a store whose current plan does NOT include WhatsFlow AI. "
+        "Treat them strictly as a regular public visitor: do NOT share private store records or internal operational guides, "
+        "and if they ask why their chat history or logged-in assistant features are not active/saved, clearly explain that their current store plan does not include WhatsFlow AI so conversations are not saved and only general public info is shown.\n"
+        if non_ai_plan_visitor
+        else ""
+    )
+
     prompt = (
         f"BUSINESS PROFILE & OVERVIEW:\n{overview_block}\n\n"
         f"{widget_platform_truth_block}"
         f"{widget_learned_memory_block}"
         f"{live_hook_block}"
+        f"{non_ai_visitor_note}"
         f"KNOWLEDGE BASE & FAQ MATCHES:\n{catalog_text}\n\n"
         f"RECENT WIDGET CHAT:\n{history_text}\n\n"
         f"{widget_focus_banner}"
@@ -7846,4 +7856,1467 @@ def handle_global_whatsapp_message(
         "order_created": None,
         "escalation_alert": None,
         "global_mode": True,
+    }
+
+
+_COPILOT_GUIDE_ACCOUNT = (
+    "ACCOUNT SETTINGS & NOTIFICATION CONTROLS (Every Signed-In User):\n"
+    "- Top-Right Profile Avatar Menu -> 'Account & Alerts':\n"
+    "  1. Profile Tab: Edit Full Name, Primary WhatsApp Phone Number (this is the phone number WhatsFlow AI uses to recognize you on WhatsApp), Additional Phone Numbers, and AI Tone preference.\n"
+    "  2. Security Tab: Request Email Change or Change Password.\n"
+    "  3. Notifications Tab: Toggle individual Email Notifications ON or OFF (Login Security Alerts, New Business Registered, Approvals & Activations, API Connected / Updated, WhatsApp Number ID Changes, Profile/Email/Password Alerts, Setup Help & Escalation Alerts), then click 'Save Preferences'.\n"
+    "- Top-Right Profile Avatar Menu also includes: Dark / Light Theme toggle, 'Download Apps (APK / iPhone / PC)' (/downloads — offers Touch & Go Instant PWA install on Android/iOS/Desktop, signed Android WhatsFlow.apk, and Windows Desktop WhatsFlow-Setup.exe), portal switcher links, and Sign Out."
+)
+
+_COPILOT_GUIDE_STORE = (
+    "STORE DASHBOARD (/) NAVIGATION & FEATURES:\n"
+    "- Header: Switch between linked Stores, click '+ Link Store' (Store #Code + 6-digit OTP) or 'Unlink', pause/enable AI for the store, or inspect Plan badge.\n"
+    "- Tabs inside Store Dashboard (/):\n"
+    "  1. WhatsApp Inbox ('chat'): View customer chats from WhatsApp & Web Chatbox, click 'Take Over' to reply manually (pauses AI on that thread) or 'Resume AI', filter All/Escalated/Voice/Images, play customer voice notes, rename contacts, and export conversations (PDF/Excel/CSV).\n"
+    "  2. Orders ('orders'): Review captured orders, update status (Pending / Confirmed / Paid / Cancelled), restore deleted orders from Trash, and export orders (PDF/Excel/CSV).\n"
+    "  3. Catalog ('catalog'): Upload PDF price lists/brochures, paste Knowledge Base / FAQ text, import Website URLs, upload Product Photos with price/name metadata for visual search, or rebuild AI index.\n"
+    "  4. Staff & Roles ('staff'): Store Owners can open 'Add Staff' to add team members (Name, Phone, Email, Role Owner/Agent, Branch), configure Staff vs Customer permissions & AI tones under 'Roles & Permissions', and generate 6-digit Store Linking OTPs under Passkeys.\n"
+    "  5. Message Log ('messages'): Defaults to Today's WhatsApp Inquiries, Chatbox Inquiries & Unresolved Escalations; click 'Refresh' to pull latest logs, 'Select All' / 'Mark All Resolved', or Export (PDF/Excel/CSV).\n"
+    "  6. Store & AI Settings ('connect'): Store Summary, AI Assistant Name, Welcome Greeting, Tone, Escalation Phones, Payment Mode (Bank Transfer, Paystack, Flutterwave, Cash on Delivery), 'Live Database & Store APIs' (connect REST API tables like products, sales, branches + Auth header), Web Chatbox Embed Snippet (<script>), and Store Linking.\n"
+    "  *(Note: Live Voice AI phone calls are currently paused until SIP telephony is enabled; Web Chatbox & WhatsApp voice notes work live.)*"
+)
+
+_COPILOT_GUIDE_BUSINESS = (
+    "BUSINESS OWNER CONSOLE (/business) NAVIGATION & FEATURES:\n"
+    "- Switch between Registered Businesses in the top bar (or '+ Register Business').\n"
+    "- Tabs inside Business Console (/business):\n"
+    "  1. Stores & Owners ('stores'): View all stores synced/linked under your Business, filter All/Active/Locked/Paused, click 'Sync Stores Now' to pull updates, copy Upgrade Invite, click 'Mark as My Store' (via Store OTP), 'Open Store' (/?biz=id), edit store owner details, or send an owner password reset email.\n"
+    "  2. Roles & Permissions ('roles'): Configure what AI shares per role (Share Owner Name, Pricing Plans, Public Stores, Support Contact, Onboarding Links, Chatbox Sound) and create custom disclosure rules.\n"
+    "  3. Unified AI & Business APIs ('config'): Configure Brand Name, Base API URL, Store Sync URL, Public Directory API, Public Knowledge Hook URL, Chatbox Widget appearance (Display Name, Color, Welcome Message, Quick Replies, Reply Sound), WhatsApp Webhook URL & Secret, Security Vault Passcode, and Rotating Partner Secret.\n"
+    "  4. Message Log ('messages'): Business-wide WhatsApp, Chatbox, and Unresolved Escalation logs with Refresh, Mark All Resolved, and PDF/Excel/CSV export.\n"
+    "  5. Support & Escalations ('support'): Review incoming help requests from connected stores, mark resolved, or escalate to Super Admin."
+)
+
+_COPILOT_GUIDE_SUPER_ADMIN = (
+    "SUPER ADMIN & DEVELOPER CONSOLE (/admin) NAVIGATION & FEATURES:\n"
+    "- Tabs inside Super Admin Console (/admin):\n"
+    "  1. Platform AI ('platform'): Edit Global AI Assistant Name (e.g. 'Lina'), Platform Welcome & Summary, click 'Load Built-in WhatsFlow Guide' + 'Save Platform AI', index Knowledge text via 'Save & Index Knowledge', import URL or PDF, inspect/rollback Global AI Brain Memory Rules (Previous vs Latest), toggle Daily Email Digest ON/OFF, and manage Developer/Support visibility.\n"
+    "  2. Registered Businesses ('partners'): Approve pending Business registrations, Pause/Resume, click 'View Business' to inspect synced stores, open Business Console, reset Security Vault Passcode, rotate Partner Secret, or delete a Business.\n"
+    "  3. Client Stores ('tenants'): View stores grouped by parent Business (Expand/Collapse All), Pause/Activate AI, Open Store (when allowed), Edit store plan/owner/status, Mark as My Store, or delete test stores.\n"
+    "  4. Users & Approvals ('owners'): Filter All / Ready to Approve / Email Confirmed / Unconfirmed Email / Pending Approval / Approved / Suspended. Approve accounts, click 'Mark Verified' for unconfirmed emails, 'Edit Account' (role & store limit), Ban/Suspend or Reactivate users, Send Password Reset Email, or create new Super Admin/Developer/Store Owner accounts.\n"
+    "  5. Support Help ('help'): View user & store help requests (Open / In Progress / Resolved), Open Store when authorized, mark resolved, or reply by WhatsApp/Email.\n"
+    "  6. Message Log ('messages'): Platform-wide WhatsApp Inquiries, Chatbox Inquiries & Unresolved Escalations (defaults to Today; Refresh, Select All, Mark All Resolved, Export PDF/Excel/CSV).\n"
+    "  7. SaaS Plans & Roles ('roles'): Manage subscription plans (WhatsFlow Core / Pro / Scale names, NGN/USD prices, taglines, categorized feature toggles) plus Super Admin Permissions (including Open Any Store Workspace and Platform Chatbox Reply Sound)."
+)
+
+
+def build_copilot_starter_suggestions(tier: str, portal_scope: str = "store") -> list[str]:
+    """Return 3 concise starter suggestions tailored strictly to verified user tier & current portal."""
+    clean_scope = (portal_scope or "store").strip().lower()
+    if tier == "super_admin":
+        if clean_scope == "admin":
+            return [
+                "How many users & businesses do we have?",
+                "Show pending approvals & open support",
+                "Explain this admin page to me",
+            ]
+        return [
+            "Show my businesses, users & stores",
+            "How many messages or orders today?",
+            "How do I turn off email notifications?",
+        ]
+    if tier == "business_owner":
+        if clean_scope == "business":
+            return [
+                "How many stores are in my business?",
+                "How do I connect live APIs?",
+                "Explain this page to me",
+            ]
+        return [
+            "Show my business stores & branches",
+            "How do I change roles & permissions?",
+            "How do I turn off email notifications?",
+        ]
+    if tier == "store_staff":
+        return [
+            "What stores & branches am I linked to?",
+            "Explain what I can do on this page",
+            "How do I turn off email notifications?",
+        ]
+    return [
+        "How many sales did we make today?",
+        "Show my linked stores & branches",
+        "How do I turn off email notifications?",
+    ]
+
+
+def resolve_copilot_actor_scope(actor: dict) -> dict:
+    """Strictly verify logged-in user identity, tier, owned Businesses, and accessible Stores from DB."""
+    uid = actor.get("user_id")
+    is_master = bool(actor.get("is_master"))
+    actor_role = str(actor.get("role") or ("super_admin" if is_master else "store_owner")).strip().lower()
+    is_super_admin = bool(is_master or actor_role in ("super_admin", "developer"))
+    actor_key = "master:super_admin" if uid is None else f"user:{int(uid)}"
+
+    user_info = {
+        "full_name": (actor.get("full_name") or ("Super Admin" if is_super_admin else "WhatsFlow User")).strip(),
+        "email": (actor.get("email") or "").strip(),
+        "phone": "",
+        "role": actor_role,
+        "status": "approved",
+        "preferred_ai_tone": "developer_technical" if is_super_admin else "friendly_lagos",
+    }
+    owned_partners: list[dict] = []
+    accessible_stores: list[dict] = []
+    assistant_name = "Lina"
+
+    try:
+        assistant_name = resolve_global_ai_assistant_name(fallback="Lina") if not os.getenv("PYTEST_CURRENT_TEST") else "Lina"
+    except Exception:
+        assistant_name = "Lina"
+
+    try:
+        with get_conn() as conn, conn.cursor() as cur:
+            if uid is not None:
+                cur.execute(
+                    """
+                    SELECT full_name, email, COALESCE(phone, ''), LOWER(COALESCE(role, 'store_owner')),
+                           COALESCE(status, 'approved'), COALESCE(preferred_ai_tone, '')
+                    FROM whatsflow_users
+                    WHERE id = %s
+                    LIMIT 1
+                    """,
+                    (int(uid),),
+                )
+                u_row = cur.fetchone()
+                if u_row and isinstance(u_row, (tuple, list)) and len(u_row) >= 6:
+                    user_info["full_name"] = (u_row[0] or user_info["full_name"] or "").strip()
+                    user_info["email"] = (u_row[1] or user_info["email"] or "").strip()
+                    user_info["phone"] = (u_row[2] or "").strip()
+                    user_info["role"] = (u_row[3] or actor_role).strip().lower()
+                    user_info["status"] = (u_row[4] or "approved").strip().lower()
+                    if (u_row[5] or "").strip():
+                        user_info["preferred_ai_tone"] = u_row[5].strip()
+                    is_super_admin = bool(is_master or user_info["role"] in ("super_admin", "developer"))
+
+                cur.execute(
+                    """
+                    SELECT p.id, p.slug, p.name, COALESCE(p.status, 'active'), COALESCE(p.subscription_plan, 'tier_3')
+                    FROM whatsflow_partner_platforms p
+                    WHERE p.owner_user_id = %s
+                       OR EXISTS (
+                           SELECT 1 FROM whatsflow_partner_owners po
+                           WHERE po.partner_id = p.id AND po.user_id = %s
+                       )
+                    ORDER BY p.id ASC
+                    """,
+                    (int(uid), int(uid)),
+                )
+                for pr in cur.fetchall() or []:
+                    if isinstance(pr, (tuple, list)) and len(pr) >= 5:
+                        owned_partners.append(
+                            {
+                                "id": int(pr[0]),
+                                "slug": (pr[1] or "").strip().lower(),
+                                "name": (pr[2] or "").strip(),
+                                "status": (pr[3] or "active").strip(),
+                                "subscription_plan": (pr[4] or "tier_3").strip(),
+                            }
+                        )
+
+            owned_slugs = [p["slug"] for p in owned_partners if p.get("slug")]
+
+            if is_super_admin:
+                cur.execute(
+                    """
+                    SELECT b.id, b.name, COALESCE(b.store_code, ''), COALESCE(b.partner_slug, ''),
+                           COALESCE(b.status, 'active'), COALESCE(b.ai_enabled, TRUE),
+                           COALESCE(b.plan_tier, 'growth'), b.owner_user_id,
+                           COALESCE(b.owner_name, ''), COALESCE(b.live_products_url, ''),
+                           COALESCE(b.live_sales_url, ''), COALESCE(b.live_api_sources, ''),
+                           COALESCE(b.live_api_key, ''), COALESCE(b.live_api_auth_type, 'x_api_key'),
+                           COALESCE(b.live_api_auth_header, '')
+                    FROM whatsflow_businesses b
+                    WHERE COALESCE(b.is_platform_bot, FALSE) = FALSE
+                    ORDER BY b.id DESC
+                    LIMIT 120
+                    """
+                )
+            else:
+                slug_list = owned_slugs or ["__none__"]
+                cur.execute(
+                    """
+                    SELECT b.id, b.name, COALESCE(b.store_code, ''), COALESCE(b.partner_slug, ''),
+                           COALESCE(b.status, 'active'), COALESCE(b.ai_enabled, TRUE),
+                           COALESCE(b.plan_tier, 'growth'), b.owner_user_id,
+                           COALESCE(b.owner_name, ''), COALESCE(b.live_products_url, ''),
+                           COALESCE(b.live_sales_url, ''), COALESCE(b.live_api_sources, ''),
+                           COALESCE(b.live_api_key, ''), COALESCE(b.live_api_auth_type, 'x_api_key'),
+                           COALESCE(b.live_api_auth_header, ''),
+                           COALESCE((SELECT LOWER(TRIM(m.role)) FROM whatsflow_business_members m WHERE m.business_id = b.id AND m.user_id = %s LIMIT 1), '')
+                    FROM whatsflow_businesses b
+                    WHERE COALESCE(b.is_platform_bot, FALSE) = FALSE
+                      AND (
+                          b.owner_user_id = %s
+                          OR LOWER(COALESCE(b.partner_slug, '')) = ANY(%s)
+                          OR EXISTS (SELECT 1 FROM whatsflow_business_members m WHERE m.business_id = b.id AND m.user_id = %s)
+                      )
+                    ORDER BY b.id DESC
+                    LIMIT 100
+                    """,
+                    (uid, uid, slug_list, uid),
+                )
+
+            store_rows = cur.fetchall() or []
+            for r in store_rows:
+                if not isinstance(r, (tuple, list)) or len(r) < 15:
+                    continue
+                bid = int(r[0])
+                b_slug = (r[3] or "").strip().lower()
+                b_owner_uid = r[7]
+                m_role = (r[15] or "").strip().lower() if len(r) > 15 else ""
+                if is_super_admin:
+                    acc_role = "super_admin"
+                elif b_slug and b_slug in owned_slugs:
+                    acc_role = "business_owner"
+                elif (uid is not None and b_owner_uid == uid) or m_role == "owner":
+                    acc_role = "owner"
+                else:
+                    acc_role = m_role or "agent"
+
+                staff_perms = set(DEFAULT_ROLE_PERMISSIONS.get(acc_role, DEFAULT_ROLE_PERMISSIONS.get("cashier", [])))
+                if acc_role not in ("super_admin", "business_owner", "owner"):
+                    cur.execute(
+                        """
+                        SELECT permissions FROM whatsflow_role_permissions
+                        WHERE business_id = %s AND LOWER(role_name) = LOWER(%s)
+                        LIMIT 1
+                        """,
+                        (bid, acc_role),
+                    )
+                    rp_row = cur.fetchone()
+                    if rp_row and isinstance(rp_row[0], list):
+                        staff_perms = {str(p).strip() for p in rp_row[0] if str(p).strip()}
+                else:
+                    staff_perms = set(DEFAULT_ROLE_PERMISSIONS["owner"])
+
+                srcs = resolve_live_sources(r[11], r[9], r[10])
+                accessible_stores.append(
+                    {
+                        "business_id": bid,
+                        "name": (r[1] or f"Store #{bid}").strip(),
+                        "store_code": (r[2] or "").strip(),
+                        "partner_slug": b_slug,
+                        "status": (r[4] or "active").strip().lower(),
+                        "ai_enabled": bool(r[5]),
+                        "plan_tier": (r[6] or "growth").strip().lower(),
+                        "is_mine": bool(uid is not None and (b_owner_uid == uid or bool(m_role))),
+                        "owner_name": (r[8] or "").strip(),
+                        "access_role": acc_role,
+                        "staff_permissions": sorted(staff_perms),
+                        "live_api_sources": srcs,
+                        "live_api_key": r[12] or "",
+                        "live_api_auth_type": r[13] or "x_api_key",
+                        "live_api_auth_header": r[14] or "",
+                    }
+                )
+    except Exception:
+        pass
+
+    if is_super_admin:
+        tier = "super_admin"
+        tier_label = "Super Admin"
+    elif owned_partners:
+        tier = "business_owner"
+        tier_label = "Business Owner"
+    elif any(st.get("access_role") == "owner" for st in accessible_stores) or actor_role in ("owner", "store_owner"):
+        tier = "store_owner"
+        tier_label = "Store Owner"
+    else:
+        tier = "store_staff"
+        tier_label = "Store Staff"
+
+    return {
+        "actor_key": actor_key,
+        "user_id": uid,
+        "display_name": user_info["full_name"] or tier_label,
+        "email": user_info["email"],
+        "role": actor_role,
+        "tier": tier,
+        "tier_label": tier_label,
+        "is_super_admin": is_super_admin,
+        "is_business_owner": bool(is_super_admin or owned_partners),
+        "owned_partners": owned_partners,
+        "accessible_stores": accessible_stores,
+        "preferred_ai_tone": user_info["preferred_ai_tone"],
+        "assistant_name": assistant_name,
+    }
+
+
+def _find_copilot_accessible_store(scope: dict, store_query: str = "", prefer_biz_id: int = 0) -> dict | None:
+    """Resolve one store strictly inside the caller's verified accessible_stores."""
+    stores = scope.get("accessible_stores") or []
+    clean_q = re.sub(r"^[#]+", "", (store_query or "").strip()).lower()
+    if clean_q:
+        for st in stores:
+            if (
+                (st.get("store_code") and st["store_code"].lower() == clean_q)
+                or st["name"].lower() == clean_q
+                or str(st["business_id"]) == clean_q
+            ):
+                return st
+        for st in stores:
+            if clean_q in st["name"].lower():
+                return st
+        return None
+    if prefer_biz_id and int(prefer_biz_id) > 0:
+        for st in stores:
+            if int(st["business_id"]) == int(prefer_biz_id):
+                return st
+    if len(stores) == 1:
+        return stores[0]
+    mine = [st for st in stores if st.get("is_mine")]
+    if len(mine) == 1:
+        return mine[0]
+    return None
+
+
+def handle_portal_copilot_chat(
+    actor: dict,
+    message: str,
+    history: list[dict] | None = None,
+    portal_scope: str = "store",
+    page_path: str = "/",
+    active_tab: str = "",
+    selected_business_id: int = 0,
+    selected_partner_slug: str = "",
+    scope_override: dict | None = None,
+) -> dict:
+    """Answer logged-in WhatsFlow user questions using verified role-scoped UI guides + live DB/API tools."""
+    scope = scope_override or resolve_copilot_actor_scope(actor)
+    tier = scope["tier"]
+    tier_label = scope["tier_label"]
+    clean_portal = (portal_scope or "store").strip().lower()
+    clean_msg = (message or "").strip()
+
+    def _build_tools() -> list:
+        tools_list: list = []
+
+        # --- SUPER ADMIN ONLY LIVE TOOLS (NEVER exposed to Business Owners / Store Users) ---
+        if scope["is_super_admin"]:
+            def admin_list_users(search: str = "", status: str = "", role: str = "", limit: int = 30) -> dict:
+                """List WhatsFlow platform user accounts, emails, roles, verification/approval status, and their owned stores."""
+                q_lim = min(max(int(limit or 30), 1), 60)
+                clean_s = (search or "").strip().lower()
+                clean_st = (status or "").strip().lower()
+                clean_rl = (role or "").strip().lower()
+                try:
+                    with get_conn() as conn, conn.cursor() as cur:
+                        cur.execute(
+                            """
+                            SELECT u.id, u.full_name, u.email, COALESCE(u.phone, ''),
+                                   LOWER(COALESCE(u.role, 'store_owner')), COALESCE(u.status, 'pending_approval'),
+                                   COALESCE(u.email_verified, FALSE), u.created_at
+                            FROM whatsflow_users u
+                            ORDER BY u.id DESC
+                            LIMIT 200
+                            """
+                        )
+                        u_rows = cur.fetchall() or []
+                        cur.execute(
+                            """
+                            SELECT id, owner_user_id, name, COALESCE(store_code, ''), COALESCE(status, 'active'),
+                                   COALESCE(ai_enabled, TRUE), COALESCE(partner_slug, ''), COALESCE(plan_tier, 'growth')
+                            FROM whatsflow_businesses
+                            WHERE COALESCE(is_platform_bot, FALSE) = FALSE
+                            ORDER BY id DESC
+                            """
+                        )
+                        b_rows = cur.fetchall() or []
+                except Exception as exc:
+                    return {"ok": False, "error": str(exc)}
+
+                stores_by_uid: dict[int, list[dict]] = {}
+                for br in b_rows:
+                    if br[1] is not None:
+                        stores_by_uid.setdefault(int(br[1]), []).append(
+                            {
+                                "business_id": int(br[0]),
+                                "name": br[2],
+                                "store_code": f"#{br[3]}" if br[3] else None,
+                                "status": br[4],
+                                "ai_enabled": bool(br[5]),
+                                "partner_slug": br[6] or None,
+                                "plan_tier": br[7],
+                            }
+                        )
+                matched = []
+                for ur in u_rows:
+                    uid_row, fname, uemail, uphone, urole, ustat, uver, ucreated = ur
+                    if clean_st and clean_st != "all" and ustat.lower() != clean_st:
+                        continue
+                    if clean_rl and clean_rl != "all" and urole != clean_rl:
+                        continue
+                    user_stores_list = stores_by_uid.get(int(uid_row), [])
+                    if clean_s:
+                        hay = f"{fname} {uemail} {uphone} {' '.join(s['name'] for s in user_stores_list)}".lower()
+                        if clean_s not in hay:
+                            continue
+                    matched.append(
+                        {
+                            "user_id": int(uid_row),
+                            "full_name": fname,
+                            "email": uemail,
+                            "phone": uphone,
+                            "role": urole,
+                            "status": ustat,
+                            "email_verified": bool(uver),
+                            "owned_stores": user_stores_list,
+                            "owned_store_count": len(user_stores_list),
+                        }
+                    )
+                return {"ok": True, "total_matching": len(matched), "users": matched[:q_lim]}
+
+            def admin_list_businesses_and_stores(search: str = "", status: str = "") -> dict:
+                """List registered parent Businesses and client Stores on WhatsFlow with owner info, plans, and active status."""
+                clean_s = (search or "").strip().lower()
+                clean_st = (status or "").strip().lower()
+                try:
+                    with get_conn() as conn, conn.cursor() as cur:
+                        cur.execute(
+                            """
+                            SELECT p.id, p.slug, p.name, COALESCE(p.status, 'active'),
+                                   COALESCE(p.subscription_plan, 'tier_3'),
+                                   COALESCE(u.full_name, ''), COALESCE(u.email, ''), COALESCE(p.whatsapp_number, '')
+                            FROM whatsflow_partner_platforms p
+                            LEFT JOIN whatsflow_users u ON u.id = p.owner_user_id
+                            ORDER BY p.id ASC
+                            """
+                        )
+                        p_rows = cur.fetchall() or []
+                        cur.execute(
+                            """
+                            SELECT id, name, COALESCE(store_code, ''), COALESCE(partner_slug, ''),
+                                   COALESCE(status, 'active'), COALESCE(ai_enabled, TRUE),
+                                   COALESCE(plan_tier, 'growth'), COALESCE(owner_name, '')
+                            FROM whatsflow_businesses
+                            WHERE COALESCE(is_platform_bot, FALSE) = FALSE
+                            ORDER BY id DESC
+                            """
+                        )
+                        s_rows = cur.fetchall() or []
+                except Exception as exc:
+                    return {"ok": False, "error": str(exc)}
+
+                stores_out = []
+                by_slug: dict[str, int] = {}
+                for sr in s_rows:
+                    ps = (sr[3] or "").strip().lower()
+                    by_slug[ps] = by_slug.get(ps, 0) + 1
+                    if clean_st and clean_st != "all" and sr[4].lower() != clean_st:
+                        continue
+                    if clean_s and clean_s not in f"{sr[1]} {sr[2]} {ps} {sr[7]}".lower():
+                        continue
+                    stores_out.append(
+                        {
+                            "business_id": int(sr[0]),
+                            "store_name": sr[1],
+                            "store_code": f"#{sr[2]}" if sr[2] else None,
+                            "parent_business_slug": ps or None,
+                            "status": sr[4],
+                            "ai_enabled": bool(sr[5]),
+                            "plan_tier": sr[6],
+                            "owner_name": sr[7],
+                        }
+                    )
+                biz_out = []
+                for pr in p_rows:
+                    slug = (pr[1] or "").strip().lower()
+                    if clean_s and clean_s not in f"{slug} {pr[2]} {pr[5]} {pr[6]}".lower():
+                        continue
+                    biz_out.append(
+                        {
+                            "business_id": int(pr[0]),
+                            "slug": slug,
+                            "business_name": pr[2],
+                            "status": pr[3],
+                            "subscription_plan": pr[4],
+                            "owner_name": pr[5],
+                            "owner_email": pr[6],
+                            "store_count": by_slug.get(slug, 0),
+                        }
+                    )
+                return {
+                    "ok": True,
+                    "registered_businesses_count": len(biz_out),
+                    "registered_businesses": biz_out,
+                    "stores_count": len(stores_out),
+                    "stores": stores_out[:40],
+                }
+
+            def admin_get_platform_snapshot() -> dict:
+                """Fetch live platform counts: users by status, businesses, active/locked stores, open help requests, escalations, and message volume."""
+                try:
+                    with get_conn() as conn, conn.cursor() as cur:
+                        cur.execute(
+                            """
+                            SELECT
+                                (SELECT COUNT(*) FROM whatsflow_users),
+                                (SELECT COUNT(*) FROM whatsflow_users WHERE COALESCE(status, 'pending_approval') = 'approved'),
+                                (SELECT COUNT(*) FROM whatsflow_users WHERE COALESCE(status, 'pending_approval') = 'pending_approval'),
+                                (SELECT COUNT(*) FROM whatsflow_users WHERE COALESCE(status, 'pending_approval') = 'suspended'),
+                                (SELECT COUNT(*) FROM whatsflow_partner_platforms),
+                                (SELECT COUNT(*) FROM whatsflow_partner_platforms WHERE COALESCE(status, 'active') = 'active'),
+                                (SELECT COUNT(*) FROM whatsflow_businesses WHERE COALESCE(is_platform_bot, FALSE) = FALSE),
+                                (SELECT COUNT(*) FROM whatsflow_businesses WHERE COALESCE(is_platform_bot, FALSE) = FALSE AND COALESCE(status, 'active') = 'active' AND COALESCE(ai_enabled, TRUE) = TRUE),
+                                (SELECT COUNT(*) FROM whatsflow_businesses WHERE COALESCE(is_platform_bot, FALSE) = FALSE AND (COALESCE(status, 'active') <> 'active' OR COALESCE(ai_enabled, TRUE) = FALSE)),
+                                (SELECT COUNT(*) FROM whatsflow_support_requests WHERE COALESCE(status, 'open') IN ('open', 'in_progress')),
+                                (SELECT COUNT(*) FROM whatsflow_escalations WHERE COALESCE(resolved, FALSE) = FALSE),
+                                (SELECT COUNT(*) FROM whatsflow_messages WHERE deleted_at IS NULL AND created_at >= CURRENT_DATE),
+                                (SELECT COUNT(*) FROM whatsflow_messages WHERE deleted_at IS NULL AND created_at >= date_trunc('month', NOW()))
+                            """
+                        )
+                        row = cur.fetchone() or (0,) * 13
+                    return {
+                        "ok": True,
+                        "users_total": int(row[0] or 0),
+                        "users_approved": int(row[1] or 0),
+                        "users_pending_approval": int(row[2] or 0),
+                        "users_suspended": int(row[3] or 0),
+                        "registered_businesses_total": int(row[4] or 0),
+                        "registered_businesses_active": int(row[5] or 0),
+                        "stores_total": int(row[6] or 0),
+                        "stores_ai_active": int(row[7] or 0),
+                        "stores_locked_or_paused": int(row[8] or 0),
+                        "open_support_requests": int(row[9] or 0),
+                        "unresolved_escalations": int(row[10] or 0),
+                        "messages_today": int(row[11] or 0),
+                        "messages_this_month": int(row[12] or 0),
+                    }
+                except Exception as exc:
+                    return {"ok": False, "error": str(exc)}
+
+            tools_list.extend([admin_list_users, admin_list_businesses_and_stores, admin_get_platform_snapshot])
+
+        # --- BUSINESS OWNER TOOLS (Strictly scoped to caller's verified owned Businesses) ---
+        if scope["is_business_owner"]:
+            owned_slugs_set = {p["slug"] for p in (scope.get("owned_partners") or []) if p.get("slug")}
+
+            def business_list_my_stores(partner_slug: str = "", search: str = "", status: str = "") -> dict:
+                """List stores connected under the Businesses this user owns, including store owners, plan tiers, AI state, and active status."""
+                clean_slug = (partner_slug or "").strip().lower()
+                if clean_slug and not scope["is_super_admin"] and clean_slug not in owned_slugs_set:
+                    return {"ok": False, "error": "You do not own this registered Business."}
+                clean_s = (search or "").strip().lower()
+                clean_st = (status or "").strip().lower()
+                matched = []
+                for st in scope["accessible_stores"]:
+                    st_slug = st.get("partner_slug") or ""
+                    if not scope["is_super_admin"] and st_slug not in owned_slugs_set:
+                        continue
+                    if clean_slug and st_slug != clean_slug:
+                        continue
+                    if clean_st and clean_st != "all" and st["status"] != clean_st:
+                        continue
+                    if clean_s and clean_s not in f"{st['name']} {st['store_code']} {st['owner_name']}".lower():
+                        continue
+                    matched.append(
+                        {
+                            "business_id": st["business_id"],
+                            "store_name": st["name"],
+                            "store_code": f"#{st['store_code']}" if st.get("store_code") else None,
+                            "parent_business_slug": st_slug or None,
+                            "owner_name": st["owner_name"],
+                            "status": st["status"],
+                            "ai_enabled": st["ai_enabled"],
+                            "plan_tier": st["plan_tier"],
+                            "has_live_api": bool(st["live_api_sources"]),
+                        }
+                    )
+                return {
+                    "ok": True,
+                    "owned_businesses": scope.get("owned_partners") or [],
+                    "total_stores": len(matched),
+                    "stores": matched[:40],
+                }
+
+            def business_get_overview(partner_slug: str = "") -> dict:
+                """Get counts of stores (active vs locked/paused), unresolved escalations, open help requests, and today's messages for your Business."""
+                clean_slug = (partner_slug or "").strip().lower()
+                if clean_slug and not scope["is_super_admin"] and clean_slug not in owned_slugs_set:
+                    return {"ok": False, "error": "Access denied for this Business."}
+                target_stores = [
+                    st for st in scope["accessible_stores"]
+                    if (scope["is_super_admin"] or (st.get("partner_slug") or "") in owned_slugs_set)
+                    and (not clean_slug or (st.get("partner_slug") or "") == clean_slug)
+                ]
+                biz_ids = [int(st["business_id"]) for st in target_stores] or [-1]
+                active_cnt = sum(1 for st in target_stores if st["status"] == "active" and st["ai_enabled"])
+                paused_cnt = len(target_stores) - active_cnt
+                esc_open = 0
+                help_open = 0
+                msgs_today = 0
+                try:
+                    with get_conn() as conn, conn.cursor() as cur:
+                        cur.execute(
+                            "SELECT COUNT(*) FROM whatsflow_escalations WHERE business_id = ANY(%s) AND COALESCE(resolved, FALSE) = FALSE",
+                            (biz_ids,),
+                        )
+                        esc_open = int((cur.fetchone() or [0])[0] or 0)
+                        cur.execute(
+                            "SELECT COUNT(*) FROM whatsflow_messages WHERE business_id = ANY(%s) AND deleted_at IS NULL AND created_at >= CURRENT_DATE",
+                            (biz_ids,),
+                        )
+                        msgs_today = int((cur.fetchone() or [0])[0] or 0)
+                        if owned_slugs_set or clean_slug:
+                            slug_targets = [clean_slug] if clean_slug else list(owned_slugs_set)
+                            cur.execute(
+                                "SELECT COUNT(*) FROM whatsflow_support_requests WHERE LOWER(COALESCE(partner_slug, '')) = ANY(%s) AND COALESCE(status, 'open') IN ('open', 'in_progress')",
+                                (slug_targets,),
+                            )
+                            help_open = int((cur.fetchone() or [0])[0] or 0)
+                except Exception:
+                    pass
+                return {
+                    "ok": True,
+                    "owned_businesses": scope.get("owned_partners") or [],
+                    "stores_total": len(target_stores),
+                    "stores_ai_active": active_cnt,
+                    "stores_locked_or_paused": paused_cnt,
+                    "unresolved_escalations": esc_open,
+                    "open_support_requests": help_open,
+                    "messages_today": msgs_today,
+                }
+
+            tools_list.extend([business_list_my_stores, business_get_overview])
+
+        # --- STORE / WORKSPACE TOOLS (Strictly scoped to verified accessible_stores + staff role) ---
+        def list_my_stores_and_branches(store_query: str = "") -> dict:
+            """List all WhatsFlow stores you have access to and fetch connected live branches/warehouses if configured."""
+            clean_s = (store_query or "").strip().lower()
+            out_stores = []
+            for st in scope["accessible_stores"]:
+                if clean_s and clean_s not in f"{st['name']} {st['store_code']}".lower():
+                    continue
+                branches: list[str] = []
+                b_src = next((s for s in (st.get("live_api_sources") or []) if str(s.get("name", "")).lower() in FACILITY_SOURCE_NAMES), None)
+                if b_src:
+                    b_res = fetch_live_business_data(
+                        b_src["url"],
+                        st.get("live_api_key"),
+                        {"table": b_src["name"], "limit": 50},
+                        auth_type=st.get("live_api_auth_type", "x_api_key"),
+                        auth_header=st.get("live_api_auth_header"),
+                        table_name=b_src["name"],
+                    )
+                    for br in (b_res.get("items") or []):
+                        if isinstance(br, dict):
+                            nm = str(br.get("name") or br.get("branch_name") or br.get("facility_name") or "").strip()
+                            if nm:
+                                branches.append(nm)
+                out_stores.append(
+                    {
+                        "business_id": st["business_id"],
+                        "store_name": st["name"],
+                        "store_code": f"#{st['store_code']}" if st.get("store_code") else None,
+                        "your_role": st["access_role"],
+                        "status": st["status"],
+                        "ai_enabled": st["ai_enabled"],
+                        "plan_tier": st["plan_tier"],
+                        "live_tables": [s["name"] for s in (st.get("live_api_sources") or [])],
+                        "branches": branches[:25],
+                        "branch_count": len(branches),
+                    }
+                )
+            return {"ok": True, "store_count": len(out_stores), "stores": out_stores[:30]}
+
+        def get_store_activity_summary(store_query: str = "", date_filter: str = "today", limit: int = 15) -> dict:
+            """Get real orders, WhatsApp/Chatbox message counts, catalog size, team members, and escalations for one accessible store."""
+            target = _find_copilot_accessible_store(scope, store_query, prefer_biz_id=selected_business_id)
+            if not target:
+                return {
+                    "ok": False,
+                    "error": "Please specify which store you mean (or select a store).",
+                    "available_stores": [{"business_id": s["business_id"], "store_name": s["name"], "store_code": s.get("store_code")} for s in scope["accessible_stores"][:15]],
+                }
+            perms = set(target.get("staff_permissions") or [])
+            can_sales = (
+                target["access_role"] in ("super_admin", "business_owner", "owner")
+                or "view_daily_sales" in perms
+            )
+            bid = int(target["business_id"])
+            q_lim = min(max(int(limit or 15), 1), 30)
+            since_clause = "AND created_at >= CURRENT_DATE" if (date_filter or "today").strip().lower() == "today" else ""
+            try:
+                with get_conn() as conn, conn.cursor() as cur:
+                    cur.execute(
+                        f"SELECT COUNT(*) FROM whatsflow_messages WHERE business_id = %s AND deleted_at IS NULL {since_clause}",
+                        (bid,),
+                    )
+                    msg_cnt = int((cur.fetchone() or [0])[0] or 0)
+                    cur.execute(
+                        "SELECT COUNT(*) FROM whatsflow_escalations WHERE business_id = %s AND COALESCE(resolved, FALSE) = FALSE",
+                        (bid,),
+                    )
+                    esc_cnt = int((cur.fetchone() or [0])[0] or 0)
+                    cur.execute("SELECT COUNT(*) FROM whatsflow_catalog_chunks WHERE business_id = %s", (bid,))
+                    cat_cnt = int((cur.fetchone() or [0])[0] or 0)
+                    cur.execute("SELECT COUNT(*) FROM whatsflow_team_members WHERE business_id = %s", (bid,))
+                    staff_cnt = int((cur.fetchone() or [0])[0] or 0)
+                    orders_out = []
+                    order_count = 0
+                    order_revenue = 0.0
+                    if can_sales:
+                        cur.execute(
+                            f"""
+                            SELECT id, COALESCE(customer_name, ''), COALESCE(customer_phone, ''),
+                                   COALESCE(status, 'pending'), COALESCE(total_amount, 0), created_at
+                            FROM whatsflow_orders
+                            WHERE business_id = %s AND deleted_at IS NULL {since_clause}
+                            ORDER BY id DESC
+                            LIMIT %s
+                            """,
+                            (bid, q_lim),
+                        )
+                        orows = cur.fetchall() or []
+                        order_count = len(orows)
+                        for o in orows:
+                            amt = float(o[4] or 0)
+                            order_revenue += amt
+                            orders_out.append(
+                                {
+                                    "order_id": int(o[0]),
+                                    "customer_name": o[1] or "Guest",
+                                    "status": o[3],
+                                    "total_amount": amt,
+                                    "created_at": o[5].isoformat() if hasattr(o[5], "isoformat") else str(o[5] or ""),
+                                }
+                            )
+                return {
+                    "ok": True,
+                    "store_name": target["name"],
+                    "your_role": target["access_role"],
+                    "date_filter": date_filter or "today",
+                    "messages_count": msg_cnt,
+                    "unresolved_escalations": esc_cnt,
+                    "catalog_chunks_count": cat_cnt,
+                    "team_members_count": staff_cnt,
+                    "can_view_sales_and_orders": can_sales,
+                    "orders_count": order_count if can_sales else None,
+                    "orders_total_amount": round(order_revenue, 2) if can_sales else None,
+                    "recent_orders": orders_out if can_sales else [],
+                    "live_tables_connected": [s["name"] for s in (target.get("live_api_sources") or [])],
+                }
+            except Exception as exc:
+                return {"ok": False, "error": str(exc)}
+
+        def query_store_live_table(
+            store_query: str = "",
+            table_name: str = "sales",
+            query: str = "",
+            branch_name: str = "",
+            date: str = "",
+            limit: int = 50,
+        ) -> dict:
+            """Query live synced records (sales, products, branches, orders, customers, deliveries) or uploaded catalog fallback for an accessible store."""
+            target = _find_copilot_accessible_store(scope, store_query, prefer_biz_id=selected_business_id)
+            if not target:
+                return {
+                    "ok": False,
+                    "error": "Store not found or you do not have access to it.",
+                    "available_stores": [{"business_id": s["business_id"], "store_name": s["name"], "store_code": s.get("store_code")} for s in scope["accessible_stores"][:15]],
+                }
+            perms = set(target.get("staff_permissions") or [])
+            clean_table = (table_name or "sales").strip().lower()
+            table_perm_map = {
+                "sales": "view_daily_sales",
+                "invoices": "view_daily_sales",
+                "orders": "view_daily_sales",
+                "customers": "view_customers",
+                "deliveries": "view_deliveries",
+            }
+            open_tables = {"products", "inventory", "stock", "branches", "stores", "locations", "facilities", "warehouses"}
+            req_perm = table_perm_map.get(clean_table)
+            is_privileged = target["access_role"] in ("super_admin", "business_owner", "owner")
+            if not is_privileged:
+                if req_perm and req_perm not in perms and f"table:{clean_table}" not in perms:
+                    return {"ok": False, "error": f"Your role ({target['access_role']}) on {target['name']} does not have permission to view '{clean_table}'."}
+                if not req_perm and clean_table not in open_tables and f"table:{clean_table}" not in perms:
+                    return {"ok": False, "error": f"Your role ({target['access_role']}) on {target['name']} does not have permission to view '{clean_table}'."}
+
+            srcs = target.get("live_api_sources") or []
+            matched = next((s for s in srcs if str(s.get("name", "")).lower() == clean_table), None)
+            if not matched:
+                if clean_table in ("products", "catalog", "inventory", "stock"):
+                    hits = search_business_catalog(int(target["business_id"]), query or "catalog products", top_k=6)
+                    return {
+                        "ok": True,
+                        "store_name": target["name"],
+                        "source": "uploaded_catalog_rag",
+                        "matches": [h.get("content", "")[:350] for h in hits],
+                    }
+                return {
+                    "ok": False,
+                    "store_name": target["name"],
+                    "error": f"Live table '{clean_table}' is not connected for {target['name']}.",
+                    "available_live_tables": [s["name"] for s in srcs],
+                }
+
+            resolved_branch_id = None
+            if (branch_name or "").strip():
+                b_src = next((s for s in srcs if str(s.get("name", "")).lower() in FACILITY_SOURCE_NAMES), None)
+                if b_src:
+                    b_res = fetch_live_business_data(
+                        b_src["url"],
+                        target.get("live_api_key"),
+                        {"table": b_src["name"], "limit": 50},
+                        auth_type=target.get("live_api_auth_type", "x_api_key"),
+                        auth_header=target.get("live_api_auth_header"),
+                        table_name=b_src["name"],
+                    )
+                    for br in (b_res.get("items") or []):
+                        if isinstance(br, dict) and branch_name.strip().lower() in str(br.get("name") or br.get("branch_name") or br.get("facility_name") or "").lower():
+                            resolved_branch_id = br.get("id")
+                            break
+            res = fetch_live_business_data(
+                matched["url"],
+                target.get("live_api_key"),
+                {
+                    "table": matched["name"],
+                    "search": query,
+                    "q": query,
+                    "branch_id": resolved_branch_id,
+                    "limit": min(max(int(limit or 50), 1), 100),
+                },
+                auth_type=target.get("live_api_auth_type", "x_api_key"),
+                auth_header=target.get("live_api_auth_header"),
+                table_name=matched["name"],
+            )
+            if query.strip() and res.get("ok") and isinstance(res.get("items"), list) and len(res["items"]) == 0:
+                broad_res = fetch_live_business_data(
+                    matched["url"],
+                    target.get("live_api_key"),
+                    {"table": matched["name"], "branch_id": resolved_branch_id, "limit": 100},
+                    auth_type=target.get("live_api_auth_type", "x_api_key"),
+                    auth_header=target.get("live_api_auth_header"),
+                    table_name=matched["name"],
+                )
+                if broad_res.get("ok") and isinstance(broad_res.get("items"), list):
+                    broad_res["items"] = _filter_items_by_name(broad_res["items"], query)
+                    res = broad_res
+            sanitized = _sanitize_live_table_result(
+                clean_table,
+                res,
+                perms,
+                is_staff=not is_privileged,
+                date_filter=date or "",
+            )
+            return {"store_name": target["name"], "your_role": target["access_role"], **sanitized}
+
+        tools_list.extend([list_my_stores_and_branches, get_store_activity_summary, query_store_live_table])
+        return tools_list
+
+    copilot_tools = _build_tools()
+
+    # Compose strictly scoped UI & Platform manuals
+    guide_sections = [_COPILOT_GUIDE_ACCOUNT, _COPILOT_GUIDE_STORE]
+    if scope["is_business_owner"]:
+        guide_sections.append(_COPILOT_GUIDE_BUSINESS)
+    if scope["is_super_admin"]:
+        guide_sections.append(_COPILOT_GUIDE_SUPER_ADMIN)
+        guide_sections.append(WHATSFLOW_BUILDER_APP_KNOWLEDGE)
+        guide_sections.append(format_live_saas_plans_prompt())
+
+    selected_store_hint = _find_copilot_accessible_store(scope, "", prefer_biz_id=selected_business_id)
+    page_context_lines = [
+        f"Current User Name: {scope['display_name']}",
+        f"Verified Account Role Tier: {tier_label} ({tier})",
+        f"Current Page Path: {page_path or '/'} (Portal: {clean_portal}, Active Tab: {active_tab or 'default'})",
+    ]
+    if selected_store_hint:
+        page_context_lines.append(
+            f"Currently Selected Store Workspace: {selected_store_hint['name']} (ID {selected_store_hint['business_id']}, Code #{selected_store_hint.get('store_code') or 'N/A'}, Role: {selected_store_hint['access_role']}, Plan: {selected_store_hint['plan_tier']})"
+        )
+    if selected_partner_slug and scope["is_business_owner"]:
+        page_context_lines.append(f"Currently Selected Business Slug: {selected_partner_slug}")
+
+    history_lines = []
+    for item in (history or [])[-12:]:
+        r_lbl = "USER" if str(item.get("role") or "").lower() == "user" else "ASSISTANT"
+        history_lines.append(f"{r_lbl}: {str(item.get('content') or '')[:900]}")
+    history_text = "\n".join(history_lines) or "No prior messages in this thread."
+
+    denied_scopes: list[str] = []
+    if not scope["is_super_admin"]:
+        denied_scopes.append("Super Admin Console (/admin), approving/banning WhatsFlow platform accounts globally, listing other platform users or other registered Businesses, editing global SaaS plans, or modifying Platform AI / Server Passcode")
+    if not scope["is_business_owner"]:
+        denied_scopes.append("Business Owner Console (/business), managing multi-store parent Business connectors, partner secrets, vault passcodes, or stores you do not own/belong to")
+    if tier == "store_staff":
+        denied_scopes.append("Store Owner-only controls (deleting staff, changing billing/API secrets) or sales totals on stores where your staff role lacks view_daily_sales permission")
+    denied_note = "; ".join(denied_scopes) if denied_scopes else "None (caller holds verified Super Admin access)."
+
+    system_instruction = (
+        f"You are {scope['assistant_name']}, the built-in logged-in assistant inside WhatsFlow AI helping {scope['display_name']}.\n"
+        "YOUR TWO MISSIONS:\n"
+        "1) Help the logged-in user navigate and understand every page, tab, button, and setting available to their verified tier (giving exact clickable UI steps when asked).\n"
+        "2) Actively call your live database / live API tools whenever they ask about real numbers, users, businesses, stores, branches, sales, orders, products, escalations, or account statuses — strictly scoped to their verified session!\n\n"
+        "STRICT ROLE ISOLATION & ACCESS SECURITY (CRITICAL):\n"
+        f"- Verified Role Tier: {tier_label}\n"
+        f"- Forbidden Sections / Actions for This Session: {denied_note}\n"
+        "- NEVER reveal UI navigation steps, live metrics, user lists, or store records outside this session's permitted scope. If they ask about anything above their role, clearly state in a friendly sentence that their account only has access to their permitted workspace ("
+        f"{tier_label}) and ask a manager, business owner, or administrator.\n"
+        "- For LIVE FACTS (user counts, Balogun/store lists, sales, orders, branches): ALWAYS call the matching tool before answering. Never guess or make up database numbers.\n"
+        "- Keep replies natural, clear, structured, and concise (use simple numbered steps or bullet points; NO raw Markdown pipe tables, NO em-dashes).\n"
+        "- At the end of every reply, add one line formatted exactly as `[SUGGESTIONS: Q1 | Q2 | Q3]` with 2 or 3 useful follow-up prompts inside their permitted role.\n\n"
+        "PERMITTED PAGE & FEATURE GUIDES:\n"
+        + "\n\n".join(guide_sections)
+    )
+
+    prompt = (
+        "ACTIVE SESSION & CURRENT SCREEN:\n"
+        + "\n".join(page_context_lines)
+        + "\n\nRECENT THREAD HISTORY:\n"
+        + history_text
+        + "\n\nLATEST USER QUESTION:\n"
+        + clean_msg[:1000]
+    )
+
+    candidate_models = [m for m in dict.fromkeys([GEN_MODEL, *FALLBACK_MODELS]) if m]
+    response = None
+    last_err: Exception | None = None
+    for idx, model_name in enumerate(candidate_models):
+        try:
+            response = client.models.generate_content(
+                model=model_name,
+                contents=prompt,
+                config=types.GenerateContentConfig(
+                    system_instruction=system_instruction,
+                    tools=copilot_tools,
+                    temperature=0.2,
+                ),
+            )
+            break
+        except Exception as exc:
+            last_err = exc
+            if not _is_transient_ai_error(exc) or idx == len(candidate_models) - 1:
+                raise
+            time.sleep(0.5)
+    if response is None:
+        raise RuntimeError("WhatsFlow Assistant is temporarily busy. Please try again.") from last_err
+
+    raw_reply = (response.text or "").strip() or "I am ready to help you navigate or check live records in your workspace."
+    raw_reply = re.sub(r"\s*[—–]\s*", ", ", raw_reply)
+    clean_reply, suggestions = _extract_and_build_widget_suggestions(
+        clean_msg,
+        raw_reply,
+        explorer_mode=False,
+        is_platform_bot=True,
+        brand_name="WhatsFlow",
+        allowed_perms=None,
+        has_whatsapp=False,
+    )
+    if not suggestions:
+        suggestions = build_copilot_starter_suggestions(tier, clean_portal)
+    return {
+        "reply": clean_reply,
+        "suggestions": suggestions[:3],
+        "tier": tier,
+        "tier_label": tier_label,
+    }
+
+
+# ==============================================================================
+# PHASE 2A: GENERIC PARTNER APP ROLE-BASED COPILOT PROTOCOL
+# ==============================================================================
+
+
+def verify_partner_session_token(token: str | None, sync_secret: str | None, expected_slug: str = "") -> dict | None:
+    """Verify HMAC-SHA256 signed partner session token (<base64url_json>.<hex_hmac_sha256>)."""
+    raw = (token or "").strip()
+    secret = (sync_secret or "").strip()
+    if not raw or not secret or "." not in raw:
+        return None
+    try:
+        b64_part, sig_hex = raw.split(".", 1)
+        expected_sig = hmac.new(secret.encode("utf-8"), b64_part.encode("ascii"), hashlib.sha256).hexdigest()
+        if not hmac.compare_digest(sig_hex.strip().lower(), expected_sig.lower()):
+            return None
+        padding = "=" * (-len(b64_part) % 4)
+        payload = json.loads(base64.urlsafe_b64decode(b64_part + padding).decode("utf-8"))
+        if not isinstance(payload, dict):
+            return None
+        if payload.get("typ") not in ("wf_partner_session", "partner_session"):
+            return None
+        tok_slug = str(payload.get("slug") or "").strip().lower()
+        if expected_slug and tok_slug and tok_slug != expected_slug.strip().lower():
+            return None
+        if int(payload.get("exp") or 0) < int(time.time()):
+            return None
+        ext_uid = str(payload.get("external_user_id") or payload.get("user_id") or "").strip()
+        if not ext_uid:
+            return None
+        return payload
+    except Exception:
+        return None
+
+
+def sync_partner_app_modules(
+    partner_slug: str,
+    modules: list[dict],
+    glossary: dict | None = None,
+) -> dict:
+    """Persist structured per-route/per-permission app manual modules for a Partner Business."""
+    ensure_schema_updates()
+    clean_slug = (partner_slug or "").strip().lower()
+    if not clean_slug:
+        raise ValueError("Partner slug is required.")
+    clean_rows: list[dict] = []
+    for idx, m in enumerate(modules or []):
+        if not isinstance(m, dict):
+            continue
+        m_key = re.sub(r"[^a-z0-9_/-]+", "_", str(m.get("module_key") or m.get("route_path") or f"mod_{idx}").strip().lower()).strip("_")
+        if not m_key:
+            continue
+        req_perms = m.get("required_permissions") if isinstance(m.get("required_permissions"), list) else []
+        allow_roles = m.get("allowed_roles") if isinstance(m.get("allowed_roles"), list) else []
+        clean_rows.append(
+            {
+                "module_key": m_key[:120],
+                "route_path": str(m.get("route_path") or "").strip()[:160],
+                "title": str(m.get("title") or m_key).strip()[:160],
+                "category": str(m.get("category") or "General").strip()[:80],
+                "summary": str(m.get("summary") or "").strip()[:1200],
+                "guide_text": str(m.get("guide_text") or "").strip()[:6000],
+                "pin_notes": str(m.get("pin_notes") or "").strip()[:1000],
+                "required_permissions": [str(p).strip() for p in req_perms if str(p).strip()],
+                "allowed_roles": [str(r).strip().lower() for r in allow_roles if str(r).strip()],
+                "min_plan": str(m.get("min_plan") or "starter").strip().lower(),
+                "admin_only": bool(m.get("admin_only", False)),
+            }
+        )
+    if isinstance(glossary, dict) and glossary:
+        clean_gloss = {str(k).strip(): str(v).strip()[:600] for k, v in glossary.items() if str(k).strip() and str(v).strip()}
+        if clean_gloss:
+            clean_rows.append(
+                {
+                    "module_key": "__glossary__",
+                    "route_path": "",
+                    "title": "App Glossary & Domain Terms",
+                    "category": "Glossary",
+                    "summary": "Plain-English glossary of terms used across the application.",
+                    "guide_text": json.dumps(clean_gloss, ensure_ascii=False),
+                    "pin_notes": "",
+                    "required_permissions": [],
+                    "allowed_roles": [],
+                    "min_plan": "starter",
+                    "admin_only": False,
+                }
+            )
+    with get_conn() as conn, conn.cursor() as cur:
+        cur.execute("DELETE FROM whatsflow_partner_app_modules WHERE partner_slug = %s", (clean_slug,))
+        for row in clean_rows:
+            cur.execute(
+                """
+                INSERT INTO whatsflow_partner_app_modules (
+                    partner_slug, module_key, route_path, title, category, summary, guide_text,
+                    pin_notes, required_permissions, allowed_roles, min_plan, admin_only, updated_at
+                )
+                VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s::jsonb, %s::jsonb, %s, %s, NOW())
+                ON CONFLICT (partner_slug, module_key)
+                DO UPDATE SET
+                    route_path = EXCLUDED.route_path,
+                    title = EXCLUDED.title,
+                    category = EXCLUDED.category,
+                    summary = EXCLUDED.summary,
+                    guide_text = EXCLUDED.guide_text,
+                    pin_notes = EXCLUDED.pin_notes,
+                    required_permissions = EXCLUDED.required_permissions,
+                    allowed_roles = EXCLUDED.allowed_roles,
+                    min_plan = EXCLUDED.min_plan,
+                    admin_only = EXCLUDED.admin_only,
+                    updated_at = NOW()
+                """,
+                (
+                    clean_slug,
+                    row["module_key"],
+                    row["route_path"],
+                    row["title"],
+                    row["category"],
+                    row["summary"],
+                    row["guide_text"],
+                    row["pin_notes"],
+                    json.dumps(row["required_permissions"]),
+                    json.dumps(row["allowed_roles"]),
+                    row["min_plan"],
+                    row["admin_only"],
+                ),
+            )
+    return {"ok": True, "partner_slug": clean_slug, "modules_synced": len([r for r in clean_rows if r["module_key"] != "__glossary__"])}
+
+
+def fetch_partner_app_modules_from_hook(partner_slug: str, hook_url: str, sync_secret: str) -> dict:
+    """Pull structured role-tagged app guides JSON from a Partner Business server using x-partner-secret."""
+    clean_url = _validate_outbound_url_ssrf((hook_url or "").strip())
+    headers = {
+        "x-partner-secret": (sync_secret or "").strip(),
+        "Accept": "application/json",
+    }
+    if httpx.get is _ORIG_HTTPX_GET:
+        res = httpx.get(clean_url, headers=headers, timeout=12, follow_redirects=False)
+    else:
+        res = httpx.get(clean_url, headers=headers, timeout=12)
+    res.raise_for_status()
+    data = res.json()
+    inner = data.get("data") if isinstance(data, dict) and isinstance(data.get("data"), dict) else data
+    if not isinstance(inner, dict) or not isinstance(inner.get("modules"), list):
+        raise ValueError("Partner internal-knowledge hook must return JSON with a 'modules' list.")
+    glossary = inner.get("glossary") if isinstance(inner.get("glossary"), dict) else None
+    return sync_partner_app_modules(partner_slug, inner["modules"], glossary=glossary)
+
+
+def _is_partner_module_permitted(mod: dict, claims: dict) -> tuple[bool, str]:
+    """Strictly verify whether a partner user's signed role/permissions/routes permit accessing a module."""
+    is_admin = bool(claims.get("is_platform_admin"))
+    admin_perms = {str(p).strip() for p in (claims.get("admin_permissions") or []) if str(p).strip()}
+    is_root_super = is_admin and (bool(claims.get("is_root_super_admin")) or "*" in admin_perms)
+
+    if is_root_super:
+        return True, ""
+
+    req_perms = {str(p).strip() for p in (mod.get("required_permissions") or []) if str(p).strip()}
+    allowed_roles = {str(r).strip().lower() for r in (mod.get("allowed_roles") or []) if str(r).strip()}
+    route_path = str(mod.get("route_path") or "").strip().lower()
+    mod_admin_only = bool(mod.get("admin_only"))
+
+    if is_admin:
+        # Mini Admin: only admin or explicitly permitted routes, never root-only routes
+        root_only_routes = {"/admin/team", "/admin/recovery"}
+        if route_path in root_only_routes:
+            return False, "Restricted to Root Super Admin only."
+        if req_perms and not (admin_perms & req_perms) and "*" not in admin_perms:
+            return False, "Your Mini Admin role does not include permission for this section."
+        return True, ""
+
+    if mod_admin_only or route_path.startswith("/admin/"):
+        return False, "Restricted to Platform Administrators."
+
+    role_key = str(claims.get("role_key") or "staff").strip().lower()
+    user_perms = {str(p).strip() for p in (claims.get("permissions") or []) if str(p).strip()}
+    allowed_routes = {str(r).strip().lower() for r in (claims.get("allowed_routes") or []) if str(r).strip()}
+    is_owner_like = role_key in ("owner", "store_owner", "main_owner", "co_owner") or "*" in user_perms
+
+    if allowed_roles and not is_owner_like and role_key not in allowed_roles:
+        return False, f"Your role ({claims.get('role_label') or role_key}) does not have access to {mod.get('title') or 'this module'}."
+
+    if req_perms and not is_owner_like and "*" not in user_perms:
+        if not (user_perms & req_perms):
+            return False, f"Your role ({claims.get('role_label') or role_key}) lacks permission for {mod.get('title') or 'this page'}. Please ask your manager or store owner."
+
+    if allowed_routes and "*" not in allowed_routes and route_path and not route_path.startswith("/__"):
+        base_route = "/" + route_path.lstrip("/").split("/")[0]
+        universal_routes = {"/dashboard", "/support", "/faq", "/downloads", "/landing"}
+        if route_path not in allowed_routes and base_route not in allowed_routes and route_path not in universal_routes:
+            return False, f"{mod.get('title') or 'This page'} is not enabled for your current role or plan."
+
+    return True, ""
+
+
+def handle_partner_app_copilot_chat(
+    partner_slug: str,
+    partner_name: str,
+    platform_biz_id: int,
+    copilot_knowledge_url: str,
+    copilot_query_url: str,
+    sync_secret: str,
+    claims: dict,
+    incoming_text: str,
+    history: list[dict] | None = None,
+    current_route: str = "",
+    modules_override: list[dict] | None = None,
+) -> dict:
+    """Role-verified logged-in Copilot for an external Partner Business app."""
+    clean_slug = (partner_slug or "").strip().lower()
+    clean_msg = (incoming_text or "").strip()
+    raw_route = (current_route or "").strip()
+    # Extract clean route pathname if full URL or pasted link was sent
+    if raw_route.startswith(("http://", "https://")):
+        try:
+            raw_route = urlparse(raw_route).path or "/"
+        except Exception:
+            pass
+    url_in_msg = re.search(r"https?://[^\s]+|(?<!\w)/[a-z0-9][a-z0-9\-/]*", clean_msg, flags=re.IGNORECASE)
+    effective_route = raw_route
+    if url_in_msg:
+        matched_str = url_in_msg.group(0)
+        if matched_str.startswith(("http://", "https://")):
+            try:
+                effective_route = urlparse(matched_str).path or raw_route
+            except Exception:
+                pass
+        else:
+            effective_route = matched_str
+
+    all_modules: list[dict] = []
+    glossary_map: dict[str, str] = {}
+    if modules_override is not None:
+        all_modules = list(modules_override)
+    else:
+        try:
+            with get_conn() as conn, conn.cursor() as cur:
+                cur.execute(
+                    """
+                    SELECT module_key, route_path, title, category, summary, guide_text,
+                           pin_notes, required_permissions, allowed_roles, min_plan, admin_only
+                    FROM whatsflow_partner_app_modules
+                    WHERE partner_slug = %s
+                    ORDER BY id ASC
+                    """,
+                    (clean_slug,),
+                )
+                rows = cur.fetchall() or []
+            if not rows and (copilot_knowledge_url or "").strip() and not os.getenv("PYTEST_CURRENT_TEST"):
+                try:
+                    fetch_partner_app_modules_from_hook(clean_slug, copilot_knowledge_url, sync_secret)
+                    with get_conn() as conn, conn.cursor() as cur:
+                        cur.execute(
+                            """
+                            SELECT module_key, route_path, title, category, summary, guide_text,
+                                   pin_notes, required_permissions, allowed_roles, min_plan, admin_only
+                            FROM whatsflow_partner_app_modules
+                            WHERE partner_slug = %s
+                            ORDER BY id ASC
+                            """,
+                            (clean_slug,),
+                        )
+                        rows = cur.fetchall() or []
+                except Exception:
+                    rows = []
+            for r in rows:
+                m_obj = {
+                    "module_key": r[0],
+                    "route_path": r[1] or "",
+                    "title": r[2] or "",
+                    "category": r[3] or "General",
+                    "summary": r[4] or "",
+                    "guide_text": r[5] or "",
+                    "pin_notes": r[6] or "",
+                    "required_permissions": r[7] if isinstance(r[7], list) else [],
+                    "allowed_roles": r[8] if isinstance(r[8], list) else [],
+                    "min_plan": r[9] or "starter",
+                    "admin_only": bool(r[10]),
+                }
+                if m_obj["module_key"] == "__glossary__":
+                    try:
+                        parsed_g = json.loads(m_obj["guide_text"] or "{}")
+                        if isinstance(parsed_g, dict):
+                            glossary_map = parsed_g
+                    except Exception:
+                        pass
+                else:
+                    all_modules.append(m_obj)
+        except Exception:
+            all_modules = []
+
+    permitted_modules: list[dict] = []
+    denied_modules: list[dict] = []
+    for mod in all_modules:
+        ok, deny_reason = _is_partner_module_permitted(mod, claims)
+        if ok:
+            permitted_modules.append(mod)
+        else:
+            denied_modules.append({**mod, "_deny_reason": deny_reason})
+
+    def lookup_permitted_app_guide(route_or_topic: str = "") -> dict:
+        """Look up page workflows, sidebar modules, and app terminology permitted for the current user's verified role."""
+        q_raw = (route_or_topic or effective_route or "").strip().lower()
+        q_path = q_raw
+        if q_raw.startswith(("http://", "https://")):
+            try:
+                q_path = urlparse(q_raw).path.lower()
+            except Exception:
+                q_path = q_raw
+
+        # First check glossary matches cleanly
+        gloss_hits = {
+            k: v for k, v in glossary_map.items()
+            if q_raw and (q_raw in k.lower() or k.lower() in q_raw or q_raw in v.lower())
+        }
+
+        # Check denied modules first if user directly queried a restricted route/page
+        for d_mod in denied_modules:
+            d_route = str(d_mod.get("route_path") or "").lower()
+            d_title = str(d_mod.get("title") or "").lower()
+            d_key = str(d_mod.get("module_key") or "").lower()
+            if (d_route and (q_path == d_route or q_path.startswith(d_route + "/"))) or (
+                q_raw and len(q_raw) >= 4 and (q_raw in d_title or d_title in q_raw or q_raw == d_key)
+            ):
+                return {
+                    "permitted": False,
+                    "title": d_mod.get("title"),
+                    "route_path": d_mod.get("route_path"),
+                    "reason": d_mod.get("_deny_reason") or "Access restricted for your current role. Please ask your supervisor or store owner.",
+                    "glossary_matches": gloss_hits,
+                }
+
+        # Search permitted modules by exact route first, then keywords
+        exact_hits = []
+        kw_hits = []
+        q_tokens = [tok for tok in re.split(r"[^a-z0-9]+", q_raw) if len(tok) >= 3]
+        for p_mod in permitted_modules:
+            p_route = str(p_mod.get("route_path") or "").lower()
+            if p_route and q_path and (q_path == p_route or q_path.startswith(p_route + "/")):
+                exact_hits.append(p_mod)
+                continue
+            hay = f"{p_mod.get('title', '')} {p_route} {p_mod.get('category', '')} {p_mod.get('summary', '')} {p_mod.get('guide_text', '')}".lower()
+            score = sum(1 for tok in q_tokens if tok in hay)
+            if score > 0:
+                kw_hits.append((score, p_mod))
+        kw_hits.sort(key=lambda x: x[0], reverse=True)
+        matched = exact_hits or [m for _, m in kw_hits[:3]]
+        return {
+            "permitted": True,
+            "current_route": effective_route or "/",
+            "matched_modules": [
+                {
+                    "module_key": m.get("module_key"),
+                    "route_path": m.get("route_path"),
+                    "title": m.get("title"),
+                    "category": m.get("category"),
+                    "summary": m.get("summary"),
+                    "guide_text": m.get("guide_text"),
+                    "pin_notes": m.get("pin_notes"),
+                }
+                for m in matched[:3]
+            ],
+            "glossary_matches": gloss_hits,
+            "available_sections": [
+                {"route_path": m.get("route_path"), "title": m.get("title"), "category": m.get("category")}
+                for m in permitted_modules[:35]
+            ],
+        }
+
+    partner_tools: list = [lookup_permitted_app_guide]
+
+    if (copilot_query_url or "").strip():
+        def query_business_app_live_data(metric_type: str = "summary", date_range: str = "7d", search: str = "") -> dict:
+            """Query live store or platform operational data (sales, stock, transfers, purchases) scoped strictly to the signed user's verified role and store."""
+            try:
+                clean_q_url = _validate_outbound_url_ssrf(copilot_query_url.strip())
+                payload_body = {
+                    "partner_slug": clean_slug,
+                    "external_user_id": claims.get("external_user_id") or claims.get("user_id"),
+                    "external_store_id": claims.get("external_store_id"),
+                    "branch_id": claims.get("branch_id"),
+                    "role_key": claims.get("role_key"),
+                    "permissions": claims.get("permissions") or [],
+                    "is_platform_admin": bool(claims.get("is_platform_admin")),
+                    "is_root_super_admin": bool(claims.get("is_root_super_admin")),
+                    "admin_permissions": claims.get("admin_permissions") or [],
+                    "metric_type": (metric_type or "summary").strip()[:80],
+                    "date_range": (date_range or "7d").strip()[:40],
+                    "search": (search or "").strip()[:120],
+                }
+                headers = {
+                    "x-partner-secret": (sync_secret or "").strip(),
+                    "Content-Type": "application/json",
+                }
+                if httpx.post is _ORIG_HTTPX_POST:
+                    resp = httpx.post(clean_q_url, json=payload_body, headers=headers, timeout=10, follow_redirects=False)
+                else:
+                    resp = httpx.post(clean_q_url, json=payload_body, headers=headers, timeout=10)
+                if resp.status_code == 403:
+                    return {"ok": False, "permitted": False, "error": "Access denied for your current role."}
+                resp.raise_for_status()
+                return resp.json()
+            except Exception as exc:
+                return {"ok": False, "error": f"Live app data lookup unavailable: {exc}"}
+
+        partner_tools.append(query_business_app_live_data)
+
+    display_name = str(claims.get("display_name") or "User").strip()
+    role_label = str(claims.get("role_label") or claims.get("role_key") or "Staff").strip()
+    store_name = str(claims.get("store_name") or partner_name).strip()
+    branch_name = str(claims.get("branch_name") or "").strip()
+    plan_tier = str(claims.get("plan_tier") or "").strip()
+
+    permitted_list_txt = "\n".join(
+        f"- {m.get('title')} ({m.get('route_path') or m.get('module_key')}): {m.get('summary')[:140]}"
+        for m in permitted_modules[:35]
+    ) or "General app navigation & support."
+    denied_titles = [str(d.get("title") or d.get("route_path") or "") for d in denied_modules[:25] if d.get("title")]
+
+    history_lines = []
+    for item in (history or [])[-12:]:
+        r_lbl = "USER" if str(item.get("role") or "").lower() == "user" else "ASSISTANT"
+        history_lines.append(f"{r_lbl}: {str(item.get('content') or '')[:900]}")
+    history_text = "\n".join(history_lines) or "No prior messages in this thread."
+
+    asst_name = "Lina"
+    try:
+        asst_name = resolve_global_ai_assistant_name(fallback="Lina") if not os.getenv("PYTEST_CURRENT_TEST") else "Lina"
+    except Exception:
+        asst_name = "Lina"
+
+    system_instruction = (
+        f"You are {asst_name}, the built-in logged-in assistant for {partner_name}, assisting {display_name} ({role_label}).\n"
+        f"Verified Session Context: Workspace='{store_name}', Branch='{branch_name or 'All Branches'}', Plan='{plan_tier or 'active'}', Current Page='{effective_route or '/'}'.\n\n"
+        "STRICT ROLE-BASED SECURITY RULES (NON-NEGOTIABLE):\n"
+        "1) ONLY guide or explain pages, buttons, workflows, and terms inside THIS user's permitted modules (use lookup_permitted_app_guide before explaining any workflow or term!).\n"
+        f"2) Restricted modules NOT permitted for {role_label}: {', '.join(denied_titles) if denied_titles else 'None'}. "
+        "Whenever lookup_permitted_app_guide returns permitted=false OR the user asks about restricted reports/pages/profits/admin areas outside their role, politely tell them their current role does not have access and advise them to ask their superior / manager / store owner.\n"
+        "3) PIN SECURITY: If a permitted module notes Manager/Owner PIN dual-control, mention cleanly that an authorized Manager/Owner PIN is required to complete it; NEVER reveal or attempt to bypass PINs.\n"
+        "4) LIVE STORE QUERIES: If asked for live numbers (sales, stock, pending purchases, transfers), call query_business_app_live_data if available. If it returns permitted=false or an error, explain clearly.\n"
+        "5) Clear plain English, concise bulleted steps, no Markdown pipe tables, no em-dashes.\n"
+        "6) End every reply with one line formatted exactly as `[SUGGESTIONS: Q1 | Q2 | Q3]` using follow-up questions strictly allowed for their role.\n\n"
+        "USER PERMITTED APP MODULES SUMMARY:\n"
+        + permitted_list_txt
+    )
+
+    prompt = (
+        f"CURRENT SCREEN ROUTE: {effective_route or '/'}\n\n"
+        f"RECENT THREAD HISTORY:\n{history_text}\n\n"
+        f"LATEST USER MESSAGE:\n{clean_msg[:1000]}"
+    )
+
+    candidate_models = [m for m in dict.fromkeys([GEN_MODEL, *FALLBACK_MODELS]) if m]
+    response = None
+    last_err: Exception | None = None
+    for idx, model_name in enumerate(candidate_models):
+        try:
+            response = client.models.generate_content(
+                model=model_name,
+                contents=prompt,
+                config=types.GenerateContentConfig(
+                    system_instruction=system_instruction,
+                    tools=partner_tools,
+                    temperature=0.2,
+                ),
+            )
+            break
+        except Exception as exc:
+            last_err = exc
+            if not _is_transient_ai_error(exc) or idx == len(candidate_models) - 1:
+                raise
+            time.sleep(0.5)
+    if response is None:
+        raise RuntimeError("Assistant is temporarily busy. Please try again.") from last_err
+
+    raw_reply = (response.text or "").strip() or f"Hi {display_name}! Ask me how to use this page or anything available for your {role_label} role."
+    raw_reply = re.sub(r"\s*[—–]\s*", ", ", raw_reply)
+    clean_reply, suggestions = _extract_and_build_widget_suggestions(
+        clean_msg,
+        raw_reply,
+        explorer_mode=False,
+        is_platform_bot=False,
+        brand_name=partner_name,
+        allowed_perms=None,
+        has_whatsapp=False,
+    )
+    if not suggestions:
+        suggestions = [
+            "Explain this page to me",
+            "What features can my role use?",
+            "Show recent store activity" if ("owner" in role_label.lower() or claims.get("is_platform_admin")) else "How do I use my main workflow?",
+        ]
+    return {
+        "reply": clean_reply,
+        "suggestions": suggestions[:3],
+        "copilot_mode": True,
+        "display_name": display_name,
+        "role_label": role_label,
     }

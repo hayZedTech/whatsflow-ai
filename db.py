@@ -826,6 +826,8 @@ def _run_schema_ddl(conn) -> None:
         cur.execute("ALTER TABLE whatsflow_partner_platforms ADD COLUMN IF NOT EXISTS vault_reset_requested BOOLEAN NOT NULL DEFAULT FALSE")
         cur.execute("ALTER TABLE whatsflow_partner_platforms ADD COLUMN IF NOT EXISTS vault_reset_requested_at TIMESTAMPTZ DEFAULT NULL")
         cur.execute("ALTER TABLE whatsflow_partner_platforms ADD COLUMN IF NOT EXISTS public_knowledge_api_url TEXT DEFAULT ''")
+        cur.execute("ALTER TABLE whatsflow_partner_platforms ADD COLUMN IF NOT EXISTS copilot_knowledge_url TEXT DEFAULT ''")
+        cur.execute("ALTER TABLE whatsflow_partner_platforms ADD COLUMN IF NOT EXISTS copilot_query_url TEXT DEFAULT ''")
         cur.execute("ALTER TABLE whatsflow_partner_platforms ADD COLUMN IF NOT EXISTS subscription_plan TEXT NOT NULL DEFAULT ''")
         cur.execute("ALTER TABLE whatsflow_partner_platforms ADD COLUMN IF NOT EXISTS feature_overrides JSONB NOT NULL DEFAULT '{}'::jsonb")
         # Assign highest plan cleanly to any existing pre-plan registered businesses without hardcoding tenant names
@@ -1139,9 +1141,66 @@ def _run_schema_ddl(conn) -> None:
         cur.execute(
             "CREATE INDEX IF NOT EXISTS idx_wf_ai_mem_rev_biz_time ON whatsflow_ai_memory_revisions (business_id, created_at DESC, id DESC)"
         )
+        cur.execute(
+            """
+            CREATE TABLE IF NOT EXISTS whatsflow_copilot_threads (
+                id SERIAL PRIMARY KEY,
+                actor_key TEXT NOT NULL,
+                user_id INTEGER DEFAULT NULL,
+                portal_scope TEXT NOT NULL DEFAULT 'store',
+                workspace_id INTEGER DEFAULT NULL,
+                title TEXT NOT NULL DEFAULT 'New Conversation',
+                created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+                updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+            )
+            """
+        )
+        cur.execute(
+            "CREATE INDEX IF NOT EXISTS idx_wf_copilot_threads_actor ON whatsflow_copilot_threads (actor_key, updated_at DESC, id DESC)"
+        )
+        cur.execute(
+            """
+            CREATE TABLE IF NOT EXISTS whatsflow_copilot_messages (
+                id SERIAL PRIMARY KEY,
+                thread_id INTEGER NOT NULL REFERENCES whatsflow_copilot_threads(id) ON DELETE CASCADE,
+                actor_key TEXT NOT NULL,
+                role TEXT NOT NULL,
+                content TEXT NOT NULL,
+                metadata JSONB NOT NULL DEFAULT '{}'::jsonb,
+                created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+            )
+            """
+        )
+        cur.execute(
+            "CREATE INDEX IF NOT EXISTS idx_wf_copilot_msgs_thread ON whatsflow_copilot_messages (thread_id, id ASC)"
+        )
+        cur.execute(
+            """
+            CREATE TABLE IF NOT EXISTS whatsflow_partner_app_modules (
+                id SERIAL PRIMARY KEY,
+                partner_slug TEXT NOT NULL,
+                module_key TEXT NOT NULL,
+                route_path TEXT NOT NULL DEFAULT '',
+                title TEXT NOT NULL,
+                category TEXT NOT NULL DEFAULT 'General',
+                summary TEXT NOT NULL DEFAULT '',
+                guide_text TEXT NOT NULL DEFAULT '',
+                pin_notes TEXT NOT NULL DEFAULT '',
+                required_permissions JSONB NOT NULL DEFAULT '[]'::jsonb,
+                allowed_roles JSONB NOT NULL DEFAULT '[]'::jsonb,
+                min_plan TEXT NOT NULL DEFAULT 'starter',
+                admin_only BOOLEAN NOT NULL DEFAULT FALSE,
+                updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+                UNIQUE (partner_slug, module_key)
+            )
+            """
+        )
+        cur.execute(
+            "CREATE INDEX IF NOT EXISTS idx_wf_partner_modules_slug_route ON whatsflow_partner_app_modules (partner_slug, route_path)"
+        )
 
 
-CURRENT_SCHEMA_VERSION = "2026_12_29_e"
+CURRENT_SCHEMA_VERSION = "2026_12_31_b"
 
 
 def ensure_schema_updates() -> None:

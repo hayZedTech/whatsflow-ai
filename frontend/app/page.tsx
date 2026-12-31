@@ -13,6 +13,7 @@ import MessageLogPanel from "../components/MessageLogPanel";
 import AutomationControlsCard from "../components/AutomationControlsCard";
 import { StorePasskeyModal } from "../components/StorePasskeyModal";
 import ExportModal from "../components/ExportModal";
+import PortalCopilot from "../components/PortalCopilot";
 import type { ExportDataset } from "../lib/exportUtils";
 import {
   ButtonLoader,
@@ -9189,6 +9190,15 @@ export default function WhatsFlowDashboard() {
           notify(`Exported ${count} record(s) as ${format.toUpperCase()}.`, "Export Ready");
         }}
       />
+
+      {Boolean(authStatus?.authenticated) && !isDemoSandbox && (
+        <PortalCopilot
+          portalScope="store"
+          activeTab={activeTab}
+          selectedBusinessId={selectedBizId}
+          pagePath="/"
+        />
+      )}
     </div>
   );
 }

@@ -78,6 +78,7 @@ from sales_agent import (
     mark_staff_synced,
     normalize_synced_phone,
     normalize_synced_role,
+    resolve_global_ai_assistant_name,
     resolve_live_sources,
     resolve_unified_assistant_name,
     save_conversation_turn,
@@ -2701,7 +2702,15 @@ def _resolve_partner_widget_bot(cur, partner_slug: str) -> tuple[int, str, str, 
     if p_bot_id:
         cur.execute(
             """
-            SELECT id, COALESCE(assistant_name, 'Lina'), name, COALESCE(whatsapp_display_number, '')
+            SELECT id,
+                   COALESCE(
+                       (SELECT NULLIF(TRIM(g.assistant_name), '')
+                        FROM whatsflow_businesses g
+                        WHERE COALESCE(g.is_platform_bot, FALSE) = TRUE AND COALESCE(g.partner_slug, '') = ''
+                        ORDER BY g.id ASC LIMIT 1),
+                       COALESCE(assistant_name, 'Lina')
+                   ),
+                   name, COALESCE(whatsapp_display_number, '')
             FROM whatsflow_businesses
             WHERE id = %s
             LIMIT 1
@@ -2711,7 +2720,15 @@ def _resolve_partner_widget_bot(cur, partner_slug: str) -> tuple[int, str, str, 
     else:
         cur.execute(
             """
-            SELECT id, COALESCE(assistant_name, 'Lina'), name, COALESCE(whatsapp_display_number, '')
+            SELECT id,
+                   COALESCE(
+                       (SELECT NULLIF(TRIM(g.assistant_name), '')
+                        FROM whatsflow_businesses g
+                        WHERE COALESCE(g.is_platform_bot, FALSE) = TRUE AND COALESCE(g.partner_slug, '') = ''
+                        ORDER BY g.id ASC LIMIT 1),
+                       COALESCE(assistant_name, 'Lina')
+                   ),
+                   name, COALESCE(whatsapp_display_number, '')
             FROM whatsflow_businesses
             WHERE COALESCE(is_platform_bot, FALSE) = TRUE
               AND LOWER(COALESCE(partner_slug, '')) = %s
@@ -3064,7 +3081,15 @@ def get_public_widget_config(
         with get_conn() as conn, conn.cursor() as cur:
             cur.execute(
                 """
-                SELECT id, name, COALESCE(assistant_name, 'Lina'), COALESCE(store_code, ''),
+                SELECT id, name,
+                       COALESCE(
+                           (SELECT NULLIF(TRIM(g.assistant_name), '')
+                            FROM whatsflow_businesses g
+                            WHERE COALESCE(g.is_platform_bot, FALSE) = TRUE AND COALESCE(g.partner_slug, '') = ''
+                            ORDER BY g.id ASC LIMIT 1),
+                           COALESCE(assistant_name, 'Lina')
+                       ),
+                       COALESCE(store_code, ''),
                        COALESCE(welcome_message, ''), COALESCE(whatsapp_display_number, ''),
                        COALESCE(external_store_id, ''), COALESCE(logo_url, ''),
                        COALESCE(chatbox_display_name, ''), COALESCE(partner_slug, ''),
@@ -5501,7 +5526,13 @@ def list_businesses(
                        COALESCE(b.widget_key, ''),
                        COALESCE(b.partner_slug, ''),
                        COALESCE(pp.name, ''),
-                       COALESCE(NULLIF(TRIM(pb.assistant_name), ''), COALESCE(b.assistant_name, 'Lina')),
+                       COALESCE(
+                           (SELECT NULLIF(TRIM(g.assistant_name), '')
+                            FROM whatsflow_businesses g
+                            WHERE COALESCE(g.is_platform_bot, FALSE) = TRUE AND COALESCE(g.partner_slug, '') = ''
+                            ORDER BY g.id ASC LIMIT 1),
+                           COALESCE(NULLIF(TRIM(pb.assistant_name), ''), COALESCE(b.assistant_name, 'Lina'))
+                       ),
                        (b.owner_user_id = %s OR b.id IN (SELECT business_id FROM whatsflow_business_members WHERE user_id = %s)) AS is_direct_member,
                        COALESCE(pp.subscription_plan, 'tier_3'),
                        COALESCE(pp.feature_overrides, '{}'::jsonb),
@@ -5558,7 +5589,13 @@ def list_businesses(
                        COALESCE(b.widget_key, ''),
                        COALESCE(b.partner_slug, ''),
                        COALESCE(pp.name, ''),
-                       COALESCE(pb.assistant_name, ''),
+                       COALESCE(
+                           (SELECT NULLIF(TRIM(g.assistant_name), '')
+                            FROM whatsflow_businesses g
+                            WHERE COALESCE(g.is_platform_bot, FALSE) = TRUE AND COALESCE(g.partner_slug, '') = ''
+                            ORDER BY g.id ASC LIMIT 1),
+                           COALESCE(pb.assistant_name, '')
+                       ),
                        COALESCE(pp.subscription_plan, 'tier_3'),
                        COALESCE(pp.feature_overrides, '{}'::jsonb),
                        (SELECT setting_value FROM whatsflow_admin_settings WHERE setting_key = 'whatsflow_saas_plans' LIMIT 1)
@@ -6124,7 +6161,17 @@ def create_business(payload: BusinessCreate, actor: dict = Depends(auth.get_auth
     desired_code = _normalize_store_code(payload.store_code, payload.name)
     sql = """
         INSERT INTO whatsflow_businesses (name, industry, whatsapp_phone_id, welcome_message, ai_tone, escalation_phone, payment_mode, bank_details, assistant_name, business_summary, escalation_stages, owner_user_id, live_products_url, live_sales_url, live_api_key, live_api_sources, owner_name, store_code, plan_tier, ai_enabled, status, is_platform_bot)
-        VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, 'growth', %s, %s, FALSE)
+        VALUES (
+            %s, %s, %s, %s, %s, %s, %s, %s,
+            COALESCE(
+                (SELECT NULLIF(TRIM(g.assistant_name), '')
+                 FROM whatsflow_businesses g
+                 WHERE COALESCE(g.is_platform_bot, FALSE) = TRUE AND COALESCE(g.partner_slug, '') = ''
+                 ORDER BY g.id ASC LIMIT 1),
+                'Lina'
+            ),
+            %s, %s, %s, %s, %s, %s, %s, %s, %s, 'growth', %s, %s, FALSE
+        )
         RETURNING id, name, industry, whatsapp_phone_id, welcome_message, ai_tone, escalation_phone, payment_mode, bank_details, created_at, COALESCE(assistant_name, ''), COALESCE(business_summary, ''), COALESCE(escalation_stages, 'serious_buyer,urgent_or_complaint,human_requested'), COALESCE(auto_remind_hours, 0), COALESCE(live_products_url, ''), COALESCE(live_sales_url, ''), live_api_key, COALESCE(live_api_sources, ''), staff_pin_hash, developer_pin_hash, COALESCE(owner_name, ''), COALESCE(store_code, ''), COALESCE(plan_tier, 'growth'), COALESCE(ai_enabled, TRUE), COALESCE(status, 'active'), COALESCE(is_platform_bot, FALSE), COALESCE(external_store_id, ''), COALESCE(monthly_message_limit, 2000)
     """
     try:
@@ -6140,7 +6187,6 @@ def create_business(payload: BusinessCreate, actor: dict = Depends(auth.get_auth
                     format_escalation_phones(payload.escalation_phone),
                     payload.payment_mode,
                     payload.bank_details,
-                    (payload.assistant_name or "").strip() or "Lina",
                     payload.business_summary or None,
                     payload.escalation_stages or "serious_buyer,urgent_or_complaint,human_requested",
                     uid,
@@ -6557,7 +6603,7 @@ def get_admin_overview(actor: dict = Depends(auth.get_auth_actor)) -> dict:
                     'software_saas',
                     'Hello! Welcome to WhatsFlow AI. Ask me about our multi-tenant WhatsApp & Web Chatbox AI platform, features, plans, onboarding, or connecting your business.',
                     'formal',
-                    'WhatsFlow AI',
+                    'Lina',
                     'WhatsFlow AI is a 4-tier multi-tenant SaaS automation platform combining Meta WhatsApp Cloud API and an embeddable Website Chatbox Widget for businesses and multi-branch stores. Supports live catalog/webhook syncing, PDF/text RAG knowledge bases, product photo search, voice-note transcription, Paystack/Flutterwave/Bank Transfer checkout, and PDF/Excel/CSV exports. Answer general product, onboarding, and setup questions clearly without inventing private merchant or store records.',
                     'Azeez Ololade Musa',
                     TRUE,
@@ -7933,7 +7979,17 @@ def create_admin_tenant(payload: AdminTenantCreateRequest) -> dict:
                 owner_user_id, is_platform_bot, store_code, external_store_id, plan_tier,
                 ai_enabled, status, monthly_message_limit
             )
-            VALUES (%s, %s, %s, 'friendly_lagos', 'Lina', %s, %s, FALSE, %s, %s, %s, %s, %s, %s)
+            VALUES (
+                %s, %s, %s, 'friendly_lagos',
+                COALESCE(
+                    (SELECT NULLIF(TRIM(g.assistant_name), '')
+                     FROM whatsflow_businesses g
+                     WHERE COALESCE(g.is_platform_bot, FALSE) = TRUE AND COALESCE(g.partner_slug, '') = ''
+                     ORDER BY g.id ASC LIMIT 1),
+                    'Lina'
+                ),
+                %s, %s, FALSE, %s, %s, %s, %s, %s, %s
+            )
             RETURNING id, name, store_code, external_store_id, plan_tier, ai_enabled, status, monthly_message_limit, owner_user_id
             """,
             (
@@ -8169,7 +8225,17 @@ def _upsert_partner_synced_store(cur, partner_slug: str, payload: PartnerSyncReq
                 plan_tier, ai_enabled, directory_visible, status, monthly_message_limit,
                 plan_expires_at, business_summary, whatsapp_display_number
             )
-            VALUES (%s, %s, %s, 'friendly_lagos', 'Lina', %s, %s, FALSE, %s, %s, %s, %s, %s, %s, %s, %s, %s::timestamptz, %s, %s)
+            VALUES (
+                %s, %s, %s, 'friendly_lagos',
+                COALESCE(
+                    (SELECT NULLIF(TRIM(g.assistant_name), '')
+                     FROM whatsflow_businesses g
+                     WHERE COALESCE(g.is_platform_bot, FALSE) = TRUE AND COALESCE(g.partner_slug, '') = ''
+                     ORDER BY g.id ASC LIMIT 1),
+                    'Lina'
+                ),
+                %s, %s, FALSE, %s, %s, %s, %s, %s, %s, %s, %s, %s::timestamptz, %s, %s
+            )
             RETURNING id, store_code, plan_tier, ai_enabled, status, directory_visible
             """,
             (
@@ -8357,7 +8423,13 @@ def list_admin_partners() -> list[dict]:
                     WHERE COALESCE(b.is_platform_bot, FALSE) = FALSE
                       AND LOWER(COALESCE(b.partner_slug, '')) = LOWER(p.slug)
                    ) AS tenant_count,
-                   COALESCE(pb.assistant_name, 'Lina') AS unified_assistant_name,
+                   COALESCE(
+                       (SELECT NULLIF(TRIM(g.assistant_name), '')
+                        FROM whatsflow_businesses g
+                        WHERE COALESCE(g.is_platform_bot, FALSE) = TRUE AND COALESCE(g.partner_slug, '') = ''
+                        ORDER BY g.id ASC LIMIT 1),
+                       COALESCE(pb.assistant_name, 'Lina')
+                   ) AS unified_assistant_name,
                    p.owner_user_id,
                    COALESCE(pu.email, ''),
                    COALESCE(pu.full_name, ''),
@@ -8717,13 +8789,22 @@ def create_admin_partner(payload: PartnerConnectorCreateRequest, request: Reques
                     owner_name, is_platform_bot, store_code, partner_slug, plan_tier, ai_enabled,
                     status, monthly_message_limit, whatsapp_display_number
                 )
-                VALUES (%s, 'software_saas', %s, 'formal', %s, %s, %s, TRUE, %s, %s, 'enterprise', TRUE, 'active', 50000, %s)
+                VALUES (
+                    %s, 'software_saas', %s, 'formal',
+                    COALESCE(
+                        (SELECT NULLIF(TRIM(g.assistant_name), '')
+                         FROM whatsflow_businesses g
+                         WHERE COALESCE(g.is_platform_bot, FALSE) = TRUE AND COALESCE(g.partner_slug, '') = ''
+                         ORDER BY g.id ASC LIMIT 1),
+                        'Lina'
+                    ),
+                    %s, %s, TRUE, %s, %s, 'enterprise', TRUE, 'active', 50000, %s
+                )
                 RETURNING id
                 """,
                 (
                     f"{clean_name} Platform AI",
                     f"Hello! Welcome to {clean_name}. How can I help you today?",
-                    asst_name,
                     f"Official onboarding and software assistant for {clean_name}. Answer general plan, setup, and public merchant directory questions cleanly.",
                     f"{clean_name} Admin",
                     candidate_code,
@@ -9051,7 +9132,14 @@ def list_my_business_portal_platforms(actor: dict = Depends(auth.get_auth_actor)
                 SELECT p.id, p.slug, p.name, COALESCE(p.api_base_url, ''), COALESCE(p.tenants_sync_url, ''),
                        COALESCE(p.public_directory_url, ''), p.platform_business_id,
                        COALESCE(p.whatsapp_number, ''), COALESCE(p.status, 'active'), p.created_at,
-                       COALESCE(pb.assistant_name, 'Lina'), COALESCE(pb.welcome_message, ''),
+                       COALESCE(
+                           (SELECT NULLIF(TRIM(g.assistant_name), '')
+                            FROM whatsflow_businesses g
+                            WHERE COALESCE(g.is_platform_bot, FALSE) = TRUE AND COALESCE(g.partner_slug, '') = ''
+                            ORDER BY g.id ASC LIMIT 1),
+                           COALESCE(pb.assistant_name, 'Lina')
+                       ),
+                       COALESCE(pb.welcome_message, ''),
                        COALESCE(pb.business_summary, ''), COALESCE(pb.escalation_phone, ''),
                        COALESCE(pb.whatsapp_display_number, ''), (pb.whatsapp_phone_id IS NOT NULL AND pb.whatsapp_phone_id <> ''),
                        COALESCE(pb.webhook_url, ''), (pb.webhook_secret IS NOT NULL AND pb.webhook_secret <> ''),
@@ -9085,7 +9173,14 @@ def list_my_business_portal_platforms(actor: dict = Depends(auth.get_auth_actor)
                 SELECT p.id, p.slug, p.name, COALESCE(p.api_base_url, ''), COALESCE(p.tenants_sync_url, ''),
                        COALESCE(p.public_directory_url, ''), p.platform_business_id,
                        COALESCE(p.whatsapp_number, ''), COALESCE(p.status, 'active'), p.created_at,
-                       COALESCE(pb.assistant_name, 'Lina'), COALESCE(pb.welcome_message, ''),
+                       COALESCE(
+                           (SELECT NULLIF(TRIM(g.assistant_name), '')
+                            FROM whatsflow_businesses g
+                            WHERE COALESCE(g.is_platform_bot, FALSE) = TRUE AND COALESCE(g.partner_slug, '') = ''
+                            ORDER BY g.id ASC LIMIT 1),
+                           COALESCE(pb.assistant_name, 'Lina')
+                       ),
+                       COALESCE(pb.welcome_message, ''),
                        COALESCE(pb.business_summary, ''), COALESCE(pb.escalation_phone, ''),
                        COALESCE(pb.whatsapp_display_number, ''), (pb.whatsapp_phone_id IS NOT NULL AND pb.whatsapp_phone_id <> ''),
                        COALESCE(pb.webhook_url, ''), (pb.webhook_secret IS NOT NULL AND pb.webhook_secret <> ''),
@@ -9200,7 +9295,6 @@ def create_business_portal_platform(
         clean_slug = f"{clean_slug}-app"
     clean_name = payload.name.strip()
     gen_secret = f"wf_part_{secrets.token_urlsafe(24)}"
-    asst_name = (payload.assistant_name or "Lina").strip() or "Lina"
     clean_base = (payload.api_base_url or "").strip().rstrip("/")
     clean_tenants = (payload.tenants_sync_url or "").strip()
     clean_dir = (payload.public_directory_url or "").strip()
@@ -9224,13 +9318,22 @@ def create_business_portal_platform(
                 owner_name, owner_user_id, is_platform_bot, store_code, partner_slug, plan_tier,
                 ai_enabled, status, monthly_message_limit, whatsapp_display_number
             )
-            VALUES (%s, 'software_saas', %s, 'formal', %s, %s, %s, %s, TRUE, %s, %s, 'enterprise', %s, %s, 50000, %s)
-            RETURNING id
+            VALUES (
+                %s, 'software_saas', %s, 'formal',
+                COALESCE(
+                    (SELECT NULLIF(TRIM(g.assistant_name), '')
+                     FROM whatsflow_businesses g
+                     WHERE COALESCE(g.is_platform_bot, FALSE) = TRUE AND COALESCE(g.partner_slug, '') = ''
+                     ORDER BY g.id ASC LIMIT 1),
+                    'Lina'
+                ),
+                %s, %s, %s, TRUE, %s, %s, 'enterprise', %s, %s, 50000, %s
+            )
+            RETURNING id, COALESCE(assistant_name, 'Lina')
             """,
             (
                 f"{clean_name} Platform AI",
                 (payload.welcome_message or "").strip() or f"Hello! Welcome to {clean_name}. How can I help you today?",
-                asst_name,
                 (payload.business_summary or "").strip()
                 or f"Official assistant for {clean_name}. Help customers explore stores, products, and platform details cleanly.",
                 owner_label,
@@ -9242,7 +9345,9 @@ def create_business_portal_platform(
                 clean_wa,
             ),
         )
-        plat_biz_id = int(cur.fetchone()[0])
+        plat_ins_row = cur.fetchone()
+        plat_biz_id = int(plat_ins_row[0])
+        asst_name = ((plat_ins_row[1] if len(plat_ins_row) > 1 else "") or "").strip() or "Lina"
 
         chosen_plan = (payload.subscription_plan or "tier_1").strip().lower()
         if chosen_plan not in ("tier_1", "tier_2", "tier_3"):
@@ -9381,9 +9486,6 @@ def update_my_business_portal(
         if payload.whatsapp_display_number is not None and payload.whatsapp_display_number.strip()
         else payload.whatsapp_display_number
     )
-    asst_clean = (payload.assistant_name or "").strip() if payload.assistant_name is not None else None
-    if asst_clean == "":
-        asst_clean = "Lina"
     tone_clean = (payload.ai_tone or "").strip() if payload.ai_tone is not None else None
     if tone_clean == "":
         tone_clean = None
@@ -9431,7 +9533,6 @@ def update_my_business_portal(
                 f"""
                 UPDATE whatsflow_businesses
                 SET name = CASE WHEN %s <> '' THEN %s || ' Platform AI' ELSE name END,
-                    assistant_name = COALESCE(%s, assistant_name),
                     chatbox_display_name = COALESCE(%s, chatbox_display_name),
                     ai_tone = COALESCE(%s, ai_tone),
                     welcome_message = COALESCE(%s, welcome_message),
@@ -9447,7 +9548,6 @@ def update_my_business_portal(
                 (
                     (payload.name or "").strip(),
                     (payload.name or "").strip(),
-                    asst_clean,
                     payload.chatbox_display_name.strip() if payload.chatbox_display_name is not None else None,
                     tone_clean,
                     payload.welcome_message,
@@ -9460,11 +9560,6 @@ def update_my_business_portal(
                     *w_vals,
                     plat_id,
                 ),
-            )
-        if asst_clean is not None:
-            cur.execute(
-                "UPDATE whatsflow_businesses SET assistant_name = %s WHERE COALESCE(is_platform_bot, FALSE) = FALSE AND LOWER(COALESCE(partner_slug, '')) = %s",
-                (asst_clean, clean_slug),
             )
         if payload.chatbox_display_name is not None:
             cur.execute(
@@ -10616,16 +10711,12 @@ def update_business_settings(
         and not ctx.get("is_super_admin")
         and not ctx.get("is_partner_owner")
     )
-    lock_unified_assistant = (
-        bool(ctx.get("is_partner_store"))
-        or (
-            bool(ctx.get("is_platform_bot"))
-            and bool((ctx.get("partner_slug") or "").strip())
-            and ctx.get("is_super_admin")
-            and not ctx.get("is_partner_owner")
-            and actor.get("user_id") is not None
-        )
+    is_global_platform_bot = (
+        bool(ctx.get("is_platform_bot"))
+        and not bool((ctx.get("partner_slug") or "").strip())
+        and bool(ctx.get("is_super_admin"))
     )
+    lock_unified_assistant = not is_global_platform_bot
 
     if not lock_store_identity and payload.owner_name is not None and len(payload.owner_name.strip()) < 2:
         raise HTTPException(status_code=422, detail="Business Owner Name must be at least 2 characters.")
@@ -10795,6 +10886,11 @@ def update_business_settings(
                     ),
                 )
                 dev_row = cur.fetchone()
+            if r and is_global_platform_bot and eff_assistant_name:
+                cur.execute(
+                    "UPDATE whatsflow_businesses SET assistant_name = %s WHERE COALESCE(assistant_name, '') <> %s",
+                    (eff_assistant_name, eff_assistant_name),
+                )
     except Exception as exc:
         print(f"[UPDATE BUSINESS SETTINGS ERROR] biz={business_id} {type(exc).__name__}: {exc}")
         err_l = str(exc).lower()
@@ -10831,14 +10927,12 @@ def update_business_settings(
             serialized["support_email"] = payload.support_email.strip().lower()
         if payload.share_developer_in_ai is not None:
             serialized["share_developer_in_ai"] = bool(payload.share_developer_in_ai)
-    if ctx.get("is_partner_store") and ctx.get("partner_slug"):
+    if (ctx.get("is_partner_store") and ctx.get("partner_slug")) or (not is_global_platform_bot and not os.getenv("PYTEST_CURRENT_TEST")):
         try:
             with get_conn() as conn, conn.cursor() as cur:
-                serialized["assistant_name"] = resolve_unified_assistant_name(
+                serialized["assistant_name"] = resolve_global_ai_assistant_name(
                     cur,
-                    ctx["partner_slug"],
-                    serialized.get("assistant_name") or "Lina",
-                    False,
+                    fallback=serialized.get("assistant_name") or "Lina",
                 )
         except Exception:
             pass
@@ -13593,18 +13687,24 @@ def _get_voice_settings_dict(business_id: int) -> dict:
     ensure_schema_updates()
     with get_conn() as conn, conn.cursor() as cur:
         cur.execute(
-            "SELECT id, name, COALESCE(assistant_name, ''), COALESCE(welcome_message, ''), COALESCE(partner_slug, ''), COALESCE(is_platform_bot, FALSE) FROM whatsflow_businesses WHERE id = %s",
+            """
+            SELECT id, name,
+                   COALESCE(
+                       (SELECT NULLIF(TRIM(g.assistant_name), '')
+                        FROM whatsflow_businesses g
+                        WHERE COALESCE(g.is_platform_bot, FALSE) = TRUE AND COALESCE(g.partner_slug, '') = ''
+                        ORDER BY g.id ASC LIMIT 1),
+                       COALESCE(assistant_name, '')
+                   ),
+                   COALESCE(welcome_message, ''), COALESCE(partner_slug, ''), COALESCE(is_platform_bot, FALSE)
+            FROM whatsflow_businesses WHERE id = %s
+            """,
             (business_id,),
         )
         biz = cur.fetchone()
         if not biz:
             raise HTTPException(status_code=404, detail="Business not found.")
-        unified_asst = resolve_unified_assistant_name(
-            cur,
-            (biz[4] if len(biz) > 4 else ""),
-            biz[2],
-            (bool(biz[5]) if len(biz) > 5 else False),
-        )
+        unified_asst = (biz[2] or "").strip() or "Lina"
         cur.execute(
             """
             SELECT voice_enabled, voice_mode, language_mode, stt_provider, tts_provider,
@@ -15808,6 +15908,11 @@ def _resolve_inbound_whatsapp_route(
                     picked = h
                     break
         if picked is not None:
+            active_asst_name = (
+                resolve_global_ai_assistant_name(cur, fallback="Lina")
+                if not os.getenv("PYTEST_CURRENT_TEST")
+                else "Lina"
+            )
             if picked.get("is_platform_bot"):
                 cur.execute(
                     """
@@ -15819,7 +15924,7 @@ def _resolve_inbound_whatsapp_route(
                 )
                 r_lbl = "Super Admin / Developer" if picked.get("is_super_admin") else f"Business Owner of {picked['name']}"
                 return picked["business_id"], (
-                    f"Great! You are now continuing as {r_lbl}. How can I help you today? (Type 'menu' anytime to switch roles.)"
+                    f"Great! You are now continuing with {active_asst_name} as {r_lbl}. How can I help you today? (Type 'menu' anytime to switch roles.)"
                 ), None, None
             cur.execute(
                 """
@@ -15831,7 +15936,7 @@ def _resolve_inbound_whatsapp_route(
             )
             r_lbl = "Store Owner" if picked.get("role") == "owner" else (picked.get("role") or "Staff").replace("_", " ").title()
             return picked["business_id"], (
-                f"Great! You are now chatting about {picked['name']} (#{picked.get('store_code') or picked['business_id']}) as {r_lbl}. What would you like to check or do?"
+                f"Great! You are now chatting with {active_asst_name} about {picked['name']} (#{picked.get('store_code') or picked['business_id']}) as {r_lbl}. What would you like to check or do?"
             ), None, None
         if picked_general:
             cur.execute(

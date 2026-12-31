@@ -2976,43 +2976,38 @@ PLAIN_ENGLISH_NON_DEV_RULE = (
 )
 
 
-def resolve_unified_assistant_name(cur, partner_slug: str, own_assistant_name: str, is_platform_bot: bool = False) -> str:
-    """Resolve unified AI assistant name for partner-synced stores from their parent Business."""
-    fallback = (own_assistant_name or "").strip() or "Lina"
-    clean_slug = (partner_slug or "").strip().lower()
-    if is_platform_bot or not clean_slug:
-        return fallback
-    try:
-        cur.execute(
-            """
-            SELECT COALESCE(NULLIF(TRIM(b.assistant_name), ''), 'Lina')
-            FROM whatsflow_partner_platforms p
-            JOIN whatsflow_businesses b ON b.id = p.platform_business_id
-            WHERE LOWER(p.slug) = %s
-            LIMIT 1
-            """,
-            (clean_slug,),
-        )
-        row = cur.fetchone()
-        if row and (row[0] or "").strip():
-            return row[0].strip()
-        cur.execute(
+def resolve_global_ai_assistant_name(cur=None, fallback: str = "") -> str:
+    """Return the single platform-wide AI assistant name configured by Super Admin."""
+    clean_fallback = (fallback or "").strip() or "Lina"
+
+    def _query(c) -> str:
+        c.execute(
             """
             SELECT COALESCE(NULLIF(TRIM(assistant_name), ''), 'Lina')
             FROM whatsflow_businesses
             WHERE COALESCE(is_platform_bot, FALSE) = TRUE
-              AND LOWER(COALESCE(partner_slug, '')) = %s
+              AND COALESCE(partner_slug, '') = ''
             ORDER BY id ASC
             LIMIT 1
-            """,
-            (clean_slug,),
+            """
         )
-        b_row = cur.fetchone()
-        if b_row and (b_row[0] or "").strip():
-            return b_row[0].strip()
+        row = c.fetchone()
+        if row and (row[0] or "").strip():
+            return str(row[0]).strip()
+        return clean_fallback
+
+    try:
+        if cur is not None:
+            return _query(cur)
+        with get_conn() as conn, conn.cursor() as own_cur:
+            return _query(own_cur)
     except Exception:
-        pass
-    return fallback
+        return clean_fallback
+
+
+def resolve_unified_assistant_name(cur, partner_slug: str, own_assistant_name: str, is_platform_bot: bool = False) -> str:
+    """Resolve the single global AI assistant name configured by Super Admin across all workspaces."""
+    return resolve_global_ai_assistant_name(cur, fallback=own_assistant_name)
 
 
 def get_business(business_id: int) -> dict | None:
@@ -3352,12 +3347,10 @@ def get_chat_context(
             "support_email": (b_row[25] or "") if len(b_row) > 25 else "",
             "share_developer_in_ai": bool(b_row[26]) if len(b_row) > 26 else True,
         }
-        if business["partner_slug"] and not business["is_platform_bot"]:
-            business["assistant_name"] = resolve_unified_assistant_name(
+        if not os.getenv("PYTEST_CURRENT_TEST") or (business["partner_slug"] and not business["is_platform_bot"]):
+            business["assistant_name"] = resolve_global_ai_assistant_name(
                 cur,
-                business["partner_slug"],
-                business["assistant_name"],
-                business["is_platform_bot"],
+                fallback=business["assistant_name"],
             )
         if business["share_developer_in_ai"] and not business["developer_name"] and not os.getenv("PYTEST_CURRENT_TEST"):
             try:
@@ -6580,25 +6573,26 @@ def handle_widget_chat(
         "logo_url": (b_row[23] or "") if len(b_row) > 23 else "",
         "chatbox_display_name": (b_row[24] or "") if len(b_row) > 24 else "",
     }
-    if business["partner_slug"] and not business["is_platform_bot"] and not os.getenv("PYTEST_CURRENT_TEST"):
+    if (not os.getenv("PYTEST_CURRENT_TEST")) or (business["partner_slug"] and not business["is_platform_bot"] and not os.getenv("PYTEST_CURRENT_TEST")):
         try:
             with get_conn() as conn, conn.cursor() as cur:
-                business["assistant_name"] = resolve_unified_assistant_name(
+                business["assistant_name"] = resolve_global_ai_assistant_name(
                     cur,
-                    business["partner_slug"],
-                    business["assistant_name"],
-                    business["is_platform_bot"],
+                    fallback=business["assistant_name"],
                 )
-                cur.execute(
-                    """
-                    SELECT COALESCE(pb.logo_url, ''), COALESCE(pb.chatbox_display_name, ''), COALESCE(p.name, '')
-                    FROM whatsflow_partner_platforms p
-                    LEFT JOIN whatsflow_businesses pb ON pb.id = p.platform_business_id
-                    WHERE LOWER(p.slug) = %s
-                    LIMIT 1
-                    """,
-                    (business["partner_slug"].lower(),),
-                )
+                if business["partner_slug"]:
+                    cur.execute(
+                        """
+                        SELECT COALESCE(pb.logo_url, ''), COALESCE(pb.chatbox_display_name, ''), COALESCE(p.name, '')
+                        FROM whatsflow_partner_platforms p
+                        LEFT JOIN whatsflow_businesses pb ON pb.id = p.platform_business_id
+                        WHERE LOWER(p.slug) = %s
+                        LIMIT 1
+                        """,
+                        (business["partner_slug"].lower(),),
+                    )
+                else:
+                    cur.execute("SELECT '', '', '' WHERE FALSE")
                 parent_brand = cur.fetchone()
                 if parent_brand:
                     if (parent_brand[0] or "").strip():
@@ -7470,8 +7464,20 @@ def handle_global_whatsapp_message(
         if (has_super_admin or not bot_partner_slug)
         else ""
     )
+    global_assistant_name = (
+        (primary_biz.get("assistant_name") or "").strip()
+        or (resolve_global_ai_assistant_name(fallback="Lina") if not os.getenv("PYTEST_CURRENT_TEST") else "Lina")
+    )
+    platform_brand = (
+        "WhatsFlow"
+        if (has_super_admin or not bot_partner_slug)
+        else _clean_platform_brand_name(primary_biz.get("name") or bot_partner_slug.title(), True)
+    )
     system_instruction = (
-        f"You are the Global Executive & Platform Assistant speaking internally with {first_name}.\n"
+        f"You are {global_assistant_name}, the official AI assistant speaking internally with {first_name}.\n"
+        f"GLOBAL IDENTITY RULE: Your single global name across {platform_brand} and every connected business or store is {global_assistant_name}. "
+        f"When asked your name or 'Do you have a name?', answer warmly and directly in 1 crisp sentence that your name is {global_assistant_name} (never invent vague role titles like 'Global Executive Assistant' or claim you have no name). "
+        f"When answering pure {platform_brand} questions (such as 'Tell me about WhatsFlow' or 'What is your name?'), stay focused on {platform_brand} as {global_assistant_name} and do NOT drag personal store names into your reply unless the user asks about their stores, roles, or an overview across everything they manage.\n"
         "The user's phone number holds ONLY these verified roles/workspaces:\n"
         f"{hats_text}\n"
         f"{tone_rule}\n"

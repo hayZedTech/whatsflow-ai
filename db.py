@@ -1038,6 +1038,19 @@ def _run_schema_ddl(conn) -> None:
                 ON CONFLICT (setting_key) DO NOTHING
                 """
             )
+        # One-time idempotent migration: unify all workspaces under Super Admin's single Global AI Name ('Lina')
+        cur.execute(
+            "SELECT 1 FROM whatsflow_admin_settings WHERE setting_key = 'unify_global_ai_name_lina_v1' LIMIT 1"
+        )
+        if not cur.fetchone():
+            cur.execute("UPDATE whatsflow_businesses SET assistant_name = 'Lina'")
+            cur.execute(
+                """
+                INSERT INTO whatsflow_admin_settings (setting_key, setting_value, updated_at)
+                VALUES ('unify_global_ai_name_lina_v1', '{"done": true, "assistant_name": "Lina"}'::jsonb, NOW())
+                ON CONFLICT (setting_key) DO NOTHING
+                """
+            )
         cur.execute(
             """
             CREATE TABLE IF NOT EXISTS whatsflow_store_links (

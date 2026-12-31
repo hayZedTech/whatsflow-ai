@@ -883,7 +883,6 @@ export default function WhatsFlowDashboard() {
   const [settingsPaymentMode, setSettingsPaymentMode] = useState<PaymentMode>("bank_transfer");
   const [settingsBankDetails, setSettingsBankDetails] = useState("");
   const [bankInputUnlocked, setBankInputUnlocked] = useState(false);
-  const [settingsAssistantName, setSettingsAssistantName] = useState("");
   const [settingsOwnerName, setSettingsOwnerName] = useState("");
   const [settingsBusinessSummary, setSettingsBusinessSummary] = useState("");
   const [settingsBizName, setSettingsBizName] = useState("");
@@ -2523,10 +2522,8 @@ export default function WhatsFlowDashboard() {
     setSettingsWhatsappDisplayNumber(biz.whatsapp_display_number || "");
     setSettingsPaymentMode(biz.payment_mode || "bank_transfer");
     setSettingsBankDetails(biz.bank_details || "");
-    setSettingsAssistantName(biz.assistant_name || "");
     setSettingsOwnerName(biz.owner_name || "");
     setSettingsBusinessSummary(biz.business_summary || "");
-    setSettingsAssistantName(biz.assistant_name || "Lina");
     setSettingsBizName(biz.name || "");
     setSettingsStoreCode(biz.store_code || "");
     const rawInd = (biz.industry || "retail").trim();
@@ -2731,7 +2728,6 @@ export default function WhatsFlowDashboard() {
           whatsapp_display_number: settingsWhatsappDisplayNumber.trim(),
           payment_mode: settingsPaymentMode,
           bank_details: settingsBankDetails.trim() || null,
-          assistant_name: settingsAssistantName.trim() || "Lina",
           owner_name: settingsOwnerName.trim(),
           business_summary: settingsBusinessSummary.trim() || null,
           escalation_stages: settingsEscalationStages.join(","),
@@ -3973,7 +3969,7 @@ export default function WhatsFlowDashboard() {
                     onClick={() => {
                       confirmAction({
                         title: "Open Business Owner Console?",
-                        message: "Switch from your store workspace to manage your Businesses, Unified AI Name, APIs & Store Owners?",
+                        message: "Switch from your store workspace to manage your Businesses, Chatbox Branding, APIs & Store Owners?",
                         confirmLabel: "Open Business Console",
                         variant: "emerald",
                         onConfirm: () => {
@@ -7483,7 +7479,7 @@ export default function WhatsFlowDashboard() {
                       </span>
                     </div>
                     <p className="text-[11px] text-emerald-900/80 dark:text-emerald-200/80">
-                      Unified AI Assistant: <strong>{activeBiz.assistant_name || "Lina"}</strong> (Managed by {partnerBrandName})
+                      Global AI Assistant: <strong>{activeBiz.assistant_name || "Lina"}</strong> (Managed platform-wide by WhatsFlow Super Admin)
                     </p>
                   </div>
                   {settingsStoreCode && (
@@ -7549,20 +7545,6 @@ export default function WhatsFlowDashboard() {
                     onChangeQuery={setSettingsIndustryQuery}
                   />
                 </div>
-
-                {!isPartnerStore && (
-                  <div>
-                    <label className="block text-xs font-semibold text-gray-700 dark:text-slate-100 mb-1">
-                      AI Assistant Name (Editable)
-                    </label>
-                    <input
-                      value={settingsAssistantName}
-                      onChange={(e) => setSettingsAssistantName(e.target.value)}
-                      placeholder="Lina"
-                      className="w-full bg-gray-50 dark:bg-slate-800 border border-gray-300 dark:border-slate-700 text-gray-900 dark:text-white placeholder-gray-400 dark:placeholder-slate-300 rounded-xl px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-emerald-500"
-                    />
-                  </div>
-                )}
 
                 {!isPartnerStore && (
                   <div>

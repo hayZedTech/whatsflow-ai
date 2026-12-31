@@ -1236,7 +1236,7 @@ export default function SuperAdminPage() {
     try {
       const payload = {
         name: botName.trim() || "WhatsFlow Platform AI",
-        assistant_name: botAssistant.trim() || "WhatsFlow AI",
+        assistant_name: botAssistant.trim() || "Lina",
         industry: "software_saas",
         ai_tone: platformBot.ai_tone || "formal",
         welcome_message:
@@ -3984,7 +3984,7 @@ export default function SuperAdminPage() {
                                   </span>
                                 </div>
                                 <div className="text-[11px] text-gray-500 mt-0.5">
-                                  {p.tenant_count} store(s) · AI: {p.unified_assistant_name || "Lina"}
+                                  {p.tenant_count} store(s) · Global AI: {platformBot?.assistant_name || p.unified_assistant_name || "Lina"}
                                 </div>
                               </td>
                               <td className="p-3.5">
@@ -4091,7 +4091,7 @@ export default function SuperAdminPage() {
         {activeTab === "platform" && platformBot && (
           <div className="space-y-4">
             <div className="rounded-2xl border border-indigo-200 dark:border-indigo-800/60 bg-indigo-50/70 dark:bg-indigo-950/30 p-3.5 text-xs text-indigo-950 dark:text-indigo-200 leading-relaxed">
-              <span className="font-extrabold">Super Admin Platform AI vs. Business AI:</span> Settings here control <strong>WhatsFlow Platform AI</strong> (general SaaS questions, developer help, and WhatsFlow&apos;s shared WhatsApp gateway). Registered businesses (under <em>Businesses</em>) manage their own AI name and store behavior independently, even while sharing WhatsFlow&apos;s WhatsApp Phone Number ID until they connect their own Meta number.
+              <span className="font-extrabold">Global AI Name &amp; Platform Settings:</span> Settings here control <strong>WhatsFlow Platform AI</strong> (general SaaS questions, developer help, WhatsFlow&apos;s shared WhatsApp gateway) and set the single <strong>Global AI Assistant Name</strong> shared across WhatsFlow, all registered Businesses, all Stores, WhatsApp, and every Chatbox widget. Businesses still configure their own Chatbox Display Name, tone, greetings, and store catalogs independently.
             </div>
           <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
             <form
@@ -4101,7 +4101,7 @@ export default function SuperAdminPage() {
               <div>
                 <h2 className="text-sm font-extrabold">WhatsFlow Platform General Assistant</h2>
                 <p className="text-xs text-gray-500 dark:text-slate-400">
-                  Answers general WhatsFlow platform, onboarding, developer assistance, and prospective SaaS client inquiries. Never overrides a registered business&apos;s own AI name or leaks private store data.
+                  Sets the single Global AI Name across the entire platform and answers WhatsFlow platform, onboarding, developer, and SaaS inquiries. Never leaks private store data.
                 </p>
               </div>
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
@@ -4115,11 +4115,11 @@ export default function SuperAdminPage() {
                   />
                 </div>
                 <div>
-                  <label className="block text-[11px] font-semibold mb-1">WhatsFlow AI Assistant Name</label>
+                  <label className="block text-[11px] font-semibold mb-1">Global AI Assistant Name (Platform-Wide)</label>
                   <input
                     value={botAssistant}
                     onChange={(e) => setBotAssistant(e.target.value)}
-                    placeholder="WhatsFlow AI"
+                    placeholder="Lina"
                     className="w-full bg-gray-50 dark:bg-slate-800 border border-gray-300 dark:border-slate-700 rounded-xl px-3 py-2 text-xs"
                   />
                 </div>
@@ -4269,7 +4269,7 @@ export default function SuperAdminPage() {
                     type="button"
                     onClick={() => {
                       setBotName("WhatsFlow Platform AI");
-                      setBotAssistant("WhatsFlow AI");
+                      setBotAssistant("Lina");
                       setBotWelcome(
                         "Hello! Welcome to WhatsFlow AI. Ask me how our WhatsApp & Web Chatbox AI works, how to set up your business or store, or how to get started."
                       );
@@ -5962,7 +5962,7 @@ export default function SuperAdminPage() {
                     </span>
                   </div>
                   <p className="text-[11px] text-gray-500 font-mono mt-1">
-                    Secret: {p.secret_preview} · {childStores.length} store(s) · AI: {p.unified_assistant_name || "Lina"} · Widget: {p.widget_enabled === false ? "Paused" : "Active"}
+                    Secret: {p.secret_preview} · {childStores.length} store(s) · Global AI: {platformBot?.assistant_name || p.unified_assistant_name || "Lina"} · Widget: {p.widget_enabled === false ? "Paused" : "Active"}
                   </p>
                   {p.api_base_url && (
                     <p className="text-[11px] text-gray-500 mt-0.5 truncate">

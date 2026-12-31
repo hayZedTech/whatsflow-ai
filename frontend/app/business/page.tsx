@@ -224,7 +224,6 @@ export default function BusinessOwnerPortalPage() {
 
   // Business config form
   const [cfgName, setCfgName] = useState("");
-  const [cfgAssistantName, setCfgAssistantName] = useState("Lina");
   const [cfgChatboxName, setCfgChatboxName] = useState("");
   const [uploadingLogo, setUploadingLogo] = useState(false);
   const [logoPreviewFailed, setLogoPreviewFailed] = useState(false);
@@ -284,7 +283,6 @@ export default function BusinessOwnerPortalPage() {
   const [showRegisterModal, setShowRegisterModal] = useState(false);
   const [newBizName, setNewBizName] = useState("");
   const [newBizSlug, setNewBizSlug] = useState("");
-  const [newBizAssistant, setNewBizAssistant] = useState("Lina");
   const [newBizApiBase, setNewBizApiBase] = useState("");
   const [newBizTenantsUrl, setNewBizTenantsUrl] = useState("");
   const [newBizWaNumber, setNewBizWaNumber] = useState("");
@@ -357,7 +355,6 @@ export default function BusinessOwnerPortalPage() {
   const populateConfigForm = useCallback((biz: BusinessPortalPlatform | null) => {
     if (!biz) return;
     setCfgName(biz.name || "");
-    setCfgAssistantName(biz.assistant_name || "Lina");
     setCfgChatboxName(biz.chatbox_display_name || "");
     setLogoPreviewFailed(false);
     setCfgTone(biz.ai_tone || "formal");
@@ -728,7 +725,6 @@ export default function BusinessOwnerPortalPage() {
         body: JSON.stringify({
           name: newBizName.trim(),
           slug: newBizSlug.trim() || undefined,
-          assistant_name: newBizAssistant.trim() || "Lina",
           api_base_url: newBizApiBase.trim() || undefined,
           tenants_sync_url: newBizTenantsUrl.trim() || undefined,
           whatsapp_number: newBizWaNumber.trim() || undefined,
@@ -740,7 +736,6 @@ export default function BusinessOwnerPortalPage() {
       setShowRegisterModal(false);
       setNewBizName("");
       setNewBizSlug("");
-      setNewBizAssistant("Lina");
       setNewBizApiBase("");
       setNewBizTenantsUrl("");
       setNewBizWaNumber("");
@@ -777,7 +772,6 @@ export default function BusinessOwnerPortalPage() {
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({
             name: cfgName.trim() || activeBiz.name,
-            assistant_name: cfgAssistantName.trim() || "Lina",
             chatbox_display_name: cfgChatboxName.trim(),
             ai_tone: cfgTone,
             welcome_message: cfgWelcome.trim(),
@@ -789,7 +783,7 @@ export default function BusinessOwnerPortalPage() {
       const data = await res.json();
       if (!res.ok) throw new Error(data.detail || "Failed saving Business profile.");
       setNotice(
-        `Saved ${data.name}. Unified AI Name "${cfgAssistantName.trim() || "Lina"}" & Chatbox Branding updated cleanly.`
+        `Saved ${data.name}. Chatbox Branding & Business Profile updated cleanly.`
       );
       await loadPortalData(activeBiz.slug);
     } catch (err) {
@@ -1623,7 +1617,7 @@ export default function BusinessOwnerPortalPage() {
                 )}
               </div>
               <p className="text-[11px] text-gray-500 dark:text-slate-400 truncate">
-                Manage your Businesses, Unified AI Name, APIs &amp; Store Owners
+                Manage your Businesses, Chatbox Branding, APIs &amp; Store Owners
               </p>
             </div>
           </div>
@@ -1852,7 +1846,7 @@ export default function BusinessOwnerPortalPage() {
           <div className="bg-white dark:bg-slate-900 rounded-3xl border border-gray-200 dark:border-slate-800 p-8 text-center space-y-4">
             <h2 className="text-lg font-extrabold">Register Your First Business on WhatsFlow</h2>
             <p className="text-xs text-gray-500 dark:text-slate-400 max-w-md mx-auto">
-              A Business represents your SaaS app, platform, or store network. Once registered and approved by Super Admin, you can connect your APIs, set one unified AI Name, and sync your store owners automatically.
+              A Business represents your SaaS app, platform, or store network. Once registered and approved by Super Admin, you can connect your APIs, customize your chatbox branding, and sync your store owners automatically.
             </p>
             <button
               type="button"
@@ -1873,9 +1867,9 @@ export default function BusinessOwnerPortalPage() {
                   sub: activeBiz.status === "active" ? "Approved & Active" : "Waiting Super Admin",
                 },
                 {
-                  step: "2. Unified AI Name",
-                  done: Boolean(activeBiz.assistant_name),
-                  sub: `Active: ${activeBiz.assistant_name || "Lina"}`,
+                  step: "2. Chatbox Branding",
+                  done: Boolean(activeBiz.chatbox_display_name || activeBiz.logo_url || activeBiz.welcome_message),
+                  sub: activeBiz.chatbox_display_name || activeBiz.effective_chatbox_display_name || activeBiz.name,
                 },
                 {
                   step: "3. Sync API Connected",
@@ -2616,10 +2610,10 @@ export default function BusinessOwnerPortalPage() {
                 >
                   <div>
                     <h2 className="text-sm font-extrabold">
-                      {activeBiz.name} Unified AI Identity, Brand Tone &amp; Greetings
+                      {activeBiz.name} Chatbox Identity, Brand Tone &amp; Greetings
                     </h2>
                     <p className="text-xs text-gray-500 dark:text-slate-400">
-                      Co-Owners can safely adjust the Unified AI Name, brand tone, welcome greeting, and escalation numbers without needing the Security Vault Passcode.
+                      Co-Owners can safely adjust Chatbox Display Name, brand tone, welcome greeting, and escalation numbers without needing the Security Vault Passcode. (Global AI Name &ldquo;{activeBiz.assistant_name || "Lina"}&rdquo; is managed platform-wide by Super Admin.)
                     </p>
                   </div>
 
@@ -2743,31 +2737,6 @@ export default function BusinessOwnerPortalPage() {
                         className="px-2.5 py-1 rounded-lg bg-slate-100 dark:bg-slate-800 hover:bg-sky-50 dark:hover:bg-sky-950/50 text-sky-700 dark:text-sky-300 border border-slate-200 dark:border-slate-700 text-[11px] font-bold cursor-pointer disabled:opacity-50"
                       >
                         <ButtonLoader busy={savingFieldKey === "chatbox_display_name"} busyText="Saving..." idleText="Save Display Name" />
-                      </button>
-                    </div>
-                    <div className="space-y-1.5">
-                      <label className="block text-[11px] font-bold">
-                        Unified AI Name (All Stores)
-                      </label>
-                      <input
-                        value={cfgAssistantName}
-                        onChange={(e) => setCfgAssistantName(e.target.value)}
-                        placeholder="Lina"
-                        className="w-full bg-emerald-50/70 dark:bg-emerald-950/30 border border-emerald-300 dark:border-emerald-500/40 rounded-xl px-3 py-2 text-xs font-bold"
-                      />
-                      <button
-                        type="button"
-                        disabled={savingConfig || savingFieldKey === "assistant_name"}
-                        onClick={() =>
-                          void handlePatchSingleField(
-                            "assistant_name",
-                            { assistant_name: cfgAssistantName.trim() || "Lina" },
-                            `Unified AI Name set to "${cfgAssistantName.trim() || "Lina"}".`
-                          )
-                        }
-                        className="px-2.5 py-1 rounded-lg bg-slate-100 dark:bg-slate-800 hover:bg-emerald-50 dark:hover:bg-emerald-950/50 text-emerald-700 dark:text-emerald-300 border border-slate-200 dark:border-slate-700 text-[11px] font-bold cursor-pointer disabled:opacity-50"
-                      >
-                        <ButtonLoader busy={savingFieldKey === "assistant_name"} busyText="Saving..." idleText="Save AI Name" />
                       </button>
                     </div>
                     <div className="space-y-1.5">
@@ -4222,25 +4191,14 @@ export default function BusinessOwnerPortalPage() {
                 className="w-full bg-gray-50 dark:bg-slate-800 border border-gray-300 dark:border-slate-700 rounded-xl px-3 py-2 text-xs"
               />
             </div>
-            <div className="grid grid-cols-2 gap-2.5">
-              <div>
-                <label className="block text-[11px] font-bold mb-1">Slug (Optional)</label>
-                <input
-                  value={newBizSlug}
-                  onChange={(e) => setNewBizSlug(e.target.value.toLowerCase().replace(/[^a-z0-9-]/g, ""))}
-                  placeholder="acme"
-                  className="w-full bg-gray-50 dark:bg-slate-800 border border-gray-300 dark:border-slate-700 rounded-xl px-3 py-2 text-xs font-mono"
-                />
-              </div>
-              <div>
-                <label className="block text-[11px] font-bold mb-1">Unified AI Name</label>
-                <input
-                  value={newBizAssistant}
-                  onChange={(e) => setNewBizAssistant(e.target.value)}
-                  placeholder="Lina"
-                  className="w-full bg-gray-50 dark:bg-slate-800 border border-gray-300 dark:border-slate-700 rounded-xl px-3 py-2 text-xs"
-                />
-              </div>
+            <div>
+              <label className="block text-[11px] font-bold mb-1">Slug (Optional)</label>
+              <input
+                value={newBizSlug}
+                onChange={(e) => setNewBizSlug(e.target.value.toLowerCase().replace(/[^a-z0-9-]/g, ""))}
+                placeholder="acme"
+                className="w-full bg-gray-50 dark:bg-slate-800 border border-gray-300 dark:border-slate-700 rounded-xl px-3 py-2 text-xs font-mono"
+              />
             </div>
             <div>
               <label className="block text-[11px] font-bold mb-1">Platform Base URL (Optional)</label>

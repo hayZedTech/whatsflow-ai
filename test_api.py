@@ -4256,7 +4256,7 @@ def test_business_owner_portal_unified_ai_name_and_store_lockdown():
         )
         assert create_biz_res.status_code == 200
         assert create_biz_res.json()["status"] == "pending_review"
-        assert create_biz_res.json()["assistant_name"] == "Nova"
+        assert create_biz_res.json()["assistant_name"] == "Lina"
 
         # 7. Super Admin approves pending Business
         mock_cur.fetchone.side_effect = [
@@ -7375,6 +7375,137 @@ def test_public_customer_onboarding_menu_and_unprompted_question_options():
     p2 = out_q["reply"].find("2. Ask about a Store or Product")
     p3 = out_q["reply"].find("3. Ask general questions about WhatsFlow")
     assert 0 <= p1 < p2 < p3
+
+
+def test_single_global_ai_name_lina_in_global_mode_and_super_admin_sync():
+    from unittest.mock import MagicMock
+    import api as api_mod
+    import auth
+    import sales_agent as sa
+
+    # 1. resolve_global_ai_assistant_name reads Super Admin's platform row and falls back cleanly
+    g_cur = MagicMock()
+    g_cur.fetchone.return_value = ("Lina",)
+    assert sa.resolve_global_ai_assistant_name(g_cur) == "Lina"
+    g_cur.fetchone.return_value = None
+    assert sa.resolve_global_ai_assistant_name(g_cur, fallback="Lina") == "Lina"
+
+    # 2. Global Mode injects WhatsFlow's saved global AI name (Lina) directly instead of a nameless title
+    captured_sys = []
+
+    class _FakeNameResp:
+        text = "My name is Lina, your WhatsFlow AI assistant!"
+
+    def _capture_name_gen(model=None, contents=None, config=None):
+        captured_sys.append(str(getattr(config, "system_instruction", "")))
+        return _FakeNameResp()
+
+    hats = [
+        {"business_id": 138, "name": "WhatsFlow Platform", "store_code": "SUPERADMIN", "role": "super_admin", "is_platform_bot": True, "is_super_admin": True, "first_name": "Azeez", "full_name": "Azeez Musa", "preferred_ai_tone": "friendly_lagos"},
+        {"business_id": 51, "name": "Hayzed Venture", "store_code": "HAYZEDVENTUR5938", "role": "owner", "is_platform_bot": False, "first_name": "Azeez", "full_name": "Azeez Musa", "branch_name": ""},
+    ]
+    with patch("sales_agent.get_chat_context", return_value=({"id": 138, "name": "WhatsFlow Platform AI", "assistant_name": "Lina", "is_platform_bot": True, "partner_slug": ""}, [], [])), \
+         patch("sales_agent.save_conversation_turn", return_value="2026-12-31T09:00:00Z"), \
+         patch("sales_agent.is_whatsapp_ai_teach_enabled", return_value=False), \
+         patch("sales_agent.format_ai_memory_rules_prompt", return_value=""), \
+         patch("sales_agent.client.models.generate_content", side_effect=_capture_name_gen):
+        res_name = sa.handle_global_whatsapp_message(138, "+2348072178062", "what's your name?", hats)
+
+    assert "Lina" in res_name["reply"]
+    assert captured_sys and "You are Lina, the official AI assistant" in captured_sys[0]
+    assert "Global Executive & Platform Assistant" not in captured_sys[0]
+    assert "do NOT drag personal store names into your reply" in captured_sys[0]
+
+    # 3. Super Admin saving Platform AI settings propagates global assistant_name across all rows
+    super_tok = auth.create_user_token(1, "admin@whatsflow.ai", "super_admin", "Azeez Musa")
+    executed_sql = []
+    updated_35 = (
+        138, "WhatsFlow Platform AI", "software_saas", "phone_id_1", "Welcome!",
+        "formal", "+2348072178062", "bank_transfer", None, None, "Lina",
+        "Platform summary", "serious_buyer", 0, "", "", None, "", None, None,
+        "Azeez Musa", "WHATSFLOW", "enterprise", True, "active", True, None,
+        50000, "+2349031610338", "x_api_key", "", "", None, "wf_plat1", "",
+    )
+
+    class _SyncCur:
+        def __init__(self):
+            self._sql = ""
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return False
+
+        def execute(self, sql, params=None):
+            s = str(sql)
+            self._sql = s
+            executed_sql.append((s, params))
+
+        def fetchone(self):
+            if "SELECT b.owner_user_id" in self._sql:
+                return (None, True, "active", True, "enterprise", False, "", "", False, "", "")
+            if "SELECT COALESCE(b.partner_slug" in self._sql:
+                return ("", "", {})
+            if "SET name = COALESCE" in self._sql:
+                return updated_35
+            return None
+
+        def fetchall(self):
+            return []
+
+    class _SyncConn:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return False
+
+        def cursor(self):
+            return _SyncCur()
+
+    with patch("auth.fetch_live_user_auth_state", return_value=None), \
+         patch("api.get_conn", return_value=_SyncConn()), \
+         patch("api.ensure_schema_updates"), \
+         patch("api.invalidate_store_catalog_cache"):
+        upd_res = client.patch(
+            "/api/v1/businesses/138/settings",
+            headers={"Authorization": f"Bearer {super_tok}"},
+            json={
+                "name": "WhatsFlow Platform AI",
+                "assistant_name": "Lina",
+                "industry": "software_saas",
+                "ai_tone": "formal",
+                "welcome_message": "Welcome!",
+                "owner_name": "Azeez Musa",
+            },
+        )
+    assert upd_res.status_code == 200
+    assert upd_res.json()["assistant_name"] == "Lina"
+    assert any(
+        "UPDATE whatsflow_businesses SET assistant_name = %s" in s and params == ("Lina", "Lina")
+        for s, params in executed_sql
+    )
+
+    # 4. Business Owner updating partner profile cannot override global assistant_name
+    owner_tok = auth.create_user_token(33, "boss@qidvent.com", "store_owner", "Quadri")
+    partner_execs = []
+    with patch("api.ensure_schema_updates"), patch("api.get_conn") as mock_pconn:
+        pcur = mock_pconn.return_value.__enter__.return_value.cursor.return_value.__enter__.return_value
+        pcur.execute.side_effect = lambda sql, params=None: partner_execs.append(str(sql))
+        pcur.fetchone.side_effect = [
+            (1, "qidvent", "Qidvent", "https://qidvent.com", "", "", "sec", 26, "", "active", 33, True, True, "", False),
+            (1, "qidvent", "Qidvent", "https://qidvent.com", "", "", 26, "", "active", True, ""),
+        ]
+        bp_res = client.patch(
+            "/api/v1/business-portal/businesses/qidvent",
+            headers={"Authorization": f"Bearer {owner_tok}"},
+            json={"assistant_name": "OtherName", "welcome_message": "Hello from Qidvent"},
+        )
+    assert bp_res.status_code == 200
+    assert not any("assistant_name = COALESCE" in s for s in partner_execs)
+    assert not any("UPDATE whatsflow_businesses SET assistant_name" in s for s in partner_execs)
+
 
 
 

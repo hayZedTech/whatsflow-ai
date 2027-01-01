@@ -1958,7 +1958,7 @@ _PUBLIC_IMAGE_LOCK = threading.Lock()
 def _compact_catalog_items_for_cache(items: list, source_api_url: str | None) -> list[dict]:
     """Compact product rows down to essential search, price, and photo fields (~100B each)."""
     compact: list[dict] = []
-    for row in (items or [])[:250]:
+    for row in (items or [])[:1500]:
         if not isinstance(row, dict):
             continue
         name = str(row.get("name") or row.get("product_name") or row.get("title") or "").strip()
@@ -2004,7 +2004,7 @@ def _persist_store_catalog_cache(business_id: int, items: list[dict]) -> None:
     if not business_id or os.getenv("PYTEST_CURRENT_TEST"):
         return
     try:
-        payload = json.dumps(items[:250], ensure_ascii=False)
+        payload = json.dumps(items[:1500], ensure_ascii=False)
         with get_conn() as conn, conn.cursor() as cur:
             cur.execute(
                 "UPDATE whatsflow_businesses SET cached_catalog_json = %s, cached_catalog_synced_at = NOW() WHERE id = %s",
@@ -2110,20 +2110,61 @@ def _fetch_cached_public_catalog_rows(
     res = fetch_live_business_data(
         clean_u,
         api_key,
-        {"table": table_name, "limit": 200},
+        {"table": table_name, "limit": 200, "offset": 0},
         auth_type=auth_type,
         auth_header=auth_header,
         table_name=table_name,
     )
-    if res.get("ok") and isinstance(res.get("items"), list) and use_cache:
-        compact_items = _compact_catalog_items_for_cache(res["items"], clean_u) or list(res["items"])
-        with _PUBLIC_CATALOG_LOCK:
-            if len(_PUBLIC_CATALOG_CACHE) >= 96:
-                oldest_k = min(_PUBLIC_CATALOG_CACHE.items(), key=lambda kv: kv[1][0])[0]
-                _PUBLIC_CATALOG_CACHE.pop(oldest_k, None)
-            _PUBLIC_CATALOG_CACHE[cache_key] = (now, {"ok": True, "configured": True, "items": compact_items})
-        if business_id:
-            _persist_store_catalog_cache(business_id, compact_items)
+    if res.get("ok") and isinstance(res.get("items"), list):
+        all_pages = list(res["items"])
+        api_total = res.get("total")
+        seen_sigs = {
+            (r.get("id") if isinstance(r, dict) and r.get("id") is not None else str(r.get("name") or r))
+            if isinstance(r, dict) else str(r)
+            for r in all_pages
+        }
+        cur_offset = len(all_pages)
+        while (
+            len(res["items"]) >= 200
+            and cur_offset < 1500
+            and (api_total is None or cur_offset < int(api_total))
+        ):
+            nxt = fetch_live_business_data(
+                clean_u,
+                api_key,
+                {"table": table_name, "limit": 200, "offset": cur_offset},
+                auth_type=auth_type,
+                auth_header=auth_header,
+                table_name=table_name,
+            )
+            nxt_items = nxt.get("items") if (nxt.get("ok") and isinstance(nxt.get("items"), list)) else []
+            if not nxt_items:
+                break
+            added = 0
+            for r in nxt_items:
+                sig = (
+                    (r.get("id") if isinstance(r, dict) and r.get("id") is not None else str(r.get("name") or r))
+                    if isinstance(r, dict) else str(r)
+                )
+                if sig not in seen_sigs:
+                    seen_sigs.add(sig)
+                    all_pages.append(r)
+                    added += 1
+            if added == 0 or len(nxt_items) < 200:
+                break
+            cur_offset += len(nxt_items)
+        res["items"] = all_pages
+        if api_total is not None:
+            res["known_total"] = max(len(all_pages), int(api_total))
+        if use_cache:
+            compact_items = _compact_catalog_items_for_cache(all_pages, clean_u) or list(all_pages)
+            with _PUBLIC_CATALOG_LOCK:
+                if len(_PUBLIC_CATALOG_CACHE) >= 96:
+                    oldest_k = min(_PUBLIC_CATALOG_CACHE.items(), key=lambda kv: kv[1][0])[0]
+                    _PUBLIC_CATALOG_CACHE.pop(oldest_k, None)
+                _PUBLIC_CATALOG_CACHE[cache_key] = (now, {"ok": True, "configured": True, "items": compact_items})
+            if business_id:
+                _persist_store_catalog_cache(business_id, compact_items)
     return res
 
 
@@ -2215,6 +2256,47 @@ def _summarize_product_price_range(rows: list) -> dict | None:
         "max_price": max(prices),
         "avg_price": round(sum(prices) / len(prices), 2),
     }
+
+
+def _catalog_scale_word(total_known: int, has_more: bool) -> str:
+    if total_known >= 1000:
+        return "thousands"
+    if total_known >= 100:
+        return "hundreds"
+    return "many more" if has_more else ""
+
+
+def _paginate_public_catalog_slice(
+    items: list,
+    *,
+    offset: int = 0,
+    page_size: int = 20,
+    max_page_size: int = 100,
+    known_total: int | None = None,
+) -> tuple[list, dict]:
+    """Slice public products into non-overlapping batches (max 100) without exposing exact inventory totals."""
+    safe_offset = max(0, int(offset or 0))
+    safe_limit = min(max(int(page_size or 20), 1), max_page_size)
+    total_known = max(len(items), int(known_total or 0))
+    sliced = list(items[safe_offset : safe_offset + safe_limit])
+    has_more = (safe_offset + len(sliced)) < total_known
+    next_offset = (safe_offset + len(sliced)) if has_more else None
+    scale_word = _catalog_scale_word(total_known, has_more)
+    meta: dict[str, object] = {
+        "returned_count": len(sliced),
+        "offset": safe_offset,
+        "has_more": has_more,
+        "next_offset": next_offset,
+        "catalog_scale": scale_word,
+    }
+    if has_more:
+        meta["browse_privacy_note"] = (
+            f"Showing {len(sliced)} item(s) from offset {safe_offset}; this store carries {scale_word} of products. "
+            "ALWAYS say 'Here are some of the products...' (NEVER say 'Here are the products' or 'complete list'). "
+            "NEVER reveal an exact total count of products — if asked for the exact total number of products, say politely that due to privacy policy the exact number of products cannot be shared and they can contact support (do NOT redirect to WhatsApp). "
+            f"If they ask 'all?' or for more items, call again with offset={next_offset} and page_size=100 (maximum 100 new items per turn, never repeating already-shown items)."
+        )
+    return sliced, meta
 
 
 def _extract_row_image_url(row: dict, source_api_url: str | None) -> str | None:
@@ -2935,8 +3017,13 @@ def _build_platform_store_tools(
             "branches": clean_branches,
         }
 
-    def search_public_store_products(store_name_or_code: str, query: str = "") -> dict:
-        """Check products, prices, or catalog availability for a publicly listed store only (never private sales or staff)."""
+    def search_public_store_products(
+        store_name_or_code: str,
+        query: str = "",
+        offset: int = 0,
+        page_size: int = 20,
+    ) -> dict:
+        """Browse or search products/prices for a publicly listed store cleanly in batches up to 100 (never private sales, staff, or exact store total counts)."""
         st = _lookup_public_partner_store(store_name_or_code, bot_partner_slug)
         if not st:
             matches = _search_public_partner_stores(store_name_or_code, bot_partner_slug, require_ai_active=True)
@@ -2990,6 +3077,7 @@ def _build_platform_store_tools(
         all_rows: list = []
         strict_hits: list = []
         live_items: list = []
+        known_total_rows: int | None = None
         api_error: str | None = None
         if prod_src:
             if not os.getenv("PYTEST_CURRENT_TEST"):
@@ -3004,15 +3092,16 @@ def _build_platform_store_tools(
                 if c_res.get("ok") and isinstance(c_res.get("items"), list):
                     all_rows = c_res["items"]
                     if is_browse:
-                        strict_hits = list(all_rows[:12])
-                        live_items = list(strict_hits)
+                        strict_hits = list(all_rows)
+                        live_items = list(all_rows)
+                        known_total_rows = int(c_res.get("known_total") or len(all_rows))
                     else:
                         strict_hits = _rank_catalog_rows_by_tokens(all_rows, q_tokens, require_all=True)
                         live_items = strict_hits or _rank_catalog_rows_by_tokens(all_rows, q_tokens, require_all=False)
                 elif not c_res.get("ok"):
                     api_error = c_res.get("error") or "Failed fetching live catalog API."
             else:
-                p_params = {"table": prod_src["name"], "limit": 50 if is_browse else 25}
+                p_params = {"table": prod_src["name"], "limit": 200 if is_browse else 25}
                 if not is_browse:
                     p_params["search"] = clean_q
                     p_params["q"] = clean_q
@@ -3029,6 +3118,8 @@ def _build_platform_store_tools(
                     if is_browse:
                         strict_hits = list(all_rows)
                         live_items = list(all_rows)
+                        if p_res.get("total") is not None:
+                            known_total_rows = max(len(all_rows), int(p_res["total"]))
                     else:
                         strict_hits = _rank_catalog_rows_by_tokens(all_rows, q_tokens, require_all=True)
                         fuzzy_rows = strict_hits or _rank_catalog_rows_by_tokens(all_rows, q_tokens, require_all=False)
@@ -3083,7 +3174,14 @@ def _build_platform_store_tools(
                     related_alternatives = _sanitize_public_catalog_items(live_items[:5])
                     live_items = []
 
-        sanitized_items = _sanitize_public_catalog_items(live_items[:12])
+        paged_items, page_meta = _paginate_public_catalog_slice(
+            live_items,
+            offset=offset,
+            page_size=page_size,
+            max_page_size=100,
+            known_total=known_total_rows if is_browse else None,
+        )
+        sanitized_items = _sanitize_public_catalog_items(paged_items)
         doc_hits = search_business_catalog(st["id"], clean_q or st["name"], top_k=3)
         if not prod_src and not doc_hits:
             note = "This store has not published its product catalog online yet."
@@ -3092,7 +3190,7 @@ def _build_platform_store_tools(
         elif visual_bytes is not None and not exact_product_found:
             note = "Uploaded product photo did not match any product in this store. State it is not available right now and never invent prices."
         elif sanitized_items or doc_hits or _is_positive_visual_match(single_vis_match):
-            note = ""
+            note = str(page_meta.get("browse_privacy_note") or "")
         elif is_browse:
             note = "This store has not listed any products online yet."
         else:
@@ -3106,6 +3204,11 @@ def _build_platform_store_tools(
             "live_api_configured": bool(prod_src),
             "live_api_error": api_error,
             "products": sanitized_items,
+            "returned_count": page_meta["returned_count"],
+            "offset": page_meta["offset"],
+            "has_more": page_meta["has_more"],
+            "next_offset": page_meta["next_offset"],
+            "catalog_scale": page_meta["catalog_scale"],
             "related_category_alternatives": related_alternatives,
             "catalog_notes": doc_hits,
             "visual_match": single_vis_match,
@@ -3567,9 +3670,20 @@ def fetch_live_business_data(
         if res.status_code != 200:
             return {"ok": False, "configured": True, "status_code": res.status_code, "items": [], "error": f"HTTP {res.status_code}"}
         data = res.json()
-        max_items = min(max(int(clean_params.get("limit") or 20), 1), 250)
+        max_items = min(max(int(clean_params.get("limit") or 20), 1), 1000)
         items = _extract_items_from_json(data, t_hint, max_items)
-        return {"ok": True, "configured": True, "items": items}
+        out: dict = {"ok": True, "configured": True, "items": items}
+        if isinstance(data, dict):
+            lm = {str(k).lower(): v for k, v in data.items()}
+            for tk in ("total", "total_count", "totalcount", "total_items", "totalitems"):
+                tv = lm.get(tk)
+                if tv is not None and not isinstance(tv, bool):
+                    try:
+                        out["total"] = int(tv)
+                        break
+                    except (TypeError, ValueError):
+                        pass
+        return out
     except Exception as exc:
         return {"ok": False, "configured": True, "items": [], "error": str(exc)}
 
@@ -5978,6 +6092,7 @@ def handle_whatsapp_message(
         branch_id: int | None = None,
         date: str = "",
         limit: int = 50,
+        offset: int = 0,
     ) -> dict:
         """Query any configured live database table API for this business (e.g. products, sales, branches, customers, deliveries)."""
         clean_table = (table_name or "").strip().lower()
@@ -6127,6 +6242,17 @@ def handle_whatsapp_message(
             ),
             date_filter=date or "",
         )
+        if not staff_member and clean_table in ("products", "inventory", "stock", "catalog") and sanitized_res.get("ok") and isinstance(sanitized_res.get("items"), list):
+            raw_tot_wa = sanitized_res.pop("total", None)
+            p_wa, m_wa = _paginate_public_catalog_slice(
+                sanitized_res["items"],
+                offset=offset,
+                page_size=min(max(int(limit or 20), 1), 100) if offset > 0 or limit != 50 else 20,
+                max_page_size=100,
+                known_total=raw_tot_wa,
+            )
+            sanitized_res["items"] = p_wa
+            sanitized_res.update(m_wa)
         if (
             not staff_member
             and clean_table in ("products", "inventory", "stock", "catalog")
@@ -6561,7 +6687,7 @@ def handle_whatsapp_message(
             "1b) When asked about a registered parent Business on WhatsFlow (e.g. 'Do you know Qidvent?' or 'All these stores are under who?'), ALWAYS call lookup_registered_business(...) when available, and clearly explain which Business owns/hosts those stores and what it offers. "
             "2) If asked what stores exist or how many stores are on the platform, call list_registered_partner_stores(). Share ONLY public_stores by their clean store names WITHOUT printing #STORECODE tags unless the user explicitly asks for store codes or needs one to switch/connect on WhatsApp, ask 'Which of our stores would you like to continue with or get information about?', and add privacy_note if has_additional_private_stores is true (never reveal exact total or hidden counts). "
             "3) Whenever the visitor mentions a partial, short, or first-word store name (e.g. 'Jimaro' or 'Hayzed' or 'AZ') WITHOUT a #CODE, call search_public_stores(store_query). If 1 store matches, answer directly for that store; if multiple stores match, narrow down to ONLY those matching names WITHOUT #STORECODE tags and ask cleanly (e.g. 'Do you mean Store A or Store B?'). NEVER ask to confirm when the user already gave a clear full store name or #CODE. "
-            "4) When a clear store name, full name, or #CODE is given (either in this message or in RECENT CONVERSATION) and they ask for branches or products, IMMEDIATELY call check_public_store_branches() or search_public_store_products() right now in this turn and answer with the result. NEVER reply with 'Let me check' without running the tool."
+            "4) When a clear store name, full name, or #CODE is given (either in this message or in RECENT CONVERSATION) and they ask for branches or products, IMMEDIATELY call check_public_store_branches() or search_public_store_products(store_name_or_code, query, offset=..., page_size=...) right now in this turn and answer with the result. When browsing products (`has_more: true`), ALWAYS say 'Here are some of the products...' (never 'complete list'), note there are `catalog_scale` (hundreds/thousands) more, and if they ask 'all?' or 'more' pass offset=next_offset and page_size=100 for up to 100 NEW items without repeating already-shown ones. NEVER reveal exact total product counts — if asked how many products exist in total, reply that due to privacy policy the exact number of products cannot be shared and they can contact support (do NOT tell them to chat on WhatsApp for this). NEVER reply with 'Let me check' without running the tool."
         )
     else:
         plan_features = _load_business_saas_features(business_id)
@@ -6586,6 +6712,7 @@ def handle_whatsapp_message(
         tail_rules = (
             f"- {missing_info_rule} "
             "Always check EXISTING CUSTOMER ORDERS before acting. "
+            "When browsing store products without naming a specific item (`has_more: true`), ALWAYS say 'Here are some of the products...' (never 'complete list'), note there are hundreds/thousands more, show up to 100 new non-overlapping items (`offset=next_offset`) if asked 'all?'/'more', and NEVER disclose an exact total product count (if asked for the total number of products, say due to privacy policy we cannot share the exact total and invite them to contact support). "
             f"{escalation_rule} "
             "BOOKINGS & APPOINTMENTS: When a customer wants to schedule a clinic visit, property inspection, or consultation, call check_available_slots(date_str) first and then book_appointment(customer_name, date_str, time_str, service_or_reason) once confirmed. "
             f"{order_rules_text}"
@@ -7307,8 +7434,8 @@ def handle_widget_chat(
             if clean_vis_mime_store in ("image/jfif", "image/pjpeg", "image/jpg"):
                 clean_vis_mime_store = "image/jpeg"
 
-            def lookup_live_table(table_name: str, search: str = "") -> dict:
-                """Query a configured live business table (e.g. products, appointments, listings, services)."""
+            def lookup_live_table(table_name: str, search: str = "", offset: int = 0, page_size: int = 20) -> dict:
+                """Query a configured live business table (e.g. products, appointments, listings, services) in non-overlapping batches up to 100."""
                 clean_t = (table_name or "").strip().lower()
                 matched = next((s for s in allowed_widget_sources if s["name"].lower() == clean_t), None)
                 if not matched:
@@ -7322,6 +7449,7 @@ def handle_widget_chat(
                 is_prod_table = clean_t in ("products", "inventory", "stock", "catalog")
                 all_w_pool: list = []
                 strict_w: list = []
+                known_total_w: int | None = None
                 if is_prod_table and not os.getenv("PYTEST_CURRENT_TEST"):
                     c_w = _fetch_cached_public_catalog_rows(
                         matched["url"],
@@ -7335,8 +7463,9 @@ def handle_widget_chat(
                     if raw_res.get("ok") and isinstance(raw_res.get("items"), list):
                         all_w_pool = raw_res["items"]
                         if s_browse or not s_tokens:
-                            strict_w = list(all_w_pool[:25])
+                            strict_w = list(all_w_pool)
                             raw_res["items"] = strict_w
+                            known_total_w = int(c_w.get("known_total") or len(all_w_pool))
                         else:
                             strict_w = _rank_catalog_rows_by_tokens(all_w_pool, s_tokens, require_all=True)
                             raw_res["items"] = strict_w or _rank_catalog_rows_by_tokens(all_w_pool, s_tokens, require_all=False)
@@ -7344,7 +7473,7 @@ def handle_widget_chat(
                     raw_res = fetch_live_business_data(
                         matched["url"],
                         business["live_api_key"],
-                        {"table": matched["name"], "search": clean_s, "q": clean_s, "limit": 30},
+                        {"table": matched["name"], "search": clean_s, "q": clean_s, "limit": 200 if s_browse else 30, "offset": max(0, int(offset or 0)) if caller_role == "owner" else 0},
                         auth_type=business["live_api_auth_type"],
                         auth_header=business["live_api_auth_header"],
                         table_name=matched["name"],
@@ -7353,6 +7482,8 @@ def handle_widget_chat(
                         direct_rows = raw_res["items"]
                         all_w_pool = direct_rows
                         strict_w = list(direct_rows)
+                        if s_browse and raw_res.get("total") is not None:
+                            known_total_w = max(len(direct_rows), int(raw_res["total"]))
                         if not s_browse and s_tokens and (not direct_rows or not _rank_catalog_rows_by_tokens(direct_rows, s_tokens, require_all=True)):
                             broad_w = fetch_live_business_data(
                                 matched["url"],
@@ -7404,6 +7535,18 @@ def handle_widget_chat(
                     is_staff=(caller_role == "owner"),
                     include_visual_image=bool(visual_bytes is not None and is_prod_table),
                 )
+                if is_prod_table and caller_role != "owner" and sanitized_w.get("ok") and isinstance(sanitized_w.get("items"), list):
+                    sanitized_w.pop("total", None)
+                    sanitized_w.pop("known_total", None)
+                    paged_w, meta_w = _paginate_public_catalog_slice(
+                        sanitized_w["items"],
+                        offset=offset,
+                        page_size=page_size,
+                        max_page_size=100,
+                        known_total=known_total_w if s_browse else None,
+                    )
+                    sanitized_w["items"] = paged_w
+                    sanitized_w.update(meta_w)
                 if store_vis_match is not None:
                     sanitized_w["visual_match"] = store_vis_match
                 if is_prod_table and visual_bytes is not None:
@@ -7460,7 +7603,7 @@ def handle_widget_chat(
             "1) If recent chat is NOT already about a specific product and the visitor asks what stores exist or 'How many stores do you have?' (or asks for 'all stores'), call list_registered_partner_stores(). Format the store names cleanly WITHOUT #STORECODE tags (never include # codes unless the visitor explicitly asks for a store code or how to connect on WhatsApp), state clearly these are the publicly listed stores, and if has_additional_private_stores is true, naturally add that there are also more stores on the platform that cannot be displayed due to store owners' privacy policy (never state exact total or hidden counts, and never name private stores). HOWEVER, if recent turns just discussed a specific product or uploaded item and the visitor says 'list the stores', 'which stores?', or 'where?', NEVER list all unrelated stores — call search_all_public_stores_products(query) with that product and list ONLY matched_stores! "
             "2) If the visitor asks generically about store branches WITHOUT naming a store ('Does a store have branches?'), call list_registered_partner_stores() first, mention 1 to 2 publicly listed store names cleanly WITHOUT store codes, and politely ask which store they want checked. HOWEVER, whenever the visitor asks whether ANY specific product or item is available/sold ('Do you sell hose?', 'How much is LED bulb?', 'average price for the products', or uploads a product image) WITHOUT naming a store yet, IMMEDIATELY call search_all_public_stores_products(query) in this same turn (using the product name identified in recent chat if this is a follow-up!) and answer directly! "
             "3) ONLY if the visitor asks about an unclear or partial store name (e.g. 'Do you know AZ store?') without giving the full store name, call search_public_stores(store_query). If 1 store matches, ask cleanly 'Do you mean <Store Name>?' and briefly state what they do (WITHOUT printing #CODE tags unless asked). If multiple stores match, list all of them cleanly by name WITHOUT #CODE tags. NEVER ask to confirm a store when the visitor already gave the full store name or #CODE! "
-            "4) Whenever a clear store name or #CODE is given (in this message OR in RECENT WIDGET CHAT) and the visitor asks for branches or products (or clarifies/follows up on their earlier store question), IMMEDIATELY call check_public_store_branches(store_name_or_code) or search_public_store_products(store_name_or_code, query) in this SAME turn and return the actual result right away. When they just ask to list or sample products without naming a specific item, pass query=\"\". CRITICAL: NEVER say 'Let me check...', 'One moment...', or 'Checking now...' without calling the tool and giving the final answer in this exact message. NEVER mention technical words like 'API', 'endpoint', 'database', 'store details', or 'sync' to customers. If a store has not published its products or locations yet (e.g. live_api_configured is false or products is empty), say warmly that they have not listed them online yet and suggest clicking 'Chat on WhatsApp'."
+            "4) Whenever a clear store name or #CODE is given (in this message OR in RECENT WIDGET CHAT) and the visitor asks for branches or products (or clarifies/follows up on their earlier store question), IMMEDIATELY call check_public_store_branches(store_name_or_code) or search_public_store_products(store_name_or_code, query, offset=..., page_size=...) in this SAME turn and return the actual result right away. When browsing without naming a specific item, pass query=\"\", offset=0, page_size=20. Whenever `has_more` is true, ALWAYS open with 'Here are some of the products...' (NEVER 'complete list' or 'Here are the products...'), note naturally that the store carries `catalog_scale` more (hundreds or thousands of products) and cannot fit everything in one chat, and offer to search for a specific item or show more. If they ask 'all?', 'is that all?', or 'more', NEVER repeat already-shown items: call search_public_store_products with offset=next_offset and page_size=100 to show up to 100 NEW items out of many others. PRODUCT COUNT PRIVACY RULE: NEVER disclose or guess an exact total number of products a store carries! If asked 'how many products do you have?' or for the total count, politely state that due to store privacy policy we cannot share the exact number of products and they can contact support (do NOT tell them to chat on WhatsApp for this). CRITICAL: NEVER say 'Let me check...', 'One moment...', or 'Checking now...' without calling the tool and giving the final answer in this exact message. NEVER mention technical words like 'API', 'endpoint', 'database', 'store details', or 'sync' to customers. If a store has not published its products or locations yet (e.g. live_api_configured is false or products is empty), say warmly that they have not listed them online yet and suggest clicking 'Chat on WhatsApp'."
             "5) MISSING INFORMATION RULE: Only when a specific detail is NOT available (such as a store's founding year, private history, or unlisted facts), NEVER say awkward phrases like 'in my store details', 'in my database', or 'in my profile'. Say naturally: 'I don't have that information at the moment, so you can click \\'Chat on WhatsApp\\' below to ask them directly.' "
             "STRICT PRIVACY: NEVER reveal hidden store names, private sales, revenue, customers, or staff records."
         )
@@ -7485,7 +7628,7 @@ def handle_widget_chat(
             "Never use awkward internal phrases like 'in my store details', 'in my profile', or 'in my database'. "
             "RECOMMENDATION & FOLLOW-UP RULE: After giving a helpful answer, proactively close with ONE brief, practical follow-up question tailored strictly to what they just asked (never assume an anonymous shopper owns a store or branches unless they said so, and never repeat your previous closing line). "
             "If anyone asks about stores using this platform, call list_registered_partner_stores() and share only public_stores (plus privacy_note if private stores exist), never disclosing exact total counts or hidden stores. "
-            "EXACT STORE NAMING & PRICING RULE: Always spell store names strictly and identically as returned by list_registered_partner_stores or search_public_stores (never alter spacing or spelling). When listing store products, list all products and STOP at the selling price (e.g. '* Item Name (2,500 NGN)'); NEVER display 'In Stock' or 'Out of Stock', even if asked which products are available. "
+            "EXACT STORE NAMING & PRICING RULE: Always spell store names strictly and identically as returned by list_registered_partner_stores or search_public_stores (never alter spacing or spelling). When browsing store products without a specific query, ALWAYS say 'Here are some of the products...' (NEVER say 'Here are the products' or 'complete list' when `has_more` is true) and STOP at the selling price (e.g. '* Item Name (2,500 NGN)'); NEVER display 'In Stock' or 'Out of Stock', even if asked which products are available. NEVER state or estimate the exact total count of products a store has — if asked how many products exist in total, reply strictly that due to privacy policy the exact number of products cannot be shared and invite them to contact support (WITHOUT suggesting Chat on WhatsApp). If they ask 'all?' or 'more' after browsing, pass offset=next_offset and page_size=100 to show up to 100 NEW items without repeating previously shown ones, and note there are hundreds/thousands more. "
             "If anyone mentions a partial store name, call search_public_stores(store_query) to confirm which public store they mean."
         )
     else:
@@ -7494,7 +7637,7 @@ def handle_widget_chat(
             f"Always represent the exact registered business name '{brand_name}' clearly (never replace it with generic labels like 'our store', 'Support', or unrelated software names). "
             f"When asked your name or who you work for, introduce yourself as {business['assistant_name']} from {brand_name}. "
             "Answer based strictly on BUSINESS PROFILE & OVERVIEW, KNOWLEDGE BASE, and live store tools if available. "
-            "CUSTOMER PRIVACY GUARDRAIL: Website visitors may ONLY see product names, selling prices, and branch names/addresses/hours. NEVER display 'In Stock' or 'Out of Stock' (always stop at the selling price, even if asked which products are available), and NEVER reveal cost prices, profit margins, exact stock counts, sales totals, or customer/staff directories."
+            "CUSTOMER PRIVACY GUARDRAIL: Website visitors may ONLY see product names, selling prices, and branch names/addresses/hours. NEVER display 'In Stock' or 'Out of Stock' (always stop at the selling price, even if asked which products are available), and NEVER reveal cost prices, profit margins, exact stock counts, exact total product counts, sales totals, or customer/staff directories. When browsing store items with `has_more=true`, always say 'Here are some of the products...' (never 'complete list'), if asked 'all?' or 'more' fetch up to 100 new non-overlapping items (`offset=next_offset, page_size=100`), and if asked for the exact total number of products reply that due to privacy policy we cannot share the exact total number of products and they can contact support (do NOT suggest Chat on WhatsApp)."
         )
     widget_active_focus = _resolve_active_conversation_focus(
         incoming_text,
@@ -7676,7 +7819,7 @@ def handle_widget_chat(
         "WEB WIDGET RULES: Give direct, natural, helpful answers in 1 to 4 short sentences or clean bullet points. "
         "Do NOT include store #CODE tags (like #JIMMAROF...) when listing or naming stores unless the visitor explicitly asks for the store code or needs it to switch on WhatsApp. "
         "Avoid robotic filler ('Great question!', 'Certainly!', 'Explore our features') and never use Markdown pipe tables, em-dashes, or en-dashes. "
-        "WHATSAPP CTA RULE: Do NOT append 'click Chat on WhatsApp' on normal replies where you already answered the user's question (such as describing a store, listing branches or products, sharing links/plans, or giving your name). ONLY mention clicking 'Chat on WhatsApp' below when you do not have the requested information, when a store has no products or branches published yet, or when the visitor asks to speak directly with a representative. "
+        "WHATSAPP CTA RULE: Do NOT append 'click Chat on WhatsApp' on normal replies where you already answered the user's question (such as describing a store, listing branches or products, sharing links/plans, or giving your name) OR on privacy policy refusals (such as refusing exact product counts or hidden store counts). ONLY mention clicking 'Chat on WhatsApp' below when you genuinely lack an unlisted answer, when a store has no products or branches published yet, or when the visitor asks to speak directly with a representative. "
         "CONTEXTUAL SUGGESTIONS RULE: At the very end of your reply, append ONE final line formatted exactly as `[SUGGESTIONS: Option 1 | Option 2 | Option 3]` with 2 to 3 short clickable follow-up questions/actions (under 42 characters each) strictly tailored to what the visitor JUST asked and what you just answered (never default back to tab prompts unless they just said hello). For example, if they asked about a specific store, make the suggestions about that store's branches, products, or contacting that store; if they asked about plans, make them about comparing plans, setup, or onboarding."
     )
     visual_note = ""

@@ -8840,6 +8840,113 @@ def test_product_word_boundary_scoped_store_followup_and_guest_pushback():
     assert "IMAGE FOLLOW-UP PRICING RULE" in (call.get("system_instruction") or "")
 
 
+def test_catalog_pagination_max_100_non_overlapping_and_no_exact_total_privacy():
+    """Verify public catalog browsing pages cleanly (max 100, non-overlapping), multi-page cache loads >200 items, and exact store totals are never leaked."""
+    import sales_agent as sa
+    from unittest.mock import MagicMock
+
+    # 1. Generate 250 unique catalog items (exceeding legacy 200 cap)
+    all_250 = [
+        {"id": i + 1, "name": f"Product Item {i + 1:03d}", "selling_price": 1000 + i}
+        for i in range(250)
+    ]
+
+    # 2. Paginate slice helper: initial 20, next batch up to 100 (even if asked for 500), never repeating and never leaking 250/703 total
+    assert sa._catalog_scale_word(1200, True) == "thousands"
+    assert sa._catalog_scale_word(703, True) == "hundreds"
+
+    store_703 = [{
+        "id": 39,
+        "name": "Jim Marof Automobile Hub",
+        "store_code": "JIMMAROF1",
+        "industry": "automotive",
+        "what_they_do": "Auto parts hub",
+        "live_api_key": "",
+        "live_api_auth_type": "x_api_key",
+        "live_api_auth_header": "",
+        "live_api_sources": [{"name": "products", "url": "https://qidvent.com/api/products", "public_read": True}],
+    }]
+
+    tools = sa._build_platform_store_tools("qidvent")
+    search_pub = next(t for t in tools if getattr(t, "__name__", "") == "search_public_store_products")
+
+    with patch("sales_agent._search_public_partner_stores", return_value=store_703), \
+         patch("sales_agent.fetch_live_business_data", return_value={"ok": True, "items": all_250, "total": 703}), \
+         patch("sales_agent.search_business_catalog", return_value=[]):
+        # First browse returns 20 items and conceals exact 703 total behind catalog_scale='hundreds'
+        page1 = search_pub("Jim Marof Automobile Hub", "")
+        # 'all?' / next batch caps strictly at 100 and skips first 20 items cleanly
+        page2 = search_pub("Jim Marof Automobile Hub", "", offset=20, page_size=500)
+        page3 = search_pub("Jim Marof Automobile Hub", "", offset=120, page_size=100)
+        page4 = search_pub("Jim Marof Automobile Hub", "", offset=220, page_size=100)
+
+    assert len(page1["products"]) == 20
+    assert page1["products"][0]["name"] == "Product Item 001"
+    assert page1["has_more"] is True and page1["next_offset"] == 20
+    assert page1["catalog_scale"] == "hundreds"
+    assert "703" not in json.dumps(page1) and "total" not in " ".join(page1.keys()).lower()
+
+    assert len(page2["products"]) == 100
+    assert page2["products"][0]["name"] == "Product Item 021"
+    assert page2["products"][-1]["name"] == "Product Item 120"
+    assert page2["next_offset"] == 120
+    assert set(p["name"] for p in page1["products"]).isdisjoint(p["name"] for p in page2["products"])
+
+    assert len(page3["products"]) == 100 and page3["products"][0]["name"] == "Product Item 121"
+    assert len(page4["products"]) == 30 and page4["has_more"] is True  # total=703 internally reported
+
+    # 3. Multi-page catalog loader fetches beyond 200 items across offset pages and stops on duplicates
+    def _paged_fetch(url, key, params=None, **kwargs):
+        off = int((params or {}).get("offset") or 0)
+        chunk = all_250[off : off + 200]
+        return {"ok": True, "configured": True, "items": chunk, "total": 250}
+
+    with patch("sales_agent.fetch_live_business_data", side_effect=_paged_fetch):
+        snap = sa._fetch_cached_public_catalog_rows("https://qidvent.com/api/products", "k", "products")
+    assert snap["ok"] is True and len(snap["items"]) == 250 and snap["known_total"] == 250
+
+    # Non-paginating partner returning duplicate items breaks cleanly after page 2 without infinite loop
+    dup_calls = []
+
+    def _dup_fetch(url, key, params=None, **kwargs):
+        dup_calls.append(params)
+        return {"ok": True, "configured": True, "items": all_250[:200]}
+
+    with patch("sales_agent.fetch_live_business_data", side_effect=_dup_fetch):
+        snap_dup = sa._fetch_cached_public_catalog_rows("https://qidvent.com/api/products", "k", "products")
+    assert len(dup_calls) == 2 and len(snap_dup["items"]) == 200
+
+    # 4. System prompt enforces 'some of the products', no exact count disclosure, and no WhatsApp CTA on privacy refusals
+    captured_sys: list[str] = []
+
+    def _cap_trace(models, contents, **kwargs):
+        captured_sys.append(kwargs.get("system_instruction") or "")
+        return MagicMock(text="Here are some of the products available at Jim Marof Automobile Hub.")
+
+    plat_row = (
+        26, "Qidvent Platform AI", "software_saas", "Welcome!", "friendly_lagos", "", "Lina", "Overview",
+        "", "", "", "", "Admin", True, "QIDVENT", "x_api_key", "", "", "", "qidvent",
+    )
+    with patch("sales_agent.get_conn") as mock_sa_conn, \
+         patch("sales_agent._load_platform_bot_policy", return_value={"allowed_perms": {"share_public_stores", "share_support_contact"}, "ai_tone": "friendly_lagos", "hidden_rules": []}), \
+         patch("sales_agent._resolve_active_conversation_focus", return_value=None), \
+         patch("sales_agent._load_partner_public_profile", return_value={}), \
+         patch("sales_agent.search_business_catalog", return_value=[]), \
+         patch("sales_agent._generate_with_retry_and_trace", side_effect=_cap_trace):
+        mock_sa_cur = mock_sa_conn.return_value.__enter__.return_value.cursor.return_value.__enter__.return_value
+        mock_sa_cur.fetchone.return_value = plat_row
+        mock_sa_cur.fetchall.return_value = []
+        sa.handle_widget_chat(26, "How many products does Jim Marof have?", [], caller_role="customer", explorer_mode=True)
+
+    sys_txt = captured_sys[0]
+    assert "Here are some of the products..." in sys_txt
+    assert "due to store privacy policy" in sys_txt.lower()
+    assert "contact support" in sys_txt.lower()
+    assert "do not tell them to chat on whatsapp" in sys_txt.lower()
+    assert "privacy policy refusals" in sys_txt.lower()
+
+
+
 
 
 

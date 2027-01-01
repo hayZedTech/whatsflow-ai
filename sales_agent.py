@@ -347,6 +347,20 @@ def _extract_and_build_widget_suggestions(
     can_stores = allowed_perms is None or "share_public_stores" in allowed_perms
     can_contact = has_whatsapp and (allowed_perms is None or "share_support_contact" in allowed_perms)
 
+    msg_l = (incoming_text or "").lower().strip()
+    is_pushback_guest = bool(
+        re.search(
+            r"\bdid i (?:ever )?(?:tell|say|mention|claim|ask)\b|\bnot a store(?:\s+owner)?\b|\bi (?:don'?t|do not|never said i)\s+(?:have|own)\s+a\s+store\b",
+            msg_l,
+        )
+    )
+    is_simple_closing = bool(
+        re.fullmatch(
+            r"(?i)\s*(ok(?:ay)?\s*)?(thanks?|thank\s+you|ty|alright|cool|noted|great|nice)[!.\s]*",
+            msg_l,
+        )
+    )
+
     def _filter_pills(items: list[str]) -> list[str]:
         out: list[str] = []
         seen: set[str] = set()
@@ -362,6 +376,10 @@ def _extract_and_build_widget_suggestions(
             if not can_stores and any(k in pl for k in ("store", "branch", "directory", "merchant")):
                 continue
             if not can_contact and "whatsapp" in pl:
+                continue
+            if (is_pushback_guest or (explorer_mode and is_simple_closing)) and any(
+                k in pl for k in ("sign in", "my store", "add branch", "software plan", "view plans", "register")
+            ):
                 continue
             if pl not in seen:
                 seen.add(pl)
@@ -384,7 +402,6 @@ def _extract_and_build_widget_suggestions(
     if len(parsed) >= 2:
         return clean_reply, parsed[:3]
 
-    msg_l = (incoming_text or "").lower().strip()
     is_greeting = bool(
         re.fullmatch(
             r"(?i)\s*(hi|hello|hey|good\s+(morning|afternoon|evening)|hola|greetings|yo|sup|howdy)[!.\s]*",
@@ -400,6 +417,9 @@ def _extract_and_build_widget_suggestions(
     )
 
     wa_pill = "Talk to Support on WhatsApp" if can_contact else "Ask another question"
+    if is_pushback_guest:
+        store_lbl = f"{brand_name.split()[0]} stores" if (brand_name or "").strip() else "public stores"
+        return clean_reply, _filter_pills(["Find another product", f"List {store_lbl}", wa_pill])
     if needs_escalation:
         if is_platform_bot and not any(k in msg_l for k in ("store", "branch", "product", "shop")):
             return clean_reply, _filter_pills([wa_pill, "View Plans & Pricing", "How do I register?", "Explore Key Features"])
@@ -415,6 +435,9 @@ def _extract_and_build_widget_suggestions(
             if explorer_mode and can_stores:
                 return clean_reply, _filter_pills([f"List {store_label}", "Check a store's branches", "Check store products", "Explore Key Features"])
             return clean_reply, _filter_pills(["View Plans & Pricing", "How do I register?", f"List {store_label}", "Explore Key Features"])
+
+        if is_simple_closing and explorer_mode and can_stores:
+            return clean_reply, _filter_pills(["Find another product", f"List {store_label}", wa_pill])
 
         if can_stores and mentions_stores and not (mentions_plans and not any(k in rep_l for k in ("store", "branch", "product"))):
             if any(k in msg_l for k in ("what stores", "list", "have stores", "stores are", "directory")):
@@ -2186,7 +2209,12 @@ def _summarize_product_price_range(rows: list) -> dict | None:
             continue
     if not prices:
         return None
-    return {"count": len(prices), "min_price": min(prices), "max_price": max(prices)}
+    return {
+        "count": len(prices),
+        "min_price": min(prices),
+        "max_price": max(prices),
+        "avg_price": round(sum(prices) / len(prices), 2),
+    }
 
 
 def _extract_row_image_url(row: dict, source_api_url: str | None) -> str | None:
@@ -2219,7 +2247,7 @@ def _variant_match_score(
     """Return relevance score for one query token's expanded variants against a catalog row."""
     best = 0
     for v in variants:
-        min_sub = 4 if v == tok else 5
+        min_sub = 6
         in_name = (v in name_words) or (len(v) >= min_sub and v in name_l)
         in_full = in_name or (v in full_words) or (len(v) >= min_sub and v in full_l)
         if not in_full:
@@ -2665,6 +2693,74 @@ def _build_conversation_focus_rule(focus: dict | None) -> tuple[str, str, bool]:
     return "", "", False
 
 
+_STORE_LIST_FOLLOWUP_RE = re.compile(
+    r"(?i)\b(?:list|show|name|which|what|give|tell|see)\b[^.?!\n]{0,40}\b(?:stores?|shops?|vendors?|merchants?)\b"
+    r"|^\s*(?:the\s+)?stores?\s*[?!.]*\s*$"
+    r"|^\s*(?:which\s+ones?|where\s+are\s+they|stores\s+that\s+(?:have|sell)\s+(?:it|them|those))\b"
+)
+_EXPLICIT_ALL_STORES_RE = re.compile(
+    r"(?i)\b(?:all\s+(?:the\s+|public\s+|registered\s+)?stores|every\s+store|how\s+many\s+stores|public\s+directory|"
+    r"stores?\s+(?:on|using|under|registered\s+on)\s+(?:qidvent|whatsflow|the\s+(?:platform|app)))\b"
+)
+_PRIOR_FULL_DIRECTORY_RE = re.compile(
+    r"(?i)\b(?:registered\s+(?:partner\s+)?stores\s+on\s+the\s+platform|publicly\s+listed\s+stores\s+on|more\s+stores\s+on\s+the\s+platform)\b"
+)
+_PRIOR_PRODUCT_TOPIC_RE = re.compile(
+    r"(?i)\b(?:product|item|bulb|bulbs|led|light|lights|price|pricing|ranging\s+from|ngn|\u20a6|naira|"
+    r"available\s+(?:across|for|at)|inventory|catalog|sell|selling|stock|model|spare\s+part)\b"
+)
+
+
+def _resolve_scoped_product_store_followup(
+    incoming_text: str,
+    history: list[dict],
+) -> tuple[bool, str]:
+    """Detect follow-up 'list the stores' immediately after a product/price exchange so full-directory dump is blocked."""
+    clean_q = (incoming_text or "").strip()
+    if not clean_q or not history:
+        return False, ""
+    if not _STORE_LIST_FOLLOWUP_RE.search(clean_q):
+        return False, ""
+    if _EXPLICIT_ALL_STORES_RE.search(clean_q):
+        return False, ""
+
+    recent = list(history[-5:])
+    last_asst = ""
+    for m in reversed(recent):
+        if (m.get("role") or "").lower() == "assistant":
+            last_asst = str(m.get("content") or "").strip()
+            break
+    # Allow explicit product correction right after an unwanted full dump too (e.g. 'the stores where you see those bulbs')
+    user_refers_product_in_followup = bool(
+        re.search(r"\b(where\s+you\s+see|that\s+(?:have|sell|stock)|with\s+(?:those|the)|for\s+(?:those|the))\b", clean_q.lower())
+        or _PRIOR_PRODUCT_TOPIC_RE.search(clean_q)
+    )
+    if _PRIOR_FULL_DIRECTORY_RE.search(last_asst) and not user_refers_product_in_followup:
+        return False, ""
+
+    product_snippets: list[str] = []
+    for m in reversed(recent):
+        txt = " ".join(str(m.get("content") or "").split()).strip()
+        if not txt:
+            continue
+        if _PRIOR_PRODUCT_TOPIC_RE.search(txt):
+            product_snippets.append(txt[:160])
+            if len(product_snippets) >= 2:
+                break
+    if not product_snippets:
+        return False, ""
+    return True, " | ".join(product_snippets)
+
+
+def _build_product_followup_banner(scoped_hint: str) -> str:
+    if not scoped_hint:
+        return ""
+    return (
+        f"ACTIVE PRODUCT FOLLOW-UP LOCK: The user is asking ONLY about stores that carry the product just discussed in recent chat ({scoped_hint}). "
+        "Call search_all_public_stores_products(...) and list ONLY matched_stores that actually have that product — NEVER dump unrelated stores or all platform stores!\n"
+    )
+
+
 def _build_platform_store_tools(
     bot_partner_slug: str,
     include_public_store_lookup: bool = True,
@@ -2672,6 +2768,7 @@ def _build_platform_store_tools(
     visual_bytes: bytes | None = None,
     visual_mime: str = "image/jpeg",
     include_store_codes: bool = False,
+    allow_full_store_dump: bool = True,
 ) -> list:
     """Shared directory, public knowledge hook, partial-name disambiguation, and public store tools."""
     partner_profile = _load_partner_public_profile(bot_partner_slug)
@@ -2703,7 +2800,7 @@ def _build_platform_store_tools(
             ),
         }
 
-    tools: list = [list_registered_partner_stores] if can_show_stores else []
+    tools: list = [list_registered_partner_stores] if (can_show_stores and allow_full_store_dump) else []
     if not bot_partner_slug and can_show_stores:
         def lookup_registered_business(business_name: str = "") -> dict:
             """Look up active registered parent Businesses on WhatsFlow, sharing ONLY details and stores allowed by each Business Owner's customer permissions."""
@@ -3054,10 +3151,10 @@ def _build_platform_store_tools(
             if prod_src:
                 p_res = _fetch_cached_public_catalog_rows(
                     prod_src["url"],
-                    st["live_api_key"],
+                    st.get("live_api_key") or "",
                     prod_src["name"],
-                    auth_type=st["live_api_auth_type"],
-                    auth_header=st["live_api_auth_header"],
+                    auth_type=st.get("live_api_auth_type") or "x_api_key",
+                    auth_header=st.get("live_api_auth_header") or "",
                     business_id=st["id"],
                 )
                 if p_res.get("ok") and isinstance(p_res.get("items"), list):
@@ -3090,6 +3187,8 @@ def _build_platform_store_tools(
             return {
                 "store_name": st["name"],
                 "store_code": f"#{st['store_code']}" if st["store_code"] else None,
+                "store_industry": st.get("industry") or "retail",
+                "store_summary": st.get("what_they_do") or "",
                 "products": sanitized,
                 "price_range": _summarize_product_price_range(sanitized),
                 "catalog_notes": doc_hits,
@@ -6363,6 +6462,8 @@ def handle_whatsapp_message(
     booking_tools = [check_available_slots, book_appointment, *mcp_tool_list, *visual_tools]
 
     platform_tools = []
+    wa_scoped_product, wa_scoped_hint = _resolve_scoped_product_store_followup(incoming_text, history)
+    wa_scoped_banner = _build_product_followup_banner(wa_scoped_hint if wa_scoped_product else "")
     is_super_admin_dev_staff = bool(
         staff_member and staff_member.get("role") in ("super_admin", "developer")
     )
@@ -6380,6 +6481,7 @@ def handle_whatsapp_message(
             visual_bytes=customer_img_bytes,
             visual_mime=customer_img_mime or "image/jpeg",
             include_store_codes=bool(_USER_ASKED_STORE_CODE_RE.search(incoming_text or "")),
+            allow_full_store_dump=not wa_scoped_product,
         )
         if is_platform_admin_staff:
             def get_platform_admin_overview(status_filter: str = "all") -> dict:
@@ -6659,6 +6761,7 @@ def handle_whatsapp_message(
         f"{orders_section}"
         f"RECENT CHAT HISTORY:\n{history_text}\n\n"
         f"{wa_focus_banner}"
+        f"{wa_scoped_banner}"
         f"{language_override}"
         f"{msg_header}:\n{incoming_text}"
     )
@@ -7173,6 +7276,8 @@ def handle_widget_chat(
 
     tools = []
     dev_escalation_alert: dict | None = None
+    widget_scoped_product, widget_scoped_hint = _resolve_scoped_product_store_followup(incoming_text, safe_history)
+    widget_scoped_banner = _build_product_followup_banner(widget_scoped_hint if widget_scoped_product else "")
     if business["is_platform_bot"]:
         bot_partner_slug = (business.get("partner_slug") or "").strip()
         clean_vis_m = ((media_mime or "image/jpeg").split(";")[0].strip().lower() or "image/jpeg")
@@ -7185,6 +7290,7 @@ def handle_widget_chat(
             visual_bytes=visual_bytes,
             visual_mime=clean_vis_m,
             include_store_codes=bool(_USER_ASKED_STORE_CODE_RE.search(incoming_text or "")),
+            allow_full_store_dump=not widget_scoped_product,
         )
     else:
         allowed_widget_sources = (
@@ -7351,8 +7457,8 @@ def handle_widget_chat(
             "Even though the visitor started on Store Finder, if they ask about platform plans, pricing, features, registration, onboarding, or hardware for "
             f"{brand_name}, STILL answer thoroughly using fetch_platform_public_knowledge(), BUSINESS PROFILE & OVERVIEW, and LIVE PUBLIC KNOWLEDGE HOOK! "
             "PLAN & FEATURE ACCURACY RULE: When asked whether any feature, add-on, or AI assistant is included in a plan tier, strictly verify BOTH its included features/flags AND its excluded `locked_features` from LIVE PUBLIC KNOWLEDGE HOOK / fetch_platform_public_knowledge(). NEVER guess or claim an entry/lower tier includes an AI assistant or gated module when omitted or listed under `locked_features`; state clearly No and which tier unlocks it. "
-            "1) If the visitor asks what stores exist or 'How many stores do you have?', ALWAYS call list_registered_partner_stores(). Format the store names cleanly WITHOUT #STORECODE tags (never include # codes unless the visitor explicitly asks for a store code or how to connect on WhatsApp), state clearly these are the publicly listed stores, and if has_additional_private_stores is true, naturally add that there are also more stores on the platform that cannot be displayed due to store owners' privacy policy (never state exact total or hidden counts, and never name private stores). "
-            "2) If the visitor asks generically about store branches WITHOUT naming a store ('Does a store have branches?'), call list_registered_partner_stores() first, mention 1 to 2 publicly listed store names cleanly WITHOUT store codes, and politely ask which store they want checked. HOWEVER, whenever the visitor asks whether ANY specific product or item is available/sold ('Do you sell hose?', 'How much is LED bulb?', or uploads a product image) WITHOUT naming a store yet, IMMEDIATELY call search_all_public_stores_products(query) in this same turn and answer directly! "
+            "1) If recent chat is NOT already about a specific product and the visitor asks what stores exist or 'How many stores do you have?' (or asks for 'all stores'), call list_registered_partner_stores(). Format the store names cleanly WITHOUT #STORECODE tags (never include # codes unless the visitor explicitly asks for a store code or how to connect on WhatsApp), state clearly these are the publicly listed stores, and if has_additional_private_stores is true, naturally add that there are also more stores on the platform that cannot be displayed due to store owners' privacy policy (never state exact total or hidden counts, and never name private stores). HOWEVER, if recent turns just discussed a specific product or uploaded item and the visitor says 'list the stores', 'which stores?', or 'where?', NEVER list all unrelated stores — call search_all_public_stores_products(query) with that product and list ONLY matched_stores! "
+            "2) If the visitor asks generically about store branches WITHOUT naming a store ('Does a store have branches?'), call list_registered_partner_stores() first, mention 1 to 2 publicly listed store names cleanly WITHOUT store codes, and politely ask which store they want checked. HOWEVER, whenever the visitor asks whether ANY specific product or item is available/sold ('Do you sell hose?', 'How much is LED bulb?', 'average price for the products', or uploads a product image) WITHOUT naming a store yet, IMMEDIATELY call search_all_public_stores_products(query) in this same turn (using the product name identified in recent chat if this is a follow-up!) and answer directly! "
             "3) ONLY if the visitor asks about an unclear or partial store name (e.g. 'Do you know AZ store?') without giving the full store name, call search_public_stores(store_query). If 1 store matches, ask cleanly 'Do you mean <Store Name>?' and briefly state what they do (WITHOUT printing #CODE tags unless asked). If multiple stores match, list all of them cleanly by name WITHOUT #CODE tags. NEVER ask to confirm a store when the visitor already gave the full store name or #CODE! "
             "4) Whenever a clear store name or #CODE is given (in this message OR in RECENT WIDGET CHAT) and the visitor asks for branches or products (or clarifies/follows up on their earlier store question), IMMEDIATELY call check_public_store_branches(store_name_or_code) or search_public_store_products(store_name_or_code, query) in this SAME turn and return the actual result right away. When they just ask to list or sample products without naming a specific item, pass query=\"\". CRITICAL: NEVER say 'Let me check...', 'One moment...', or 'Checking now...' without calling the tool and giving the final answer in this exact message. NEVER mention technical words like 'API', 'endpoint', 'database', 'store details', or 'sync' to customers. If a store has not published its products or locations yet (e.g. live_api_configured is false or products is empty), say warmly that they have not listed them online yet and suggest clicking 'Chat on WhatsApp'."
             "5) MISSING INFORMATION RULE: Only when a specific detail is NOT available (such as a store's founding year, private history, or unlisted facts), NEVER say awkward phrases like 'in my store details', 'in my database', or 'in my profile'. Say naturally: 'I don't have that information at the moment, so you can click \\'Chat on WhatsApp\\' below to ask them directly.' "
@@ -7377,7 +7483,7 @@ def handle_widget_chat(
             "Whenever Official Website / Portal URL or specific signup/pricing/download URLs appear in your context, share the exact full https:// link cleanly when visitors ask for a link, plan page, or how to start. "
             "Never invent unconfigured prices or private facts; only when specific details are genuinely missing from your profile, live hook, and knowledge base, say naturally that you don't have that information at the moment and invite them to click 'Chat on WhatsApp' below to reach the team. "
             "Never use awkward internal phrases like 'in my store details', 'in my profile', or 'in my database'. "
-            "RECOMMENDATION & FOLLOW-UP RULE: After giving a helpful answer, proactively close with ONE brief, practical follow-up question or tailored recommendation based on what they asked (for example, asking how many branches or staff they run so you can recommend the best plan tier, or offering to check products/branches of a store they asked about), without repeating your previous closing line. "
+            "RECOMMENDATION & FOLLOW-UP RULE: After giving a helpful answer, proactively close with ONE brief, practical follow-up question tailored strictly to what they just asked (never assume an anonymous shopper owns a store or branches unless they said so, and never repeat your previous closing line). "
             "If anyone asks about stores using this platform, call list_registered_partner_stores() and share only public_stores (plus privacy_note if private stores exist), never disclosing exact total counts or hidden stores. "
             "EXACT STORE NAMING & PRICING RULE: Always spell store names strictly and identically as returned by list_registered_partner_stores or search_public_stores (never alter spacing or spelling). When listing store products, list all products and STOP at the selling price (e.g. '* Item Name (2,500 NGN)'); NEVER display 'In Stock' or 'Out of Stock', even if asked which products are available. "
             "If anyone mentions a partial store name, call search_public_stores(store_query) to confirm which public store they mean."
@@ -7539,7 +7645,20 @@ def handle_widget_chat(
         "5) Only for PRODUCT searches where `found` / `exact_product_found` is false or `visual_verification_status` is 'not_matched' / 'unverified_no_exact_or_visual_match', say politely: 'Sorry, this product is not available at the moment. Please check back later or let us know if you would like a similar option.' "
         "6) Make sure any follow-up `[SUGGESTIONS: ...]` pill uses concise, concrete words relevant to what the visitor asked.\n"
         if visual_bytes is not None
-        else "NATURAL AVAILABILITY RULE: Never use stiff phrases like 'Based on our partner store catalogs', 'registered partner stores', or 'our registered stores'. Quote ONLY exact prices returned by tools. When summarizing multiple matching varieties/sizes of a product, share that varieties are available with their exact price range first, and share full item details/store names when the visitor asks for specifics. Ensure any `[SUGGESTIONS: ...]` pill uses concrete searchable product words.\n"
+        else (
+            "NATURAL AVAILABILITY & IMAGE FOLLOW-UP RULE: Never use stiff phrases like 'Based on our partner store catalogs', 'registered partner stores', or 'our registered stores'. "
+            "Quote ONLY exact prices (`min_price`, `max_price`, and `avg_price` when average price is requested) returned by tools. "
+            "IMAGE FOLLOW-UP PRICING RULE: If recent turns analyzed a product photo (e.g. 'Smartvolt 12W LED bulb') and the visitor now asks 'average price for the product', 'how much is it', or 'list the stores', extract that product name from RECENT WIDGET CHAT and IMMEDIATELY call `search_all_public_stores_products(query)` (or `lookup_live_table` in single-store mode) instead of saying 'I cannot see pricing in the image you shared'! "
+            "CATEGORY CLARITY RULE: Inspect `store_industry` and returned item names carefully — if the visitor asked about a household item (like a household Smartvolt 12W LED bulb) and the only stores matched are in a different niche (like automotive headlight bulbs at an auto hub), state clearly that no listed store currently carries that exact household Smartvolt 12W LED bulb before mentioning separate automotive bulb options. "
+            "When summarizing multiple matching varieties/sizes of a product, share that varieties are available with their exact price range first, and list ONLY the matching store(s) and items when asked. Ensure any `[SUGGESTIONS: ...]` pill uses concrete searchable product words.\n"
+        )
+    )
+    guest_identity_rule = (
+        "GUEST VISITOR IDENTITY & NO FALSE CONFIRMATION RULE: Treat unauthenticated website visitors strictly as guests/shoppers unless they explicitly say they own or manage a business/store. "
+        "NEVER tell a shopper or closing message things like 'managing your store branches', 'your store', or push 'Sign in to my store' links when they are shopping for products or saying 'ok thanks'. "
+        "If a visitor challenges an assumption or asks a rhetorical question (such as 'Did I tell you that I have a store with you?', 'When did I say that?', or 'Did I ask for all stores?'), NEVER reply 'Yes' or push merchant login/onboarding links! Honestly acknowledge the correction ('No, you didn\\'t, my apologies for assuming that!') and ask how you can help them as a visitor or shopper.\n"
+        if caller_role != "owner"
+        else ""
     )
 
     privacy_deflection = _build_privacy_deflection_rule(plat_hidden_rules)
@@ -7549,6 +7668,7 @@ def handle_widget_chat(
         f"{PLAIN_ENGLISH_NON_DEV_RULE}\n"
         f"{privacy_deflection + chr(10) if privacy_deflection else ''}"
         f"{dev_contact_rule}"
+        f"{guest_identity_rule}"
         f"{visual_rule_widget}"
         f"TONE: {tone_style}\n"
         "KNOWLEDGE PRIORITY RULE: Whenever LIVE PUBLIC KNOWLEDGE HOOK is present, it is the single source of truth and strictly overrides any conflicting prices, plans, contacts, or links from older uploaded PDFs or summaries.\n"
@@ -7603,6 +7723,7 @@ def handle_widget_chat(
         f"KNOWLEDGE BASE & FAQ MATCHES:\n{catalog_text}\n\n"
         f"RECENT WIDGET CHAT:\n{history_text}\n\n"
         f"{widget_focus_banner}"
+        f"{widget_scoped_banner}"
         f"{visual_note}"
         f"USER QUESTION:\n{incoming_text[:600]}"
     )
@@ -7821,8 +7942,16 @@ def handle_global_whatsapp_message(
         return {"ok": True, "escalated": True}
 
     global_tools = [list_my_managed_stores, query_my_managed_store, report_security_escalation]
+    global_scoped_product, global_scoped_hint = _resolve_scoped_product_store_followup(incoming_text, history)
+    global_scoped_banner = _build_product_followup_banner(global_scoped_hint if global_scoped_product else "")
     if platform_hats:
-        global_tools.extend(_build_platform_store_tools(bot_partner_slug, include_public_store_lookup=True))
+        global_tools.extend(
+            _build_platform_store_tools(
+                bot_partner_slug,
+                include_public_store_lookup=True,
+                allow_full_store_dump=not global_scoped_product,
+            )
+        )
     if has_super_admin and not bot_partner_slug:
         def list_registered_businesses(status_filter: str = "all") -> dict:
             """List ONLY parent Businesses registered on WhatsFlow (e.g. client SaaS/partner companies), NEVER individual merchant stores or the user's personal stores."""
@@ -8002,6 +8131,7 @@ def handle_global_whatsapp_message(
         f"{global_platform_truth_block}"
         f"{global_learned_memory_block}"
         f"RECENT CHAT HISTORY:\n{history_text}\n\n"
+        f"{global_scoped_banner}"
         f"LATEST MESSAGE:\n{incoming_text}"
     )
     gen_contents: object = prompt

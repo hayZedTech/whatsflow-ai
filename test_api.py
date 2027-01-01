@@ -5407,7 +5407,7 @@ def test_widget_jfif_webp_upload_cross_store_search_and_ui_controls():
     assert out["matched_stores"][0]["store_name"] == "Jim Marof Automobile Hub"
     assert out["matched_stores"][0]["products"][0]["name"] == "04 Bulb"
     assert out["variety_count"] == 2
-    assert out["price_range"] == {"count": 2, "min_price": 4500.0, "max_price": 9100.0}
+    assert out["price_range"] == {"count": 2, "min_price": 4500.0, "max_price": 9100.0, "avg_price": 6800.0}
     assert out["visual_match"]["matched_product_name"] == "04 Bulb @ Jim Marof Automobile Hub (9100 NGN)"
 
     wjs = client.get("/embed/widget.js")
@@ -5591,7 +5591,7 @@ def test_visual_mismatch_gating_and_lighting_category_search():
         lighting_out = text_search("View lighting options")
     assert lighting_out["found"] is True
     assert lighting_out["variety_count"] == 3
-    assert lighting_out["price_range"] == {"count": 3, "min_price": 2200.0, "max_price": 9100.0}
+    assert lighting_out["price_range"] == {"count": 3, "min_price": 2200.0, "max_price": 9100.0, "avg_price": 5000.0}
 
     # 4) _visual_compare_product_candidates keeps store/SKU names out of Gemini vision prompt and supports exact byte hash fast-path
     captured_vis_prompts: list[str] = []
@@ -8739,6 +8739,106 @@ def test_ai_observability_traces_admin_endpoints_and_sse_streaming():
     assert "idx_wf_catalog_fts" in db_src and "whatsflow_ai_traces" in db_src
     import evals
     assert set(evals.EVAL_CASES.keys()) >= {"greeting_and_links", "branches_tool_usage", "rbac_refusal", "multimodal_analysis"}
+
+
+def test_product_word_boundary_scoped_store_followup_and_guest_pushback():
+    """Verify short tokens skip substring noise ('Bulberry'), avg_price works, 'list the stores' stays product-scoped, and guest pushback blocks onboarding bias."""
+    import sales_agent as sa
+    from unittest.mock import MagicMock
+
+    # 1. Word-boundary search: 'bulb' must NOT match 'Bulberry Sticker'
+    catalog_rows = [
+        {"id": 1, "name": "04 Bulb", "selling_price": 9100},
+        {"id": 2, "name": "C6 Bulb H11", "selling_price": 4500},
+        {"id": 3, "name": "Bulberry Sticker", "selling_price": 6100},
+    ]
+    bulb_hits = sa._rank_catalog_rows_by_tokens(catalog_rows, ["bulb"], require_all=True)
+    assert [r["name"] for r in bulb_hits] == ["04 Bulb", "C6 Bulb H11"]
+
+    # 2. Price summary computes min, max, and average accurately
+    summary = sa._summarize_product_price_range(bulb_hits)
+    assert summary == {"count": 2, "min_price": 4500.0, "max_price": 9100.0, "avg_price": 6800.0}
+
+    # 3. Scoped 'list the stores' detection vs explicit 'list all stores'
+    bulb_history = [
+        {"role": "user", "content": "average price for the bulb"},
+        {"role": "assistant", "content": "Various bulb types are available across stores with prices ranging from 4,500 NGN to 9,100 NGN."},
+    ]
+    is_scoped, scoped_hint = sa._resolve_scoped_product_store_followup("list the stores", bulb_history)
+    assert is_scoped is True and "bulb" in scoped_hint.lower()
+
+    is_explicit_all, _ = sa._resolve_scoped_product_store_followup("list all stores on Qidvent", bulb_history)
+    assert is_explicit_all is False
+
+    # 4. When scoped, _build_platform_store_tools omits full-directory list_registered_partner_stores tool
+    scoped_tools = sa._build_platform_store_tools("qidvent", allow_full_store_dump=False)
+    scoped_names = {getattr(t, "__name__", "") for t in scoped_tools}
+    assert "list_registered_partner_stores" not in scoped_names
+    assert "search_all_public_stores_products" in scoped_names
+
+    # 5. Cross-store search attaches store_industry & avg_price while skipping 'Bulberry Sticker'
+    search_fn = next(t for t in scoped_tools if getattr(t, "__name__", "") == "search_all_public_stores_products")
+    store_stub = [{
+        "id": 39,
+        "name": "Jim Marof Automobile Hub",
+        "store_code": "JIMMAROF1",
+        "industry": "automotive",
+        "what_they_do": "Auto parts and car lighting store",
+        "live_api_key": "",
+        "live_api_auth_type": "x_api_key",
+        "live_api_auth_header": "",
+        "live_api_sources": [{"name": "products", "url": "https://qidvent.com/api/products", "public_read": True}],
+    }]
+    with patch("sales_agent._search_public_partner_stores", return_value=store_stub), \
+         patch("sales_agent.fetch_live_business_data", return_value={"ok": True, "items": catalog_rows}), \
+         patch("sales_agent.search_business_catalog", return_value=[]):
+        out = search_fn("bulb")
+    assert out["found"] is True
+    assert out["price_range"]["avg_price"] == 6800.0
+    assert out["matched_stores"][0]["store_industry"] == "automotive"
+    assert [p["name"] for p in out["matched_stores"][0]["products"]] == ["04 Bulb", "C6 Bulb H11"]
+
+    # 6. Guest pushback and Store Finder closings filter out false owner/login pills
+    _, push_sugs = sa._extract_and_build_widget_suggestions(
+        "Did I tell you that I have a store with you?",
+        "No, you didn't, my apologies for assuming that!\n[SUGGESTIONS: Sign in to my store | How to add branches | View software plans]",
+        explorer_mode=True,
+        is_platform_bot=True,
+        brand_name="Qidvent",
+    )
+    assert all("sign in" not in p.lower() and "branch" not in p.lower() and "plan" not in p.lower() for p in push_sugs)
+
+    # 7. End-to-end handle_widget_chat enforces scoped tool lock, image follow-up rule, and guest pushback rule
+    captured_calls: list[dict] = []
+
+    def _fake_trace(models, contents, **kwargs):
+        captured_calls.append({"contents": contents, **kwargs})
+        return MagicMock(text="Jim Marof Automobile Hub carries those bulbs.")
+
+    plat_row = (
+        26, "Qidvent Platform AI", "software_saas", "Welcome!", "friendly_lagos", "", "Lina", "Overview",
+        "", "", "", "", "Admin", True, "QIDVENT", "x_api_key", "", "", "", "qidvent",
+    )
+    with patch("sales_agent.get_conn") as mock_sa_conn, \
+         patch("sales_agent._load_platform_bot_policy", return_value={"allowed_perms": {"share_public_stores", "share_support_contact"}, "ai_tone": "friendly_lagos", "hidden_rules": []}), \
+         patch("sales_agent._resolve_active_conversation_focus", return_value=None), \
+         patch("sales_agent._load_partner_public_profile", return_value={}), \
+         patch("sales_agent.search_business_catalog", return_value=[]), \
+         patch("sales_agent._generate_with_retry_and_trace", side_effect=_fake_trace):
+        mock_sa_cur = mock_sa_conn.return_value.__enter__.return_value.cursor.return_value.__enter__.return_value
+        mock_sa_cur.fetchone.return_value = plat_row
+        mock_sa_cur.fetchall.return_value = []
+        sa.handle_widget_chat(26, "list the stores", bulb_history, caller_role="customer", explorer_mode=True)
+
+    assert len(captured_calls) == 1
+    call = captured_calls[0]
+    tool_names = {getattr(t, "__name__", "") for t in (call.get("tools") or [])}
+    assert "list_registered_partner_stores" not in tool_names
+    assert "search_all_public_stores_products" in tool_names
+    assert "ACTIVE PRODUCT FOLLOW-UP LOCK" in str(call["contents"])
+    assert "GUEST VISITOR IDENTITY & NO FALSE CONFIRMATION RULE" in (call.get("system_instruction") or "")
+    assert "IMAGE FOLLOW-UP PRICING RULE" in (call.get("system_instruction") or "")
+
 
 
 

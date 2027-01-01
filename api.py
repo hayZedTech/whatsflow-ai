@@ -5260,7 +5260,6 @@ def serve_universal_widget_script(request: Request) -> Response:
             })(rawUrl);
           }
           d.appendChild(a);
-          d.appendChild(makeCopyBtn(fullUrl, isUser, 'Copy'));
           if (trail) d.appendChild(document.createTextNode(trail));
           last = rx.lastIndex;
         }

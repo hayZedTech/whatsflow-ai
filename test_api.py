@@ -8619,7 +8619,8 @@ def test_unified_widget_portal_branding_media_and_wa_handoff():
     assert s2 == "To change roles and permissions, open `/roles-permissions`."
     s3 = sa._strip_redundant_copilot_greeting("Hello Jimoh! How can I help you today?", "hello")
     assert s3.startswith("Hello Jimoh!")
-    assert "makeCopyBtn(fullUrl, isUser, 'Copy')" in js
+    assert "makeCopyBtn(fullUrl, isUser, 'Copy')" not in js
+    assert "makeCopyBtn(raw, false, 'Copy reply')" in js
     assert "window.location.origin" in js
 
     # 5. Partner Copilot query tool and system rules explicitly advertise live branches & low_stock queries

@@ -1,6 +1,12 @@
 "use client";
 
-import React, { useEffect, useRef, useState } from "react";
+import React, { useCallback, useEffect, useRef, useState } from "react";
+import { createPortal } from "react-dom";
+import {
+  ViewportDropdownPosition,
+  computeViewportDropdownPosition,
+  viewportDropdownStyle,
+} from "../lib/dropdownPosition";
 
 interface UserProfileMenuProps {
   fullName?: string | null;
@@ -50,8 +56,21 @@ export default function UserProfileMenu({
   onSignOut,
 }: UserProfileMenuProps) {
   const [open, setOpen] = useState(false);
+  const [menuPos, setMenuPos] = useState<ViewportDropdownPosition | null>(null);
   const [avatarFailed, setAvatarFailed] = useState(false);
-  const menuRef = useRef<HTMLDivElement>(null);
+  const triggerRef = useRef<HTMLButtonElement>(null);
+  const dropdownRef = useRef<HTMLDivElement>(null);
+
+  const updateMenuPosition = useCallback(() => {
+    if (!triggerRef.current) return;
+    setMenuPos(
+      computeViewportDropdownPosition(triggerRef.current.getBoundingClientRect(), {
+        preferredWidth: 256,
+        estimatedHeight: 340,
+        gap: 8,
+      })
+    );
+  }, []);
 
   useEffect(() => {
     setAvatarFailed(false);
@@ -59,64 +78,42 @@ export default function UserProfileMenu({
 
   useEffect(() => {
     if (!open) return;
+    updateMenuPosition();
     const onDocClick = (e: MouseEvent) => {
-      if (menuRef.current && !menuRef.current.contains(e.target as Node)) {
-        setOpen(false);
+      const target = e.target as Node;
+      if (triggerRef.current?.contains(target) || dropdownRef.current?.contains(target)) {
+        return;
       }
+      setOpen(false);
     };
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === "Escape") setOpen(false);
     };
+    const onViewportChange = () => updateMenuPosition();
     document.addEventListener("mousedown", onDocClick);
     document.addEventListener("keydown", onKeyDown);
+    window.addEventListener("resize", onViewportChange);
+    window.addEventListener("scroll", onViewportChange, true);
     return () => {
       document.removeEventListener("mousedown", onDocClick);
       document.removeEventListener("keydown", onKeyDown);
+      window.removeEventListener("resize", onViewportChange);
+      window.removeEventListener("scroll", onViewportChange, true);
     };
-  }, [open]);
+  }, [open, updateMenuPosition]);
 
   const initials = getInitials(fullName, email);
   const displayName = (fullName || "").trim() || (email || "").trim() || "Account";
   const roleLabel = (role || (isSuperAdmin ? "super_admin" : "store_owner")).replace(/_/g, " ");
 
-  return (
-    <div ref={menuRef} className="relative shrink-0">
-      <button
-        type="button"
-        onClick={() => setOpen((prev) => !prev)}
-        title={`${displayName}${email ? ` (${email})` : ""}`}
-        aria-haspopup="menu"
-        aria-expanded={open}
-        className="inline-flex items-center gap-1.5 p-1 pr-2 rounded-full bg-gray-100 dark:bg-slate-800 hover:bg-gray-200 dark:hover:bg-slate-700 border border-gray-200 dark:border-slate-700 transition cursor-pointer"
+  const menuContent =
+    open && menuPos ? (
+      <div
+        ref={dropdownRef}
+        role="menu"
+        style={viewportDropdownStyle(menuPos)}
+        className="bg-white dark:bg-slate-900 rounded-2xl border border-gray-200 dark:border-slate-700 shadow-2xl z-[90] overflow-y-auto overflow-x-hidden"
       >
-        {avatarUrl && !avatarFailed ? (
-          <img
-            src={avatarUrl}
-            alt={displayName}
-            onError={() => setAvatarFailed(true)}
-            className="w-7 h-7 sm:w-8 sm:h-8 rounded-full object-cover border border-emerald-500/40"
-          />
-        ) : (
-          <span className="w-7 h-7 sm:w-8 sm:h-8 rounded-full bg-gradient-to-br from-emerald-600 to-teal-700 text-white text-[11px] sm:text-xs font-black flex items-center justify-center shadow-2xs">
-            {initials}
-          </span>
-        )}
-        <svg
-          className={`w-3.5 h-3.5 text-gray-500 dark:text-slate-300 transition-transform ${open ? "rotate-180" : ""}`}
-          fill="none"
-          stroke="currentColor"
-          strokeWidth={2.2}
-          viewBox="0 0 24 24"
-        >
-          <path strokeLinecap="round" strokeLinejoin="round" d="M19 9l-7 7-7-7" />
-        </svg>
-      </button>
-
-      {open && (
-        <div
-          role="menu"
-          className="absolute right-0 mt-2 w-64 max-w-[calc(100vw-1.5rem)] bg-white dark:bg-slate-900 rounded-2xl border border-gray-200 dark:border-slate-700 shadow-2xl z-50 overflow-hidden"
-        >
           <div className="p-3.5 bg-gradient-to-br from-slate-50 to-emerald-50/60 dark:from-slate-800/80 dark:to-slate-900 border-b border-gray-200 dark:border-slate-800 flex items-center gap-3">
             {avatarUrl && !avatarFailed ? (
               <img
@@ -225,7 +222,46 @@ export default function UserProfileMenu({
             </button>
           </div>
         </div>
-      )}
+    ) : null;
+
+  return (
+    <div className="relative shrink-0">
+      <button
+        ref={triggerRef}
+        type="button"
+        onClick={() => {
+          if (!open) updateMenuPosition();
+          setOpen((prev) => !prev);
+        }}
+        title={`${displayName}${email ? ` (${email})` : ""}`}
+        aria-haspopup="menu"
+        aria-expanded={open}
+        className="inline-flex items-center gap-1.5 p-1 pr-2 rounded-full bg-gray-100 dark:bg-slate-800 hover:bg-gray-200 dark:hover:bg-slate-700 border border-gray-200 dark:border-slate-700 transition cursor-pointer"
+      >
+        {avatarUrl && !avatarFailed ? (
+          <img
+            src={avatarUrl}
+            alt={displayName}
+            onError={() => setAvatarFailed(true)}
+            className="w-7 h-7 sm:w-8 sm:h-8 rounded-full object-cover border border-emerald-500/40"
+          />
+        ) : (
+          <span className="w-7 h-7 sm:w-8 sm:h-8 rounded-full bg-gradient-to-br from-emerald-600 to-teal-700 text-white text-[11px] sm:text-xs font-black flex items-center justify-center shadow-2xs">
+            {initials}
+          </span>
+        )}
+        <svg
+          className={`w-3.5 h-3.5 text-gray-500 dark:text-slate-300 transition-transform ${open ? "rotate-180" : ""}`}
+          fill="none"
+          stroke="currentColor"
+          strokeWidth={2.2}
+          viewBox="0 0 24 24"
+        >
+          <path strokeLinecap="round" strokeLinejoin="round" d="M19 9l-7 7-7-7" />
+        </svg>
+      </button>
+
+      {menuContent && (typeof document !== "undefined" ? createPortal(menuContent, document.body) : menuContent)}
     </div>
   );
 }

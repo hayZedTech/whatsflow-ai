@@ -1,7 +1,13 @@
 "use client";
 
 import React, { useCallback, useEffect, useMemo, useState } from "react";
+import { createPortal } from "react-dom";
 import ResponsiveMobileCard, { MobileCardBadge } from "../../components/ResponsiveMobileCard";
+import {
+  ViewportDropdownPosition,
+  computeViewportDropdownPosition,
+  viewportDropdownStyle,
+} from "../../lib/dropdownPosition";
 import Pagination from "../../components/Pagination";
 import AccountSettingsModal from "../../components/AccountSettingsModal";
 import { emitPopupAlert, emitToastAlert } from "../../components/AlertSystem";
@@ -494,7 +500,7 @@ export default function SuperAdminPage() {
 
   // Add Admin / Developer Login modal
   const [showAddUserModal, setShowAddUserModal] = useState(false);
-  const [openUserFilterMenu, setOpenUserFilterMenu] = useState(false);
+  const [userFilterMenuPos, setUserFilterMenuPos] = useState<ViewportDropdownPosition | null>(null);
   const [newOwnerEmail, setNewOwnerEmail] = useState("");
   const [newOwnerName, setNewOwnerName] = useState("");
   const [newOwnerPassword, setNewOwnerPassword] = useState("");
@@ -522,9 +528,7 @@ export default function SuperAdminPage() {
   const [storesModalUser, setStoresModalUser] = useState<AdminUser | null>(null);
   const [openUserMenu, setOpenUserMenu] = useState<{
     user: AdminUser;
-    top: number;
-    right: number;
-    openUp: boolean;
+    pos: ViewportDropdownPosition;
   } | null>(null);
 
   const loadBotCatalog = useCallback(async (botId: number) => {
@@ -1212,15 +1216,18 @@ export default function SuperAdminPage() {
   }, []);
 
   useEffect(() => {
-    if (!openUserMenu) return;
-    const close = () => setOpenUserMenu(null);
+    if (!openUserMenu && !userFilterMenuPos) return;
+    const close = () => {
+      setOpenUserMenu(null);
+      setUserFilterMenuPos(null);
+    };
     window.addEventListener("scroll", close, true);
     window.addEventListener("resize", close);
     return () => {
       window.removeEventListener("scroll", close, true);
       window.removeEventListener("resize", close);
     };
-  }, [openUserMenu]);
+  }, [openUserMenu, userFilterMenuPos]);
 
   useEffect(() => {
     const anyModal =
@@ -2009,13 +2016,14 @@ export default function SuperAdminPage() {
       setOpenUserMenu(null);
       return;
     }
-    const rect = btn.getBoundingClientRect();
-    const openUp = window.innerHeight - rect.bottom < 250;
+    const pos = computeViewportDropdownPosition(btn.getBoundingClientRect(), {
+      preferredWidth: 224,
+      estimatedHeight: 260,
+      gap: 6,
+    });
     setOpenUserMenu({
       user: u,
-      top: openUp ? rect.top - 6 : rect.bottom + 6,
-      right: Math.max(12, window.innerWidth - rect.right),
-      openUp,
+      pos,
     });
   }
 
@@ -3139,7 +3147,19 @@ export default function SuperAdminPage() {
                       <div className="relative">
                         <button
                           type="button"
-                          onClick={() => setOpenUserFilterMenu((v) => !v)}
+                          onClick={(e) => {
+                            if (userFilterMenuPos) {
+                              setUserFilterMenuPos(null);
+                              return;
+                            }
+                            setUserFilterMenuPos(
+                              computeViewportDropdownPosition(e.currentTarget.getBoundingClientRect(), {
+                                preferredWidth: 240,
+                                estimatedHeight: 310,
+                                gap: 6,
+                              })
+                            );
+                          }}
                           className={`inline-flex items-center gap-2 px-3 py-2 rounded-xl text-xs font-extrabold border cursor-pointer transition whitespace-nowrap ${activeOpt.pillCls}`}
                         >
                           <span className={`w-2 h-2 rounded-full ${activeOpt.dot}`} />
@@ -3149,43 +3169,51 @@ export default function SuperAdminPage() {
                           </span>
                           <span className="text-[10px]">&#9662;</span>
                         </button>
-                        {openUserFilterMenu && (
-                          <>
+                        {userFilterMenuPos && (() => {
+                          const filterMenuNode = (
                             <div
-                              className="fixed inset-0 z-40"
-                              onClick={() => setOpenUserFilterMenu(false)}
-                            />
-                            <div className="absolute right-0 mt-1.5 w-60 rounded-2xl bg-white dark:bg-slate-900 border border-gray-200 dark:border-slate-700 shadow-2xl p-1.5 space-y-1 z-50 animate-modal-pop">
-                              {filterOptions.map((opt) => {
-                                const selected = userFilter === opt.id;
-                                return (
-                                  <button
-                                    key={opt.id}
-                                    type="button"
-                                    onClick={() => {
-                                      setUserFilter(opt.id);
-                                      setUserPage(1);
-                                      setOpenUserFilterMenu(false);
-                                    }}
-                                    className={`w-full flex items-center justify-between gap-2 px-2.5 py-2 rounded-xl text-xs font-bold cursor-pointer transition ${
-                                      selected
-                                        ? `${opt.pillCls} border`
-                                        : "hover:bg-gray-50 dark:hover:bg-slate-800 text-gray-800 dark:text-slate-200"
-                                    }`}
-                                  >
-                                    <span className="inline-flex items-center gap-2">
-                                      <span className={`w-2 h-2 rounded-full ${opt.dot}`} />
-                                      <span>{opt.label}</span>
-                                    </span>
-                                    <span className="px-1.5 py-0.2 rounded-full bg-black/10 dark:bg-white/10 text-[10px] font-extrabold">
-                                      {opt.count}
-                                    </span>
-                                  </button>
-                                );
-                              })}
+                              className="fixed inset-0 z-[70]"
+                              onClick={() => setUserFilterMenuPos(null)}
+                            >
+                              <div
+                                onClick={(e) => e.stopPropagation()}
+                                style={viewportDropdownStyle(userFilterMenuPos)}
+                                className="rounded-2xl bg-white dark:bg-slate-900 border border-gray-200 dark:border-slate-700 shadow-2xl p-1.5 space-y-1 overflow-y-auto overflow-x-hidden animate-modal-pop"
+                              >
+                                {filterOptions.map((opt) => {
+                                  const selected = userFilter === opt.id;
+                                  return (
+                                    <button
+                                      key={opt.id}
+                                      type="button"
+                                      onClick={() => {
+                                        setUserFilter(opt.id);
+                                        setUserPage(1);
+                                        setUserFilterMenuPos(null);
+                                      }}
+                                      className={`w-full flex items-center justify-between gap-2 px-2.5 py-2 rounded-xl text-xs font-bold cursor-pointer transition ${
+                                        selected
+                                          ? `${opt.pillCls} border`
+                                          : "hover:bg-gray-50 dark:hover:bg-slate-800 text-gray-800 dark:text-slate-200"
+                                      }`}
+                                    >
+                                      <span className="inline-flex items-center gap-2">
+                                        <span className={`w-2 h-2 rounded-full ${opt.dot}`} />
+                                        <span>{opt.label}</span>
+                                      </span>
+                                      <span className="px-1.5 py-0.2 rounded-full bg-black/10 dark:bg-white/10 text-[10px] font-extrabold">
+                                        {opt.count}
+                                      </span>
+                                    </button>
+                                  );
+                                })}
+                              </div>
                             </div>
-                          </>
-                        )}
+                          );
+                          return typeof document !== "undefined"
+                            ? createPortal(filterMenuNode, document.body)
+                            : filterMenuNode;
+                        })()}
                       </div>
 
                       <button
@@ -5657,14 +5685,8 @@ export default function SuperAdminPage() {
           >
             <div
               onClick={(e) => e.stopPropagation()}
-              style={{
-                position: "fixed",
-                right: openUserMenu.right,
-                ...(openUserMenu.openUp
-                  ? { bottom: Math.max(12, window.innerHeight - openUserMenu.top) }
-                  : { top: openUserMenu.top }),
-              }}
-              className="w-56 rounded-2xl bg-white dark:bg-slate-900 border border-gray-200 dark:border-slate-700 shadow-2xl p-1.5 space-y-1 animate-modal-pop"
+              style={viewportDropdownStyle(openUserMenu.pos)}
+              className="rounded-2xl bg-white dark:bg-slate-900 border border-gray-200 dark:border-slate-700 shadow-2xl p-1.5 space-y-1 overflow-y-auto overflow-x-hidden animate-modal-pop"
             >
               <div className="px-2.5 py-1.5 border-b border-gray-100 dark:border-slate-800">
                 <div className="text-[11px] font-extrabold text-gray-900 dark:text-white truncate">

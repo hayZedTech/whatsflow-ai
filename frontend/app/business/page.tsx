@@ -22,6 +22,11 @@ import { StorePasskeyModal } from "../../components/StorePasskeyModal";
 import ExportModal from "../../components/ExportModal";
 import PortalCopilot from "../../components/PortalCopilot";
 import type { ExportDataset } from "../../lib/exportUtils";
+import {
+  ViewportDropdownPosition,
+  computeViewportDropdownPosition,
+  viewportDropdownStyle,
+} from "../../lib/dropdownPosition";
 import { API_BASE, AuthStatus, apiFetch, clearOwnerToken, getOwnerToken } from "../../lib/auth";
 
 interface BusinessPortalPlatform {
@@ -209,8 +214,7 @@ export default function BusinessOwnerPortalPage() {
   // Action dropdown menu
   const [openStoreMenu, setOpenStoreMenu] = useState<{
     store: BusinessStoreRow;
-    top: number;
-    right: number;
+    pos: ViewportDropdownPosition;
   } | null>(null);
   const [busyStoreId, setBusyStoreId] = useState<number | null>(null);
   const [syncingStores, setSyncingStores] = useState(false);
@@ -2225,18 +2229,16 @@ export default function BusinessOwnerPortalPage() {
                                       disabled={busyStoreId === s.id}
                                       onClick={(e) => {
                                         const rect = e.currentTarget.getBoundingClientRect();
-                                        const menuHeight = 250;
-                                        const top =
-                                          rect.bottom + menuHeight > window.innerHeight
-                                            ? Math.max(12, rect.top - menuHeight - 6)
-                                            : Math.max(12, rect.bottom + 6);
                                         setOpenStoreMenu((prev) =>
                                           prev?.store.id === s.id
                                             ? null
                                             : {
                                                 store: s,
-                                                top,
-                                                right: Math.max(window.innerWidth - rect.right, 12),
+                                                pos: computeViewportDropdownPosition(rect, {
+                                                  preferredWidth: 224,
+                                                  estimatedHeight: 260,
+                                                  gap: 6,
+                                                }),
                                               }
                                         );
                                       }}
@@ -4086,8 +4088,8 @@ export default function BusinessOwnerPortalPage() {
         >
           <div
             onClick={(e) => e.stopPropagation()}
-            style={{ top: openStoreMenu.top, right: openStoreMenu.right }}
-            className="fixed w-56 bg-white dark:bg-slate-900 rounded-2xl border border-gray-200 dark:border-slate-700 shadow-2xl p-1.5 text-xs font-bold space-y-0.5"
+            style={viewportDropdownStyle(openStoreMenu.pos)}
+            className="bg-white dark:bg-slate-900 rounded-2xl border border-gray-200 dark:border-slate-700 shadow-2xl p-1.5 text-xs font-bold space-y-0.5 overflow-y-auto overflow-x-hidden"
           >
             {openStoreMenu.store.owner_user_id && (
               <>
